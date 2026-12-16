@@ -13,5 +13,6 @@ resources:
   - power-operator.yaml
   - power-requester.yaml
   - device-disk-wipe-operator.yaml
+  - device-bmc-reset-operator.yaml
   - session-requester.yaml
   - discovery-refresh-reader.yaml

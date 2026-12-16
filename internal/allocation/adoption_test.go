@@ -76,7 +76,7 @@ func (e *env) operations(device string) map[string]int {
 	counts := map[string]int{}
 	for kind, list := range map[string]client.ObjectList{
 		"DeviceCommissioning": &ops.DeviceCommissioningList{}, "DevicePowerOperation": &ops.DevicePowerOperationList{},
-		"DeviceWipe": &ops.DeviceWipeList{}, "DeviceInstallation": &ops.DeviceInstallationList{}, "DeviceDiskWipe": &ops.DeviceDiskWipeList{},
+		"DeviceWipe": &ops.DeviceWipeList{}, "DeviceInstallation": &ops.DeviceInstallationList{}, "DeviceDiskWipe": &ops.DeviceDiskWipeList{}, "DeviceBMCReset": &ops.DeviceBMCResetList{},
 	} {
 		if err := e.admin.List(e.ctx, list, client.InNamespace(namespace)); err != nil {
 			e.t.Fatal(err)

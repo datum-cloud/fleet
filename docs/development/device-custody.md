@@ -22,6 +22,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
 | Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
+| BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
 
 ## What Increment A adds
 
@@ -1848,7 +1849,10 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      is what the digest and the site see. See [Stopping an
      operation](#stopping-an-operation);
    - `AdmitWithin`, if a pending operation expires when it is not admitted
-     in time, as a session does.
+     in time, as a session does;
+   - `BMCOnly`, if the kind acts on the BMC and leaves the server's disks and
+     power alone, as a BMC reset does. See [BMC resets](#bmc-resets) for what
+     that changes at admission and in custody.
 
    Embed `OperationEnvelope` inline in the spec, and use `OperationStatus` as
    the status. Add the CRD with the same envelope, the immutable-spec rule and
@@ -1874,7 +1878,9 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    typed evidence. The framework owns the fence, the journal, the credential
    lookup, the TLS pin and identity checks, the deadline, and result delivery,
    and a kind never implements them. A Redfish kind reads its connection from
-   `Work.Connection` as a `*site.RedfishConnection`. Register the worker in
+   `Work.Connection` as a `*site.RedfishConnection`. A `site.ManagerKind` gets a
+   `*site.ManagerConnection` instead, which opens even when the BMC answers for
+   its manager and not for the System. Register the worker in
    the site's `Runner.Kinds` under the kind's name. See
    `internal/site/redfishwork` and its tests.
 4. **Define its evidence.** Set `Evidence` to `custody.StrictEvidence` over a
@@ -2290,6 +2296,42 @@ This change moves the installer, and the endpoint refuses a window from a
 site that expects another installer than it serves. Between steps 3 and 4,
 wipes and installs therefore fail when the window opens, before anything
 reaches a server.
+
+## BMC resets
+
+Some BMCs stop answering for the System while their manager still answers. A
+restart of the manager recovers them and leaves the server running.
+`DeviceBMCReset` orders that restart as an operation, so it never overlaps an
+install, a wipe or a session, and each one stays on record with who ordered it
+and what the site saw.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `expectedSystemUUID`, the recorded system UUID. CEL requires `serviceRequest`. |
+| Rows | Staff, with `serviceRequest`, under a generated name, from any holder but `Retired`. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
+| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
+| Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. |
+| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise. It is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
+| Evidence | Whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. A failure after the reset was sent keeps the rest. |
+| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. |
+| Deadline | 15 minutes. |
+| Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
+
+**Custody.** A reset raises the fence as every operation does, but its result
+goes to `lastBMCResult`, not `lastResult`. `lastResult` keeps the last
+operation on the server itself, so a reset between a release's wipe and the
+next allocation does not void the wipe's clean handoff, and a customer's power
+state stays known. `lastResult` counts as current only while the fence is the
+one a BMC reset left: its own, or one more when the coordinator failed it. Any
+other raise of the fence makes `lastResult` stale.
+
+**Limits.** Only staff create a reset today, and nothing limits how often, so a
+script that orders them must set its own limit. A BMC that refuses every
+Redfish request, or does not answer at all, still needs a reset out of band.
+
+**Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
+roll the coordinator, then the sites. A site that does not know the kind
+refuses it with `UnsupportedKind` and sends nothing.
 
 ## Tests
 

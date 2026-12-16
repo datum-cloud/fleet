@@ -452,6 +452,10 @@ may reset a BMC again sooner. Fleet does not reset a BMC whose service root
 or Manager does not answer, nor one that answers 401: those faults need a
 person or IPMI.
 
+**A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
+it is hung or answers. It needs no site setting, and the limits above do not
+count it. See [BMC resets](../development/device-custody.md#bmc-resets).
+
 ### Commissioning at a hardware cell
 
 A hardware cell runs a `DeviceCommissioning` whose plan names the

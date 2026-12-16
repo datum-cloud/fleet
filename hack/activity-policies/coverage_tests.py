@@ -24,7 +24,7 @@ PLURAL = {
     "DevicePowerOperation": "devicepoweroperations", "DeviceWipe": "devicewipes", "DeviceInstallation": "deviceinstallations",
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
-    "DeviceDiskWipe": "devicediskwipes", "DeviceManagementSession": "devicemanagementsessions",
+    "DeviceDiskWipe": "devicediskwipes", "DeviceBMCReset": "devicebmcresets", "DeviceManagementSession": "devicemanagementsessions",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
@@ -33,7 +33,7 @@ PLURAL = {
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceManagementSession"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceBMCReset", "DeviceManagementSession"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation", "MachineManagementSession"]:
     GROUP_OF[k] = METAL
@@ -412,6 +412,8 @@ ops = [
      f"asked to force off server {dev}", "Force off of server {s} {o}"),
     ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
      f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
+    ("DeviceBMCReset", "BMC reset", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
+     f"asked to reset the BMC of server {dev}", "BMC reset of server {s} {o}"),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"

@@ -303,6 +303,10 @@ ops = [
      "A DeviceDiskWipe clears the signatures of named disks on a free server.",
      f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
      f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceBMCReset", "BMC reset",
+     "A DeviceBMCReset restarts a server's management controller and leaves the\nserver running.",
+     f"asked to {{{{ link('reset the BMC', {R}) }}}} of server {OP_SERVER}",
+     f"{{{{ link('BMC reset', {R}) }}}} of server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:

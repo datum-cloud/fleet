@@ -148,7 +148,7 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
 	}
 	now := c.now()
-	if refusal := c.identityCurrent(device, now); refusal != nil {
+	if refusal := identityRefusal(device, now, c.config().DiscoveryMaxAge); refusal != nil {
 		return refusal
 	}
 	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now, UnverifiedHandoff: c.Config.UnverifiedHandoff})

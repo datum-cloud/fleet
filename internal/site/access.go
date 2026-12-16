@@ -125,7 +125,8 @@ func (a RedfishAccess) Prepare(ctx context.Context, assignment Assignment) (any,
 	return a.prepare(ctx, assignment, false)
 }
 
-func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first bool) (any, *custody.Refusal) {
+func (a RedfishAccess) open(ctx context.Context, assignment Assignment) (redfish.Target, *redfish.Client, *custody.Refusal) {
+	none := redfish.Target{}
 	snapshot := assignment.Snapshot
 	var target redfish.Target
 	ok := false
@@ -135,24 +136,24 @@ func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first
 	switch {
 	case ok:
 	case a.Snapshot == nil || !a.Snapshot(assignment):
-		return nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}
+		return none, nil, &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site does not serve the Device"}
 	default:
 		target = redfish.Target{Device: assignment.Device, Endpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, SystemID: snapshot.Extra[custody.SnapshotSystemID]}
 		if refusal := snapshotTarget(target, snapshot.BMCPublicKeySHA256); refusal != nil {
-			return nil, refusal
+			return none, nil, refusal
 		}
 	}
 	if !strings.EqualFold(target.SystemUUID, snapshot.SystemUUID) || target.Endpoint != snapshot.BMCEndpoint {
-		return nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the site's enrollment does not match the admitted snapshot"}
+		return none, nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the site's enrollment does not match the admitted snapshot"}
 	}
 	credential, found, err := a.Credentials.Lookup(ctx, assignment.Device)
 	switch {
 	case err != nil || !found:
-		return nil, &custody.Refusal{Reason: ReasonCredentialMissing, Message: "no usable BMC credential is on record for the Device"}
+		return none, nil, &custody.Refusal{Reason: ReasonCredentialMissing, Message: "no usable BMC credential is on record for the Device"}
 	case credential.Pin == "":
-		return nil, &custody.Refusal{Reason: ReasonPinNotApproved, Message: "no operator has approved the BMC's key"}
+		return none, nil, &custody.Refusal{Reason: ReasonPinNotApproved, Message: "no operator has approved the BMC's key"}
 	case credential.Pin != snapshot.BMCPublicKeySHA256:
-		return nil, &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the approved key differs from the key discovery recorded at admission"}
+		return none, nil, &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the approved key differs from the key discovery recorded at admission"}
 	}
 	dial := a.Dial
 	if dial == nil {
@@ -162,7 +163,15 @@ func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first
 	}
 	client, err := dial(target.Endpoint, credential.Username, credential.Password, credential.Pin)
 	if err != nil {
-		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "a pinned BMC client could not be built"}
+		return none, nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "a pinned BMC client could not be built"}
+	}
+	return target, client, nil
+}
+
+func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first bool) (any, *custody.Refusal) {
+	target, client, refusal := a.open(ctx, assignment)
+	if refusal != nil {
+		return nil, refusal
 	}
 	system, err := client.Identify(ctx, target)
 	note := ""
@@ -173,15 +182,51 @@ func (a RedfishAccess) prepare(ctx context.Context, assignment Assignment, first
 		}
 		err = nil
 	}
-	switch {
-	case errors.Is(err, redfish.ErrPinMismatch):
-		return nil, &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the BMC presented a key other than the approved one"}
-	case errors.Is(err, redfish.ErrIdentity):
-		return nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the BMC reports another system"}
-	case err != nil:
-		return nil, &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read", Cause: fmt.Errorf("read the System: %w", err)}
+	if err != nil {
+		return nil, unidentified(err)
 	}
 	return &RedfishConnection{Target: target, System: system, BMC: client, identity: a.MediaIdentity, device: assignment.Device, note: note}, nil
+}
+
+func (a RedfishAccess) PrepareManager(ctx context.Context, assignment Assignment, first bool) (any, *custody.Refusal) {
+	target, client, refusal := a.open(ctx, assignment)
+	if refusal != nil {
+		return nil, refusal
+	}
+	if !first {
+		return &ManagerConnection{Target: target, BMC: client}, nil
+	}
+	system, err := client.Identify(ctx, target)
+	if err != nil && !redfish.SystemFault(err) {
+		return nil, unidentified(err)
+	}
+	return &ManagerConnection{Target: target, BMC: client, SystemAnswered: err == nil, System: system}, nil
+}
+
+type ManagerConnection struct {
+	Target         redfish.Target
+	BMC            *redfish.Client
+	System         redfish.System
+	SystemAnswered bool
+}
+
+type ManagerAccess interface {
+	PrepareManager(ctx context.Context, assignment Assignment, first bool) (any, *custody.Refusal)
+}
+
+type ManagerKind interface {
+	Kind
+	ReachesManagerOnly()
+}
+
+func unidentified(err error) *custody.Refusal {
+	switch {
+	case errors.Is(err, redfish.ErrPinMismatch):
+		return &custody.Refusal{Reason: ReasonPublicKeyMismatch, Message: "the BMC presented a key other than the approved one"}
+	case errors.Is(err, redfish.ErrIdentity):
+		return &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the BMC reports another system"}
+	}
+	return &custody.Refusal{Reason: ReasonBMCUnavailable, Message: "the BMC could not be read", Cause: fmt.Errorf("read the System: %w", err)}
 }
 
 // SnapshotKinds runs every assignment of the named kinds on its snapshot

@@ -21,7 +21,7 @@ import (
 var (
 	configRoot     = filepath.Join("..", "..", "..", "..", "config")
 	componentRoot  = filepath.Join(configRoot, "components", "device-operations")
-	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceCommissioning", "DeviceDiskWipe", "DeviceManagementSession"}
+	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceCommissioning", "DeviceDiskWipe", "DeviceBMCReset", "DeviceManagementSession"}
 	// stoppableKinds may change one spec field, the stop request, from false
 	// to true. Every other field is immutable.
 	stoppableKinds = map[string]string{
@@ -273,7 +273,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-cleaning-policy-admin": p(group+"cleaningpolicies", "create", "get", "list", "watch", "delete"),
 		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
-			p(group+"devicediskwipes", read...), p(group+"devicemanagementsessions", read...)),
+			p(group+"devicediskwipes", read...), p(group+"devicebmcresets", read...), p(group+"devicemanagementsessions", read...)),
 		"fleet.datumapis.com-device-commissioning-operator":      p(group+"devicecommissionings", "create"),
 		"fleet.datumapis.com-device-commissioning-plan-author":   p(group+"devicecommissioningplans", "create", "delete"),
 		"fleet.datumapis.com-device-commissioning-plan-approver": p(group+"devicecommissioningplanapprovals", "create", "delete"),
@@ -285,11 +285,12 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-device-wipe-requester":     slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-disk-wipe-operator": p(group+"devicediskwipes", "create"),
+		"fleet.datumapis.com-device-bmc-reset-operator": p(group+"devicebmcresets", "create"),
 		"fleet.datumapis.com-device-session-requester":  slices.Concat(p(group+"devicemanagementsessions", "create", "get", "list", "watch", "update", "patch"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-discovery-refresh-reader":  p(group+"deviceinstallations", read...),
 	}
 	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
-	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicemanagementsessions"} {
+	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
 	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...))
@@ -309,7 +310,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			t.Fatalf("%s = %v, want %v", name, actual, expected)
 		}
 		inherits := len(current.Spec.Inherited) != 0
-		if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") {
+		if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") || name == "fleet.datumapis.com-device-bmc-reset-operator" {
 			if len(current.Spec.Inherited) != 1 || current.Spec.Inherited[0].Name != "fleet.datumapis.com-device-operations-viewer" {
 				t.Fatalf("%s inherits only the viewer", name)
 			}

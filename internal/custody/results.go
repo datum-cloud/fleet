@@ -124,7 +124,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		kind := c.Registry.Kind(result.Operation.Kind)
 		// A retry after a lost response to an accepted result is accepted
 		// again without a write.
-		if last := spec.LastResult; active == nil && last != nil && last.OperationReference == result.Operation && last.Fence == result.Fence && last.Phase == result.Phase {
+		if last := *c.resultSlot(spec, result.Operation.Kind); active == nil && last != nil && last.OperationReference == result.Operation && last.Fence == result.Fence && last.Phase == result.Phase {
 			return errNoChange
 		}
 		// A stopping operation accepts only a result at the stop's fence, so
@@ -270,8 +270,8 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return errNoChange
 		}
 		if wipe != "" {
-			last := spec.LastResult
-			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence || spec.Fence != fence {
+			last := CurrentResult(spec)
+			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence {
 				return fmt.Errorf("%w: the verified wipe is no longer current", ErrUnavailable)
 			}
 		}

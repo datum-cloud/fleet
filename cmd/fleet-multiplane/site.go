@@ -29,6 +29,7 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/bmcwork"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/powerwork"
@@ -423,6 +424,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
 		runner.Access = withControllerResets(runner.Access, resets)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
+		runner.Kinds[bmcwork.Kind] = bmcwork.Reset{}
 		// Staff OS installs run only at a site configured for the HTTPS
 		// install, on any Device.
 		install, err := hardwareHTTPSInstall(os.Getenv)
@@ -482,9 +484,9 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
-		access.Snapshot = site.SnapshotKinds("DevicePowerOperation", sessionwork.Kind)
+		access.Snapshot = site.SnapshotKinds("DevicePowerOperation", bmcwork.Kind, sessionwork.Kind)
 		runner.Access = access
-		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
+		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}, bmcwork.Kind: bmcwork.Reset{}}
 		return runner, nil, nil
 	}
 	work, enrollment, err := redfishConfig()
@@ -599,7 +601,7 @@ func hardwareLabProbe(enabled bool, store *site.Store, results *site.Results) []
 func redfishKinds(work redfishwork.Config, burnIn string, httpsBoot *redfishwork.HTTPSBoot) map[string]site.Kind {
 	return map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
 		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn, HTTPSBoot: httpsBoot},
-		"DevicePowerOperation": powerwork.Power{}}
+		"DevicePowerOperation": powerwork.Power{}, bmcwork.Kind: bmcwork.Reset{}}
 }
 
 // serveProbe answers the lab's questions about the site's store, on
