@@ -470,7 +470,9 @@ hardware.
 | --- | --- | --- | --- |
 | Install of 21 minutes | 71 | 9% | 78 |
 | First install, which also turns on the firmware's HTTP boot setting, of 25 minutes | 95 | 12% | 105 |
-| First install whose setting never applies | 45 | 6% | 50 |
+| First install whose setting never applies | 46 | 6% | 50 |
+| First install whose BIOS or boot certificate page always fails while the setting applies | 46 | 6% | 50 |
+| First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
@@ -489,6 +491,13 @@ hardware.
 A longer image or burn-in adds 2 reads a minute. A server that is slow to shut
 down before an install adds 12 a minute, for at most 2 minutes. A BMC reset
 that works starts the BMC's own count again.
+
+While the firmware applies its HTTP boot setting, Fleet reads the BIOS, boot
+option and certificate pages every 5 seconds and the System every 30, even
+when one of those pages fails. A System read that fails is tried again after
+5, 10 and 20 seconds, then every 30. So when the BMC restarts during that
+wait, Fleet reads its new links within 30 seconds of its return, and the
+server may run that much longer before Fleet powers it off.
 
 How soon Fleet notices a change on the server:
 

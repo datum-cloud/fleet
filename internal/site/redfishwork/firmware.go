@@ -672,9 +672,12 @@ func (w applyWatch) unreachable() string {
 // nothing is pending for the setting and it reads enabled, the BootOptions
 // list the HTTP boot option for the boot NIC and no boot certificate is
 // reported out of sync. A BMC that cannot be read, as while it restarts
-// itself, is read again at the next poll. Those three pages are read at each
-// poll, at the links of a System read at most powerPoll old: some BMC
-// firmware serves the System only so many times, see powerWatch. The power
+// itself, is read again. Those three pages are read at each poll, at the
+// links of the last System read. Some BMC firmware serves the System only so
+// many times, see powerWatch, so it is read every powerPoll, also while one
+// of the three cannot be read, and as the wait ends. A System read that
+// fails is tried again after one poll, then after twice as long each time,
+// up to powerPoll, and nothing counts as ready until one succeeds. The power
 // off that follows reads the System's identity before it sends anything.
 func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmware firmwarePlan, resumed bool) error {
 	connection := conn(work)
@@ -688,20 +691,25 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 	}
 	watch := applyWatch{applied: firmware.Attribute == "", late: resumed}
 	var system redfish.BootSettings
-	var systemAt time.Time
+	var systemErr error
+	var systemDue time.Time
+	retry := k.poll()
 	for {
 		watch.rounds++
-		var systemErr error
-		if now := k.now(); systemAt.IsZero() || now.Sub(systemAt) >= k.powerPoll() {
-			system, systemErr = connection.BMC.BootSettings(ctx, connection.System)
-			systemAt = now
-		}
-		if systemErr != nil || !k.readFirmware(ctx, work, firmware, system, &watch) {
-			watch.failed++
-			systemAt = time.Time{}
+		now := k.now()
+		ending := !now.Add(k.poll()).Before(end)
+		if ending || !now.Before(systemDue) {
+			if system, systemErr = connection.BMC.BootSettings(ctx, connection.System); systemErr == nil {
+				systemDue, retry = now.Add(k.powerPoll()), k.poll()
+			} else {
+				systemDue, retry = now.Add(retry), min(2*retry, k.powerPoll())
+			}
 		}
 		if systemErr != nil {
+			watch.failed++
 			watch.unread(firmware)
+		} else if !k.readFirmware(ctx, work, firmware, system, &watch) {
+			watch.failed++
 		}
 		if watch.applied && watch.option && watch.taken {
 			return nil

@@ -3,6 +3,7 @@ package redfishwork
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	installReads      = 78
 	firstInstallReads = 105
 	unappliedReads    = 50
+	unreadableReads   = 50
 	wipeReads         = 78
 	burnInReads       = 117
 )
@@ -94,6 +96,27 @@ func timedFirmware(t *testing.T, selfTest func(*diagBMC, *fakeFirmware)) timedOp
 	return timedInstallOf(r)
 }
 
+func timedUnreadable(page string) func(*testing.T) timedOperation {
+	return func(t *testing.T) timedOperation {
+		var unreadable atomic.Bool
+		operation := timedFirmware(t, func(d *diagBMC, firmware *fakeFirmware) {
+			go appliesSetting(d, firmware)
+			time.Sleep(30 * time.Second)
+			unreadable.Store(true)
+		})
+		config := operation.lab.lab.server.Config
+		server := config.Handler
+		config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if unreadable.Load() && r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == page {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			server.ServeHTTP(w, r)
+		})
+		return operation
+	}
+}
+
 func timedWipe(t *testing.T) timedOperation {
 	r := newWipeTest(t)
 	productionIntervals(r.worker.Boot)
@@ -163,7 +186,10 @@ func TestSystemReadsOfAWholeOperation(t *testing.T) {
 	}{
 		"install":       {installReads, timedInstall, ops.PhaseSucceeded},
 		"first install": {firstInstallReads, timedFirstInstall, ops.PhaseSucceeded},
-		"first install whose setting never applies": {unappliedReads, timedUnapplied, ops.PhaseFailed},
+		"first install whose setting never applies":         {unappliedReads, timedUnapplied, ops.PhaseFailed},
+		"first install whose BIOS page always fails":        {unreadableReads, timedUnreadable(systemPath + "/Bios"), ops.PhaseFailed},
+		"first install whose certificate page always fails": {unreadableReads, timedUnreadable(systemPath + "/Boot/Certificates"), ops.PhaseFailed},
+		"first install whose System page always fails":      {unreadableReads, timedUnreadable(systemPath), ops.PhaseFailed},
 		"wipe":    {wipeReads, timedWipe, ops.PhaseSucceeded},
 		"burn-in": {burnInReads, timedBurnIn, ops.PhaseSucceeded},
 	} {
@@ -178,6 +204,84 @@ func TestSystemReadsOfAWholeOperation(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAFirmwareWaitRecoversFromABMCRestartThatMovesItsLinks(t *testing.T) {
+	const restartsAfter, recoversWithin = 2*time.Minute + time.Second, 40 * time.Second
+	for name, away := range map[string]time.Duration{"away for three minutes": 3 * time.Minute, "back before the next read": 0} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var down, moved atomic.Bool
+				var ready, poweredOff time.Time
+				operation := timedFirmware(t, func(d *diagBMC, firmware *fakeFirmware) {
+					go appliesSetting(d, firmware)
+					time.Sleep(restartsAfter)
+					moved.Store(true)
+					down.Store(true)
+					time.Sleep(away)
+					down.Store(false)
+					time.Sleep(max(0, bootTakes-restartsAfter-away))
+					ready = time.Now()
+				})
+				config := operation.lab.lab.server.Config
+				config.Handler = restarts(config.Handler, &down, &moved, func() {
+					if !ready.IsZero() && poweredOff.IsZero() {
+						poweredOff = time.Now()
+					}
+				})
+				result, reads := operation.run(t)
+				if result.Phase != ops.PhaseSucceeded {
+					t.Fatalf("%s: %s", result.Phase, result.Message)
+				}
+				if took := poweredOff.Sub(ready); poweredOff.IsZero() || took > recoversWithin {
+					t.Fatalf("the wait ended %s after the firmware was ready, want within %s", took, recoversWithin)
+				}
+				systemreads.Within(t, "first install with a BMC restart", reads, firstInstallReads)
+			})
+		})
+	}
+}
+
+func restarts(server http.Handler, down, moved *atomic.Bool, onForceOff func()) http.Handler {
+	pages := []string{systemPath + "/Bios", systemPath + "/BootOptions", systemPath + "/Boot/Certificates"}
+	const suffix = "Moved"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/Actions/ComputerSystem.Reset") {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte("ForceOff")) {
+				onForceOff()
+			}
+		}
+		if !moved.Load() {
+			server.ServeHTTP(w, r)
+			return
+		}
+		r = r.Clone(r.Context())
+		for _, page := range pages {
+			if path := strings.Replace(r.URL.Path, page+suffix, page, 1); path != r.URL.Path {
+				r.URL.Path = path
+			} else if strings.HasPrefix(path, page) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, r)
+		body := recorder.Body.Bytes()
+		for _, page := range pages {
+			body = bytes.ReplaceAll(body, []byte(page), []byte(page+suffix))
+		}
+		for name, values := range recorder.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(body)
+	})
 }
 
 func TestAnImageWaitNoticesTheServerWithinAStatedTime(t *testing.T) {
