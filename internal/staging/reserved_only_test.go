@@ -133,3 +133,50 @@ func TestAnAssignmentOfAReservedOnlyOfferingNeverWidensItsServers(t *testing.T) 
 	drive(t, s.ctx, handler, consumerProject, claim, 1)
 	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
 }
+
+// TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale takes the
+// only server reserved for a project off sale while its Machine runs on it.
+// The Machine stays bound and ready with the same status, its class, which
+// the customer portal reads for power control, stays published. Once the Machine is released the class is
+// withdrawn.
+func TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.reserve(device.Name, consumerProject.RouteName)
+	s.publish(s.public, consumerProject)
+	handler := s.handler()
+	claim := dedicatedClaim("dedicated")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	before := s.get(claim)
+	assertCondition(t, before, "Ready", metav1.ConditionTrue, "PoweredOffHandoff")
+
+	capacity := s.capacity(device.Name)
+	capacity.Spec.AllocationPolicy = "Disabled"
+	if err := s.admin.Update(s.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; !listed {
+		t.Fatal("the class of a running Machine was withdrawn")
+	}
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	if after := s.get(claim); !sameStatus(before.Status, after.Status) {
+		t.Fatalf("the Machine's status changed from %+v to %+v", before.Status, after.Status)
+	}
+
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the Machine is released", func() bool {
+		if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); out.RetryError != nil {
+			t.Logf("release: %v", out.RetryError)
+		}
+		return apierrors.IsNotFound(s.public.Get(s.ctx, client.ObjectKeyFromObject(claim), &fleetv1.Machine{}))
+	})
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
+		t.Fatal("a server that is off sale still publishes the class")
+	}
+}

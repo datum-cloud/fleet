@@ -653,9 +653,9 @@ permission on it.
 Bind the provider's people to `metal.datumapis.com-provider` (full access) or
 `metal.datumapis.com-provider-viewer` (read only) in the provider project. The
 manager's identity needs `metal.datumapis.com-controller` in the provider
-project too: the publisher reads offerings, assignments, profiles and capacity
-reservations there and writes assignment and offering status, and it writes
-MachineClasses in consumer projects.
+project too: the publisher reads offerings, assignments, profiles, capacity
+reservations and MachineAllocations there and writes assignment and offering
+status, and it writes MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or

@@ -82,8 +82,9 @@ func reservedOnlyRequests(ctx context.Context, reader client.Reader) []OfferingR
 
 // setupOfferingStatus wires the offering status reconciler, the only writer
 // of MachineOffering status. It runs on events alone: the offering itself,
-// reservation changes on provider MachineCapacities, provider profiles, and
-// the consumer catalog objects and Namespaces whose delivery it reports.
+// reservation changes on provider MachineCapacities, MachineAllocations made
+// through a reserved-only offering, provider profiles, and the consumer
+// catalog objects and Namespaces whose delivery it reports.
 func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
 	providerProject := options.ProviderProject
 	reader := provider.GetClient()
@@ -99,6 +100,9 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		if offered, ok := object.(*providerv1.MachineOffering); ok {
 			return []OfferingRequest{{Name: offered.Name}}
 		}
+		if held, ok := object.(*fleetv1.MachineAllocation); ok {
+			return []OfferingRequest{{Name: held.Spec.Accepted.MachineOfferingRef.Name}}
+		}
 		return reservedOnlyRequests(ctx, reader)
 	})
 	engage := []mcbuilder.WatchesOption{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
@@ -110,6 +114,7 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), providerEvents, reservationChange)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), providerEvents, holdingChange)).
 		Complete(verifiedPublication(options, OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 

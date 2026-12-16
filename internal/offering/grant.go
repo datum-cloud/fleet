@@ -78,9 +78,9 @@ func Contribution(offering *providerv1.MachineOffering, assignment *providerv1.M
 }
 
 // Implied is what a reserved-only offering grants a project holding a
-// reservation within its selector: every supported profile, and custom
-// profiles when the offering permits them, as an AllSupported assignment
-// would. An ordinary offering implies nothing.
+// reservation that counts within its selector: every supported profile, and
+// custom profiles when the offering permits them, as an AllSupported
+// assignment would. An ordinary offering implies nothing.
 func Implied(offering *providerv1.MachineOffering) Grant {
 	grant := Grant{Profiles: map[string]bool{}}
 	if offering == nil || !offering.Spec.Capacity.ReservedOnly {
@@ -126,8 +126,10 @@ func For(offering *providerv1.MachineOffering, assignments []providerv1.MachineO
 // Reservations returns, sorted and without duplicates, the projects a
 // reserved-only offering is granted to through reservations: those named by
 // the reservedFor of some MachineCapacity within the offering's selector.
-// Only a Project reservation counts. An ordinary offering, or one whose
-// selector does not parse, has none.
+// Only a Project reservation counts, and only on capacity that can serve the
+// project (GrantsReservation) or that a Machine the project made through the
+// offering still holds. An ordinary offering, or one whose selector does not
+// parse, has none.
 func Reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering) ([]string, error) {
 	if offering == nil || !offering.Spec.Capacity.ReservedOnly {
 		return nil, nil
@@ -142,17 +144,66 @@ func Reservations(ctx context.Context, reader client.Reader, offering *providerv
 		return nil, err
 	}
 	seen := map[string]bool{}
+	withheld := map[string]string{}
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		if project := ReservedProject(capacity); project != "" && selector.Matches(labels.Set(capacity.Labels)) {
+		project := ReservedProject(capacity)
+		if project == "" || !selector.Matches(labels.Set(capacity.Labels)) {
+			continue
+		}
+		if GrantsReservation(capacity) {
+			seen[project] = true
+		} else {
+			withheld[capacity.Name] = project
+		}
+	}
+	if len(withheld) == 0 {
+		return sortedNames(seen), nil
+	}
+	var allocations fleetv1.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(pool.Namespace)); err != nil {
+		return nil, err
+	}
+	for index := range allocations.Items {
+		held := &allocations.Items[index]
+		project := withheld[held.Spec.MachineCapacityRef.Name]
+		if project != "" && HoldsThrough(held) == offering.Name && held.Spec.ConsumerRef == tenancy.Project(project) {
 			seen[project] = true
 		}
 	}
 	return sortedNames(seen), nil
 }
 
-// Reserved reports whether capacity within a reserved-only offering's
-// selector is reserved for project.
+// GrantsReservation reports whether a reservation on the capacity counts
+// toward what its project sees: the capacity is not being deleted, and it is
+// Enabled or is one the allocator keeps for the project while Disabled.
+// Those are adopted capacity, which a reserved-only Machine binds and which
+// always stays Disabled, and planned capacity, which a Machine waits for
+// from before its Device is attached until it goes on sale. Capacity
+// registered with its Device names no expected profile and counts only while
+// it is Enabled.
+func GrantsReservation(capacity *fleetv1.MachineCapacity) bool {
+	if !capacity.DeletionTimestamp.IsZero() {
+		return false
+	}
+	spec := capacity.Spec
+	return spec.AllocationPolicy == "Enabled" || spec.Adoption != nil || !spec.HasDevice() || spec.ExpectedMachineProfileRef != nil
+}
+
+// HoldsThrough is the reserved-only offering a Machine's allocation was made
+// through, or empty once the allocation is Released or when it was made
+// through an ordinary offering. While it holds capacity reserved for its
+// project, the project keeps the offering, so taking the server off sale
+// changes nothing for the Machine on it.
+func HoldsThrough(allocation *fleetv1.MachineAllocation) string {
+	if !allocation.Spec.ReservedOnly || allocation.Status.Phase == fleetv1.AllocationReleased {
+		return ""
+	}
+	return allocation.Spec.Accepted.MachineOfferingRef.Name
+}
+
+// Reserved reports whether project is granted a reserved-only offering
+// through a reservation, as Reservations lists them.
 func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string) (bool, error) {
 	projects, err := Reservations(ctx, reader, offering)
 	if err != nil {
@@ -163,7 +214,8 @@ func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.Ma
 }
 
 // ReservedProject is the project a capacity is reserved for, or empty when
-// it is unreserved or reserved for a tenant that is not a Project.
+// it is unreserved or reserved for a tenant that is not a Project. It does
+// not say the reservation counts; see GrantsReservation.
 func ReservedProject(capacity *fleetv1.MachineCapacity) string {
 	reserved := capacity.Spec.ReservedFor
 	// Capacity that predates the slot model grants nothing.

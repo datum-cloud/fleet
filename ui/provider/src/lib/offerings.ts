@@ -366,9 +366,22 @@ export function reservationHolders(
 }
 
 /**
+ * Whether a reservation on the server grants its project a reserved-only
+ * offering, as Fleet decides it (internal/offering/grant.go,
+ * GrantsReservation and HoldsThrough): the server is not being deleted and is
+ * for sale, adopted, or planned and not yet on sale; or a Machine the project
+ * made through a reserved-only offering runs on it.
+ */
+export function reservationCounts(capacity: MachineCapacity): boolean {
+  if (capacity.machineReservedOnly && capacity.machineProject && isReservedFor(capacity, capacity.machineProject)) return true;
+  return !capacity.deleting && (capacity.allocationPolicy === 'Enabled' || !!capacity.adopted || !!capacity.planned || !!capacity.expectedProfile);
+}
+
+/**
  * Whether a project holds a reserved-only offering through reservations: a
- * server the offering's selector selects is reserved for it. Undefined when
- * capacity is unread; false for an ordinary offering.
+ * server the offering's selector selects is reserved for it, and that
+ * reservation counts. Undefined when capacity is unread; false for an
+ * ordinary offering.
  */
 export function holdsByReservation(
   offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
@@ -377,7 +390,7 @@ export function holdsByReservation(
 ): boolean | undefined {
   if (!offering.reservedOnly) return false;
   if (!capacities) return undefined;
-  return capacities.some((capacity) => isReservedFor(capacity, project) && inOfferingPool(capacity, offering));
+  return capacities.some((capacity) => isReservedFor(capacity, project) && reservationCounts(capacity) && inOfferingPool(capacity, offering));
 }
 
 /**

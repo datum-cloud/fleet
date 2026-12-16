@@ -71,8 +71,9 @@ func verifiedPublication[Request comparable](options PublisherOptions, next reco
 // SetupPublisher wires the publisher and the assignment and offering status
 // reconcilers. All run only on watch events: consumer catalog objects and
 // Namespaces (which engagement replays, so a project that engages later gets
-// its catalog), the provider's offerings, assignments and profiles, and the
-// reservations on its MachineCapacities. There is no polling resync. The
+// its catalog), the provider's offerings, assignments and profiles, the
+// reservations on its MachineCapacities, and the MachineAllocations made
+// through its reserved-only offerings. There is no polling resync. The
 // provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
 	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
@@ -92,6 +93,9 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 	reservationEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
 		return reservationPublicationRequests(projects, options.ProviderProject, object)
 	})
+	holdingEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
+		return holdingPublicationRequests(projects, options.ProviderProject, object)
+	})
 	engage := []mcbuilder.WatchesOption{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
 	publication := mcbuilder.TypedControllerManagedBy[mcreconcile.Request](mgr).
 		Named("fleet-synthetic-publication").
@@ -101,7 +105,8 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
-		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange))
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), holdingEvents, holdingChange))
 	if err := publication.Complete(verifiedPublication(options, EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options})); err != nil {
 		return err
 	}
@@ -113,8 +118,9 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 
 // reservationChange admits the MachineCapacity events that can change what
 // a reservation grants: a reserved capacity created or deleted, and an
-// update of the reservation or of the labels an offering selects by. The
-// projector's frequent status writes change neither and are dropped.
+// update of the reservation, of whether it counts, or of the labels an
+// offering selects by. The projector's frequent status writes change none of
+// them and are dropped.
 var reservationChange = predicate.Funcs{
 	CreateFunc: func(e event.CreateEvent) bool { return reservedCapacity(e.Object) },
 	DeleteFunc: func(e event.DeleteEvent) bool { return reservedCapacity(e.Object) },
@@ -124,7 +130,10 @@ var reservationChange = predicate.Funcs{
 		if !oldOK || !newOK {
 			return false
 		}
-		return !reflect.DeepEqual(old.Spec.ReservedFor, updated.Spec.ReservedFor) || ((old.Spec.ReservedFor != nil || updated.Spec.ReservedFor != nil) && !reflect.DeepEqual(old.Labels, updated.Labels))
+		if !reflect.DeepEqual(old.Spec.ReservedFor, updated.Spec.ReservedFor) {
+			return true
+		}
+		return updated.Spec.ReservedFor != nil && (!reflect.DeepEqual(old.Labels, updated.Labels) || offering.GrantsReservation(old) != offering.GrantsReservation(updated))
 	},
 	GenericFunc: func(e event.GenericEvent) bool { return reservedCapacity(e.Object) },
 }
@@ -142,7 +151,40 @@ func reservationPublicationRequests(projects ProjectLookup, provider controller.
 	if !ok || projects == nil {
 		return nil
 	}
-	project := offering.ReservedProject(capacity)
+	return projectPublicationRequests(projects, provider, offering.ReservedProject(capacity))
+}
+
+// holdingChange admits the MachineAllocation events that can change which
+// Machines hold a server through a reserved-only offering: one created or
+// deleted, and one that is Released.
+var holdingChange = predicate.Funcs{
+	CreateFunc:  func(e event.CreateEvent) bool { return holdsThrough(e.Object) != "" },
+	DeleteFunc:  func(e event.DeleteEvent) bool { return holdsThrough(e.Object) != "" },
+	UpdateFunc:  func(e event.UpdateEvent) bool { return holdsThrough(e.ObjectOld) != holdsThrough(e.ObjectNew) },
+	GenericFunc: func(e event.GenericEvent) bool { return holdsThrough(e.Object) != "" },
+}
+
+func holdsThrough(object client.Object) string {
+	held, ok := object.(*fleetv1.MachineAllocation)
+	if !ok {
+		return ""
+	}
+	return offering.HoldsThrough(held)
+}
+
+// holdingPublicationRequests maps a MachineAllocation to the catalog of the
+// engaged consumer project whose Machine holds it.
+func holdingPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, object client.Object) []mcreconcile.Request {
+	held, ok := object.(*fleetv1.MachineAllocation)
+	if !ok || projects == nil || held.Spec.ConsumerRef != tenancy.Project(held.Spec.ConsumerRef.Name) {
+		return nil
+	}
+	return projectPublicationRequests(projects, provider, held.Spec.ConsumerRef.Name)
+}
+
+// projectPublicationRequests is the catalog request of an engaged consumer
+// project, or none. The provider project is never requested.
+func projectPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, project string) []mcreconcile.Request {
 	if project == "" {
 		return nil
 	}

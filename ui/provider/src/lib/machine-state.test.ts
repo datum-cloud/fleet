@@ -333,7 +333,7 @@ describe('reserved-only offerings', () => {
   it('says no server is reserved for the project, and points to the pool, when it holds none', () => {
     const s = state(machine(unpublished), { offerings: [reservedOnly], assignments: [], capacities: [theirs, free] });
     expect(s).toMatchObject({ kind: 'NoGrant', label: 'No server reserved for this project', next: { to: 'capacity', pool: 'pool-a' } });
-    expect(s.reason).toBe('Standard is sold only with a reservation, and no server in pool-a is reserved for this project.');
+    expect(s.reason).toBe('Standard is sold only with a reservation, and no server for sale in pool-a is reserved for this project.');
   });
 
   it('guesses nothing while capacity is unread', () => {
