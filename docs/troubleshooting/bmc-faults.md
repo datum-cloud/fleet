@@ -49,7 +49,7 @@ here.
 | [665](https://github.com/datum-cloud/fleet/issues/665) | Redfish refuses everyone and looks like a wrong password | Supermicro, unknown | `merged` | `unproven` |
 | [690](https://github.com/datum-cloud/fleet/issues/690) | Fleet cannot reset a BMC whose Redfish service has failed | Supermicro, MSI, unknown | `merged` | `unproven` |
 | [693](https://github.com/datum-cloud/fleet/issues/693) | A hung BMC on an idle server stays hung | MSI, CX171-S4056 | `merged` | `unproven` |
-| [709](https://github.com/datum-cloud/fleet/issues/709) | An install can use up the reads the controller serves | MSI, CX171-S4056 | `none` | `unproven` |
+| [709](https://github.com/datum-cloud/fleet/issues/709) | An install can use up the reads the controller serves | MSI, CX171-S4056 | `partial` | `unproven` |
 
 ### 312: A rejected BMC credential is sent again before its interval
 
@@ -145,7 +145,7 @@ here.
   - `TestWhatASiteRecordsForEachBMCFault` in `internal/site/bmcwork`, proves the fix
   - `TestWhatDiscoveryRecordsForEachBMCFault` in `internal/bmcdiscovery`, proves the fault
 - **Fixture:** `partly`. The Manager and System documents and the text of the HTTP 500 were recorded from this model. The rest of the service is made up.
-- **On hardware:** `partly`. Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. The 72-hour run without a hang has not passed.
+- **On hardware:** `partly`. Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. No long run without a hang is recorded.
 
 ### 587: HTTP boot goes out of the first NIC whatever NIC was asked for
 
@@ -206,9 +206,10 @@ here.
 ### 709: An install can use up the reads the controller serves
 
 - **Seen on:** vendor MSI, model CX171-S4056, BMC firmware 1.46.20260616
-- **Symptom:** Installs, wipes, power operations and BMC sessions read the System every 2 to 5 seconds while they wait, so a few in a row can reach the limit in issue 562.
-- **Fix:** `none`. Not fixed on main.
+- **Symptom:** Installs, wipes, power operations and BMC sessions read the System every few seconds while they wait, so a few in a row can reach the limit in issue 562.
+- **Fix:** `partial` in [710](https://github.com/datum-cloud/fleet/pull/710). While an install, wipe or burn-in waits for its image, Fleet reads the System every 30 seconds. A first install, a power operation and a BMC session still read it every few seconds.
 - **Tests:**
+  - `TestWaitingForAnImageSpendsFewSystemReads` in `internal/site/redfishwork`, proves the fix
   - `TestPollingTheSystemUsesUpTheReadsAnMSIControllerServes` in `internal/bmcdiscovery`, proves the fault
 - **Fixture:** `partly`. The documents were recorded from this model. The fake BMC's limit is lower than the real one, to keep the test short.
 - **On hardware:** `unproven`. The read rates come from the code and have not been measured on hardware.
