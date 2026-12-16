@@ -14,7 +14,7 @@ import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
 import { plannedState } from './capacity-state';
-import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, type ServerStateView } from './server-status';
+import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, withContestedSlot, type ServerStateView } from './server-status';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -284,7 +284,7 @@ export function useMachinesView(project?: string): MachinesView {
   const now = useSummaryClock();
   const serverStateOf = useMemo(
     // A planned capacity has no Device and no summary: its Delivered condition is its state.
-    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'> & Partial<Pick<MachineCapacity, 'planned' | 'deleting' | 'delivered'>>) => capacity.planned ? plannedRowState(plannedState(capacity)) : serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel, now }),
+    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'> & Partial<Pick<MachineCapacity, 'planned' | 'deleting' | 'delivered'>>) => capacity.planned ? plannedRowState(plannedState(capacity)) : withContestedSlot(serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel, now }), capacity.delivered),
     [summaryIndex, missing, projectLabel, now]
   );
 

@@ -180,3 +180,13 @@ which needs one more field read in that implementation.
 - **Activity**: the summary itself is derived state and needs no
   ActivityPolicy. Stage changes are visible through `stage` and `stageSince`;
   the actions behind them are audited on the records that changed (slice 10).
+
+## A contested slot
+
+A second Device recorded at an attached server's slot does not change its
+stage or health: the capacity's `Delivered` condition reads `SlotContested`
+with Fleet's message. The staff plugin adds that message after the summary's
+sentence and shows a warning mark on the badge, in one place
+(`withContestedSlot` in `ui/provider/src/lib/server-status.ts`), so the
+Servers page, the Machines pages, the Device page strip and the Devices list
+read it alike. The projector does not write it into the summary.

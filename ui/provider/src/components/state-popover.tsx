@@ -123,6 +123,7 @@ export function ServerStateBadge({ state, nextTo, testId, show = 'stage' }: { st
       next={state.next ? { text: state.next, to: nextTo } : undefined}
       detail={state.raw}
       testId={testId ?? 'fleet-plugin-capacity-state'}
+      warning={state.warning}
       data={{ stage: state.stage, health: state.health, tone: state.tone }}
     />
   );

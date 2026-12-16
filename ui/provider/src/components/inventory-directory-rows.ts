@@ -102,7 +102,7 @@ export function capacityCell(usage: DeviceUsage | undefined, device?: { namespac
   // A server with a summary reads as one badge: its stage, and its health when that is not OK.
   const label = state ? serverBadgeLabel(state) : usage.usage.label;
   const nextOn = next && device ? { ...device, ...(state && { tab: 'hardware' as const }) } : undefined;
-  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: state?.raw.length ? state.raw : undefined, ...(nextOn && { nextOn }), ...(device && { server: deviceServerKey(device.namespace, device.name) }) } };
+  return { text: label, title: reason, badge: tone, explain: { reason: reason ?? label, next, detail: state?.raw.length ? state.raw : undefined, ...(state?.warning && { warning: true }), ...(nextOn && { nextOn }), ...(device && { server: deviceServerKey(device.namespace, device.name) }) } };
 }
 
 export function directoryRows(entries: Entry[], inventory: Inventory, telemetry: TelemetryContextValue, usage?: (device: Device) => DeviceUsage | undefined): Map<Entry, DirectoryRow> {

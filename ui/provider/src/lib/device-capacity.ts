@@ -10,7 +10,7 @@ import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
-import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, fetchServerStatuses, useSummaryClock, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
+import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, withContestedSlot, fetchServerStatuses, useSummaryClock, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
 import { ineligibleReason, isServer } from './capacity-registration';
 import { plannedState } from './capacity-state';
 import { effectiveFunction } from './hardware-catalog';
@@ -249,7 +249,7 @@ export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDe
   // Admission allows one capacity per Device; Fleet's summary says when more than one names it.
   const [capacity] = capacities;
   const summary = read.summaries && summaryForDevice(read.summaries, device);
-  return { kind: 'capacity', capacity, usage: capacityUsage(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel, now: read.summariesNow })) };
+  return { kind: 'capacity', capacity, usage: capacityUsage(withContestedSlot(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel, now: read.summariesNow }), capacity.delivered)) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */

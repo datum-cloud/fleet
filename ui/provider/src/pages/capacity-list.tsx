@@ -18,7 +18,7 @@ import { reservationFix, stepOffering } from '../lib/reserved-offering';
 import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
-import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, type MissingSummary, type RawServerStatus } from '../lib/server-status';
+import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, withContestedSlot, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
@@ -92,9 +92,7 @@ export default function CapacityList() {
         // A planned capacity has no Device, so no summary: its Delivered condition is its state. An attached one is its Device's summary.
         const plannedView = capacity.planned ? plannedState(capacity) : undefined;
         const served = serverState(summary, { missing, projectLabel, now });
-        // A second server recorded at an attached server's slot: the state stands, with Fleet's message.
-        const contested = !capacity.planned && capacity.delivered?.reason === 'SlotContested' && capacity.delivered.message;
-        const state = plannedView ? plannedRowState(plannedView) : contested ? { ...served, reason: `${served.reason} ${contested}` } : served;
+        const state = plannedView ? plannedRowState(plannedView) : withContestedSlot(served, capacity.delivered);
         // A planned server has no Device yet: nothing to link, and nothing missing.
         const noLink = capacity.planned ? undefined : noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
         const label = place ? displayLabel(place.claim) : capacityLabel(capacity, device);

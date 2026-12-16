@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { summary } from '../test/server-status';
 import { fixtureServerStatuses, FIXTURE_NOW } from './server-status-fixtures';
-import { indexServerStatuses, serverState, STAGE_ORDER, SUMMARY_MAX_AGE_MS, summaryForCapacity, summaryForDevice } from './server-status';
+import { indexServerStatuses, serverState, STAGE_ORDER, SUMMARY_MAX_AGE_MS, summaryForCapacity, summaryForDevice, withContestedSlot } from './server-status';
 
 const NOW = Date.parse('2026-12-08T12:00:00Z');
 const labels = (name: string) => ({ 'example-project': 'Example Org / Example Project' })[name] ?? name;
@@ -57,5 +57,21 @@ describe('preview summaries', () => {
   it('reach the stages the preview is there to show', () => {
     const stages = new Set(fixtureServerStatuses().map((s) => s.status!.stage));
     expect(STAGE_ORDER.filter((stage) => stages.has(stage))).toEqual(['Planned', 'Received', 'Racked', 'Reachable', 'Qualified', 'Offered', 'InUse', 'Releasing', 'Retired']);
+  });
+});
+
+describe('withContestedSlot', () => {
+  const message = 'Device server-2 is also recorded at the slot.';
+  const state = serverState(summary({ name: 'srv' }, { stage: 'Offered' }, NOW), { now: NOW });
+
+  it('keeps the state and adds Fleet\'s message and a warning for a contested slot', () => {
+    const contested = withContestedSlot(state, { reason: 'SlotContested', message });
+    expect(contested).toMatchObject({ stage: 'Offered', health: state.health, warning: true });
+    expect(contested.reason).toBe(`${state.reason} ${message}`);
+  });
+
+  it('leaves every other Delivered condition alone', () => {
+    expect(withContestedSlot(state, { reason: 'Attached' })).toBe(state);
+    expect(withContestedSlot(state, undefined)).toBe(state);
   });
 });

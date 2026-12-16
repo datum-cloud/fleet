@@ -198,3 +198,20 @@ describe('a Device at a planned capacity\'s slot', () => {
     expect(deviceUsage(server, { byDevice: new Map(), bySlot: new Map(), error: null, pending: false }, devices, {}, types)?.kind).toBe('none');
   });
 });
+
+describe('a Device whose slot is contested', () => {
+  const message = 'Device example-other is also recorded at the slot.';
+  const contested = () => {
+    const map = new Map(read.byDevice);
+    const [first] = map.get(FIXTURE_NAMES.availableServer)!;
+    map.set(FIXTURE_NAMES.availableServer, [{ ...first, delivered: { state: 'True', reason: 'SlotContested', message } }]);
+    return deviceUsage(named(FIXTURE_NAMES.availableServer), { ...read, byDevice: map }, devices, {}, types);
+  };
+
+  it('keeps the stage and carries Fleet\'s message and a warning on the Device page and the Devices list', () => {
+    const entry = usageOf(contested());
+    expect(entry).toMatchObject({ key: 'Offered', state: { warning: true } });
+    expect(entry?.reason).toContain(message);
+    expect(capacityCell(contested(), { namespace: 'default', name: FIXTURE_NAMES.availableServer })).toMatchObject({ text: 'Offered', explain: { warning: true } });
+  });
+});

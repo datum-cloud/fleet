@@ -144,6 +144,8 @@ export interface ServerStateView {
   allocationPhase?: string;
   /** An operation custody records as running. */
   operation?: string;
+  /** The state stands, but something about it needs a look: a second server is recorded at the slot. */
+  warning?: boolean;
   /** When the summary was computed. */
   computedAt?: string;
   /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
@@ -281,4 +283,16 @@ export function missingFrom(read: Pick<UseQueryResult<unknown, unknown>, 'data' 
  */
 export function plannedRowState(view: PlannedStateView): ServerStateView {
   return { stageLabel: STAGE_LABEL.Planned, health: 'Unknown', label: view.label, tone: view.tone, reason: view.reason, ...(view.next && { next: view.next }), raw: view.raw ? [view.raw] : [], current: true };
+}
+
+/**
+ * A second server recorded at an attached server's slot: the state stands,
+ * with Fleet's message from the capacity's Delivered condition after its
+ * reason, and a warning mark. Every view that shows a server's state passes
+ * it through here, so the Servers page, the Machines pages and the Device
+ * pages read the contested slot alike.
+ */
+export function withContestedSlot(state: ServerStateView, delivered?: { reason?: string; message?: string }): ServerStateView {
+  if (delivered?.reason !== 'SlotContested') return state;
+  return { ...state, reason: [state.reason, delivered.message].filter(Boolean).join(' '), warning: true };
 }
