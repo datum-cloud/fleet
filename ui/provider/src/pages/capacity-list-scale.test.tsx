@@ -136,28 +136,49 @@ describe('Servers list at fleet scale', () => {
     }
   }, 60_000);
 
-  it('groups by facility, rack, stage, offering and customer, with group counts that add up to the rows', async () => {
-    for (const group of ['facility', 'rack', 'stage', 'offering', 'customer']) {
-      const view = renderAt(`${BASE}?group=${group}`);
-      await loaded();
-      const counts = groupCounts();
-      expect(counts.reduce((acc, n) => acc + n, 0), group).toBe(2000);
-      // Each group's stage breakdown adds up to its count.
-      for (const meta of screen.getAllByTestId('fleet-plugin-server-group-meta')) {
-        const parts = meta.textContent!.split(' · ').slice(1).map((part) => Number(part.replace(/,/g, '').match(/^\d+/)![0]));
-        expect(parts.reduce((acc, n) => acc + n, 0)).toBe(Number(meta.dataset.count));
-      }
-      if (group === 'facility') expect(counts).toHaveLength(5);
-      if (group === 'rack') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toContain('YUL3 › Rack A01');
-      if (group === 'stage') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(options('stage').map((o) => ({ received: 'Received', racked: 'Racked', reachable: 'Reachable', qualified: 'Qualified', offered: 'Offered', 'in-use': 'In use', releasing: 'Releasing', retired: 'Retired', planned: 'Planned', 'not-capacity': 'No sale record' } as Record<string, string>)[o.value]));
-      // Group sizes match the facet counts for the same values.
-      if (group === 'facility' || group === 'stage' || group === 'offering' || group === 'customer') {
-        expand(group);
-        expect([...counts].sort((a, b) => a - b)).toEqual(options(group).map((o) => o.count).sort((a, b) => a - b));
-      }
-      view.unmount();
+  // One case per grouping. Closed groups draw no rows, so each stays a few seconds at 2,000 servers.
+  it.each(['facility', 'rack', 'stage', 'offering', 'customer'])('groups by %s, with group counts that add up to the rows', async (group) => {
+    const view = renderAt(`${BASE}?group=${group}`);
+    await loaded();
+    const counts = groupCounts();
+    expect(counts.reduce((acc, n) => acc + n, 0), group).toBe(2000);
+    // Each group's stage breakdown adds up to its count.
+    for (const meta of screen.getAllByTestId('fleet-plugin-server-group-meta')) {
+      const parts = meta.textContent!.split(' · ').slice(1).map((part) => Number(part.replace(/,/g, '').match(/^\d+/)![0]));
+      expect(parts.reduce((acc, n) => acc + n, 0)).toBe(Number(meta.dataset.count));
     }
-  }, 120_000);
+    if (group === 'facility') expect(counts).toHaveLength(5);
+    if (group === 'rack') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toContain('YUL3 › Rack A01');
+    if (group === 'stage') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(options('stage').map((o) => ({ received: 'Received', racked: 'Racked', reachable: 'Reachable', qualified: 'Qualified', offered: 'Offered', 'in-use': 'In use', releasing: 'Releasing', retired: 'Retired', planned: 'Planned', 'not-capacity': 'No sale record' } as Record<string, string>)[o.value]));
+    // Group sizes match the facet counts for the same values.
+    if (group === 'facility' || group === 'stage' || group === 'offering' || group === 'customer') {
+      expand(group);
+      expect([...counts].sort((a, b) => a - b)).toEqual(options(group).map((o) => o.count).sort((a, b) => a - b));
+    }
+    view.unmount();
+  }, 30_000);
+
+  it('draws only the rows of open groups, and Select all takes only those', async () => {
+    renderAt(`${BASE}?group=facility`);
+    await loaded();
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    const sections = () => [...table.querySelectorAll<HTMLElement>('[data-slot="grouped-table-group"]')];
+    const drawn = () => table.querySelectorAll('[data-slot="grouped-table-group"] tbody tr').length;
+    const countOf = (section: HTMLElement) => Number(within(section).getByTestId('fleet-plugin-server-group-meta').dataset.count);
+    const isOpen = (section: HTMLElement) => section.dataset.state === 'open';
+    const openRows = () => sections().filter(isOpen).reduce((sum, section) => sum + countOf(section), 0);
+    // 2,000 servers grouped draw no more rows than the open groups hold.
+    expect(drawn()).toBeLessThanOrEqual(Math.max(openRows(), 1));
+    expect(drawn()).toBeLessThan(2000);
+    const closed = sections().filter((section) => !isOpen(section)).sort((a, b) => countOf(a) - countOf(b))[0]!;
+    const before = openRows();
+    act(() => fireEvent.click(within(closed).getAllByRole('button')[0]!));
+    await waitFor(() => expect(isOpen(closed)).toBe(true));
+    expect(openRows()).toBe(before + countOf(closed));
+    expect(drawn()).toBe(openRows());
+    act(() => fireEvent.click(within(table).getAllByRole('checkbox', { name: 'Select all' })[0]!));
+    await waitFor(() => expect(Number(screen.getByTestId('fleet-plugin-bulk-bar').dataset.count)).toBe(openRows()));
+  }, 30_000);
 
   it('reproduces the same list from a copied address', async () => {
     const first = renderAt(`${BASE}?tab=all`);

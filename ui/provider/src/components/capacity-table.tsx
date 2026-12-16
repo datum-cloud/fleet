@@ -26,7 +26,7 @@ import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Search, Undo2 } from 'lucide-react';
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
 import { OperationCell } from './operations';
@@ -436,6 +436,59 @@ function RowOperation({ row }: { row: ShownRow }) {
   return <OperationCell record={record} now={now} fallback={unknown ? OPERATIONS_WORDS.unknown : OPERATION_WORDS[row.verdict?.operation ?? 'none']} />;
 }
 
+/**
+ * The grouped table. datum-ui's GroupedTable draws every row of every group,
+ * a closed group's too (hidden at height 0), so 2,000 servers grouped would
+ * draw 2,000 rows. Only open groups hand it their rows: closing a group drops
+ * its rows, opening one draws them. Selecting all then selects the rows in
+ * open groups, as the ungrouped table's selects the page shown.
+ */
+function GroupedServers({ groups, columns, selection, empty }: {
+  groups: { id: string; title: ReactNode; rows: ShownRow[] }[];
+  columns: CapacityColumn[];
+  selection?: TableSelection;
+  empty: ReactNode;
+}) {
+  const [open, setOpen] = useState<string[]>(() => {
+    const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
+    return total <= OPEN_GROUP_ROWS ? groups.map((group) => group.id) : groups.slice(0, 1).filter((group) => group.rows.length <= OPEN_GROUP_ROWS).map((group) => group.id);
+  });
+  const { drawn, selectable } = useMemo(() => {
+    const isOpen = new Set(open);
+    const drawn = groups.map((group) => (isOpen.has(group.id) ? group : { ...group, rows: [] }));
+    // With every group closed datum-ui would draw only the empty message, so the first
+    // group keeps one row, hidden inside it, and that row can never be selected.
+    if (!drawn.some((group) => group.rows.length) && groups[0]?.rows.length) drawn[0] = { ...drawn[0], rows: groups[0].rows.slice(0, 1) };
+    return { drawn, selectable: groups.filter((group) => isOpen.has(group.id)).flatMap((group) => group.rows) };
+  }, [groups, open]);
+  return (
+    // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
+    <div data-testid="fleet-plugin-capacity-table" data-grouped="true">
+      <GroupedTable
+        cellClassName="whitespace-normal px-2 py-1"
+        columns={columns}
+        groups={drawn}
+        getRowId={rowId}
+        {...(selection && {
+          // datum-ui's grouped table adds its own checkbox column when row selection is on; it is controlled from the page's selection.
+          enableRowSelection: true,
+          rowSelection: Object.fromEntries(selectable.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true])),
+          onRowSelectionChange: (update: Record<string, boolean> | ((old: Record<string, boolean>) => Record<string, boolean>)) => {
+            const old = Object.fromEntries(selectable.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true]));
+            const next = typeof update === 'function' ? update(old) : update;
+            const keys = selectable.map(rowId);
+            selection.set(keys.filter((key) => next[key] && !old[key]), true);
+            selection.set(keys.filter((key) => old[key] && !next[key]), false);
+          },
+        })}
+        expanded={open}
+        onExpandedChange={setOpen}
+        empty={empty}
+      />
+    </div>
+  );
+}
+
 /** Rows a page of the ungrouped table shows. */
 export const SERVER_PAGE_SIZE = 50;
 
@@ -519,34 +572,8 @@ export function CapacityTable({
     [groups, shownOf]
   );
   if (grouped) {
-    const total = grouped.reduce((sum, group) => sum + group.rows.length, 0);
-    return (
-      // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
-      <div data-testid="fleet-plugin-capacity-table" data-grouped="true">
-        <GroupedTable
-          cellClassName="whitespace-normal px-2 py-1"
-          // Remount when the grouping changes, so its open groups start over.
-          key={grouped.map((group) => group.id).join('|')}
-          columns={withActions}
-          groups={grouped}
-          getRowId={rowId}
-          {...(selection && {
-            // datum-ui's grouped table adds its own checkbox column when row selection is on; it is controlled from the page's selection.
-            enableRowSelection: true,
-            rowSelection: Object.fromEntries(rows.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true])),
-            onRowSelectionChange: (update: Record<string, boolean> | ((old: Record<string, boolean>) => Record<string, boolean>)) => {
-              const old = Object.fromEntries(rows.filter((row) => selection.selected.has(rowId(row))).map((row) => [rowId(row), true]));
-              const next = typeof update === 'function' ? update(old) : update;
-              const keys = rows.map(rowId);
-              selection.set(keys.filter((key) => next[key] && !old[key]), true);
-              selection.set(keys.filter((key) => old[key] && !next[key]), false);
-            },
-          })}
-          defaultExpanded={total <= OPEN_GROUP_ROWS ? 'all' : grouped.slice(0, 1).filter((group) => group.rows.length <= OPEN_GROUP_ROWS).map((group) => group.id)}
-          empty={empty}
-        />
-      </div>
-    );
+    // Remount when the grouping changes, so its open groups start over.
+    return <GroupedServers key={grouped.map((group) => group.id).join('|')} groups={grouped} columns={withActions} selection={selection} empty={empty} />;
   }
   const selectionValue = selection && { selection, keys: rows.map(rowId) };
   return (
