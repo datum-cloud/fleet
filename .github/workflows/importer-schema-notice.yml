@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  notice:
+  importer-schema:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
