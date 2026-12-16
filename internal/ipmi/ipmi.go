@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -84,6 +85,7 @@ func coldReset(ctx context.Context, host string, port int, username, password st
 		if _, refused := types.IsResponseError(err); refused {
 			return ErrRefused
 		}
+		slog.WarnContext(ctx, "the BMC did not answer the IPMI cold reset, so it may not have received it", "error", err)
 	}
 	return nil
 }

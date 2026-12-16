@@ -321,13 +321,17 @@ func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
 		setup  func(*bmc)
 		off    bool
 		method ops.BMCResetMethod
+		hung   bool
 		fails  error
 		reason string
 		sends  int
 		posts  int
 	}{
 		"Redfish refuses everyone":                {setup: func(b *bmc) { b.stuck = true }, sends: 1},
-		"Redfish drops every request":             {setup: func(b *bmc) { b.down = 1000 }, sends: 1},
+		"Redfish drops every request":             {setup: func(b *bmc) { b.down = 1000 }, reason: custody.ReasonBMCUnavailable},
+		"it drops them and IPMI is asked for":     {setup: func(b *bmc) { b.down = 1000 }, method: ops.BMCResetIPMI, sends: 1},
+		"it drops them and Fleet asks for IPMI":   {setup: func(b *bmc) { b.down = 1000 }, method: ops.BMCResetIPMI, hung: true, reason: custody.ReasonBMCUnavailable},
+		"Fleet asks for IPMI on a stuck BMC":      {setup: func(b *bmc) { b.stuck = true }, method: ops.BMCResetIPMI, hung: true, sends: 1},
 		"Redfish refuses the reset":               {setup: func(b *bmc) { b.hung, b.status = true, http.StatusBadRequest }, sends: 1, posts: 1},
 		"Redfish offers no restart":               {setup: func(b *bmc) { b.hung, b.types = true, []string{"ResetAll"} }, sends: 1},
 		"IPMI is asked for":                       {setup: func(b *bmc) { b.hung = true }, method: ops.BMCResetIPMI, sends: 1},
@@ -371,7 +375,7 @@ func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
 			if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 				t.Fatal(err)
 			}
-			spec.Method = c.method
+			spec.Method, spec.OnlyIfHung = c.method, c.hung
 			work.Inputs, _ = json.Marshal(spec)
 			sum := sha256.Sum256(work.Inputs)
 			work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])

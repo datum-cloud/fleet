@@ -204,6 +204,8 @@ func (a RedfishAccess) PrepareManager(ctx context.Context, assignment Assignment
 		return connection, nil
 	}
 	_, err := client.Identify(ctx, target)
+	var status redfish.Status
+	connection.KeyProven = err == nil || errors.As(err, &status)
 	switch {
 	case err == nil:
 		connection.SystemAnswered = true
@@ -220,6 +222,7 @@ type ManagerConnection struct {
 	Target         redfish.Target
 	BMC            *redfish.Client
 	SystemAnswered bool
+	KeyProven      bool
 	Unreadable     *custody.Refusal
 	ColdReset      func(context.Context) error
 }

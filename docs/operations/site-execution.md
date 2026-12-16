@@ -485,6 +485,10 @@ also need `ipmi: true` for the model: see
   break the BMC, so turn off automatic IPMI resets for a model before you
   update its firmware outside Fleet.
 
+If the BMC answers nothing over Redfish, it has not shown its approved key
+either. The site then sends an IPMI reset only when staff order one with
+`method: IPMI`. Any other reset fails with `BMCUnavailable`.
+
 The site never turns to IPMI when the BMC shows a key other than the approved
 one or reports another system. It sends nothing, and the reset fails.
 
@@ -492,7 +496,7 @@ Enable it only where the BMCs sit on a management network that nothing but the
 site and its operators can reach.
 
 **Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
-BMC directly. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
+BMC directly, so no proxy's list of allowed addresses limits where it goes. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
 must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
 over HTTP/1.1. A site with a `socks5://` proxy, which Redfish
 accepts, stops at start if IPMI resets are enabled, so leave them off there.
@@ -506,6 +510,9 @@ With Envoy as the proxy:
 
 The site's client, Envoy 1.39.6 and an emulated BMC have run this path
 together. No IPMI reset has run against a real BMC.
+
+IPMI may not answer a reset it acts on, so the site records one as sent once the
+login succeeds. If no answer came, the site's log says so.
 
 ### Commissioning at a hardware cell
 

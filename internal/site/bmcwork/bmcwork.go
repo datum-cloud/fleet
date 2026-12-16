@@ -121,6 +121,7 @@ func (r Reset) Run(ctx context.Context, work *site.Work) (any, error) {
 	if refusal == nil {
 		controller, refusal = ready(ctx, connection)
 	}
+	proven := connection.KeyProven || refusal == nil
 	if refusal != nil && refusal.Reason != site.ReasonBMCUnavailable && refusal.Reason != custody.ReasonResetTypeNotOffered {
 		return nil, refusal
 	}
@@ -133,6 +134,9 @@ func (r Reset) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 	if connection.ColdReset == nil || spec.Method == ops.BMCResetRedfish {
 		return nil, refusal
+	}
+	if !proven && (spec.Method != ops.BMCResetIPMI || spec.OnlyIfHung) {
+		return nil, because(refuse(site.ReasonBMCUnavailable, "the BMC answered nothing over Redfish, so it did not show its approved key and the site sent no IPMI reset: order one with method IPMI to send it anyway"), refusal)
 	}
 	return r.run(ctx, work, connection, r.planned(connection, ops.BMCResetIPMI, ops.ManagerColdReset), func(ctx context.Context) error {
 		err := connection.ColdReset(ctx)
