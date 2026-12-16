@@ -66,7 +66,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet
@@ -139,7 +139,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet-boot-https
@@ -164,7 +164,7 @@ jobs:
       burnin_digest: ${{ steps.digests.outputs.burnin_digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: datum-cloud/actions/docker-hub-mirror@31ea26c1936dfe03e64c2ec6da66d63d96195a31
+      - uses: datum-cloud/actions/docker-hub-mirror@v1.35.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - id: digests
         env:
@@ -250,7 +250,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet-site-runtime
@@ -272,7 +272,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet-consumer-ui-plugin
@@ -287,7 +287,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet-hardware-telemetry
@@ -301,7 +301,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.35.0
     with:
       cache-export: false
       image-name: fleet-provider-ui-plugin
