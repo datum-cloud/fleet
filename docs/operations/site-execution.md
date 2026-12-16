@@ -456,6 +456,63 @@ person or an [IPMI reset](#ipmi-resets).
 it is hung or answers. It needs no site setting, and the limits above do not
 count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
 
+### How often Fleet reads the System
+
+One AMI MegaRAC build stops serving the System page after about 780 reads
+since the BMC last restarted, and then [stops answering](#a-management-controller-that-stops-answering)
+for it. Reads that ask for fewer fields count in full. Each operation
+therefore has a budget of System reads, and a test that runs it against a fake
+BMC at the production intervals, on a simulated clock, fails when it reads
+more. These are the counts those tests measure. They have not been counted on
+hardware.
+
+| Operation | System reads | Share of 780 | Budget |
+| --- | --- | --- | --- |
+| Install of 21 minutes | 71 | 9% | 78 |
+| First install, which also turns on the firmware's HTTP boot setting, of 25 minutes | 95 | 12% | 105 |
+| First install whose setting never applies | 45 | 6% | 50 |
+| Wipe of 16 minutes | 68 | 9% | 78 |
+| Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
+| `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
+| `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
+| `GracefulRestart` that takes 25 seconds | 16 | 2% | 18 |
+| `On` or `ForceOff` that never shows, or a restart that stays off | 34 | 4% | 36 |
+| `ForceRestart` or `PowerCycle` that never shows | 94 | 12% | 96 |
+| `GracefulRestart` that never shows | 304 | 39% | 306 |
+| BMC reset that restarts the BMC, counted in all | 2 | Under 1% | 3 |
+| BMC reset that the BMC ignores | 61 | 8% | 65 |
+| BMC session: opening it and one read | 2 | Under 1% | 2 |
+| BMC session: opening it and one boot or power command | 4 to 6 | 1% | 5 or 6 |
+| BMC session: opening it and an `On` or `ForceOff` that never shows | 25 | 3% | 28 |
+| BMC session: opening it and a restart that never shows | 49 | 6% | 52 |
+
+A longer image or burn-in adds 2 reads a minute. A server that is slow to shut
+down before an install adds 12 a minute, for at most 2 minutes. A BMC reset
+that works starts the BMC's own count again.
+
+How soon Fleet notices a change on the server:
+
+| While Fleet waits for | The server powers off or on | The BMC reports another system |
+| --- | --- | --- |
+| An install, wipe or burn-in image | A power off fails the operation within 65 seconds: a read every 30, a 30-second grace and a poll | 30 seconds |
+| The firmware to apply its HTTP boot setting | Not checked until the wait ends, at most 10 minutes. The power off that follows reads the power and the identity first | The same |
+| `On` or `ForceOff`, or a restart already seen off | 2 seconds in the first 30 seconds, then 10 | The same |
+| A restart not yet seen off | 2 seconds throughout | 2 seconds |
+| The BMC to restart | Not checked | 10 seconds |
+
+Between those waits, each step that changes the server reads it first.
+
+Some reads stay frequent on purpose. A BMC that reports no reset time proves a
+restart only by showing the server off for a moment, so that wait never slows
+down, even in a `GracefulRestart` the operating system ignores. The wait after
+a BMC reset proves an outage by three missed reads in a row, so it stays at 10
+seconds.
+
+Nothing limits what a customer's BMC session reads: each `GET` of the System
+in the session reads the BMC once. The virtual media and network boot
+installs of the [Redfish lab](redfish-lab.md) read the System every 2 seconds
+throughout. Hardware sites do not run them.
+
 ### IPMI resets
 
 Some BMC faults leave Redfish unable to take a reset. IPMI runs beside Redfish

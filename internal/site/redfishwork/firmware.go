@@ -655,6 +655,11 @@ func (w *applyWatch) bios(firmware firmwarePlan, bios redfish.Bios) {
 	w.applied = redfish.SameValue(value, firmware.To) && !w.pending
 }
 
+func (w *applyWatch) unread(firmware firmwarePlan) {
+	w.late = w.late || (firmware.Attribute != "" && !w.read)
+	w.taken, w.certsUnread = false, true
+}
+
 // unreachable says how much of the wait the BMC could not be read for.
 func (w applyWatch) unreachable() string {
 	if w.failed == 0 {
@@ -667,7 +672,10 @@ func (w applyWatch) unreachable() string {
 // nothing is pending for the setting and it reads enabled, the BootOptions
 // list the HTTP boot option for the boot NIC and no boot certificate is
 // reported out of sync. A BMC that cannot be read, as while it restarts
-// itself, is read again at the next poll.
+// itself, is read again at the next poll. Those three pages are read at each
+// poll, at the links of a System read at most powerPoll old: some BMC
+// firmware serves the System only so many times, see powerWatch. The power
+// off that follows reads the System's identity before it sends anything.
 func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmware firmwarePlan, resumed bool) error {
 	connection := conn(work)
 	start, ok := work.JournaledAt(k.as().firmware.applyOn)
@@ -679,25 +687,21 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 		end = now.Add(k.firmwareApply())
 	}
 	watch := applyWatch{applied: firmware.Attribute == "", late: resumed}
+	var system redfish.BootSettings
+	var systemAt time.Time
 	for {
 		watch.rounds++
-		failed := false
-		if firmware.Attribute != "" {
-			if bios, err := connection.BMC.Bios(ctx, connection.System); err == nil {
-				watch.bios(firmware, bios)
-			} else {
-				failed, watch.late = true, watch.late || !watch.read
-			}
+		var systemErr error
+		if now := k.now(); systemAt.IsZero() || now.Sub(systemAt) >= k.powerPoll() {
+			system, systemErr = connection.BMC.BootSettings(ctx, connection.System)
+			systemAt = now
 		}
-		if options, err := connection.BMC.BootOptions(ctx, connection.System); err == nil {
-			watch.option = redfish.HTTPBootOption(options, firmware.MACs)
-		} else {
-			failed = true
-		}
-		incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System)
-		watch.taken, watch.certsUnread = err == nil && !incomplete, err != nil
-		if failed || err != nil {
+		if systemErr != nil || !k.readFirmware(ctx, work, firmware, system, &watch) {
 			watch.failed++
+			systemAt = time.Time{}
+		}
+		if systemErr != nil {
+			watch.unread(firmware)
 		}
 		if watch.applied && watch.option && watch.taken {
 			return nil
@@ -709,6 +713,25 @@ func (k HTTPSInstall) awaitFirmware(ctx context.Context, work *site.Work, firmwa
 			return err
 		}
 	}
+}
+
+func (k HTTPSInstall) readFirmware(ctx context.Context, work *site.Work, firmware firmwarePlan, system redfish.BootSettings, watch *applyWatch) bool {
+	connection, read := conn(work), true
+	if firmware.Attribute != "" {
+		if bios, err := connection.BMC.BiosFrom(ctx, connection.System, system); err == nil {
+			watch.bios(firmware, bios)
+		} else {
+			read, watch.late = false, watch.late || !watch.read
+		}
+	}
+	if options, err := connection.BMC.BootOptionsFrom(ctx, system); err == nil {
+		watch.option = redfish.HTTPBootOption(options, firmware.MACs)
+	} else {
+		read = false
+	}
+	incomplete, err := connection.BMC.BootCertificatesIncompleteFrom(ctx, system)
+	watch.taken, watch.certsUnread = err == nil && !incomplete, err != nil
+	return read && err == nil
 }
 
 // applyObserved says what the wait saw when it ended without the firmware
