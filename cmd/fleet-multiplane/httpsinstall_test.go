@@ -41,6 +41,9 @@ func (windowClient) OpenWindow(context.Context, string, httpsboot.OpenRequest) (
 func (windowClient) Window(context.Context, string) (httpsboot.WindowStatus, bool, error) {
 	return httpsboot.WindowStatus{}, false, nil
 }
+func (windowClient) AuthorizeErase(context.Context, string, httpsboot.EraseAuthorization) error {
+	return nil
+}
 func (windowClient) CloseWindow(context.Context, string) error { return nil }
 func (windowClient) CloseOwnedWindow(context.Context, string, httpsboot.DiskBootConfirmation) error {
 	return nil

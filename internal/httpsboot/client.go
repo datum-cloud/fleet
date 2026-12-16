@@ -278,11 +278,27 @@ func (c *EvidenceClient) CloseOwnedWindow(ctx context.Context, key string, owner
 	return c.windowAction(ctx, key, closeOwnedSuffix, owner)
 }
 
-func (c *EvidenceClient) windowAction(ctx context.Context, key, suffix string, confirmation DiskBootConfirmation) error {
-	if !ValidWindowKey(key) || WindowKey(confirmation.Operation) != key {
+// AuthorizeErase authorizes the erase an erase window's installer reported
+// ready.
+func (c *EvidenceClient) AuthorizeErase(ctx context.Context, key string, authorization EraseAuthorization) error {
+	if WindowKey(authorization.Operation) != key {
 		return ErrWindowInvalid
 	}
-	body, err := json.Marshal(confirmation)
+	return c.postAction(ctx, key, EvidenceAuthorizeEraseSuffix, authorization)
+}
+
+func (c *EvidenceClient) windowAction(ctx context.Context, key, suffix string, confirmation DiskBootConfirmation) error {
+	if WindowKey(confirmation.Operation) != key {
+		return ErrWindowInvalid
+	}
+	return c.postAction(ctx, key, suffix, confirmation)
+}
+
+func (c *EvidenceClient) postAction(ctx context.Context, key, suffix string, action any) error {
+	if !ValidWindowKey(key) {
+		return ErrWindowInvalid
+	}
+	body, err := json.Marshal(action)
 	if err != nil {
 		return err
 	}
