@@ -31,7 +31,22 @@ import (
 // WaitForSync keeps a kind that is not installed from failing the controller
 // when its cache sync times out; reads still wait for their own cache.
 func watchProvider(options SetupOptions, object client.Object) source.TypedSource[ProviderEventRequest] {
-	return source.TypedFunc[ProviderEventRequest](source.TypedKind(options.ProviderCluster.GetCache(), object, typedProviderEventMap(options.ProviderProject), DependencyPredicate()).Start)
+	watch := source.TypedKind(options.ProviderCluster.GetCache(), object, typedProviderEventMap(options.ProviderProject), DependencyPredicate())
+	return source.TypedFunc[ProviderEventRequest](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ProviderEventRequest]) error {
+		synced, err := unsynced.begin(ctx, sideProvider, options.ProviderProject.RouteName, object, options.ProviderCluster.GetScheme())
+		if err != nil {
+			return err
+		}
+		if err := watch.Start(ctx, queue); err != nil {
+			return err
+		}
+		go func() {
+			if watch.WaitForSync(ctx) == nil {
+				synced()
+			}
+		}()
+		return nil
+	})
 }
 
 type projectKind[request mcreconcile.ClusterAware[request]] struct {
@@ -53,7 +68,14 @@ func (k projectKind[request]) ForCluster(name multicluster.ClusterName, cl ctrlc
 		return nil, engage, err
 	}
 	return source.TypedFunc[request](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[request]) error {
-		err := watch.Start(ctx, queue)
+		synced, err := unsynced.begin(ctx, sideProject, string(name), k.object, cl.GetScheme())
+		if err != nil {
+			return err
+		}
+		err = watch.Start(ctx, queue)
+		if err == nil {
+			synced()
+		}
 		if !apiMeta.IsNoMatchError(err) {
 			return err
 		}
@@ -65,7 +87,9 @@ func (k projectKind[request]) ForCluster(name multicluster.ClusterName, cl ctrlc
 			if installed.WaitForSync(ctx) != nil {
 				return
 			}
-			if err := watch.Start(ctx, queue); err != nil && ctx.Err() == nil {
+			if err := watch.Start(ctx, queue); err == nil {
+				synced()
+			} else if ctx.Err() == nil {
 				log.FromContext(ctx).Error(err, "a kind installed after the manager started is not watched", "project", name)
 			}
 		}()
