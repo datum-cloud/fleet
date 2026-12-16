@@ -20,7 +20,7 @@
      "uid": "synthetic-example-srv-a01-01"
     },
     "machineCapacityRef": {
-     "name": "device-synthetic-example-srv-a01-01"
+     "name": "example-srv-a01-01-install"
     },
     "stage": "InUse",
     "stageSince": "2026-12-01T12:00:00Z",
@@ -82,7 +82,7 @@
      "uid": "synthetic-example-srv-a01-02"
     },
     "machineCapacityRef": {
-     "name": "device-synthetic-example-srv-a01-02"
+     "name": "example-srv-a01-02-install"
     },
     "stage": "Offered",
     "stageSince": "2026-12-01T12:00:00Z",
@@ -134,7 +134,7 @@
      "uid": "synthetic-example-srv-a01-05"
     },
     "machineCapacityRef": {
-     "name": "device-synthetic-example-srv-a01-05"
+     "name": "example-srv-a01-05-install"
     },
     "stage": "Qualified",
     "stageSince": "2026-12-01T12:00:00Z",
@@ -222,7 +222,7 @@
      "uid": "synthetic-example-srv-a02-03"
     },
     "machineCapacityRef": {
-     "name": "device-synthetic-example-srv-a02-03"
+     "name": "example-srv-a02-03-install"
     },
     "stage": "Offered",
     "stageSince": "2026-12-01T12:00:00Z",
@@ -248,6 +248,46 @@
     "serial": "SYNTH-EX-13",
     "location": "example-location",
     "pool": "example-dc1-metal",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-a03-01",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute a03-01 (position unknown)",
+    "deviceRef": {
+     "name": "example-srv-a03-01",
+     "uid": "synthetic-example-srv-a03-01"
+    },
+    "stage": "Racked",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a03"
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-14",
     "computedAt": "2026-12-01T12:00:00Z"
    }
   },
@@ -328,6 +368,203 @@
      "position": 14
     },
     "model": "EX-C1",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-retired-01",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute retired-01",
+    "deviceRef": {
+     "name": "example-srv-retired-01",
+     "uid": "synthetic-example-srv-retired-01"
+    },
+    "stage": "Retired",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DeviceNotActive",
+      "message": "Its Device is being decommissioned or is retired."
+     }
+    ],
+    "summary": "Its Device is being decommissioned or is retired.",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1"
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-16",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-srv-unplaced-01",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Compute unplaced-01",
+    "deviceRef": {
+     "name": "example-srv-unplaced-01",
+     "uid": "synthetic-example-srv-unplaced-01"
+    },
+    "stage": "Received",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "model": "EX-C1",
+    "serial": "SYNTH-EX-17",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-sto-a01-03",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Storage a01-03",
+    "deviceRef": {
+     "name": "example-sto-a01-03",
+     "uid": "synthetic-example-sto-a01-03"
+    },
+    "stage": "Racked",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a01",
+     "position": 5
+    },
+    "model": "EX-S2",
+    "serial": "SYNTH-EX-04",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-sto-a01-04",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Storage a01-04",
+    "deviceRef": {
+     "name": "example-sto-a01-04",
+     "uid": "synthetic-example-sto-a01-04"
+    },
+    "stage": "Racked",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a01",
+     "position": 7
+    },
+    "model": "EX-S2",
+    "serial": "SYNTH-EX-05",
+    "computedAt": "2026-12-01T12:00:00Z"
+   }
+  },
+  {
+   "kind": "ServerStatus",
+   "apiVersion": "fleet.datumapis.com/v1alpha1",
+   "metadata": {
+    "name": "example-sto-a02-01",
+    "namespace": "default",
+    "labels": {
+     "app.kubernetes.io/managed-by": "fleet-server-status-projector"
+    }
+   },
+   "status": {
+    "displayName": "Storage a02-01",
+    "deviceRef": {
+     "name": "example-sto-a02-01",
+     "uid": "synthetic-example-sto-a02-01"
+    },
+    "stage": "Racked",
+    "stageSince": "2026-12-01T12:00:00Z",
+    "health": "OK",
+    "reasons": [
+     {
+      "reason": "DiscoveryPending",
+      "message": "BMC discovery has not read the server yet."
+     }
+    ],
+    "summary": "BMC discovery has not read the server yet.",
+    "next": "Wait for discovery, or retry it",
+    "heldBy": {
+     "type": "None",
+     "summary": "No one"
+    },
+    "placement": {
+     "facility": "example-dc1",
+     "rack": "example-rack-a02",
+     "position": 20
+    },
+    "model": "EX-S2",
+    "serial": "SYNTH-EX-11",
     "computedAt": "2026-12-01T12:00:00Z"
    }
   },

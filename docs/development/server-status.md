@@ -38,7 +38,8 @@ runs in the custody loop (`internal/delivery.Loop`) right after the capacity
 projector, so each pass reads the `Prepared`, `Healthy` and `Available`
 conditions that pass just wrote. It uses the capacity projector's identity, so
 an environment binds nothing new: the `fleet.datumapis.com-capacity-projector`
-role now also reads MachineAllocations and writes ServerStatus. No other role
+role now also reads DeviceTypes (for `IsServer`) and writes ServerStatus (it
+already reads MachineAllocations). No other role
 holds a write verb (pinned by
 `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`).
 
@@ -48,13 +49,16 @@ acceptance runs do not run it.
 
 Each pass:
 
-1. Lists Devices, MachineCapacities, DeviceCustodies and MachineAllocations
+1. Lists Devices, DeviceTypes, MachineCapacities, DeviceCustodies and MachineAllocations
    once. A list that fails fails the pass: a summary is never derived from a
    partial read.
-2. Builds the set of servers: every Device with a BMC endpoint, every Device a
-   MachineCapacity names, and the Device name of a MachineCapacity whose Device
-   does not exist. A switch or PDU with no BMC and no sale record gets no
-   summary.
+2. Builds the set of servers: every Device for which `inventory.IsServer`
+   holds (its own `spec.function`, else its DeviceType's class, which the pass
+   reads with the Devices), every Device a MachineCapacity names, and the
+   Device name of a MachineCapacity whose Device does not exist. This is the
+   test the Servers list and the registration picker use, so a server counts
+   before its BMC is recorded, and a switch or PDU gets no summary even with a
+   BMC endpoint. Planned capacity, which names no Device, is skipped.
 3. Derives each summary with `serverstatus.Derive`, a pure function, and
    writes the ones that changed. An unchanged summary is rewritten only once a
    minute, to refresh `computedAt`.
@@ -88,8 +92,11 @@ proves.
 | Releasing | The allocation is Releasing or being reclaimed, or custody's holder is Release |
 | Retired | The Device's lifecycle is Decommissioning or Retired, or custody's holder is Retired |
 
-Planned slots without any Device (DeviceClaims nothing fulfils) get no summary
-yet. The Planned slots page lists them.
+Planned slots without any Device (DeviceClaims nothing fulfils) and planned
+capacity get no summary, by design: the Servers page reads their state from the
+capacity's Delivered condition (Awaiting delivery, Arrived, Mismatch), as it
+always has, and shows them in their own filter group. The Planned slots page
+lists the slots.
 
 ## Health and reasons
 

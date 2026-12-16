@@ -76,6 +76,7 @@ const (
 	stateAvailable  state = "available"
 	stateNoLocation state = "no-location"
 	stateReserved   state = "reserved"
+	stateAdopted    state = "adopted"
 	stateInUse      state = "in-use"
 	stateReleasing  state = "releasing"
 	stateBusy       state = "busy"
@@ -107,6 +108,10 @@ var prepared = map[string]finding{
 	"NoCurrentPlan":       {state: stateNotReady, message: "No approved qualification plan applies to the server.", next: "Approve a qualification plan for it"},
 	"PlanAmbiguous":       {state: stateNotReady, message: "More than one qualification plan applies to the server.", next: "Leave one plan that applies"},
 	"PlanChanged":         {state: stateNotReady, message: "Its qualification plan changed since it was last qualified.", next: "Qualify the server again"},
+	// Adopted capacity runs a workload Fleet did not install; it stays out of
+	// the pool, in no sale stage, until a commissioning passes after the adoption.
+	"Adopted":               {state: stateAdopted, message: "Already in use; qualify it before it is sold.", next: "Qualify the server"},
+	"AllocationsUnreadable": {state: stateUnknown, message: "Fleet cannot check whether the server was adopted, so it stays out of the pool."},
 }
 
 // Healthy=False reasons. NotPrepared repeats Prepared, which explains it.
@@ -257,7 +262,7 @@ func bindingOf(capacity *metal.MachineCapacity, device *inventory.Device, alloca
 		if allocation.Status.Phase == metal.AllocationReleased {
 			continue
 		}
-		if allocation.Spec.MachineCapacityRef.Name != capacity.Name || allocation.Spec.MachineCapacityRef.Namespace != capacity.Namespace || allocation.Spec.DeviceRef.Name != capacity.Spec.DeviceRef.Name {
+		if allocation.Spec.MachineCapacityRef.Name != capacity.Name || allocation.Spec.MachineCapacityRef.Namespace != capacity.Namespace || allocation.Spec.DeviceRef.Name != capacity.Spec.DeviceName() {
 			continue
 		}
 		if device != nil && device.UID != "" && allocation.Labels[deviceUIDLabel] != string(device.UID) {

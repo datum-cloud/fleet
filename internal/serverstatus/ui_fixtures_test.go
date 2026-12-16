@@ -39,6 +39,7 @@ func TestUIFixtures(t *testing.T) {
 		Namespaces []struct {
 			Namespace   string
 			Devices     []inventory.Device
+			DeviceTypes []inventory.DeviceType
 			Capacities  []metal.MachineCapacity
 			Allocations []metal.MachineAllocation
 		}
@@ -51,7 +52,7 @@ func TestUIFixtures(t *testing.T) {
 	}
 	out := ops.ServerStatusList{TypeMeta: metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "ServerStatusList"}}
 	for _, ns := range in.Namespaces {
-		reader := &listReader{devices: ns.Devices, capacities: ns.Capacities, allocations: ns.Allocations}
+		reader := &listReader{devices: ns.Devices, deviceTypes: ns.DeviceTypes, capacities: ns.Capacities, allocations: ns.Allocations}
 		p := &Projector{Reader: reader, Namespace: ns.Namespace, Now: func() time.Time { return in.Now }}
 		inputs, err := p.Inputs(context.Background())
 		if err != nil {
@@ -91,6 +92,7 @@ func TestUIFixtures(t *testing.T) {
 // listReader serves the projector's lists from memory, in one namespace.
 type listReader struct {
 	devices     []inventory.Device
+	deviceTypes []inventory.DeviceType
 	capacities  []metal.MachineCapacity
 	allocations []metal.MachineAllocation
 }
@@ -103,6 +105,8 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client
 	switch list := list.(type) {
 	case *inventory.DeviceList:
 		list.Items = r.devices
+	case *inventory.DeviceTypeList:
+		list.Items = r.deviceTypes
 	case *metal.MachineCapacityList:
 		list.Items = r.capacities
 	case *metal.MachineAllocationList:

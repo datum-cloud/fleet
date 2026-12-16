@@ -6096,10 +6096,3036 @@
      }
     }
    ],
+   "deviceTypes": [
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-server-1u",
+      "namespace": "default",
+      "uid": "synthetic-example-server-1u",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 1U compute",
+      "manufacturerRef": {
+       "name": "example-compute"
+      },
+      "model": "EX-C1",
+      "modelShape": {
+       "heightUnits": 1,
+       "fullDepth": true,
+       "width": "Full"
+      },
+      "componentTemplates": [
+       {
+        "id": "bay-1",
+        "name": "Bay 1",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "bay-2",
+        "name": "Bay 2",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "bay-3",
+        "name": "Bay 3",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "bay-4",
+        "name": "Bay 4",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "bay-5",
+        "name": "Bay 5",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "bay-6",
+        "name": "Bay 6",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "bay-7",
+        "name": "Bay 7",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "bay-8",
+        "name": "Bay 8",
+        "type": "Module",
+        "connector": "2.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "psu-1",
+        "name": "PSU 1",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-1",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "psu-2",
+        "name": "PSU 2",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-2",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "eth0",
+        "name": "Ethernet 0",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "ocp",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "eth1",
+        "name": "Ethernet 1",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "ocp",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "bmc",
+        "name": "BMC",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Rear",
+        "layout": {
+         "bank": "mgmt",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "usb-1",
+        "name": "USB 1",
+        "type": "InventoryItem",
+        "connector": "USB-A",
+        "face": "Rear",
+        "layout": {
+         "bank": "io",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "usb-2",
+        "name": "USB 2",
+        "type": "InventoryItem",
+        "connector": "USB-A",
+        "face": "Rear",
+        "layout": {
+         "bank": "io",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "vga",
+        "name": "VGA",
+        "type": "InventoryItem",
+        "connector": "VGA",
+        "face": "Rear",
+        "layout": {
+         "bank": "io",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "console",
+        "name": "Serial console",
+        "type": "ConsolePort",
+        "connector": "RJ45",
+        "face": "Rear"
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "bays",
+         "face": "Front",
+         "rows": 1,
+         "columns": 8,
+         "cellMM": {
+          "width": 46,
+          "height": 14
+         }
+        },
+        {
+         "id": "psu-1",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        },
+        {
+         "id": "ocp",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 2,
+         "offset": 0.14
+        },
+        {
+         "id": "mgmt",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0.24
+        },
+        {
+         "id": "io",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 3,
+         "offset": 0.33
+        },
+        {
+         "id": "psu-2",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0.9,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        }
+       ]
+      },
+      "class": "server"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-server-2u",
+      "namespace": "default",
+      "uid": "synthetic-example-server-2u",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 2U storage",
+      "manufacturerRef": {
+       "name": "example-compute"
+      },
+      "model": "EX-S2",
+      "modelShape": {
+       "heightUnits": 2,
+       "fullDepth": true,
+       "width": "Full"
+      },
+      "componentTemplates": [
+       {
+        "id": "bay-1",
+        "name": "Bay 1",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "bay-2",
+        "name": "Bay 2",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "bay-3",
+        "name": "Bay 3",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "bay-4",
+        "name": "Bay 4",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "bay-5",
+        "name": "Bay 5",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "bay-6",
+        "name": "Bay 6",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "bay-7",
+        "name": "Bay 7",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "bay-8",
+        "name": "Bay 8",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "bay-9",
+        "name": "Bay 9",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 3,
+         "column": 1
+        }
+       },
+       {
+        "id": "bay-10",
+        "name": "Bay 10",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 3,
+         "column": 2
+        }
+       },
+       {
+        "id": "bay-11",
+        "name": "Bay 11",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 3,
+         "column": 3
+        }
+       },
+       {
+        "id": "bay-12",
+        "name": "Bay 12",
+        "type": "Module",
+        "connector": "3.5in drive bay",
+        "face": "Front",
+        "layout": {
+         "bank": "bays",
+         "row": 3,
+         "column": 4
+        }
+       },
+       {
+        "id": "psu-1",
+        "name": "PSU 1",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "psu-2",
+        "name": "PSU 2",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "eth0",
+        "name": "Ethernet 0",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "nic",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "eth1",
+        "name": "Ethernet 1",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "nic",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "eth2",
+        "name": "Ethernet 2",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "nic",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "eth3",
+        "name": "Ethernet 3",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Rear",
+        "layout": {
+         "bank": "nic",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "bmc",
+        "name": "BMC",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Rear",
+        "layout": {
+         "bank": "mgmt",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "console",
+        "name": "Serial console",
+        "type": "ConsolePort",
+        "connector": "RJ45",
+        "face": "Rear",
+        "layout": {
+         "bank": "mgmt",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "boot-1",
+        "name": "Boot 1",
+        "type": "Module",
+        "connector": "M.2 boot bay",
+        "face": "Rear",
+        "layout": {
+         "bank": "boot",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "boot-2",
+        "name": "Boot 2",
+        "type": "Module",
+        "connector": "M.2 boot bay",
+        "face": "Rear",
+        "layout": {
+         "bank": "boot",
+         "row": 2,
+         "column": 1
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "bays",
+         "face": "Front",
+         "rows": 3,
+         "columns": 4,
+         "cellMM": {
+          "width": 100,
+          "height": 26
+         }
+        },
+        {
+         "id": "psu",
+         "face": "Rear",
+         "rows": 2,
+         "columns": 1,
+         "offset": 0,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        },
+        {
+         "id": "nic",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 4,
+         "offset": 0.2
+        },
+        {
+         "id": "mgmt",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 2,
+         "offset": 0.37
+        },
+        {
+         "id": "boot",
+         "face": "Rear",
+         "rows": 2,
+         "columns": 1,
+         "offset": 0.86,
+         "cellMM": {
+          "width": 30,
+          "height": 14
+         }
+        }
+       ]
+      },
+      "class": "server"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-leaf-48x25-8x100",
+      "namespace": "default",
+      "uid": "synthetic-example-leaf-48x25-8x100",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 48×25G + 8×100G leaf",
+      "manufacturerRef": {
+       "name": "example-networks"
+      },
+      "model": "EX-L4856",
+      "modelShape": {
+       "heightUnits": 1,
+       "fullDepth": true,
+       "width": "Full"
+      },
+      "componentTemplates": [
+       {
+        "id": "swp1",
+        "name": "swp1",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp2",
+        "name": "swp2",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp3",
+        "name": "swp3",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp4",
+        "name": "swp4",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp5",
+        "name": "swp5",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp6",
+        "name": "swp6",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp7",
+        "name": "swp7",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "swp8",
+        "name": "swp8",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "swp9",
+        "name": "swp9",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "swp10",
+        "name": "swp10",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 5
+        }
+       },
+       {
+        "id": "swp11",
+        "name": "swp11",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "swp12",
+        "name": "swp12",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 6
+        }
+       },
+       {
+        "id": "swp13",
+        "name": "swp13",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "swp14",
+        "name": "swp14",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 7
+        }
+       },
+       {
+        "id": "swp15",
+        "name": "swp15",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "swp16",
+        "name": "swp16",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 8
+        }
+       },
+       {
+        "id": "swp17",
+        "name": "swp17",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 9
+        }
+       },
+       {
+        "id": "swp18",
+        "name": "swp18",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 9
+        }
+       },
+       {
+        "id": "swp19",
+        "name": "swp19",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 10
+        }
+       },
+       {
+        "id": "swp20",
+        "name": "swp20",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 10
+        }
+       },
+       {
+        "id": "swp21",
+        "name": "swp21",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 11
+        }
+       },
+       {
+        "id": "swp22",
+        "name": "swp22",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 11
+        }
+       },
+       {
+        "id": "swp23",
+        "name": "swp23",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 1,
+         "column": 12
+        }
+       },
+       {
+        "id": "swp24",
+        "name": "swp24",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-a",
+         "row": 2,
+         "column": 12
+        }
+       },
+       {
+        "id": "swp25",
+        "name": "swp25",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp26",
+        "name": "swp26",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp27",
+        "name": "swp27",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp28",
+        "name": "swp28",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp29",
+        "name": "swp29",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp30",
+        "name": "swp30",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp31",
+        "name": "swp31",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "swp32",
+        "name": "swp32",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "swp33",
+        "name": "swp33",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "swp34",
+        "name": "swp34",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 5
+        }
+       },
+       {
+        "id": "swp35",
+        "name": "swp35",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "swp36",
+        "name": "swp36",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 6
+        }
+       },
+       {
+        "id": "swp37",
+        "name": "swp37",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "swp38",
+        "name": "swp38",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 7
+        }
+       },
+       {
+        "id": "swp39",
+        "name": "swp39",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "swp40",
+        "name": "swp40",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 8
+        }
+       },
+       {
+        "id": "swp41",
+        "name": "swp41",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 9
+        }
+       },
+       {
+        "id": "swp42",
+        "name": "swp42",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 9
+        }
+       },
+       {
+        "id": "swp43",
+        "name": "swp43",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 10
+        }
+       },
+       {
+        "id": "swp44",
+        "name": "swp44",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 10
+        }
+       },
+       {
+        "id": "swp45",
+        "name": "swp45",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 11
+        }
+       },
+       {
+        "id": "swp46",
+        "name": "swp46",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 11
+        }
+       },
+       {
+        "id": "swp47",
+        "name": "swp47",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 1,
+         "column": 12
+        }
+       },
+       {
+        "id": "swp48",
+        "name": "swp48",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp-b",
+         "row": 2,
+         "column": 12
+        }
+       },
+       {
+        "id": "swp49",
+        "name": "swp49",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp50",
+        "name": "swp50",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "swp51",
+        "name": "swp51",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp52",
+        "name": "swp52",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "swp53",
+        "name": "swp53",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp54",
+        "name": "swp54",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "swp55",
+        "name": "swp55",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "swp56",
+        "name": "swp56",
+        "type": "NetworkPort",
+        "connector": "QSFP28",
+        "face": "Front",
+        "positions": 4,
+        "layout": {
+         "bank": "qsfp",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "mgmt0",
+        "name": "Management",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "oob",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "console",
+        "name": "Console",
+        "type": "ConsolePort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "oob",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "psu-1",
+        "name": "PSU 1",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-1",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "fan-1",
+        "name": "Fan 1",
+        "type": "Module",
+        "connector": "Fan tray",
+        "face": "Rear",
+        "layout": {
+         "bank": "fans",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "fan-2",
+        "name": "Fan 2",
+        "type": "Module",
+        "connector": "Fan tray",
+        "face": "Rear",
+        "layout": {
+         "bank": "fans",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "fan-3",
+        "name": "Fan 3",
+        "type": "Module",
+        "connector": "Fan tray",
+        "face": "Rear",
+        "layout": {
+         "bank": "fans",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "fan-4",
+        "name": "Fan 4",
+        "type": "Module",
+        "connector": "Fan tray",
+        "face": "Rear",
+        "layout": {
+         "bank": "fans",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "psu-2",
+        "name": "PSU 2",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-2",
+         "row": 1,
+         "column": 1
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "sfp-a",
+         "face": "Front",
+         "rows": 2,
+         "columns": 12,
+         "offset": 0
+        },
+        {
+         "id": "sfp-b",
+         "face": "Front",
+         "rows": 2,
+         "columns": 12,
+         "offset": 0.39
+        },
+        {
+         "id": "qsfp",
+         "face": "Front",
+         "rows": 2,
+         "columns": 4,
+         "offset": 0.78
+        },
+        {
+         "id": "oob",
+         "face": "Front",
+         "rows": 2,
+         "columns": 1,
+         "offset": 0.96
+        },
+        {
+         "id": "psu-1",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        },
+        {
+         "id": "fans",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 4,
+         "offset": 0.3,
+         "cellMM": {
+          "width": 34,
+          "height": 34
+         }
+        },
+        {
+         "id": "psu-2",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0.9,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        }
+       ]
+      },
+      "class": "network"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-mgmt-24x1g",
+      "namespace": "default",
+      "uid": "synthetic-example-mgmt-24x1g",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 24×1G management switch",
+      "manufacturerRef": {
+       "name": "example-networks"
+      },
+      "model": "EX-M24",
+      "modelShape": {
+       "heightUnits": 1,
+       "fullDepth": false
+      },
+      "componentTemplates": [
+       {
+        "id": "ge1",
+        "name": "ge1",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "ge2",
+        "name": "ge2",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "ge3",
+        "name": "ge3",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "ge4",
+        "name": "ge4",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "ge5",
+        "name": "ge5",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "ge6",
+        "name": "ge6",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "ge7",
+        "name": "ge7",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "ge8",
+        "name": "ge8",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "ge9",
+        "name": "ge9",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "ge10",
+        "name": "ge10",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 5
+        }
+       },
+       {
+        "id": "ge11",
+        "name": "ge11",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "ge12",
+        "name": "ge12",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 6
+        }
+       },
+       {
+        "id": "ge13",
+        "name": "ge13",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "ge14",
+        "name": "ge14",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 7
+        }
+       },
+       {
+        "id": "ge15",
+        "name": "ge15",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "ge16",
+        "name": "ge16",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 8
+        }
+       },
+       {
+        "id": "ge17",
+        "name": "ge17",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 9
+        }
+       },
+       {
+        "id": "ge18",
+        "name": "ge18",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 9
+        }
+       },
+       {
+        "id": "ge19",
+        "name": "ge19",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 10
+        }
+       },
+       {
+        "id": "ge20",
+        "name": "ge20",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 10
+        }
+       },
+       {
+        "id": "ge21",
+        "name": "ge21",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 11
+        }
+       },
+       {
+        "id": "ge22",
+        "name": "ge22",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 11
+        }
+       },
+       {
+        "id": "ge23",
+        "name": "ge23",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 1,
+         "column": 12
+        }
+       },
+       {
+        "id": "ge24",
+        "name": "ge24",
+        "type": "NetworkPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "rj45",
+         "row": 2,
+         "column": 12
+        }
+       },
+       {
+        "id": "psu-1",
+        "name": "PSU 1",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu",
+         "row": 1,
+         "column": 1
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "rj45",
+         "face": "Front",
+         "rows": 2,
+         "columns": 12
+        },
+        {
+         "id": "psu",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        }
+       ]
+      },
+      "class": "network"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-patch-24",
+      "namespace": "default",
+      "uid": "synthetic-example-patch-24",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 24-port patch panel",
+      "manufacturerRef": {
+       "name": "example-cabling"
+      },
+      "model": "EX-PP24",
+      "modelShape": {
+       "heightUnits": 1,
+       "fullDepth": false,
+       "width": "Full"
+      },
+      "componentTemplates": [
+       {
+        "id": "front-1",
+        "name": "Front 1",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "front-2",
+        "name": "Front 2",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "front-3",
+        "name": "Front 3",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "front-4",
+        "name": "Front 4",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "front-5",
+        "name": "Front 5",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "front-6",
+        "name": "Front 6",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "front-7",
+        "name": "Front 7",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "front-8",
+        "name": "Front 8",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "front-9",
+        "name": "Front 9",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 9
+        }
+       },
+       {
+        "id": "front-10",
+        "name": "Front 10",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 10
+        }
+       },
+       {
+        "id": "front-11",
+        "name": "Front 11",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 11
+        }
+       },
+       {
+        "id": "front-12",
+        "name": "Front 12",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 12
+        }
+       },
+       {
+        "id": "front-13",
+        "name": "Front 13",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 13
+        }
+       },
+       {
+        "id": "front-14",
+        "name": "Front 14",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 14
+        }
+       },
+       {
+        "id": "front-15",
+        "name": "Front 15",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 15
+        }
+       },
+       {
+        "id": "front-16",
+        "name": "Front 16",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 16
+        }
+       },
+       {
+        "id": "front-17",
+        "name": "Front 17",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 17
+        }
+       },
+       {
+        "id": "front-18",
+        "name": "Front 18",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 18
+        }
+       },
+       {
+        "id": "front-19",
+        "name": "Front 19",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 19
+        }
+       },
+       {
+        "id": "front-20",
+        "name": "Front 20",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 20
+        }
+       },
+       {
+        "id": "front-21",
+        "name": "Front 21",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 21
+        }
+       },
+       {
+        "id": "front-22",
+        "name": "Front 22",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 22
+        }
+       },
+       {
+        "id": "front-23",
+        "name": "Front 23",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 23
+        }
+       },
+       {
+        "id": "front-24",
+        "name": "Front 24",
+        "type": "FrontPort",
+        "connector": "RJ45",
+        "face": "Front",
+        "layout": {
+         "bank": "jacks",
+         "row": 1,
+         "column": 24
+        }
+       },
+       {
+        "id": "rear-1",
+        "name": "Rear 1",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "rear-2",
+        "name": "Rear 2",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "rear-3",
+        "name": "Rear 3",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "rear-4",
+        "name": "Rear 4",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "rear-5",
+        "name": "Rear 5",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "rear-6",
+        "name": "Rear 6",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "rear-7",
+        "name": "Rear 7",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "rear-8",
+        "name": "Rear 8",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "rear-9",
+        "name": "Rear 9",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 9
+        }
+       },
+       {
+        "id": "rear-10",
+        "name": "Rear 10",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 10
+        }
+       },
+       {
+        "id": "rear-11",
+        "name": "Rear 11",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 11
+        }
+       },
+       {
+        "id": "rear-12",
+        "name": "Rear 12",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 12
+        }
+       },
+       {
+        "id": "rear-13",
+        "name": "Rear 13",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 13
+        }
+       },
+       {
+        "id": "rear-14",
+        "name": "Rear 14",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 14
+        }
+       },
+       {
+        "id": "rear-15",
+        "name": "Rear 15",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 15
+        }
+       },
+       {
+        "id": "rear-16",
+        "name": "Rear 16",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 16
+        }
+       },
+       {
+        "id": "rear-17",
+        "name": "Rear 17",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 17
+        }
+       },
+       {
+        "id": "rear-18",
+        "name": "Rear 18",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 18
+        }
+       },
+       {
+        "id": "rear-19",
+        "name": "Rear 19",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 19
+        }
+       },
+       {
+        "id": "rear-20",
+        "name": "Rear 20",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 20
+        }
+       },
+       {
+        "id": "rear-21",
+        "name": "Rear 21",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 21
+        }
+       },
+       {
+        "id": "rear-22",
+        "name": "Rear 22",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 22
+        }
+       },
+       {
+        "id": "rear-23",
+        "name": "Rear 23",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 23
+        }
+       },
+       {
+        "id": "rear-24",
+        "name": "Rear 24",
+        "type": "RearPort",
+        "connector": "RJ45 keystone",
+        "face": "Rear",
+        "layout": {
+         "bank": "keystones",
+         "row": 1,
+         "column": 24
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "jacks",
+         "face": "Front",
+         "rows": 1,
+         "columns": 24
+        },
+        {
+         "id": "keystones",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 24
+        }
+       ]
+      },
+      "class": "passive"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-appliance-2u",
+      "namespace": "default",
+      "uid": "synthetic-example-appliance-2u",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 2U appliance",
+      "manufacturerRef": {
+       "name": "example-compute"
+      },
+      "model": "EX-A2",
+      "modelShape": {
+       "heightUnits": 2
+      },
+      "componentTemplates": [
+       {
+        "id": "net0",
+        "name": "net0",
+        "type": "NetworkPort",
+        "connector": "SFP28",
+        "face": "Front"
+       },
+       {
+        "id": "psu-1",
+        "name": "PSU 1",
+        "type": "PowerInlet",
+        "connector": "IEC C14",
+        "face": "Rear"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-pdu-8",
+      "namespace": "default",
+      "uid": "synthetic-example-pdu-8",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example 8-outlet PDU",
+      "manufacturerRef": {
+       "name": "example-power"
+      },
+      "model": "EX-PDU8",
+      "modelShape": {
+       "heightUnits": 0,
+       "fullDepth": false
+      },
+      "componentTemplates": [
+       {
+        "id": "inlet",
+        "name": "Inlet",
+        "type": "PowerInlet",
+        "connector": "IEC C20",
+        "face": "Rear",
+        "layout": {
+         "bank": "inlet",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-1",
+        "name": "Outlet 1",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-2",
+        "name": "Outlet 2",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "outlet-3",
+        "name": "Outlet 3",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "outlet-4",
+        "name": "Outlet 4",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "outlet-5",
+        "name": "Outlet 5",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "outlet-6",
+        "name": "Outlet 6",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "outlet-7",
+        "name": "Outlet 7",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "outlet-8",
+        "name": "Outlet 8",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 8
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "inlet",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0.02
+        },
+        {
+         "id": "outlets",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 8,
+         "offset": 0.2
+        }
+       ]
+      },
+      "class": "power"
+     }
+    },
+    {
+     "kind": "DeviceType",
+     "metadata": {
+      "name": "example-imported-switch-24",
+      "namespace": "default",
+      "uid": "synthetic-example-imported-switch-24",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-01T09:00:00Z"
+     },
+     "spec": {
+      "displayName": "Example imported 24-port switch",
+      "manufacturerRef": {
+       "name": "example-networks"
+      },
+      "model": "EX-IMP24",
+      "modelShape": {
+       "heightUnits": 1,
+       "fullDepth": true,
+       "width": "Full"
+      },
+      "componentTemplates": [
+       {
+        "id": "interface-templates-101",
+        "name": "Ethernet1",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "interface-templates-102",
+        "name": "Ethernet2",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "interface-templates-103",
+        "name": "Ethernet3",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "interface-templates-104",
+        "name": "Ethernet4",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "interface-templates-105",
+        "name": "Ethernet5",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "interface-templates-106",
+        "name": "Ethernet6",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 3
+        }
+       },
+       {
+        "id": "interface-templates-107",
+        "name": "Ethernet7",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "interface-templates-108",
+        "name": "Ethernet8",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 4
+        }
+       },
+       {
+        "id": "interface-templates-109",
+        "name": "Ethernet9",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "interface-templates-110",
+        "name": "Ethernet10",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 5
+        }
+       },
+       {
+        "id": "interface-templates-111",
+        "name": "Ethernet11",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "interface-templates-112",
+        "name": "Ethernet12",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 6
+        }
+       },
+       {
+        "id": "interface-templates-113",
+        "name": "Ethernet13",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "interface-templates-114",
+        "name": "Ethernet14",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 7
+        }
+       },
+       {
+        "id": "interface-templates-115",
+        "name": "Ethernet15",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 1,
+         "column": 8
+        }
+       },
+       {
+        "id": "interface-templates-116",
+        "name": "Ethernet16",
+        "type": "NetworkPort",
+        "connector": "10gbase-t",
+        "face": "Front",
+        "layout": {
+         "bank": "copper",
+         "row": 2,
+         "column": 8
+        }
+       },
+       {
+        "id": "interface-templates-117",
+        "name": "Ethernet17",
+        "type": "NetworkPort",
+        "connector": "25gbase-x-sfp28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "interface-templates-118",
+        "name": "Ethernet18",
+        "type": "NetworkPort",
+        "connector": "25gbase-x-sfp28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "interface-templates-119",
+        "name": "Ethernet19",
+        "type": "NetworkPort",
+        "connector": "25gbase-x-sfp28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "interface-templates-120",
+        "name": "Ethernet20",
+        "type": "NetworkPort",
+        "connector": "25gbase-x-sfp28",
+        "face": "Front",
+        "layout": {
+         "bank": "sfp",
+         "row": 2,
+         "column": 2
+        }
+       },
+       {
+        "id": "interface-templates-121",
+        "name": "Ethernet21",
+        "type": "NetworkPort",
+        "connector": "200gbase-x-qsfp56",
+        "face": "Front",
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "interface-templates-122",
+        "name": "Ethernet22",
+        "type": "NetworkPort",
+        "connector": "200gbase-x-qsfp56",
+        "face": "Front",
+        "layout": {
+         "bank": "qsfp",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "interface-templates-123",
+        "name": "Management1",
+        "type": "NetworkPort",
+        "connector": "100base-tx",
+        "face": "Front",
+        "layout": {
+         "bank": "oob",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "console-port-templates-201",
+        "name": "Console",
+        "type": "ConsolePort",
+        "connector": "",
+        "face": "Front",
+        "layout": {
+         "bank": "oob",
+         "row": 2,
+         "column": 1
+        }
+       },
+       {
+        "id": "power-port-templates-301",
+        "name": "PSU",
+        "type": "PowerInlet",
+        "connector": "iec-60320-c14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-1",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "power-port-templates-302",
+        "name": "PSU",
+        "type": "PowerInlet",
+        "connector": "iec-60320-c14",
+        "face": "Rear",
+        "layout": {
+         "bank": "psu-2",
+         "row": 1,
+         "column": 1
+        }
+       }
+      ],
+      "faceplate": {
+       "banks": [
+        {
+         "id": "copper",
+         "face": "Front",
+         "rows": 2,
+         "columns": 8,
+         "offset": 0.02
+        },
+        {
+         "id": "sfp",
+         "face": "Front",
+         "rows": 2,
+         "columns": 2,
+         "offset": 0.4
+        },
+        {
+         "id": "qsfp",
+         "face": "Front",
+         "rows": 1,
+         "columns": 2,
+         "offset": 0.56
+        },
+        {
+         "id": "oob",
+         "face": "Front",
+         "rows": 2,
+         "columns": 1,
+         "offset": 0.94
+        },
+        {
+         "id": "psu-1",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        },
+        {
+         "id": "psu-2",
+         "face": "Rear",
+         "rows": 1,
+         "columns": 1,
+         "offset": 0.9,
+         "cellMM": {
+          "width": 40,
+          "height": 38
+         }
+        }
+       ]
+      },
+      "class": "network"
+     }
+    }
+   ],
    "capacities": [
     {
      "metadata": {
-      "name": "device-synthetic-example-srv-a01-01",
+      "name": "example-srv-a01-01-install",
       "namespace": "default",
       "labels": {
        "fleet.datumapis.com/capacity-pool": "example-dc1-metal"
@@ -6110,6 +9136,9 @@
       }
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "example-srv-a01-01-install"
+      },
       "deviceRef": {
        "name": "example-srv-a01-01"
       },
@@ -6159,7 +9188,7 @@
     },
     {
      "metadata": {
-      "name": "device-synthetic-example-srv-a02-03",
+      "name": "example-srv-a02-03-install",
       "namespace": "default",
       "labels": {
        "fleet.datumapis.com/capacity-pool": "example-dc1-metal"
@@ -6170,6 +9199,9 @@
       }
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "example-srv-a02-03-install"
+      },
       "deviceRef": {
        "name": "example-srv-a02-03"
       },
@@ -6219,7 +9251,7 @@
     },
     {
      "metadata": {
-      "name": "device-synthetic-example-srv-a01-02",
+      "name": "example-srv-a01-02-install",
       "namespace": "default",
       "labels": {
        "fleet.datumapis.com/capacity-pool": "example-dc1-metal"
@@ -6230,6 +9262,9 @@
       }
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "example-srv-a01-02-install"
+      },
       "deviceRef": {
        "name": "example-srv-a01-02"
       },
@@ -6284,7 +9319,7 @@
     },
     {
      "metadata": {
-      "name": "device-synthetic-example-srv-a01-05",
+      "name": "example-srv-a01-05-install",
       "namespace": "default",
       "labels": {
        "fleet.datumapis.com/capacity-pool": "example-dc1-metal"
@@ -6295,6 +9330,9 @@
       }
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "example-srv-a01-05-install"
+      },
       "deviceRef": {
        "name": "example-srv-a01-05"
       },
@@ -6341,6 +9379,52 @@
        }
       ]
      }
+    },
+    {
+     "metadata": {
+      "name": "example-plan-a02-u35",
+      "namespace": "default",
+      "labels": {
+       "fleet.datumapis.com/capacity-pool": "example-dc1-metal"
+      },
+      "resourceVersion": "1",
+      "annotations": {
+       "fleet.datumapis.com/registration-operation": "synthetic-plan"
+      }
+     },
+     "spec": {
+      "deviceClaimRef": {
+       "name": "example-plan-a02-u35"
+      },
+      "expectedMachineProfileRef": {
+       "name": "general-purpose-24c-128g"
+      },
+      "expectedDelivery": "2027-03-01",
+      "allocationPolicy": "Disabled",
+      "cleaningPolicyRef": {
+       "name": ""
+      },
+      "reclaimPolicy": "Retain",
+      "locationRef": {
+       "name": "example-location"
+      },
+      "reservedFor": {
+       "apiGroup": "resourcemanager.miloapis.com",
+       "kind": "Project",
+       "name": "example-project-alpha"
+      },
+      "reservationReleasePolicy": "Retain"
+     },
+     "status": {
+      "conditions": [
+       {
+        "type": "Delivered",
+        "status": "False",
+        "reason": "AwaitingDelivery",
+        "message": "no identified Device is recorded at the slot"
+       }
+      ]
+     }
     }
    ],
    "allocations": [
@@ -6361,7 +9445,7 @@
       },
       "machineCapacityRef": {
        "namespace": "default",
-       "name": "device-synthetic-example-srv-a01-01"
+       "name": "example-srv-a01-01-install"
       },
       "deviceRef": {
        "name": "example-srv-a01-01"
@@ -6390,6 +9474,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-01-serial",
        "systemUUID": "synthetic-device-central-01-uuid"
@@ -6458,6 +9543,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-02-serial",
        "systemUUID": "synthetic-device-central-02-uuid"
@@ -6526,6 +9612,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-03-serial",
        "systemUUID": "synthetic-device-central-03-uuid"
@@ -6594,6 +9681,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-04-serial",
        "systemUUID": "synthetic-device-central-04-uuid"
@@ -6662,6 +9750,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-05-serial",
        "systemUUID": "synthetic-device-central-05-uuid"
@@ -6730,6 +9819,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-06-serial",
        "systemUUID": "synthetic-device-central-06-uuid"
@@ -6798,6 +9888,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-07-serial",
        "systemUUID": "synthetic-device-central-07-uuid"
@@ -6866,6 +9957,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-08-serial",
        "systemUUID": "synthetic-device-central-08-uuid"
@@ -6934,6 +10026,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-edge-01-serial",
        "systemUUID": "synthetic-device-edge-01-uuid"
@@ -7002,6 +10095,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-edge-02-serial",
        "systemUUID": "synthetic-device-edge-02-uuid"
@@ -7070,6 +10164,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-edge-03-serial",
        "systemUUID": "synthetic-device-edge-03-uuid"
@@ -7138,6 +10233,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-09-serial",
        "systemUUID": "synthetic-device-central-09-uuid"
@@ -7206,6 +10302,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-10-serial",
        "systemUUID": "synthetic-device-central-10-uuid"
@@ -7274,6 +10371,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-11-serial",
        "systemUUID": "synthetic-device-central-11-uuid"
@@ -7342,6 +10440,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-12-serial",
        "systemUUID": "synthetic-device-central-12-uuid"
@@ -7410,6 +10509,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-13-serial",
        "systemUUID": "synthetic-device-central-13-uuid"
@@ -7478,6 +10578,7 @@
      },
      "spec": {
       "lifecycle": "Active",
+      "function": "server",
       "identity": {
        "serial": "synthetic-device-central-14-serial",
        "systemUUID": "synthetic-device-central-14-uuid"
@@ -7537,6 +10638,7 @@
      }
     }
    ],
+   "deviceTypes": [],
    "capacities": [
     {
      "metadata": {
@@ -7548,6 +10650,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-01-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-01"
       },
@@ -7605,6 +10710,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-02-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-02"
       },
@@ -7662,6 +10770,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-03-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-03"
       },
@@ -7686,6 +10797,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-04-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-04"
       },
@@ -7748,6 +10862,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-05-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-05"
       },
@@ -7805,6 +10922,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-06-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-06"
       },
@@ -7862,6 +10982,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-07-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-07"
       },
@@ -7919,6 +11042,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-08-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-08"
       },
@@ -7976,6 +11102,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-edge-01-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-edge-01"
       },
@@ -8033,6 +11162,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-edge-02-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-edge-02"
       },
@@ -8095,6 +11227,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-edge-03-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-edge-03"
       },
@@ -8152,6 +11287,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-09-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-09"
       },
@@ -8214,6 +11352,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-10-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-10"
       },
@@ -8271,6 +11412,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-11-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-11"
       },
@@ -8328,6 +11472,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-12-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-12"
       },
@@ -8385,6 +11532,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-13-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-13"
       },
@@ -8439,6 +11589,9 @@
       "resourceVersion": "1"
      },
      "spec": {
+      "deviceClaimRef": {
+       "name": "synthetic-device-central-14-install"
+      },
       "deviceRef": {
        "name": "synthetic-device-central-14"
       },

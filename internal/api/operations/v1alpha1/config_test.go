@@ -289,7 +289,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			p(group+"devices", read...), p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...)),
 		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"deviceclaims", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), []string{"metal.datumapis.com/machinecapacities/status.update"}, p("metal.datumapis.com/machineallocations", read...), p(group+"devices", read...), p(group+"devicecustodies", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
-			p(group+"serverstatuses", "get", "list", "watch", "create", "update", "delete")),
+			p(group+"devicetypes", read...), p(group+"serverstatuses", "get", "list", "watch", "create", "update", "delete")),
 		"fleet.datumapis.com-server-status-viewer":      p(group+"serverstatuses", read...),
 		"fleet.datumapis.com-device-wipe-requester":     slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicebmcresets", "create"), p(group+"devicecustodies", read...)),
 		"fleet.datumapis.com-device-disk-wipe-operator": p(group+"devicediskwipes", "create"),

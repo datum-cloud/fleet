@@ -63,6 +63,7 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 		d.Spec.Identity = inventory.DeviceIdentity{Model: "example-model", Serial: serial, SystemUUID: "00000000-0000-4000-8000-0000000000" + serial[len(serial)-2:]}
 		if bmc {
 			d.Spec.BMC = &inventory.BMC{Endpoint: endpoint}
+			d.Spec.Function = inventory.DeviceFunctionServer
 		}
 		if err := api.Create(ctx, d); err != nil {
 			t.Fatal(err)
@@ -86,9 +87,30 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 	unregistered := device("example-server-b", "EXAMPLE-SERIAL-02", true)
 	discover(unregistered)
 	device("example-switch", "EXAMPLE-SERIAL-03", false)
+	// What a Device does decides whether it is a server (inventory.IsServer),
+	// not whether it has a BMC endpoint: a PDU with one is not a server, and a
+	// server of a model classed server is one before its BMC is recorded.
+	pdu := device("example-pdu", "EXAMPLE-SERIAL-04", true)
+	pdu.Spec.Function = inventory.DeviceFunctionPower
+	if err := api.Update(ctx, pdu); err != nil {
+		t.Fatal(err)
+	}
+	model := &inventory.DeviceType{ObjectMeta: metav1.ObjectMeta{Name: "example-server-model", Namespace: namespace}}
+	model.Spec.ManufacturerRef = inventory.LocalReference{Name: "example-maker"}
+	model.Spec.DisplayName = "Example server model"
+	model.Spec.Model = "example-model"
+	model.Spec.Class = inventory.DeviceFunctionServer
+	if err := api.Create(ctx, model); err != nil {
+		t.Fatal(err)
+	}
+	typed := device("example-server-typed", "EXAMPLE-SERIAL-05", false)
+	typed.Spec.DeviceTypeRef = &inventory.LocalReference{Name: model.Name}
+	if err := api.Update(ctx, typed); err != nil {
+		t.Fatal(err)
+	}
 	sale := func(name, deviceName string) *metal.MachineCapacity {
 		c := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{PoolLabel: "example-pool"}}}
-		c.Spec = metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain", LocationRef: &metal.LocalReference{Name: "example-location"}}
+		c.Spec = metal.MachineCapacitySpec{DeviceRef: &metal.LocalReference{Name: deviceName}, DeviceClaimRef: metal.LocalReference{Name: deviceName + "-slot"}, AllocationPolicy: "Enabled", CleaningPolicyRef: metal.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain", LocationRef: &metal.LocalReference{Name: "example-location"}}
 		if err := api.Create(ctx, c); err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +126,12 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 		return c
 	}
 	capacity := sale("example-capacity-a", "example-server-a")
+	// Planned capacity names a slot and no Device: it stands for no server.
+	planned := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "example-capacity-planned", Namespace: namespace, Labels: map[string]string{PoolLabel: "example-pool"}}}
+	planned.Spec = metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: "example-slot"}, ExpectedMachineProfileRef: &metal.LocalReference{Name: "example-profile"}, AllocationPolicy: "Disabled", ReclaimPolicy: "Retain"}
+	if err := api.Create(ctx, planned); err != nil {
+		t.Fatal(err)
+	}
 	sale("example-capacity-ghost", "example-server-ghost")
 	// A summary someone made by hand is never deleted.
 	manual := &ops.ServerStatus{ObjectMeta: metav1.ObjectMeta{Name: "example-manual", Namespace: namespace}, Status: ops.ServerStatusStatus{Stage: ops.StagePlanned, Health: ops.HealthUnknown, HeldBy: ops.ServerHolder{Type: ops.HeldByNoOne}, ComputedAt: metav1.NewTime(clock)}}
@@ -145,6 +173,12 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 	if err := api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "example-switch"}, &ops.ServerStatus{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("a Device with no BMC and no sale record is not a server: %v", err)
 	}
+	for _, name := range []string{"example-pdu", "example-capacity-planned", "example-slot"} {
+		if err := api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &ops.ServerStatus{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("%s is not a server, so it has no summary: %v", name, err)
+		}
+	}
+	expect("example-server-typed", ops.StageReceived, ops.HealthOK, "DiscoveryPending")
 
 	// The selectable fields and printer columns are served.
 	var listed ops.ServerStatusList

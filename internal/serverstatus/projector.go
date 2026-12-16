@@ -49,8 +49,10 @@ func (CapacityReservations) Reservations(_ context.Context, _ string, capacities
 }
 
 // Projector writes one ServerStatus per server in its namespace. A server is
-// a Device with a BMC endpoint, a Device a MachineCapacity names, or the
-// Device name a MachineCapacity references when that Device is missing.
+// a Device for which inventory.IsServer holds (its own function, else its
+// DeviceType's class), a Device a MachineCapacity names, or the Device name a
+// MachineCapacity references when that Device is missing. Planned capacity,
+// with no Device, and Devices that are not servers get no ServerStatus.
 type Projector struct {
 	// Reader reads the provider project; Writer writes ServerStatus with
 	// the projector's identity.
@@ -79,6 +81,10 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	var devices inventory.DeviceList
 	if err := p.Reader.List(ctx, &devices); err != nil {
 		return nil, fmt.Errorf("list Devices: %w", err)
+	}
+	var deviceTypes inventory.DeviceTypeList
+	if err := p.Reader.List(ctx, &deviceTypes, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list DeviceTypes: %w", err)
 	}
 	var capacities metal.MachineCapacityList
 	if err := p.Reader.List(ctx, &capacities, client.InNamespace(p.Namespace)); err != nil {
@@ -109,6 +115,10 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 		}
 		return servers[name]
 	}
+	typesByName := map[string]*inventory.DeviceType{}
+	for index := range deviceTypes.Items {
+		typesByName[deviceTypes.Items[index].Name] = &deviceTypes.Items[index]
+	}
 	byName := map[string]*inventory.Device{}
 	for index := range devices.Items {
 		device := &devices.Items[index]
@@ -116,13 +126,22 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 			continue
 		}
 		byName[device.Name] = device
-		if device.Spec.BMC != nil && strings.TrimSpace(device.Spec.BMC.Endpoint) != "" {
+		// The same test the Servers list and the registration picker use.
+		var deviceType *inventory.DeviceType
+		if device.Spec.DeviceTypeRef != nil {
+			deviceType = typesByName[device.Spec.DeviceTypeRef.Name]
+		}
+		if inventory.IsServer(device, deviceType) {
 			server(device.Name).Device = device
 		}
 	}
 	for _, c := range capacities.Items {
-		in := server(c.Spec.DeviceRef.Name)
-		in.Device = byName[c.Spec.DeviceRef.Name]
+		// Planned capacity has no Device: no server to summarise.
+		if !c.Spec.HasDevice() {
+			continue
+		}
+		in := server(c.Spec.DeviceName())
+		in.Device = byName[c.Spec.DeviceName()]
 		in.Capacities = append(in.Capacities, c)
 		if r, ok := reserved[c.Name]; ok {
 			in.Reservation = &r

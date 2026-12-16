@@ -25,7 +25,7 @@ const (
 	deviceName   = "example-server-1"
 	capacityName = "example-capacity-1"
 	namespace    = "default"
-	endpoint     = "https://192.0.2.10"
+	endpoint     = "https://192.0.2.10:443"
 )
 
 func cond(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -85,7 +85,7 @@ func held(holder ops.HolderType) metav1.Condition {
 
 func newCapacity(conditions ...metav1.Condition) metal.MachineCapacity {
 	c := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: namespace, Labels: map[string]string{PoolLabel: "example-pool"}}}
-	c.Spec = metal.MachineCapacitySpec{DeviceRef: metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", LocationRef: &metal.LocalReference{Name: "example-location"}}
+	c.Spec = metal.MachineCapacitySpec{DeviceRef: &metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", LocationRef: &metal.LocalReference{Name: "example-location"}}
 	c.Status.Conditions = conditions
 	return c
 }
@@ -223,6 +223,9 @@ func TestEveryHealthReason(t *testing.T) {
 	} {
 		run(t, "Prepared "+reason, inputs(d(), newCapacity(prep(reason), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: reason, next: next})
 	}
+	// Adopted capacity keeps out of every sale stage until a commissioning passes after the adoption.
+	run(t, "Prepared Adopted", inputs(d(), newCapacity(prep("Adopted"), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: "Adopted", next: "Qualify the server"})
+	run(t, "Prepared AllocationsUnreadable", inputs(d(), newCapacity(prep("AllocationsUnreadable"), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthUnknown, reason: "AllocationsUnreadable"})
 	run(t, "Prepared unworded", inputs(d(), newCapacity(prep(""), notPrepared, notHealthy)), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "NotPrepared"})
 	// Healthy False.
 	run(t, "Healthy IdentityChanged", inputs(d(), newCapacity(preparedTrue, health("IdentityChanged"), notHealthy)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "IdentityChanged", next: "Check the hardware, then qualify again"})
@@ -418,6 +421,13 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonPlanAmbiguous
 		case "ReasonNoCurrentPlan":
 			reason = custody.ReasonNoCurrentPlan
+		case "ReasonAdopted":
+			reason = custody.ReasonAdopted
+		case "ReasonAllocationsUnreadable":
+			reason = custody.ReasonAllocationsUnreadable
+		case "ReasonNoDevice":
+			// Planned capacity has no Device and is never a server: it gets no ServerStatus.
+			continue
 		}
 		written[kind] = append(written[kind], regexp.MustCompile(`"`).ReplaceAllString(reason, ""))
 	}
