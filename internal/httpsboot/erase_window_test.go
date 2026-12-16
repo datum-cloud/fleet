@@ -2,6 +2,7 @@ package httpsboot
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -227,5 +228,58 @@ func TestARunningEraseLeavesItsSlotToInstalls(t *testing.T) {
 	window.Erase.State = EraseRunning
 	if window.HoldsSlot(w.clock.Now()) || !window.Live(w.clock.Now()) {
 		t.Fatal("a running erase holds a slot or no longer holds its server")
+	}
+}
+
+// TestEvidenceClientDrivesTheLargestErase authorizes and reads an erase
+// of sixteen drives with the longest serial numbers over TLS.
+func TestEvidenceClientDrivesTheLargestErase(t *testing.T) {
+	ca := newAuthority(t)
+	f := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = ca.pem })
+	f.root = string(ca.pem)
+	_, evidence := tlsBootService(t, f.server, ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+	client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
+	request := f.eraseRequest()
+	request.Erase.Disks = nil
+	post := ErasePost{Run: eraseRun, State: EraseReady}
+	for index := range MaxEraseDisks {
+		serial := strings.Repeat("S", 55) + string(rune('a'+index))
+		request.Erase.Disks = append(request.Erase.Disks, EraseDisk{Serial: serial, SizeBytes: 1 << 46})
+		post.Disks = append(post.Disks, ErasedDisk{Serial: serial, SizeBytes: 1 << 46})
+	}
+	key := WindowKey(eraseOp)
+	if opened := f.open(request); opened.code != http.StatusOK {
+		t.Fatalf("open: %d %s", opened.code, opened.body)
+	}
+	opened, _, err := client.Window(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pin(request, installSource)
+	w := eraseWindow{f, t, f.capability(installSource, request.MACs[0])}
+	if code := w.post(post); code != http.StatusAccepted {
+		t.Fatalf("ready: %d", code)
+	}
+	grant := EraseAuthorization{Operation: eraseOp, Fence: 5, BootSecretSHA256: opened.BootSecretSHA256, Run: eraseRun}
+	stale := grant
+	stale.Run = "ffffffffffffffff"
+	if err := client.AuthorizeErase(t.Context(), key, stale); !errors.Is(err, ErrWindowConflict) {
+		t.Fatalf("authorized another start of the installer: %v", err)
+	}
+	for range 2 {
+		if err := client.AuthorizeErase(t.Context(), key, grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post.State = EraseDone
+	for index := range post.Disks {
+		post.Disks[index].WrittenBytes, post.Disks[index].VerifiedBytes = 1<<46, 1<<46
+	}
+	if code := w.post(post); code != http.StatusNoContent {
+		t.Fatalf("erased: %d", code)
+	}
+	status, found, err := client.Window(t.Context(), key)
+	if err != nil || !found || status.Erase == nil || status.Erase.State != EraseDone || status.Erase.AuthorizedAt == nil || !slices.Equal(status.Erase.Disks, post.Disks) {
+		t.Fatalf("status %+v, %v, %v", status, found, err)
 	}
 }

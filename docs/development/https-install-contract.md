@@ -706,9 +706,10 @@ of the installer, and the first post fixes it for the window:
 | `erased` | Every byte of every disk was written and read back. Final | 204 only when authorized |
 | `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
 
-Anything else is answered 409 and changes nothing: a post from another run,
-other disks or sizes than before, less progress than before, a post after a
-final one, and any post once the window closed. The installer stops at a 409.
+Anything else changes nothing and is answered 409: a post from another run,
+other disks or sizes than before, less progress than before, and a post after
+a final one. Once the window closed, every post is answered 404. The installer
+stops at either.
 
 The site lets the installer write with
 `POST /evidence/v1/windows/<key>/authorize-erase` on the evidence port. The body
