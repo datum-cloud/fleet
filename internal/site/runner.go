@@ -34,6 +34,29 @@ type Assignment struct {
 	// Inputs is the operation's spec exactly as admitted. Its SHA-256 is
 	// InputDigest.
 	Inputs json.RawMessage `json:"inputs"`
+	// Stop marks a stop assignment: the coordinator stopped the operation,
+	// and Fence is the stop's fence. The site never runs the kind for it.
+	// It raises the fence, which stops the run, settles the run's journal
+	// and stores the result at Fence.
+	Stop *StopAssignment `json:"stop,omitempty"`
+}
+
+// StopAssignment is what a stop assignment adds.
+type StopAssignment struct {
+	// RunFence is the fence the stopped run was admitted at.
+	RunFence int64 `json:"runFence"`
+}
+
+// Run is the assignment of the run a stop assignment stops: the same
+// operation at the fence it was admitted at, exactly as it was delivered.
+// For any other assignment it is the assignment itself.
+func (a Assignment) Run() Assignment {
+	run := a
+	if a.Stop != nil {
+		run.Fence = a.Stop.RunFence
+	}
+	run.Stop = nil
+	return run
 }
 
 const maxInputs = 16 << 10
@@ -66,6 +89,8 @@ func (a Assignment) Validate() error {
 		return errors.New("site: an assignment carries bounded inputs")
 	case a.Snapshot.BMCEndpoint == "" || a.Snapshot.SystemUUID == "" || a.Snapshot.BMCPublicKeySHA256 == "":
 		return errors.New("site: an assignment carries the Device snapshot")
+	case a.Stop != nil && (a.Stop.RunFence < 1 || a.Stop.RunFence >= a.Fence):
+		return errors.New("site: a stop assignment's fence is above the fence of the run it stops")
 	}
 	return nil
 }
@@ -94,8 +119,31 @@ type Work struct {
 	// *RedfishConnection. A kind asserts the type it supports.
 	Connection any
 	store      *Store
+	holds      Holds
 	sent       bool
 	payload    *Payload
+	// progress stores a progress result for the assignment. Only a run of
+	// an assignment has one, never a stop.
+	progress func(phase ops.Phase, evidence any) error
+}
+
+// ErrNoProgress means a progress result could not be published: the work
+// is a stop, or a newer fence passed the assignment.
+var ErrNoProgress = errors.New("site: no progress can be published for the assignment")
+
+// Publish stores a progress result for the running assignment, phase
+// Dispatched or Verifying, with the kind's typed evidence. It reaches the
+// coordinator on the same path as the final result, which replaces it. The
+// coordinator records it on the active operation and copies the evidence to
+// the operation's status, so a kind can tell the requester something only
+// the site knows while it runs, such as where a management session is
+// served. The evidence must pass the kind's evidence check, as a final
+// result's must.
+func (w *Work) Publish(phase ops.Phase, evidence any) error {
+	if w.progress == nil {
+		return ErrNoProgress
+	}
+	return w.progress(phase, evidence)
 }
 
 // Kind is the site worker contract for one operation kind.
@@ -199,6 +247,40 @@ type Recoverer interface {
 	RecoverWithin() time.Duration
 	Recover(ctx context.Context, work *Work, refused *custody.Refusal) error
 }
+
+// Stopper is the site worker of a stoppable kind. For a stop assignment the
+// runner never calls Check or Run. Once the run has stopped, it observes each
+// step the run journaled and did not mark done, through ObserveStep, and
+// stores the result built from what Stopped returns.
+//
+// A kind that serves until its deadline, such as a management session's
+// gateway, returns its evidence with a nil error once DeadlinePassed(ctx)
+// reports the deadline, and its result is stored as a success.
+type Stopper interface {
+	// ObserveStep decides whether a step the stopped run journaled but did
+	// not mark done took effect, as Step.Observe does, from the server and
+	// the journaled payload. Work.Connection is prepared, and Work is the
+	// stop assignment's; Work.Run() is the run's.
+	ObserveStep(ctx context.Context, work *Work, step string, payload json.RawMessage) (bool, error)
+	// Stopped returns the run's typed evidence from its settled steps, in
+	// the order they were journaled. It must not reach the server.
+	Stopped(work *Work, steps []SettledStep) (any, error)
+}
+
+// SettledStep is one step a stopped run journaled.
+type SettledStep struct {
+	Name    string
+	Payload json.RawMessage
+	// At is when the step was journaled, or marked done.
+	At time.Time
+	// Proven is set for a step journaled done, and for one whose
+	// observation showed it took effect.
+	Proven bool
+}
+
+// DefaultSettleWithin bounds how long a stop assignment waits for the run
+// to stop and settles its journal, whatever the operation's deadline.
+const DefaultSettleWithin = time.Minute
 
 // Store is the site's store, for a kind's per-operation records.
 func (w *Work) Store() *Store { return w.store }
@@ -312,6 +394,7 @@ type Runner struct {
 	// Begun is the site's record that it began an assignment. A runner
 	// without one runs nothing.
 	Begun Beginnings
+	Holds Holds
 	// Payloads holds delivered bootstrap payloads. A site without it
 	// refuses any operation that carries bootstrap data.
 	Payloads Payloads
@@ -323,10 +406,17 @@ type Runner struct {
 	// its Device, before the worker waits for the run lock. The site uses
 	// it to report the new fence while the worker runs.
 	Raised func(Assignment)
+	// Progressed, when set, is called once a worker stored a progress
+	// result through Work.Publish, so the site reports it while the worker
+	// runs.
+	Progressed func(Assignment)
 	// Logger receives one record for each Failed result the runner stores,
 	// with the error the result's message leaves out. It defaults to
 	// slog.Default().
 	Logger *slog.Logger
+	// SettleWithin bounds a stop assignment. It defaults to
+	// DefaultSettleWithin.
+	SettleWithin time.Duration
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
@@ -356,7 +446,25 @@ func (r *Runner) poll() time.Duration {
 	return time.Second
 }
 
-// acquire raises the fence and waits for the run lock until the deadline. A
+func (r *Runner) settleWithin() time.Duration {
+	if r.SettleWithin > 0 {
+		return r.SettleWithin
+	}
+	return DefaultSettleWithin
+}
+
+// lockUntil is how long an assignment waits for the run lock: until its
+// deadline, and a stop assignment for at least SettleWithin, since the run
+// it stops may have reached the deadline already.
+func (r *Runner) lockUntil(assignment Assignment) time.Time {
+	until := assignment.Deadline
+	if settle := r.now().Add(r.settleWithin()); assignment.Stop != nil && settle.After(until) {
+		until = settle
+	}
+	return until
+}
+
+// acquire raises the fence and waits for the run lock until lockUntil. A
 // higher fence cancels the older worker, which releases the lock as it stops.
 func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, error) {
 	if err := r.Store.Raise(assignment.Device, assignment.Fence); err != nil {
@@ -375,7 +483,7 @@ func (r *Runner) acquire(ctx context.Context, assignment Assignment) (*runLock, 
 	if err := r.scrub(assignment.Device, assignment.Fence); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithDeadline(ctx, assignment.Deadline)
+	ctx, cancel := context.WithDeadline(ctx, r.lockUntil(assignment))
 	defer cancel()
 	for {
 		if lock := r.Store.tryRunLock(assignment.Device, assignment.Key()); lock != nil {
@@ -424,7 +532,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return stored, err
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
+	prepared := ""
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
+		message = joinNotes(message, prepared)
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
 		return r.Results.Put(assignment.Device, result)
 	}
@@ -467,7 +577,30 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if stored, found, err := r.Results.Get(assignment.Device, assignment.Operation, assignment.Fence); err != nil || found {
 		return stored, err
 	}
-	work := &Work{Assignment: assignment, store: r.Store}
+	if assignment.Stop != nil {
+		return r.settle(ctx, assignment, finish, failWith)
+	}
+	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds}
+	work.progress = func(phase ops.Phase, evidence any) error {
+		if fence, err := r.Store.Current(assignment.Device); err != nil {
+			return err
+		} else if fence != assignment.Fence {
+			return ErrNoProgress
+		}
+		data, err := json.Marshal(evidence)
+		if err != nil {
+			return err
+		}
+		progress := result
+		progress.Phase, progress.Evidence = phase, data
+		if err := r.Results.Progress(assignment.Device, progress); err != nil {
+			return err
+		}
+		if r.Progressed != nil {
+			r.Progressed(assignment)
+		}
+		return nil
+	}
 	// An earlier run of this same assignment, stopped from outside, may have
 	// journaled steps in this process.
 	journal, err := r.Store.Journal(assignment.Device)
@@ -504,6 +637,13 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if !lost && !past {
 		recoverer = nil
 	}
+	// A stoppable kind's evidence must cover everything its run sent, and
+	// what an earlier process sent is lost with its journal, so a stoppable
+	// kind is never run again. One that is not a Recoverer ends here, with
+	// nothing sent by this process.
+	if _, stoppable := kind.(Stopper); stoppable && lost && recoverer == nil {
+		return fail(ReasonStep, "an earlier site process began the operation and its journal is lost; the outcome is unknown", nil)
+	}
 	parent := ctx
 	// The worker stops at its deadline exactly, and as soon as a newer fence
 	// is stored for the Device. A recovery gets its own bound instead: the
@@ -531,7 +671,10 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if recoverer == nil && past {
 		return fail(ReasonDeadline, errDeadline.Error(), nil)
 	}
-	refusal := r.prepare(ctx, work)
+	refusal := r.prepare(ctx, work, recoverer == nil && !work.sent && !lost)
+	if noted, ok := work.Connection.(interface{ Note() string }); ok {
+		prepared = noted.Note()
+	}
 	if refusal != nil && parent.Err() != nil {
 		return custody.SiteResult{}, context.Cause(parent)
 	}
@@ -553,7 +696,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return fail(reason, message, err)
 	}
 	if refusal != nil {
-		return fail(refusal.Reason, refusal.Message, nil)
+		return fail(refusal.Reason, refusal.Message, refusal.Cause)
 	}
 	// The record is written and confirmed before the kind runs, so before
 	// its first effect. A worker that cannot confirm it sends nothing and
@@ -564,6 +707,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be written; nothing was sent: %w", err)
 	}
+	// A stop of this run then knows its journal is this process's whole
+	// record of it.
+	r.Store.markBegun(assignment.Device, assignment.Key())
 	evidence, err := kind.Run(ctx, work)
 	// A worker stopped from outside, such as a Pod being shut down, stores
 	// no result.
@@ -571,17 +717,23 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return custody.SiteResult{}, context.Cause(parent)
 	}
 	if err != nil {
-		var refusal *custody.Refusal
-		if errors.As(err, &refusal) {
-			return fail(refusal.Reason, refusal.Message, err)
+		if diagnosed, ok := work.Connection.(interface{ Diagnose(context.Context) string }); ok {
+			prepared = joinNotes(prepared, diagnosed.Diagnose(parent))
 		}
+		// A failure keeps the evidence the kind returned with it, such as
+		// the commands a session sent before a refusal ended it.
+		var evidence []byte
 		var failed *FailedWith
 		if errors.As(err, &failed) && failed.Evidence != nil {
 			if data, encodeErr := json.Marshal(failed.Evidence); encodeErr == nil {
-				return failWith(outcomeReason(ctx, err), sanitize(err), err, data)
+				evidence = data
 			}
 		}
-		return fail(outcomeReason(ctx, err), sanitize(err), err)
+		var refusal *custody.Refusal
+		if errors.As(err, &refusal) {
+			return failWith(refusal.Reason, refusal.Message, err, evidence)
+		}
+		return failWith(outcomeReason(ctx, err), sanitize(err), err, evidence)
 	}
 	message := ""
 	if noted, ok := evidence.(Noted); ok {
@@ -685,7 +837,7 @@ func (r *Runner) watch(ctx context.Context, assignment Assignment, stop context.
 
 // prepare runs every check the framework owns before a kind runs. Each
 // refuses with a named reason and sends nothing.
-func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
+func (r *Runner) prepare(ctx context.Context, work *Work, first bool) *custody.Refusal {
 	assignment := work.Assignment
 	kind, ok := r.Kinds[assignment.Operation.Kind]
 	if !ok {
@@ -704,12 +856,37 @@ func (r *Runner) prepare(ctx context.Context, work *Work) *custody.Refusal {
 		return refusal
 	}
 	work.payload = payload
-	connection, refusal := r.Access.Prepare(ctx, assignment)
+	var connection any
+	if _, manager := kind.(ManagerKind); manager {
+		access, ok := r.Access.(ManagerAccess)
+		if !ok {
+			return &custody.Refusal{Reason: ReasonUnsupportedKind, Message: "this site does not reach the server's BMC over Redfish"}
+		}
+		connection, refusal = access.PrepareManager(ctx, assignment, first)
+	} else if access, ok := r.Access.(FirstRunAccess); ok && first {
+		connection, refusal = access.PrepareFirstRun(ctx, assignment)
+	} else {
+		connection, refusal = r.Access.Prepare(ctx, assignment)
+	}
 	if refusal != nil {
 		return refusal
 	}
 	work.Connection = connection
 	return kind.Check(ctx, work)
+}
+
+func joinNotes(notes ...string) string {
+	joined := ""
+	for _, note := range notes {
+		switch {
+		case note == "":
+		case joined == "":
+			joined = note
+		default:
+			joined += "; " + note
+		}
+	}
+	return joined
 }
 
 func deviceName(device string) string {

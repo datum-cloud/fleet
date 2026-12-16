@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-discovery-refresh-reader
+  annotations:
+    kubernetes.io/display-name: Fleet Discovery Refresh Reader
+    kubernetes.io/description: BMC discovery with refreshForInstallations. Reads DeviceInstallations, so an installation waiting for current discovery asks for a BMC read at once.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/deviceinstallations.get
+    - fleet.datumapis.com/deviceinstallations.list
+    - fleet.datumapis.com/deviceinstallations.watch

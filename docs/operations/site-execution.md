@@ -4,8 +4,8 @@ The [multi-plane acceptance](multiplane.md) runs each selected cell's work in
 one long-lived site process, as a site of
 [Device custody](../development/device-custody.md). The cell's Flux owns the
 site's one Deployment. The site process watches the handoffs Karmada
-delivers to its cell, runs each assignment itself, and reports what it holds
-on the handoff's status.
+delivers to its cell, runs each assignment itself, and writes its reports
+to the handoff's status.
 
 This is an **implemented local acceptance composition**, not a production
 deployment. The [PXE installation proposal](../enhancements/pxe-installation/README.md#location-execution)
@@ -78,7 +78,16 @@ controller, for the cell's handoffs.
   delivered assignment with no worker and no stored result it starts the
   worker, in the site process. It then writes the Device's fence and the
   stored result to the handoff's status, only if they differ from what the
-  status already holds.
+  status already holds. The write carries the resourceVersion it read. On a
+  conflict the site reads the handoff from the API server and decides again.
+  A result that the status already holds for the assignment stands, as
+  custody keeps the first. A second site process does not write its own
+  result over it.
+- **Holds.** A worker that stops trying an effect until something changes,
+  as when a firmware setting did not apply, writes a hold to the Device's
+  report handoff status, `status.observation.holds`, read back from the API
+  server, so it outlives the site process. A report reconcile keeps it. See
+  [Preparing the firmware](https-install.md#preparing-the-firmware).
 - **Reports have no age limit.** The site writes a fence report or a result
   when its contents change and never on a timer. The coordinator reads the
   last report written, however old, and does not compare its time with its
@@ -91,8 +100,8 @@ controller, for the cell's handoffs.
   `fleet-site.fleet.datumapis.com` in its own namespace before its
   controller runs, and releases it when it stops.
 - **Shutdown.** On a termination signal the site drains. It starts no new
-  worker, lets the workers that run finish, and writes each result to its
-  handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
+  worker except a stop, lets the workers that run finish, and writes each
+  result to its handoff. It keeps its Lease and its listeners meanwhile. Once no worker is
   left it exits. After `--drain-timeout`, 30 minutes unless set, it cancels
   the workers still running, waits up to 150 seconds for each to return,
   and exits. A cancelled worker stores no result. See
@@ -418,6 +427,120 @@ but the networks decide which hosts it opens a TCP connection to.
 A Redfish lab site reads the same variable and applies it when set. Unset,
 it reaches any endpoint, as the lab's emulated BMC needs no list.
 
+### A management controller that stops answering
+
+Some BMCs stop answering for the System after a host boot while the rest of
+the Redfish service keeps working: the System answers HTTP 5xx for hours, and
+the service root and the `Managers` collection still answer. A reset of the
+BMC's manager recovers it within minutes and leaves the host running.
+
+**Detection.** When the site cannot read the System because it answers 5xx,
+it reads the service root and the one Manager. If they answer, the operation
+fails with reason `BMCSystemUnanswered` and says so, instead of
+`BMCUnavailable`. When a running operation fails and the System then answers
+5xx while the Manager answers, the result's message says the same, beside the
+operation's own reason. When the Manager answers but the site cannot show that
+it serves this server alone, or the Manager describes no reset the site can
+send, the reason is still `BMCSystemUnanswered` and the message says which. The
+site's log line for the failed operation carries the error of each read.
+
+**Recovery.** It is off by default. A site sets `FLEET_BMC_CONTROLLER_RESET`
+to `Enabled`, from key `mode` of the optional ConfigMap
+`fleet-site-bmc-controller-reset`; any value other than `Enabled` or
+`Disabled` stops the site at start. With it enabled, the site resets the
+manager before an operation starts, then runs the operation once the System
+answers. An operator recovers a controller by submitting the operation again.
+The site sends one `Manager.Reset`, `GracefulRestart` if the Manager
+advertises it and `ForceRestart` otherwise, only when all of these hold:
+
+- no site process began the operation: a resumed, recovered or stopping
+  operation never resets the BMC;
+- the service has exactly one Manager, of type `BMC`, serving the enrolled
+  System alone, and it advertises one of the two reset types. Some BMCs leave
+  `ManagerForServers` out of the Manager; the site then requires the enrolled
+  System to be the only member of the `Systems` collection;
+- the Manager's virtual media shows nothing inserted, and the update service
+  and task service, where the service root lists them, show nothing running.
+  One that cannot be read counts as busy;
+- the operation's deadline leaves twice the recovery wait;
+- the site has reset this Device's BMC fewer than 2 times in the last 24
+  hours, and not in the last hour.
+
+The site then waits up to 5 minutes for the System to answer. A recovered
+operation succeeds or fails on its own, and its result's message says the
+site reset the BMC, with which reset type and how long the System took to
+answer. A BMC that refuses the reset, or whose System still does not answer,
+fails the operation with `BMCSystemUnanswered` and a message that names what
+a person must do. Once the limit is reached, the message says the site gives
+up and the BMC needs a reset out of band. The site logs every reset it sends.
+
+The count of resets lives in the site process's memory, so a restarted site
+may reset a BMC again sooner. Fleet does not reset a BMC whose service root
+or Manager does not answer, nor one that answers 401: those faults need a
+person or an [IPMI reset](#ipmi-resets).
+
+**A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
+it is hung or answers. It needs no site setting, and the limits above do not
+count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
+
+### IPMI resets
+
+Some BMC faults leave Redfish unable to take a reset. IPMI runs beside Redfish
+on the BMC and can often still restart it. A site sends IPMI for one purpose,
+the cold reset of a `DeviceBMCReset`.
+
+It is off by default. A site sets `FLEET_BMC_IPMI_RESET` to `Enabled`, from key
+`mode` of the optional ConfigMap `fleet-site-bmc-ipmi-reset`. Any value other
+than `Enabled` or `Disabled` stops the site at start. Automatic IPMI resets
+also need `ipmi: true` for the model: see
+[BMC resets](../development/device-custody.md#bmc-resets).
+
+**What it costs.** Read this before you enable it.
+
+- IPMI has no certificate, so the site cannot check the BMC's approved key.
+  The BMC must prove that it knows the Device's BMC password before the site
+  sends the reset. Where several BMCs share one password, that does not prove
+  which BMC answered.
+- The IPMI login hands anyone who starts one a hash of the password, which they
+  can try to crack offline. This is true of every BMC with IPMI on, whether or
+  not Fleet uses it. Give each BMC its own long random password.
+- IPMI takes a password of at most 20 bytes and a username of at most 16. The
+  site refuses a longer one with `IPMIResetNotSent`.
+- When Redfish answers nothing, or refuses every request, the site cannot see
+  whether media, an update or a task is in use, and it sends the IPMI reset
+  anyway. Automatic resets do this too. A reset during a firmware update can
+  break the BMC, so turn off automatic IPMI resets for a model before you
+  update its firmware outside Fleet.
+
+If the BMC answers nothing over Redfish, it has not shown its approved key
+either. The site then sends an IPMI reset only when staff order one with
+`method: IPMI`. Any other reset fails with `BMCUnavailable`.
+
+The site never turns to IPMI when the BMC shows a key other than the approved
+one or reports another system. It sends nothing, and the reset fails.
+
+Enable it only where the BMCs sit on a management network that nothing but the
+site and its operators can reach.
+
+**Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
+BMC directly, so no proxy's list of allowed addresses limits where it goes. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
+must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
+over HTTP/1.1. A site with a `socks5://` proxy, which Redfish
+accepts, stops at start if IPMI resets are enabled, so leave them off there.
+
+With Envoy as the proxy:
+
+- add the `CONNECT-UDP` upgrade type to the connection manager and to the
+  route, beside `CONNECT`;
+- allow port 623 of the BMC addresses in a policy of its own. Envoy sees the
+  request's method as `GET`, so a policy that requires `CONNECT` refuses it.
+
+The site's client, Envoy 1.39.6 and an emulated BMC have run this path
+together. No IPMI reset has run against a real BMC.
+
+IPMI may not answer a reset it acts on, so the site records one as sent once the
+login succeeds. If no answer came, the site's log says so.
+
 ### Commissioning at a hardware cell
 
 A hardware cell runs a `DeviceCommissioning` whose plan names the
@@ -487,11 +610,14 @@ endpoint. They do not qualify a server or a cluster.
   assignment's handoff status and waits for the API server to confirm it. A
   worker whose record is not confirmed sends nothing and is started again.
   See [The begun record](#the-begun-record).
-- **The site reports only what it holds.** It publishes the Device's fence,
-  its delivery declaration and the stored result of the assignment. The coordinator accepts only this cell's observation of exactly
-  the assignment the handoff carries, at its fence, and then labels
-  the handoff answered. The site forgets a result once its handoff is
-  answered.
+- **The site reports the result that stands.** It publishes the Device's
+  fence, its delivery declaration and the result of the assignment. A result
+  that the handoff's status already carries for the assignment stands. The
+  site publishes it, also when its own stored result differs, and keeps its
+  own copy. Otherwise the site publishes its stored result. The coordinator
+  accepts only this cell's observation of exactly the assignment the handoff
+  carries, at its fence, and then labels the handoff answered. The site
+  forgets a result once its handoff is answered.
 - **A finished process is not readiness.** During the acceptance's hub
   partition the site has finished the install while the public Machine stays
   not Ready, until the result is reflected and custody accepts it.
@@ -524,6 +650,9 @@ sent a termination signal and drains:
   ended it first. Both are safe: create the operation again. A rollout
   that waits for nothing takes seconds; one waits this long only while an
   install or a burn-in is running.
+- A stop assignment delivered during the drain is started. It sends
+  nothing, and it ends a worker that could serve until its deadline, such
+  as a management session, which can last up to an hour.
 - The drain lasts at most `--drain-timeout`, 30 minutes unless set. At the
   limit the site cancels what still runs. A cancelled burn-in undoes its
   run before it returns. A cancelled install does not: the next site
@@ -553,10 +682,13 @@ begun record is what tells it.
 - **Where it is.** The record is the `began` field of the status of the
   assignment's own `MachineAllocationHandoff`, beside the fence and the
   result. It names the operation and the fence the site ran it under, and
-  when it was written. A handoff is one admission of one operation, so a
-  record can never be taken for another attempt: one that names another
-  operation, another fence, another assignment digest or another cell is
-  ignored.
+  when it was written. It also names its writer, the site process that
+  wrote it, by its host name and a UUID. A handoff is one admission of one
+  operation, so a record can never be taken for another attempt: one that
+  names another operation, another fence, another assignment digest or
+  another cell is ignored. Two site processes that overlap can write
+  records in the same second. A process therefore knows a record as its
+  own only by its writer.
 - **Who writes it.** Only the site, through the status subresource it
   already writes the result through. It needs no new permission and no new
   kind. Karmada reflects it to the hub with the rest of the observation;
@@ -671,6 +803,15 @@ An install the old build left with its window still open at the boot
 endpoint is caught regardless: the new run finds the window, undoes it and
 ends unknown. After the first rollout every site process writes the record,
 and this section no longer applies.
+
+The build that adds the record's writer needs none of these steps. An
+older build records no writer. It knows a record as its own by the
+operation, the fence and the second alone. If it overlaps a newer
+process, it can take the newer process's record for its own and run the
+operation again. A rollout does not overlap them: see
+[Rollouts and restarts](#rollouts-and-restarts). While an older build can
+still run, do not force-delete a site Pod or delete its Node. Its process
+can go on running beside the new one.
 
 ## Secrets
 

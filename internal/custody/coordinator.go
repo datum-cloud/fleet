@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -175,7 +176,10 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		return Outcome{Changed: changed}, err
 	}
 	if custody.Spec.ActiveOperation != nil {
-		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed || device == nil {
+		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed {
+			return outcome, err
+		}
+		if outcome, err := c.stopActive(ctx, custody); err != nil || outcome.Changed || device == nil {
 			return outcome, err
 		}
 	}
@@ -389,7 +393,10 @@ func admissionFence(operation ops.Operation) int64 {
 // operation status. Custody is written first, so after a crash this copies
 // again. A missing operation is skipped.
 func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody) (bool, error) {
-	if result := custody.Spec.LastResult; result != nil {
+	for _, result := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if result == nil {
+			continue
+		}
 		operation, _, err := c.get(ctx, result.OperationReference, result.Fence)
 		if err != nil {
 			return false, err
@@ -416,7 +423,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// the Admitted status. Withdraw it.
 	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended()) {
 		custody.Spec.ActiveOperation = nil
-		custody.Spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
+		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
@@ -430,6 +437,13 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	snapshot := active.Snapshot
 	admitted, deadline := active.AdmittedAt, active.Deadline
 	status := ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	// The site's progress evidence, such as where a session is served.
+	if active.Progress != nil {
+		status.Evidence = active.Progress.DeepCopy()
+	}
+	if active.Stop != nil {
+		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
+	}
 	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
 		record.ResolvedAt = admitted
 		status.ResolvedBootstrap = record
@@ -510,6 +524,53 @@ func (c *Coordinator) expireActive(ctx context.Context, custody *ops.DeviceCusto
 	return c.writeCustody(ctx, custody)
 }
 
+// stopActive stops an active operation of a stoppable kind when its
+// requester asked, when the operation is gone or being deleted, or when the
+// holder no longer admits it, such as after its allocation began releasing.
+// One custody update marks the operation stopping and raises the fence; the
+// deadline does not change and nothing new is admitted. The courier then
+// delivers the same operation at the new fence as a stop assignment, the
+// site stops the running worker and settles its journal, and custody accepts
+// the site's result at the new fence. A site that never answers fails the
+// operation at its deadline plus the clock-skew margin, as for any kind.
+func (c *Coordinator) stopActive(ctx context.Context, custody *ops.DeviceCustody) (Outcome, error) {
+	active := custody.Spec.ActiveOperation
+	kind := c.Registry.Kind(active.Kind)
+	if active.Stop != nil || kind == nil || !kind.Stoppable {
+		return Outcome{}, nil
+	}
+	operation, _, err := c.get(ctx, active.OperationReference, active.Fence)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var reason ops.StopReason
+	switch {
+	case operation == nil || !operation.GetDeletionTimestamp().IsZero():
+		reason = ops.StopRequested
+	default:
+		if _, admits := c.rowFor(kind, operation, custody); !admits {
+			reason = ops.StopHolderChanged
+		} else if stoppable, ok := operation.(ops.Stoppable); ok && stoppable.StopRequested() {
+			reason = ops.StopRequested
+		}
+	}
+	if reason == "" {
+		return Outcome{}, nil
+	}
+	// No site has seen a fence above custody's: admission raised it above
+	// every fence a site reported, and only custody's fences are delivered.
+	custody.Spec.Fence++
+	active.Stop = &ops.OperationStop{Fence: custody.Spec.Fence, Reason: reason, At: metav1.NewTime(c.now())}
+	return c.writeCustody(ctx, custody)
+}
+
+func stopMessage(reason ops.StopReason) string {
+	if reason == ops.StopHolderChanged {
+		return "stopped because the holder no longer matches the operation's authority"
+	}
+	return "stopped because the requester asked"
+}
+
 // siteSeen returns the highest fence any serving site reports having seen.
 func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (int64, error) {
 	var highest int64
@@ -530,13 +591,32 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 func (c *Coordinator) finishActive(custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
-	spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
+	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
 	if evidence != nil {
-		spec.LastResult.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
+		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
+	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 	}
+}
+
+func (c *Coordinator) resultSlot(spec *ops.DeviceCustodySpec, kind string) **ops.OperationResult {
+	if entry := c.Registry.Kind(kind); entry != nil && entry.BMCOnly {
+		return &spec.LastBMCResult
+	}
+	return &spec.LastResult
+}
+
+func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
+	last, bmc := spec.LastResult, spec.LastBMCResult
+	if last == nil || last.Fence == spec.Fence {
+		return last
+	}
+	if bmc != nil && bmc.Fence > last.Fence && (bmc.Fence == spec.Fence || bmc.Phase == ops.PhaseFailed && bmc.Fence+1 == spec.Fence) {
+		return last
+	}
+	return nil
 }
 
 // failActive ends the active operation Failed when the coordinator has no
@@ -747,7 +827,17 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	class := cfg.Principals.Classify(envelope.Creator)
 	pending := operation.OperationStatus().Phase == ops.PhasePending
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
-		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
+		message := "a staff operation must be admitted within " + cfg.StaffExpiry.String()
+		if current := operation.OperationStatus(); pending && current.Reason != "" {
+			message += "; it was still pending with " + current.Reason + ": " + current.Message
+		}
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
+	}
+	if stoppable, ok := operation.(ops.Stoppable); ok && kind.Stoppable && stoppable.StopRequested() {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonStopped, message: "the requester asked to stop it before it was admitted"}
+	}
+	if kind.AdmitWithin > 0 && !now.Before(operation.GetCreationTimestamp().Add(kind.AdmitWithin)) {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a " + kind.GVK.Kind + " must be admitted within " + kind.AdmitWithin.String()}
 	}
 	rows := c.Registry.matchRows(kind, operation, class)
 	if len(rows) == 0 {
@@ -767,6 +857,13 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		return d
 	}
 	row := rows[0]
+	// A staff operation never runs on a server that adopted capacity
+	// protects, before its Machine binds it or after.
+	if class == CreatorStaff && !kind.BMCOnly {
+		if d := c.adoptionFence(ctx, device); d != nil {
+			return *d
+		}
+	}
 	// Names follow the row's rule, or the kind's.
 	naming, name := kind.Naming, kind.Name
 	if row.Naming != KindNaming {
@@ -783,7 +880,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	// Precondition 4: one active operation.
-	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead) {
+	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead && !kind.BMCOnly) {
 		if row.Queue && custody.Spec.ActiveOperation == nil {
 			// An older queued operation is waiting, such as for discovery.
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
@@ -827,13 +924,16 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 		}
 	}
 	// Preconditions 5 and 6: current discovery and a unique BMC key.
-	if refusal := c.identityCurrent(device, now); refusal != nil {
-		if row.Queue {
-			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message}
+	if refusal := c.identityCurrent(kind, device, now); refusal != nil {
+		if row.Queue || refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: refusal.Retry && !row.Queue}
 		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	if refusal := c.sharedKey(ctx, device); refusal != nil {
+		if refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: true}
+		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	// Kind fields for the snapshot come from the same Device and clock the
@@ -859,8 +959,10 @@ func fail(reason, format string, args ...any) decision {
 // behind another operation does not use the bound up.
 func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time {
 	since := operation.GetCreationTimestamp().Time
-	if last := custody.Spec.LastResult; last != nil && last.FinishedAt.After(since) {
-		since = last.FinishedAt.Time
+	for _, last := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if last != nil && last.FinishedAt.After(since) {
+			since = last.FinishedAt.Time
+		}
 	}
 	return since
 }
@@ -869,8 +971,12 @@ func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time
 // BMC discovery matched the recorded identity against this Device
 // generation, completed an inventory read within DiscoveryMaxAge, and
 // recorded the BMC key at the current endpoint.
-func (c *Coordinator) identityCurrent(device *inventory.Device, now time.Time) *Refusal {
-	return identityRefusal(device, now, c.config().DiscoveryMaxAge)
+func (c *Coordinator) identityCurrent(kind *Kind, device *inventory.Device, now time.Time) *Refusal {
+	maxAge := c.config().DiscoveryMaxAge
+	if kind.BMCOnly {
+		maxAge = math.MaxInt64
+	}
+	return identityRefusal(device, now, maxAge)
 }
 
 // DiscoveryCurrent reports whether discovery evidence for the Device is
@@ -884,17 +990,32 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
 	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
+	if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation {
+		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
+	}
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not matched the Device identity at its current generation")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}
 	discovery := device.Status.Discovery
 	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > maxAge {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery is older than %s", maxAge)
+		if stuck := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); stuck != nil && stuck.Status == metav1.ConditionFalse && stuck.Reason == ReasonBMCRedfishStuck {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for the BMC's Redfish service, which refuses every request including the anonymous service root, so discovery cannot read the BMC; reset the BMC out of band, for example with an IPMI cold reset")
+		}
+		if last := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); last != nil && last.Status != metav1.ConditionTrue && last.Message != "" {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s; its last read failed (%s): %s", maxAge, last.Reason, last.Message)
+		}
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not recorded the BMC key at the current endpoint")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to record the BMC key at the current endpoint")
 	}
 	return nil
+}
+
+func undecided(reason, format string, args ...any) *Refusal {
+	refusal := refuse(reason, format, args...)
+	refusal.Retry = true
+	return refusal
 }
 
 // sharedKey is precondition 6: no other Device that is not retired records
@@ -903,7 +1024,7 @@ func (c *Coordinator) sharedKey(ctx context.Context, device *inventory.Device) *
 	digest := device.Status.Discovery.TLS.PublicKeySHA256
 	var devices inventory.DeviceList
 	if err := c.Client.List(ctx, &devices); err != nil {
-		return refuse(ReasonSharedPublicKey, "the other Devices could not be read, so the BMC key cannot be shown unique")
+		return undecided(ReasonSharedPublicKey, "waiting: the other Devices could not be read, so the BMC key cannot be shown unique")
 	}
 	for index := range devices.Items {
 		other := &devices.Items[index]
@@ -978,7 +1099,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			return Outcome{}, err
 		}
 	}
-	if d.row.Creator == CreatorStaff && spec.Holder.Type == ops.HolderNone {
+	if (d.row.Creator == CreatorStaff || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
 	}
 	outcome, err := c.writeCustody(ctx, custody)

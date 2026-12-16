@@ -158,18 +158,45 @@ the next operation finds it: every current attribute and every pending
 change. A later install or burn-in that finds the same setting still needed
 and the same digest refuses with nothing sent, and its message says Fleet
 powers the server on for the setting again only once the BIOS settings
-change. To clear it, a person does one of these, then creates the install
-again:
+change or a person removes the site's hold. To clear it, a person does one
+of these, then creates the install again:
 
 - turns the setting on in the BIOS setup by hand, which also lists the HTTP
   boot option, so no preparation is needed;
 - discards the pending BIOS change on the BMC, or changes another BIOS
-  setting the failure may depend on, such as the network stack, so the
-  next preparation writes and powers on once more.
+  setting the failure may depend on, such as the network stack, or updates
+  the firmware in a way that changes the BIOS settings, so the next
+  preparation writes and powers on once more;
+- removes the hold from the Device's report handoff, below, so the next
+  preparation powers the server on once more with the same settings.
 
-A preparation that succeeds removes the record. The site keeps it in its
-store, in memory, so a site restart or rollout forgets it and allows one more
-try. When the read after the undo fails, or the server does not read off
+**The hold outlives the site process.** The site writes it to the status of
+the Device's report handoff, the `MachineAllocationHandoff` named
+`fence-` and the first 40 hex digits of the SHA-256 of `<namespace>/<name>`
+in the cell's `fleet-coordination` namespace, as `status.observation.holds`,
+and Karmada reflects it to the hub's copy. Each hold names
+`httpboot-firmware`, the BIOS attribute, the digest, when it was recorded
+and a message saying why. A site restart or rollout keeps it. To list every
+held server on a cell:
+
+```sh
+kubectl get machineallocationhandoffs -n fleet-coordination -o json \
+  | jq '.items[] | select(.status.observation.holds) | {device: .spec.device, holds: .status.observation.holds}'
+```
+
+To remove a hold, on the cell, not the hub:
+
+```sh
+kubectl patch machineallocationhandoff <report> -n fleet-coordination \
+  --subresource=status --type=json -p '[{"op":"remove","path":"/status/observation/holds"}]'
+```
+
+A preparation that succeeds removes the hold, and so does an install or
+burn-in that finds no preparation needed, as after a person turned the
+setting on by hand, or that finds BIOS settings other than the held digest.
+A site without a report handoff for the Device records no hold, and the
+next operation tries again; the coordinator creates the report before it
+admits any operation for the Device. When the read after the undo fails, or the server does not read off
 then, the failure is not held: the undo left it on, as for a person's setup override or a power
 off that was not shown, and a read taken while it is on may not match the
 next operation's read with it off.
@@ -869,6 +896,28 @@ disk it can see. A `written` install lists the members it overwrote in the
 evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).
 
+To prove that every member is on the target, the installer reads the LVM
+and md metadata of every other block device and partition the server
+shows, and it fails closed. If any one of them cannot be opened or read,
+or holds LVM or md metadata the installer cannot parse, the install is
+refused `disk-probe-failed` before anything is written, even when that
+device has nothing to do with the target's volume. A flaky BMC virtual USB drive or
+virtual CD with media inserted is enough. A device that reports a size of
+zero, such as an empty virtual CD drive, is skipped. This happens only
+when the target holds an LVM or md member; a target with none never reads
+another device. The server's console names the device and the read error,
+for example `trace the LVM and md members of sdb: read /dev/sdb at 0:
+input/output error`. Eject the virtual media or fix the device, then run
+the install again.
+
+An md member counts toward its array only if it is from the array's newest
+generation: its event count must be the highest of the members on the
+target. An old superblock left on another partition of the target, such as
+a mirror leg that was failed and replaced, does not fill a role that only
+a disk the installer cannot see holds. The install is refused
+`target-disk-member` and the message says `only 1 of its 2 members on the
+target are from its newest generation`.
+
 The codes for the image download:
 
 | Code | What failed | Where to look |
@@ -920,6 +969,19 @@ Each code passes the status contract's `[a-z-]{1,32}` check, which is the
 only check the endpoint and the site make, so an older endpoint or site
 passes a new code through unchanged. The site already refuses an endpoint
 that serves an installer other than the one its build was published with.
+
+### Who can order a disk wipe
+
+One Fleet admin with the wipe operator role orders a
+[disk wipe](../development/device-custody.md#device-disk-wipes) alone, and no
+second person reviews it, so the wipe names a person only as well as the role
+bindings do. A wipe from a shared account names the account, a person with two
+accounts can order wipes under either, and anyone allowed to impersonate a
+holder of the role can order one under that holder's name. Bind the role to
+personal accounts, one per person, and grant impersonation only to those who
+may order wipes. The audit log keeps the real caller beside an impersonated
+one; see the wipe's
+[identity limits](../development/device-custody.md#identity-limits).
 
 ## Configuring a site
 

@@ -83,7 +83,9 @@ type Runner struct {
 	Client    client.Client
 	Allocator *allocation.Allocator
 	// Staff are the commissioning phase's three people.
-	Staff   *Staff
+	Staff *Staff
+	// Session is the session phase's controller and connector.
+	Session *Session
 	Options Options
 	Now     func() time.Time
 }
@@ -116,6 +118,8 @@ func (r Runner) Run(ctx context.Context, phase string) error {
 			return errors.New("reinstall requires a distinct installation name")
 		}
 		return r.install(ctx, r.Options.ReinstallationName)
+	case PhaseSession:
+		return r.session(ctx)
 	case PhaseRelease:
 		return r.release(ctx)
 	default:
@@ -419,7 +423,8 @@ func (r Runner) prepareClaim(ctx context.Context, namespaceName string) (claim, 
 }
 
 func (r Runner) request(c claim, class *fleetv1.MachineClass, offered *providerv1.MachineOffering, profile *fleetv1.MachineProfile) allocation.Request {
-	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Location: c.claim.Spec.LocationRef.Name, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
+	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Location: c.claim.Spec.LocationRef.Name, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name},
+		MachineGeneration: c.claim.Generation, RestartRequest: c.claim.Spec.RestartRequest, PowerState: c.claim.Spec.PowerState}
 }
 
 // withRequestedHardware applies the same resolve-once contract as the

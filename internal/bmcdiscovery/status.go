@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -74,7 +76,16 @@ const (
 	ReasonActionInfoUnreadable  = "ActionInfoUnreadable"
 	ReasonActionInfoMalformed   = "ActionInfoMalformed"
 	ReasonTooManyResetTypes     = "TooManyResetTypes"
+	ReasonDocumentsRead         = "DocumentsRead"
+	ReasonDocumentUnreadable    = "DocumentUnreadable"
+	ReasonDocumentMalformed     = "DocumentMalformed"
+	ReasonSystemUnanswered      = custody.ReasonBMCSystemUnanswered
+	ReasonRedfishStuck          = custody.ReasonBMCRedfishStuck
 )
+
+const maxUnreadListed = 8
+
+const redfishStuck = "the BMC's Redfish service refuses every request, the anonymous service root as well as the credentialed one, which a wrong password does not explain; Fleet cannot reset a BMC through a Redfish service that refuses it, so reset the BMC out of band, for example with an IPMI cold reset"
 
 // attempt is the outcome of contacting one BMC once.
 type attempt struct {
@@ -89,7 +100,10 @@ type attempt struct {
 	// uncertain attempts are retried with backoff; definite refusals wait for
 	// the interval or a credential change. A rejected credential is never
 	// retried quickly, so discovery cannot lock out the BMC account.
-	uncertain bool
+	uncertain                bool
+	sent, accepted, rejected bool
+	stuck                    bool
+	credential               *inventory.CredentialAttempt
 }
 
 func cond(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -120,9 +134,11 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 	}
 	a.cert = &cert
 	reachable := cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootRead, "TLS handshake completed and the anonymous service root was read")
+	rootRefused := false
 	if err != nil {
 		var response redfish.Status
 		a.uncertain = !errors.As(err, &response) || (response.Code != http.StatusUnauthorized && response.Code != http.StatusForbidden)
+		rootRefused = !a.uncertain
 		reachable = cond(inventory.ConditionReachable, metav1.ConditionTrue, ReasonServiceRootUnreadable, "TLS handshake completed; the anonymous service root read failed: "+safe(err))
 	} else {
 		a.root = &root
@@ -142,11 +158,21 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
 	}
 	inv, err := bmc.Inventory(ctx, canonical, cred.Username, cred.Password, cred.Pin)
+	stage := redfish.ReadStage(err)
+	a.sent = !errors.Is(err, redfish.ErrPinMismatch)
+	a.accepted = err == nil || (stage != "" && stage != "authenticated-root")
+	a.stuck = rootRefused && stage == "authenticated-root" && errors.Is(err, redfish.ErrUnauthorized)
+	var answer redfish.Status
+	a.rejected = !a.accepted && !a.stuck && (errors.Is(err, redfish.ErrUnauthorized) || errors.As(err, &answer) && answer.Code == http.StatusLocked)
 	switch {
 	case errors.Is(err, redfish.ErrPinMismatch):
 		return refuse(ReasonPinMismatch, "the BMC presented a public key other than the approved pin")
 	case errors.Is(err, redfish.ErrUnauthorized):
 		a.uncertain = false
+		if rootRefused && redfish.ReadStage(err) == "authenticated-root" {
+			return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonRedfishStuck, redfishStuck+"; the credential was not judged"),
+				cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonRedfishStuck, redfishStuck+"; earlier observations are retained"))
+		}
 		if redfish.ReadStage(err) == "authenticated-root" {
 			msg := "the BMC refused the credentialed service-root request: " + safe(err)
 			return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionFalse, ReasonCredentialRejected, msg),
@@ -155,28 +181,67 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 		msg := "the BMC denied an inventory read: " + safe(err)
 		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, msg),
 			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonInventoryAccessDenied, msg+"; earlier inventory is retained"))
+	case redfish.ReadKind(err) == redfish.KindSystem && redfish.SystemFault(err):
+		a.uncertain = true
+		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonReadFailed, "the authenticated read did not complete: "+safe(err)),
+			cond(inventory.ConditionDiscovered, metav1.ConditionUnknown, ReasonSystemUnanswered, "the BMC answered for the rest of its Redfish service but not for the System, as a management controller that stopped answering after a host boot does; a reset of the BMC's manager recovers it and leaves the host running; earlier observations are retained: "+safe(err)))
 	case err != nil:
 		a.uncertain = true
 		return set(reachable, cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonReadFailed, "the authenticated read did not complete: "+safe(err)),
 			cond(inventory.ConditionDiscovered, metav1.ConditionUnknown, ReasonReadFailed, "the inventory read did not complete; earlier observations are retained: "+safe(err)))
 	}
 	a.inv = &inv
+	denied := false
 	auth := cond(inventory.ConditionAuthenticated, metav1.ConditionTrue, ReasonCredentialAccepted, "the credentialed inventory read completed over the pinned connection")
 	for _, system := range inv.Systems {
 		if errors.Is(system.ResetTypesUnread, redfish.Status{Code: http.StatusForbidden}) {
 			auth = cond(inventory.ConditionAuthenticated, metav1.ConditionUnknown, ReasonInventoryAccessDenied, "the optional reset capability read was denied: "+safe(system.ResetTypesUnread))
-			a.uncertain = false
+			a.uncertain, denied = false, true
 			break
 		}
 	}
-	return set(reachable, auth,
+	a = set(reachable, auth,
 		cond(inventory.ConditionDiscovered, metav1.ConditionTrue, ReasonInventoryRead, "managers, systems and their Ethernet interfaces were read"))
+	if len(inv.Unread) > 0 && !denied {
+		a.uncertain = true
+	}
+	a.conditions = append(a.conditions, documentsRead(inv.Unread))
+	return a
+}
+
+func documentsRead(unread []redfish.UnreadDocument) metav1.Condition {
+	if len(unread) == 0 {
+		return cond(inventory.ConditionDocumentsRead, metav1.ConditionTrue, ReasonDocumentsRead, "every document the inventory reads was read")
+	}
+	reason := ReasonDocumentUnreadable
+	if errors.Is(unread[0].Err, redfish.ErrMalformed) {
+		reason = ReasonDocumentMalformed
+	}
+	if slices.ContainsFunc(unread, func(u redfish.UnreadDocument) bool { return u.Storage }) {
+		reason = inventory.ReasonStorageUnread
+	}
+	var parts []string
+	for i, u := range unread {
+		if i == maxUnreadListed {
+			parts = append(parts, fmt.Sprintf("and %d more", len(unread)-i))
+			break
+		}
+		part := safe(u.Err)
+		if u.Section != "" {
+			part = u.Section + " left out, " + part
+		}
+		parts = append(parts, part)
+	}
+	return cond(inventory.ConditionDocumentsRead, metav1.ConditionFalse, reason, "the inventory was recorded without what these documents hold: "+strings.Join(parts, "; "))
 }
 
 // safe keeps only redfish's own outcome classes, which never carry a URL,
 // header or response body.
 func safe(err error) string {
-	prefix := redfish.ReadStage(err)
+	prefix := redfish.ReadResource(err)
+	if prefix == "" {
+		prefix = redfish.ReadStage(err)
+	}
 	if prefix != "" {
 		prefix += ": "
 	}
@@ -186,6 +251,8 @@ func safe(err error) string {
 		return prefix + status.Error()
 	case errors.Is(err, redfish.ErrIdentity):
 		return "the BMC returned a link outside the Redfish service"
+	case errors.Is(err, redfish.ErrMalformed):
+		return prefix + "the document is not valid JSON of the expected shape"
 	default:
 		return prefix + "transport failure or unreadable response"
 	}
@@ -210,6 +277,9 @@ func apply(status *inventory.DeviceStatus, a attempt, generation int64) {
 	if a.root != nil {
 		d.ServiceRoot = &inventory.ObservedServiceRoot{ObservedAt: a.at, Endpoint: a.endpoint, RedfishVersion: clip(a.root.RedfishVersion, 63),
 			UUID: canonicalUUIDOrEmpty(a.root.UUID), Vendor: clip(a.root.Vendor, 253), Product: clip(a.root.Product, 253)}
+	}
+	if a.credential != nil {
+		d.LastCredential = a.credential
 	}
 	if a.inv != nil {
 		var read metav1.Condition
@@ -252,7 +322,7 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
 				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
-				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed})
+				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed, Processors: processors(s.Processors), MemoryMiB: memoryMiB(s.MemoryGiB)})
 			if reason != "" {
 				if len(unread) == 0 {
 					read.Reason = reason
@@ -319,9 +389,46 @@ func storage(s redfish.InventorySystem) *inventory.ObservedStorage {
 			return nil
 		}
 		out.Drives = append(out.Drives, inventory.ObservedDrive{ID: clip(d.ID, 253), SerialNumber: clip(d.SerialNumber, 253), Model: clip(d.Model, 253), Firmware: clip(d.Revision, 63),
-			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume})
+			Protocol: clip(d.Protocol, 31), MediaType: clip(d.MediaType, 31), CapacityBytes: max(d.CapacityBytes, 0), EncryptionStatus: clip(d.EncryptionStatus, 63), InVolume: d.InVolume, Absent: d.Absent})
 	}
 	return out
+}
+
+// Bounds on a System's processor and memory summary. A value outside them is
+// dropped as unknown rather than recorded.
+const (
+	maxSockets   = 64
+	maxCores     = 8192
+	maxThreads   = 16384
+	maxMemoryMiB = 64 << 20
+)
+
+// processors keeps a System's processor summary. A count outside its bound,
+// or one the BMC omitted, is left zero; a summary with nothing left is nil.
+func processors(p *redfish.ProcessorSummary) *inventory.ObservedProcessors {
+	if p == nil {
+		return nil
+	}
+	count := func(v *int, limit int) int32 {
+		if v == nil || *v <= 0 || *v > limit {
+			return 0
+		}
+		return int32(*v)
+	}
+	out := &inventory.ObservedProcessors{Model: clip(p.Model, 253), Sockets: count(p.Count, maxSockets), Cores: count(p.CoreCount, maxCores), Threads: count(p.LogicalProcessorCount, maxThreads)}
+	if *out == (inventory.ObservedProcessors{}) {
+		return nil
+	}
+	return out
+}
+
+// memoryMiB converts a System's total memory to MiB, or zero when the BMC
+// omitted it or reported a value outside the bound.
+func memoryMiB(gib *float64) int64 {
+	if gib == nil || math.IsNaN(*gib) || *gib <= 0 || *gib*1024 > maxMemoryMiB {
+		return 0
+	}
+	return int64(math.Round(*gib * 1024))
 }
 
 func clip(s string, n int) string {

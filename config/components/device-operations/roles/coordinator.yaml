@@ -49,6 +49,16 @@ spec:
     - fleet.datumapis.com/devicediskwipes.watch
     - fleet.datumapis.com/devicediskwipes.updateStatus
     - fleet.datumapis.com/devicediskwipes/status.update
+    - fleet.datumapis.com/devicebmcresets.get
+    - fleet.datumapis.com/devicebmcresets.list
+    - fleet.datumapis.com/devicebmcresets.watch
+    - fleet.datumapis.com/devicebmcresets.updateStatus
+    - fleet.datumapis.com/devicebmcresets/status.update
+    - fleet.datumapis.com/devicemanagementsessions.get
+    - fleet.datumapis.com/devicemanagementsessions.list
+    - fleet.datumapis.com/devicemanagementsessions.watch
+    - fleet.datumapis.com/devicemanagementsessions.updateStatus
+    - fleet.datumapis.com/devicemanagementsessions/status.update
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch

@@ -13,6 +13,7 @@
 !build/installer/**
 !hack/boot-https/lint-diag-script
 !hack/boot-https/carry-generations
+!hack/boot-https/check-boot-notices
 !hack/boot-https/collect-licenses
 !build/burnin/
 !build/burnin/**

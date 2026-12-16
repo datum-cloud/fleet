@@ -54,6 +54,11 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 (Increment D) are implemented, and both multi-plane runs verify them.
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
+[Management sessions](device-custody.md#device-management-sessions) are
+implemented on the same custody: the kind, the stop rule for stoppable kinds,
+the site's relay endpoint, the site worker, and progress results that publish
+a session's connection. The Fleet provider for Metal creates them for a
+customer's `MachineManagementSession`.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -77,6 +82,23 @@ Device's own credential and connect only to its approved TLS key.
 Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
 every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
+
+The [BMC session data path](bmc-session-datapath.md) is **implemented and
+tested in process**: the customer's connector, the session relay, the site
+gateway, and the virtual Redfish service it serves. A site with its
+[relay flags](../operations/bmc-session-relay.md) set runs it for each session,
+and `config/components/bmc-session-relay` packages the relay.
+
+The customer's [BMC management session API](bmc-management-sessions.md) is
+**implemented behind a flag and verified end to end** in the standalone smoke:
+`MachineManagementSession`, the session profiles on an offering, admission and
+status in fleet-manager with `--management-sessions`, the connection joined
+from the operation's progress and the site's relay endpoint, the session
+roles, and the connector's use of the API through datumctl or a kubeconfig.
+The smoke's `session` phase opens a session with the real connector, power
+cycles the simulated server, sets a one-time network boot, and deletes the
+Machine, which stops the session before the release's wipe. No physical site
+has served a session yet.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
@@ -609,7 +631,16 @@ allocator selects again. An `Active` allocation that lost custody is not repaire
 
 Installation admission creates a `DeviceInstallation` named from the allocation
 and the Installation UID. The Installation's predecessor must be the Machine's
-current installation, and bootstrap data goes through the sealed store. Response-loss
+current installation, and bootstrap data goes through the sealed store. An
+Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
+conditions, for a condition that clears by itself: its MachineImage does not exist
+yet (`ImageNotFound`), the image's publication record is not written yet
+(`ImageNotEntitled`), the image-use check could not complete
+(`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
+an Installation of the same Machine that has not finished (`PredecessorInstalling`).
+A MachineImage event or the predecessor's status change wakes it. It fails for an
+outcome that cannot change: a withdrawn or incompatible image, a denial, or a
+predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
 and only then returns the Device to `None`. The allocation, installations and
@@ -622,6 +653,28 @@ coordinator is the only writer of custody and operation status. Provider health,
 availability and observation timestamps supplied to the library must come from a
 trusted, authenticated provider-status path; this increment does not establish
 that path.
+
+[Adopted capacity](device-custody.md#adopted-capacity) is **implemented and
+verified** by tests against a real API server with the simulator site, and by
+admission and CRD validation tests. A server already running a customer's
+workload is marked with `MachineCapacity.spec.adoption` and bound by a
+reserved-only Machine of its project, with no commissioning and no hardware
+effect from the marker through the bind. After the bind the customer powers,
+restarts and reinstalls it as any bound Machine, and Fleet starts nothing on
+it by itself; its network is not attached until the system that manages its
+switch ports hands them over. A reinstall needs an install target staff
+declared for the server, checked against discovery, and an Installation created after the bind: one that existed when the Machine was bound is refused. Its release always wipes, and it returns to
+the pool only through a commissioning that passes afterwards. No run at a site
+or on hardware has exercised any of this, and with two adopted servers in one
+project which Machine binds which server is not pinned.
+
+The [customer restart](device-custody.md#customer-power), `spec.restartRequest`,
+is **implemented and verified** by the same tests and by CRD and admission
+tests, for every Machine: each new value runs one `GracefulRestart` where
+discovery saw the BMC offer it, and one `ForceRestart` otherwise. The
+simulator proves the restart. No physical BMC has run a `GracefulRestart` for
+Fleet, and the Redfish worker treats it as it treats `ForceRestart`, which is
+not proven on hardware either for a customer request.
 
 ## Network lifecycle adapter
 
@@ -778,10 +831,8 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 
 [Activity policies](activity-policies.md) are **implemented and tested
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
-so each change reads as a sentence with actor and reason. No Milo applies them
-yet, and Milo records Fleet's API groups without request bodies, so until the
-deployment
-changes both only the shorter sentences appear.
+so each change reads as a sentence with actor and reason. Deployments that
+record only audit metadata get shorter sentences without request details.
 
 ## Boot endpoint windows
 
@@ -886,6 +937,15 @@ A copyright file that names a license text Debian never shipped goes in
 `build/boot-https/license-reference-exceptions` as package and file name;
 the stage also fails on an entry no copyright file needs.
 `hack/boot-https/test-collect-licenses.sh` tests these checks.
+
+An image also serves the boot files of earlier builds under
+`/boot/previous`, and carries each one's license folder from the image
+that built it under `previous/` in the same notices folder.
+`BOOT-FILES.tsv` there lists every file under `/boot` with the license
+folder that covers it, and `hack/boot-https/check-boot-notices` fails the
+build when a served boot file has no entry or its folder lacks its notices
+or source. See
+[boot files of earlier builds](../operations/https-boot-diagnostic.md#boot-files-of-earlier-builds).
 
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:

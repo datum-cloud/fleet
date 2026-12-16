@@ -11,3 +11,5 @@ resources:
   - devicecommissioningplan.yaml
   - devicecommissioningplanapproval.yaml
   - devicediskwipe.yaml
+  - devicebmcreset.yaml
+  - devicemanagementsession.yaml

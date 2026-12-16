@@ -12,6 +12,7 @@ import { ApiError } from '../lib/api';
 import { fixturePhysicalDevices, fixturePhysicalRecords, fixturePhysicalClaims } from '../lib/fixtures';
 import { InventoryOperationScope } from '../lib/inventory-operation';
 import type { ManagedKind } from '../lib/inventory-management';
+import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { StrictMode } from 'react';
 
 vi.mock('../lib/inventory-management', async () => ({ ...await vi.importActual('../lib/inventory-management'), useInventoryPermission: vi.fn(), createInventoryRecord: vi.fn(), editInventoryLabel: vi.fn() }));
@@ -23,6 +24,10 @@ const placement = vi.mocked(correctDevicePlacement);
 const facilities = fixturePhysicalRecords.filter(record => record.kind === 'Facility').map(record => ({ ...record, metadata: { ...record.metadata, uid: 'facility-uid', resourceVersion: '1' } }));
 const claim = { ...fixturePhysicalClaims[0], metadata: { ...fixturePhysicalClaims[0].metadata, uid: 'plan-uid', resourceVersion: '7' }, spec: { ...fixturePhysicalClaims[0].spec, lifecycle: 'Installation' as const } };
 const device = { ...fixturePhysicalDevices[0], kind: 'Device' as const, metadata: { ...fixturePhysicalDevices[0].metadata, uid: 'device-uid', resourceVersion: '8', managedFields: [{ manager: management.INVENTORY_FIELD_MANAGER }] } };
+const catalog: PhysicalRecord[] = [
+  { kind: 'Manufacturer', metadata: { name: 'example-vendor', namespace: 'default', uid: 'maker-uid', resourceVersion: '1' }, spec: { displayName: 'Example Vendor', canonicalName: 'Example Vendor' } },
+  { kind: 'DeviceType', metadata: { name: 'example-1u', namespace: 'default', uid: 'model-uid', resourceVersion: '1' }, spec: { displayName: 'Example 1U', manufacturerRef: { name: 'example-vendor' }, model: 'example-1u', class: 'server' } },
+];
 const feeds = fixturePhysicalRecords.filter(record => record.kind === 'PowerFeed').map(record => ({ ...record, metadata: { ...record.metadata, uid: 'feed-uid', resourceVersion: '1' } }));
 
 beforeEach(() => {
@@ -34,7 +39,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function setup(kind: ManagedKind = 'Facility', record?: management.ManagedRecord, strict = false) {
   const task = !record && ['Device', 'Cable', 'DeviceClaim'].includes(kind);
-  const router = createMemoryRouter([{ path: '/', element: <InventoryManagement kind={kind} task={task} record={record} facilities={facilities} claims={[claim]} devices={[device]} feeds={feeds} /> }, { path: '/elsewhere', element: <p>Other page</p> }]);
+  const router = createMemoryRouter([{ path: '/', element: <InventoryManagement kind={kind} task={task} record={record} facilities={facilities} claims={[claim]} devices={[device]} feeds={feeds} catalog={catalog} /> }, { path: '/elsewhere', element: <p>Other page</p> }]);
   const content = <QueryClientProvider client={new QueryClient()}><RouterProvider router={router} /></QueryClientProvider>;
   render(strict ? <StrictMode>{content}</StrictMode> : content);
   if (!task) fireEvent.click(screen.getByRole('button', { name: record ? 'Edit display name' : `Create ${kind.toLowerCase()}` }));
@@ -45,7 +50,7 @@ function fill(kind: ManagedKind) {
   change('Record name', 'synthetic-record'); change('Display name', 'Synthetic record');
   if (kind === 'Rack') change('Facility', facilities[0].metadata.name);
   if (kind === 'Device') { change('Planned slot', 'plan-uid'); change('Model', 'Synthetic model'); change('Serial number', 'SYNTHETIC'); }
-  if (kind === 'DeviceClaim') { change('Expected model', 'Synthetic model'); change('Location', 'facility-uid'); }
+  if (kind === 'DeviceClaim') { change('Hardware model', 'model-uid'); change('Location', 'facility-uid'); }
   if (kind === 'Cable') {
     change('Cable medium', 'Power');
     chooseEndpoint('Lane 1 end A', 'Feed A'); chooseEndpoint('Lane 1 end B', 'Power supply 1');

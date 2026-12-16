@@ -53,9 +53,9 @@ func (q *heldQuota) holds(claim *fleetv1.Machine) bool {
 func (s *stack) plannedSlot(name, project string) *fleetv1.MachineCapacity {
 	s.t.Helper()
 	s.create(&inventory.DeviceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace}, Spec: inventory.DeviceClaimSpec{
-		Lifecycle:        inventory.ClaimInstallation,
-		ExpectedIdentity: inventory.ExpectedIdentity{Model: "example"},
-		Placement:        inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack-example-01"}, Position: 12, Height: 1, Face: "front"},
+		Lifecycle:     inventory.ClaimInstallation,
+		DeviceTypeRef: inventory.LocalReference{Name: "example"},
+		Placement:     inventory.Placement{Scope: "RackUnits", RackRef: &inventory.LocalReference{Name: "rack-example-01"}, Position: 12, Height: 1, Face: "front"},
 	}})
 	reserved := tenancy.Project(project)
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace, Labels: map[string]string{"pool": "example"}},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,6 +44,13 @@ func (r ProviderEventRequest) String() string {
 // valid accepts namespaced and cluster-scoped provider objects alike.
 func (r ProviderEventRequest) valid() bool {
 	return r.AuthorityID != "" && r.ProjectUID != "" && r.Name != "" && r.UID != ""
+}
+
+// ProviderEventHandler is the event handler that wakes a consumer's Machines
+// when a provider-project object changes, for wiring a controller to the
+// provider cluster's cache.
+func ProviderEventHandler(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
+	return typedProviderEventMap(project)
 }
 
 func typedProviderEventMap(project controller.ProjectIdentity) handler.TypedEventHandler[client.Object, ProviderEventRequest] {
@@ -92,6 +100,9 @@ type ProviderEventReconciler struct {
 	// Installation handles each of the consumer's Installations after its
 	// Machines. Nil wakes none.
 	Installation Handler
+	// Session handles each of the consumer's MachineManagementSessions
+	// after its Installations. Nil wakes none.
+	Session Handler
 }
 
 func (r ProviderEventReconciler) Reconcile(ctx context.Context, request ProviderEventRequest) (reconcile.Result, error) {
@@ -126,15 +137,25 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 			retryErrors = append(retryErrors, outcome.RetryError)
 		}
 	}
-	if r.Installation == nil {
-		return reconcile.Result{}, errors.Join(retryErrors...)
+	if r.Installation != nil {
+		retryErrors = append(retryErrors, r.wakeInstallations(ctx)...)
 	}
+	if r.Session != nil {
+		retryErrors = append(retryErrors, r.wakeSessions(ctx)...)
+	}
+	return reconcile.Result{}, errors.Join(retryErrors...)
+}
+
+// wakeInstallations hands each of the consumer's Installations to its
+// handler. One that cannot be reported does not hold back the others.
+func (r ProviderEventReconciler) wakeInstallations(ctx context.Context) []error {
 	// An installation's result arrives as a provider event: the operation
 	// and the custody that names it change in the provider project.
 	var installations fleetv1.InstallationList
 	if err := r.Reader.List(ctx, &installations); err != nil {
-		return reconcile.Result{}, errors.Join(append(retryErrors, err)...)
+		return []error{err}
 	}
+	var retryErrors []error
 	for i := range installations.Items {
 		installation := &installations.Items[i]
 		if installation.UID == "" {
@@ -147,7 +168,30 @@ func (r ProviderEventReconciler) Reconcile(ctx context.Context, request Provider
 			retryErrors = append(retryErrors, outcome.RetryError)
 		}
 	}
-	return reconcile.Result{}, errors.Join(retryErrors...)
+	return retryErrors
+}
+
+// wakeSessions hands each of the consumer's MachineManagementSessions to
+// its handler: a session's operation changes only in the provider project.
+func (r ProviderEventReconciler) wakeSessions(ctx context.Context) []error {
+	var sessions fleetv1.MachineManagementSessionList
+	if err := r.Reader.List(ctx, &sessions); apiMeta.IsNoMatchError(err) {
+		return nil
+	} else if err != nil {
+		return []error{err}
+	}
+	var retryErrors []error
+	for i := range sessions.Items {
+		session := &sessions.Items[i]
+		if session.UID == "" {
+			continue
+		}
+		outcome := r.Session.ReconcileEvent(ctx, ProjectRequest{ClusterName: r.ConsumerCluster, AuthorityID: r.Consumer.AuthorityID, ProjectUID: r.Consumer.UID, Namespace: session.Namespace, Name: session.Name, UID: session.UID})
+		if outcome.RetryError != nil {
+			retryErrors = append(retryErrors, outcome.RetryError)
+		}
+	}
+	return retryErrors
 }
 
 // providerEventKey marks the context of a wake that a provider event fanned
@@ -195,6 +239,6 @@ func (r ClusterProviderEventReconciler) wake(ctx context.Context, runtime *Proje
 		return nil
 	}
 	defer runtime.reconcileMu.RUnlock()
-	_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine, Installation: runtime.Installation}.Reconcile(ctx, request)
+	_, err := ProviderEventReconciler{ConsumerCluster: runtime.Binding.ClusterName, Consumer: runtime.Binding.Project, Provider: r.Provider, ConsumerVerifier: runtime.Verifier, ProviderVerifier: r.ProviderVerifier, Reader: runtime.Reader, Handler: runtime.Machine, Installation: runtime.Installation, Session: runtime.Session}.Reconcile(ctx, request)
 	return err
 }

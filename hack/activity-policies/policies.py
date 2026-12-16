@@ -4,7 +4,7 @@
 
 Usage: hack/activity-policies/policies.py <output directory>
 
-The 26 policies share a handful of guards and phrases. Writing them from one
+The policies share a handful of guards and phrases. Writing them from one
 place keeps those identical; the YAML in config/milo/activity/policies is what
 ships and what reviewers read. hack/validate-activity-policies.sh fails when
 the YAML differs from this script's output. See
@@ -49,9 +49,10 @@ DEVICE_UID = [f"has({R}.metadata.labels)", f"'fleet.datumapis.com/device-uid' in
 
 def touches(field):
     """The request itself sets spec.<field>: a merge or apply patch names it,
-    or a JSON Patch operation's path starts with it."""
+    or a mutating JSON Patch targets it or a child."""
     return (f"(type({Q}) == map ? has({Q}.spec) && has({Q}.spec.{field})"
-            f" : {Q}.exists(op, op.path.startsWith('/spec/{field}')))")
+            f" : type({Q}) == list && {Q}.exists(op, op.op != 'test' && "
+            f"(op.path == '/spec/{field}' || op.path.startsWith('/spec/{field}/'))))")
 
 
 # ---- summary fragments ---------------------------------------------------
@@ -63,7 +64,8 @@ NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
 DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
 _ann = f"{Q}.metadata.annotations"
-REASON = (f"{{{{ type({Q}) == map && has({Q}.metadata) && has({_ann}) && '{REASON_KEY}' in {_ann}"
+REASON = (f"{{{{ type({Q}) == map && has({Q}.metadata) && has({_ann}) && type({_ann}) == map"
+          f" && '{REASON_KEY}' in {_ann} && type({_ann}['{REASON_KEY}']) == string"
           f" ? ': ' + {_ann}['{REASON_KEY}'] : '' }}}}")
 L = f"{R}.metadata.labels"
 A = f"{R}.metadata.annotations"
@@ -82,6 +84,8 @@ def device(name, uid=False):
 
 
 def rule(name, match, summary, comment=None):
+    if WRITE in match or PATCH in match or DELETE in match:
+        match = [*match, NAMED]
     # A refused request's response is a Status: it has metadata, but no spec
     # and no labels, so a rule that requires either never matches one and
     # needs no status code check.
@@ -122,7 +126,7 @@ def crud(word, *, create=True, update=True, specific=(), before_create=(), creat
     rules = list(specific) + [dict(r, match=r["match"] + [NAMED]) for r in before_create]
     if create:
         rules.append(rule("create", [CREATE, MAIN, *OK, NAMED], create_summary or f"{WHO_ANY} added {word} {name}{REASON}"))
-        rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)"],
+        rules.append(rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)", f"has({R}.metadata.name)"],
                           f"{WHO_ANY} added {word} {generated_display(kind is not None)}{REASON}",
                           "A create with generateName is named only in the response."))
     rules.append(rule("delete", [DELETE, MAIN, *OK], delete_summary or f"{WHO_ANY} deleted {word} {DELETED}"))
@@ -135,25 +139,27 @@ def crud(word, *, create=True, update=True, specific=(), before_create=(), creat
 
 def imported(word, kind):
     name = display()
+    created = [IMPORTER, "audit.verb in ['create', 'patch', 'update']", MAIN, NAMED, "audit.responseStatus.code == 201", OK[1]]
+    changed = [IMPORTER, WRITE, MAIN, *OK]
     return [
-        rule("import-create", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1], *SOURCED],
+        rule("import-create", [*created, *SOURCED],
              f"netbox-provider imported {word} {name} from NetBox{SOURCE}",
              "netbox-provider writes by server-side apply, so its create is a patch\n"
              "answered 201. Its rules require its authenticated identity, so another\n"
              "caller's write falls through to the rules that name that caller."),
-        rule("import-create-without-body", [IMPORTER, MAIN, "audit.responseStatus.code == 201", OK[1]],
+        rule("import-create-without-body", created,
              f"netbox-provider imported {word} {name} from NetBox"),
-        rule("import-update", [IMPORTER, MAIN, *OK, *SOURCED, f"{R}.metadata.generation > 1"],
+        rule("import-update", [*changed, *SOURCED, f"has({R}.metadata.generation)", f"{R}.metadata.generation > 1"],
              f"netbox-provider updated {word} {name} from NetBox{SOURCE}",
              "After a create, netbox-provider writes once more to record its digest. The\n"
              "generation is still 1 then, so that write is not described. The API server\n"
              "sets generation on every object."),
-        rule("release", [IMPORTER, MAIN, *OK, f"has({R}.metadata)",
+        rule("release", [*changed, f"has({R}.metadata)",
                          f"!(has({R}.metadata.labels) && 'netbox.miloapis.com/id' in {R}.metadata.labels)"],
              f"netbox-provider released its fields on {word} {name}",
              "When another writer created the record first, netbox-provider applies an\n"
              "empty configuration to give up its fields, which removes its labels."),
-        rule("import-update-without-body", [IMPORTER, MAIN, *OK, f"!has({R}.metadata)"],
+        rule("import-update-without-body", [*changed, f"!has({R}.metadata)"],
              f"netbox-provider updated {word} {NAME} from NetBox"),
     ]
 
@@ -271,9 +277,9 @@ FAILURE = (f"{{{{ has({R}.status.message) ? ': ' + {R}.status.message"
            f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
 ACTION = f"{R}.spec.action"
 POWER_VERB = (f"{{'On': 'power on', 'ForceOff': 'force off', 'ForceRestart': 'force-restart',"
-              f" 'PowerCycle': 'power-cycle'}}[{ACTION}]")
+              f" 'GracefulRestart': 'gracefully restart', 'PowerCycle': 'power-cycle'}}[{ACTION}]")
 POWER_NOUN = (f"{{'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart': 'Force restart',"
-              f" 'PowerCycle': 'Power cycle'}}[{ACTION}]")
+              f" 'GracefulRestart': 'Graceful restart', 'PowerCycle': 'Power cycle'}}[{ACTION}]")
 STAFF = f"has({R}.spec.authority.serviceRequest)"
 STAFF_REASON = f": {{{{ {R}.spec.authority.serviceRequest.reason }}}}"
 FOR_ALLOCATION = f" for allocation {{{{ {R}.spec.authority.allocationRef.name }}}}"
@@ -297,6 +303,10 @@ ops = [
      "A DeviceDiskWipe clears the signatures of named disks on a free server.",
      f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
      f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceBMCReset", "BMC reset",
+     "A DeviceBMCReset restarts a server's management controller and leaves the\nserver running.",
+     f"asked to {{{{ link('reset the BMC', {R}) }}}} of server {OP_SERVER}",
+     f"{{{{ link('BMC reset', {R}) }}}} of server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:
@@ -323,6 +333,39 @@ for kind, word, comment, request, result in ops:
              f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
     policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
+
+# A management session is opened only for an allocation, by the Metal
+# provider. Its one spec change is the creator's stop request.
+SESSION = f"{{{{ link('management session', {R}) }}}}"
+SESSION_PLAIN = f"Management session {{{{ audit.objectRef.name }}}} on server"
+FLEET_ACTOR = "actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
+session_result = f"{{{{ link('Management session', {R}) }}}} on server {OP_SERVER}"
+session_rules = [
+    rule("open", [CREATE, MAIN, *OK, BODY, *DEVICE_UID],
+         f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} {SESSION} on server {OP_SERVER}{FOR_ALLOCATION}",
+         "The Device link carries the UID from the device-uid label. The coordinator\n"
+         "fails an operation without one; the last rule describes that result."),
+    rule("request", [CREATE, MAIN, *OK],
+         f"{WHO_ANY} requested a management session{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}"),
+    rule("stop", [WRITE, MAIN, *OK, BODY, touches("stopRequested"), f"{R}.spec.stopRequested == true", f"!({FLEET_ACTOR})"],
+         f"{WHO} asked to end management session {NAME}",
+         "Only the creator may set the stop request, once. Fleet's own writes,\nsuch as finalizers, are not described."),
+    rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted management session {DELETED}"),
+    rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
+         f"{session_result} ended",
+         "The custody coordinator writes status once per phase; only the final phase\nis described."),
+    rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
+         f"{session_result} failed{FAILURE}"),
+    rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
+         f"{session_result} was cancelled{FAILURE}"),
+    rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
+                                      f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
+         f"{SESSION_PLAIN} {PLAIN_SERVER} {{{{ {{'Succeeded': 'ended', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+]
+policies.append(policy(FLEET, "DeviceManagementSession",
+    "A DeviceManagementSession lets a customer reach their server's BMC through Fleet\n"
+    "for a bounded time. The Metal provider opens it for an allocation and may ask\n"
+    "to end it; its spec is otherwise immutable.", session_rules))
 
 policies.append(policy(FLEET, "DeviceCommissioningPlan", "A qualification plan says what qualifying a server runs.",
     crud("qualification plan", create_summary=f"{WHO_ANY} proposed qualification plan {NAME}{REASON}")))
@@ -368,9 +411,13 @@ policies.append(policy(METAL, "Machine",
     "these sentences use customer words only.",
     crud("machine",
          specific=[
-             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'Off'"],
+             rule("restart", [HUMAN, PATCH, MAIN, *OK, touches("restartRequest"), BODY, f"has({R}.spec.restartRequest)"],
+                  f"{WHO} asked to restart machine {NAME}{REASON}"),
+             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
+                               f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'Off'"],
                   f"{WHO} turned machine {NAME} off{REASON}"),
-             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"{R}.spec.powerState == 'On'"],
+             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
+                              f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'On'"],
                   f"{WHO} turned machine {NAME} on{REASON}"),
          ],
          before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
@@ -381,6 +428,27 @@ policies.append(policy(METAL, "Installation", "An Installation is a customer's O
          before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
                              f"{WHO_ANY} asked to install image {{{{ {R}.spec.imageRef.name }}}} on machine"
                              f" {{{{ {R}.spec.machineRef.name }}}} (OS install {NAME})")])))
+# A customer opens a BMC session, often with generateName, so the response
+# names it. Fleet writes its status as the session runs; only its start and
+# its end are described.
+BMC_SESSION = f"{{{{ link({R}.metadata.name, {R}) }}}}"
+ON_MACHINE = f" on machine {{{{ {R}.spec.machineRef.name }}}}"
+SESSION_STATUS = [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)"]
+policies.append(policy(METAL, "MachineManagementSession",
+    "A MachineManagementSession is a customer's short-lived BMC session on a Machine.\n"
+    "Its spec is immutable. It records no keys, BMC addresses or Redfish bodies.",
+    crud("BMC session",
+         specific=[
+             rule("open", [CREATE, MAIN, *OK, BODY, f"has({R}.metadata)", f"has({R}.spec.profile)", f"has({R}.spec.machineRef)"],
+                  f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} BMC session {BMC_SESSION}{ON_MACHINE}"),
+             rule("ready", [*SESSION_STATUS, f"{R}.status.phase == 'Ready'", f"has({R}.status.expiresAt)"],
+                  f"BMC session {NAME}{ON_MACHINE} is ready until {{{{ {R}.status.expiresAt }}}}",
+                  "Fleet writes status as the session runs. It is Ready once and Ended once."),
+             rule("ended", [*SESSION_STATUS, f"{R}.status.phase == 'Ended'", f"has({R}.status.result)"],
+                  f"BMC session {NAME}{ON_MACHINE}"
+                  f" {{{{ {{'Succeeded': 'ended', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.result.outcome] }}}}"
+                  f"{{{{ has({R}.status.result.reason) ? ': ' + {R}.status.result.reason : '' }}}}"),
+         ])))
 
 
 # ---- write -----------------------------------------------------------------
@@ -524,7 +592,7 @@ HEADER = """\
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.

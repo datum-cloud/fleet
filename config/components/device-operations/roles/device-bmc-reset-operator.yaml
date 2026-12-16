@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-bmc-reset-operator
+  annotations:
+    kubernetes.io/display-name: Fleet Device BMC Reset Operator
+    kubernetes.io/description: Restart a Device's management controller. The server keeps running, including one a customer holds.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+  includedPermissions:
+    - fleet.datumapis.com/devicebmcresets.create

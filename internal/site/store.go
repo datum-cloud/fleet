@@ -222,6 +222,27 @@ func (s *Store) running(device string) string {
 
 func (l *runLock) release() { l.unlock() }
 
+// markBegun records that this process began the admission key names, after
+// its begun record was confirmed and before the kind ran.
+func (s *Store) markBegun(device, key string) {
+	s.backing.side.Lock()
+	defer s.backing.side.Unlock()
+	found := s.backing.device(device)
+	if found.begun == nil {
+		found.begun = map[string]bool{}
+	}
+	found.begun[key] = true
+}
+
+// begunHere reports whether this process began the admission key names, so
+// its journal is this process's whole record of it.
+func (s *Store) begunHere(device, key string) bool {
+	s.backing.side.Lock()
+	defer s.backing.side.Unlock()
+	found := s.backing.devices[device]
+	return found != nil && found.begun[key]
+}
+
 // Now is the store's clock, which stamps the journal. A kind records
 // times it compares with journal times on it.
 func (s *Store) Now() time.Time { return s.now() }
@@ -329,15 +350,20 @@ type memoryDevice struct {
 	state *deviceState
 	// running is the admission key of the worker that holds the run lock.
 	running string
+	// begun holds the admission keys this process began.
+	begun   map[string]bool
 	records map[string]map[string][]byte
 	results map[string][]byte
+	// progress holds each running operation's latest progress result,
+	// until its final result is stored.
+	progress map[string][]byte
 }
 
 // device returns the Device's entry, creating it. The caller holds side.
 func (m *memory) device(name string) *memoryDevice {
 	found := m.devices[name]
 	if found == nil {
-		found = &memoryDevice{records: make(map[string]map[string][]byte), results: make(map[string][]byte)}
+		found = &memoryDevice{records: make(map[string]map[string][]byte), results: make(map[string][]byte), progress: make(map[string][]byte)}
 		m.devices[name] = found
 	}
 	return found
@@ -469,7 +495,38 @@ func (m *memory) putResult(device, name string, data []byte) (taken bool) {
 		return true
 	}
 	found.results[name] = data
+	delete(found.progress, name)
 	return false
+}
+
+// putProgress stores data unless a final result is stored under the name,
+// and reports whether it stored it.
+func (m *memory) putProgress(device, name string, data []byte) bool {
+	m.side.Lock()
+	defer m.side.Unlock()
+	found := m.device(device)
+	if found.results[name] != nil {
+		return false
+	}
+	found.progress[name] = data
+	return true
+}
+
+func (m *memory) progressOf(device, name string) ([]byte, bool) {
+	m.side.Lock()
+	defer m.side.Unlock()
+	if found := m.devices[device]; found != nil && found.progress[name] != nil {
+		return found.progress[name], true
+	}
+	return nil, false
+}
+
+func (m *memory) forgetProgress(device, name string) {
+	m.side.Lock()
+	defer m.side.Unlock()
+	if found := m.devices[device]; found != nil {
+		delete(found.progress, name)
+	}
 }
 
 func (m *memory) result(device, name string) ([]byte, bool) {
@@ -490,6 +547,12 @@ func (m *memory) results() [][]byte {
 		for _, name := range slices.Sorted(maps.Keys(results)) {
 			out = append(out, results[name])
 		}
+		// A progress record is offered only until its final result is
+		// stored, which deletes it.
+		progress := m.devices[device].progress
+		for _, name := range slices.Sorted(maps.Keys(progress)) {
+			out = append(out, progress[name])
+		}
 	}
 	return out
 }
@@ -499,5 +562,6 @@ func (m *memory) forgetResult(device, name string) {
 	defer m.side.Unlock()
 	if found := m.devices[device]; found != nil {
 		delete(found.results, name)
+		delete(found.progress, name)
 	}
 }

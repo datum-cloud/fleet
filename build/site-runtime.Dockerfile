@@ -12,10 +12,11 @@ ARG HTTPS_BOOT_INSTALLER_DIGEST=""
 ARG HTTPS_BOOT_BURNIN_DIGEST=""
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
+RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod --mount=type=cache,id=fleet-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags="-s -w -X go.datum.net/fleet/internal/httpsboot.buildLoaderDigest=${HTTPS_BOOT_LOADER_DIGEST} -X go.datum.net/fleet/internal/httpsboot.buildInstallerDigest=${HTTPS_BOOT_INSTALLER_DIGEST}" \
     -o /out/fleet-multiplane ./cmd/fleet-multiplane
 

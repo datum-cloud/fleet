@@ -120,6 +120,47 @@ func TestInstallationEventRoutesOnlySameNamespaceInitialReference(t *testing.T) 
 	}
 }
 
+func TestImageAndPredecessorEventsWakeTheInstallationsWaitingForThem(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	waiting := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "next", UID: "next-install"}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: "claim"}, ImageRef: fleetv1.LocalReference{Name: "image"}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "Installation", Name: "first"}}}
+	other := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "right", Name: "next", UID: "other-install"}, Spec: waiting.Spec}
+	first := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "first", UID: "first-install"}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: "claim"}, ImageRef: fleetv1.LocalReference{Name: "older-image"}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
+	image := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "image", UID: "image-uid"}}
+	indexer := &fakeIndexer{builder: fake.NewClientBuilder().WithScheme(scheme).WithObjects(waiting, other, first, image)}
+	if err := RegisterProjectIndexes(context.Background(), indexer); err != nil {
+		t.Fatal(err)
+	}
+	mapper := Mappers{Reader: indexer.builder.Build(), Project: testProject("milo", "project")}
+	for _, tt := range []struct {
+		kind   RouteKind
+		object client.Object
+	}{
+		{RouteImage, image},
+		{RoutePredecessor, first},
+	} {
+		routes := mapper.Route(tt.kind)(context.Background(), tt.object)
+		if len(routes) != 1 {
+			t.Fatalf("%s routes = %v", tt.kind, routes)
+		}
+		requests, err := mapper.ResolveRoute(context.Background(), routes[0])
+		if err != nil || len(requests) != 1 || requests[0].UID != waiting.UID {
+			t.Fatalf("%s requests=%v err=%v", tt.kind, requests, err)
+		}
+	}
+}
+
+type fakeIndexer struct{ builder *fake.ClientBuilder }
+
+func (f *fakeIndexer) IndexField(_ context.Context, object client.Object, field string, extract client.IndexerFunc) error {
+	f.builder = f.builder.WithIndex(object, field, extract)
+	return nil
+}
+
 func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 	fset := token.NewFileSet()
 	for _, root := range []string{".", "../../cmd/fleet-manager"} {

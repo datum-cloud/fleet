@@ -16,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -147,7 +148,7 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
 	}
 	now := c.now()
-	if refusal := c.identityCurrent(device, now); refusal != nil {
+	if refusal := identityRefusal(device, now, c.config().DiscoveryMaxAge); refusal != nil {
 		return refusal
 	}
 	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now, UnverifiedHandoff: c.Config.UnverifiedHandoff})
@@ -166,8 +167,13 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonDeviceNotActive, "the Device is not Active")
 	}
 	allocation := &metal.MachineAllocation{}
-	if admission.Reader == nil || admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation) != nil {
+	if admission.Reader == nil {
 		return refuse(ReasonHolderMismatch, "the allocation's pinned HTTPS install inputs cannot be read")
+	}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation); apierrors.IsNotFound(err) {
+		return refuse(ReasonHolderMismatch, "no allocation %s holds the pinned HTTPS install inputs", ref.Name)
+	} else if err != nil {
+		return undecided(ReasonHolderMismatch, "waiting: the allocation's pinned HTTPS install inputs could not be read: %v", err)
 	}
 	if allocation.Status.Phase != metal.AllocationActive || !allocation.DeletionTimestamp.IsZero() || allocation.Spec.AllocationOnly || allocation.Spec.DeviceRef.Name != device.Name || string(device.UID) == "" || allocation.Labels[ops.LabelDeviceUID] != string(device.UID) || allocation.Spec.HTTPSInstall == nil {
 		return refuse(ReasonHolderMismatch, "no active HTTPS install allocation names this Device incarnation")
@@ -191,6 +197,9 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	}
 	if matches != 1 {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
+	}
+	if refusal := storageUnread(device, ReasonTargetDisks); refusal != nil {
+		return refusal
 	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
@@ -247,17 +256,25 @@ func checkNoOccupant(ctx context.Context, admission *Admission) *Refusal {
 	return nil
 }
 
+func storageUnread(device *inventory.Device, reason string) *Refusal {
+	if read := cleaning.StorageUnread(device); read != nil {
+		return undecided(reason, "waiting for discovery to read the server's storage, so its disks can be checked: %s", read.Message)
+	}
+	return nil
+}
+
 // checkTargetSerial requires discovery's System to report exactly one drive
 // with the serial, not in a RAID volume. A System whose Storage the BMC did
 // not report is unknown, so the operator's serial stands and the installer's
-// on-host match is the guard.
+// on-host match is the guard. Storage the BMC reports but discovery could not
+// read is undecided, so the installation waits for the next read.
 func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 	system := discoveredSystem(device)
 	if system == nil {
 		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
 	}
 	if system.Storage == nil {
-		return nil
+		return storageUnread(device, ReasonTargetDisks)
 	}
 	var matched []inventory.ObservedDrive
 	for _, drive := range system.Storage.Drives {

@@ -551,16 +551,21 @@ func (k HTTPSBurnIn) burnInWindow(ctx context.Context, work *site.Work, core HTT
 // running by the end of the fetch window, or a server that powers off
 // first, is an unknown outcome.
 func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}
 		status, read, err := k.burnInWindow(ctx, work, core, plan, window)
 		if err != nil {
 			return nil, err
+		}
+		if read && !status.Served.Loader && core.now().Before(window.Request.FetchExpires) {
+			if err := core.armedNIC(ctx, work, window, max(core.poll(), time.Second)); err != nil {
+				return nil, err
+			}
 		}
 		if read {
 			if _, err := core.servedLoader(status); err != nil {
@@ -581,7 +586,7 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 				case status.Served.Loader:
 					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the image never fetched its config"}
 				}
-				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else"}
+				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else" + k.bootNIC(work, core, plan)}
 			}
 		}
 		if read && powerErr == nil {
@@ -602,6 +607,19 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 	}
 }
 
+func (k HTTPSBurnIn) bootNIC(work *site.Work, core HTTPSInstall, plan burnInPlan) string {
+	if plan.boot.bootMAC == "" {
+		return ""
+	}
+	if note := core.otherNIC(work, plan.boot); note != "" {
+		return "; " + note
+	}
+	if _, recorded, err := journalEntry(work, burnInFlow.arm+armNIC); err == nil && !recorded {
+		return "; the BMC listed no HTTP boot option for this window's loader, so the NIC firmware booted from is unknown"
+	}
+	return ""
+}
+
 // awaitVerdict waits for the image's one verdict and proves it: one report,
 // from the source the window is pinned to, for the admitted server, no
 // sooner after the workload began than the plan's duration, in the window
@@ -610,10 +628,10 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 // a lost window, a report window that ends, an image whose last status is
 // stale, or a server that powers off without a verdict.
 func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}

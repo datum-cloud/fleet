@@ -2,6 +2,8 @@ package bmcdiscovery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sync"
 	"time"
@@ -26,6 +28,7 @@ type Reconciler struct {
 	Namespace string
 	Project   string
 	BMC       BMC
+	Requests  client.Reader
 	// Interval, RetryBase and MinContact are Config's durations.
 	Interval, RetryBase, MinContact time.Duration
 	Now                             func() time.Time
@@ -36,13 +39,18 @@ type Reconciler struct {
 	contacts map[string]time.Time
 }
 
-// target is the in-memory attempt schedule of one Device. It is rebuilt
-// after a restart, which therefore contacts each BMC once more.
+const acceptedRetries = 1
+
+// target is the in-memory attempt schedule of one Device.
 type target struct {
-	next     time.Time
-	failures int
-	version  string
-	endpoint string
+	next      time.Time
+	failures  int
+	version   string
+	endpoint  string
+	accepted  bool
+	refused   bool
+	misses    int
+	unwritten *attempt
 }
 
 func (r *Reconciler) now() time.Time {
@@ -67,13 +75,37 @@ func (r *Reconciler) credentialsFor(ctx context.Context, key types.NamespacedNam
 	return out, nil
 }
 
+func versionSHA256(version string) string {
+	sum := sha256.Sum256([]byte(version))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *Reconciler) seed(key types.NamespacedName, endpoint, version string, status *inventory.DeviceStatus) {
+	if r.targets == nil {
+		r.targets, r.contacts = map[types.NamespacedName]*target{}, map[string]time.Time{}
+	}
+	if r.targets[key] != nil || status.Discovery == nil || status.Discovery.LastCredential == nil {
+		return
+	}
+	last := status.Discovery.LastCredential
+	if last.Endpoint != endpoint || last.SecretVersionSHA256 != versionSHA256(version) {
+		return
+	}
+	t := &target{version: version, endpoint: endpoint, accepted: last.Accepted, refused: !last.Accepted}
+	if t.refused {
+		t.next = last.SentAt.Add(r.Interval)
+	}
+	r.targets[key] = t
+}
+
 // due reports whether the Device's BMC should be contacted now, or else how
 // long until it should be.
-func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, now time.Time) (bool, time.Duration) {
+func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, status *inventory.DeviceStatus, now time.Time, requested bool) (bool, time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.seed(key, endpoint, version, status)
 	t := r.targets[key]
-	if t != nil && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
+	if t != nil && (!requested || t.refused || t.misses > 0) && t.version == version && t.endpoint == endpoint && now.Before(t.next) {
 		return false, t.next.Sub(now)
 	}
 	if last, ok := r.contacts[endpoint]; ok && now.Before(last.Add(r.MinContact)) {
@@ -83,7 +115,7 @@ func (r *Reconciler) due(key types.NamespacedName, endpoint, version string, now
 }
 
 // record schedules the next attempt after one finished.
-func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, uncertain bool, now time.Time) time.Duration {
+func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, a *attempt, requested bool, now time.Time) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.targets == nil {
@@ -95,8 +127,26 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 		t = &target{version: version, endpoint: endpoint}
 		r.targets[key] = t
 	}
+	t.unwritten = nil
+	if requested {
+		t.failures = 0
+	}
+	switch {
+	case a.accepted:
+		t.accepted, t.refused, t.misses = true, false, 0
+	case a.rejected:
+		t.accepted, t.refused, t.misses = false, true, 0
+	case a.stuck:
+	case a.sent && t.accepted && t.misses < acceptedRetries:
+		t.misses++
+	case a.sent:
+		t.accepted, t.refused, t.misses = false, true, 0
+	}
+	if a.sent {
+		a.credential = &inventory.CredentialAttempt{SentAt: a.at, Endpoint: endpoint, SecretVersionSHA256: versionSHA256(version), Accepted: t.accepted && t.misses == 0}
+	}
 	wait := r.Interval
-	if uncertain {
+	if a.uncertain && !(a.sent && t.refused) {
 		t.failures++
 		wait = r.RetryBase << min(t.failures-1, 20)
 		if wait <= 0 || wait > r.Interval {
@@ -107,6 +157,23 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 	}
 	t.next = now.Add(wait)
 	return wait
+}
+
+func (r *Reconciler) unwritten(key types.NamespacedName, endpoint, version string) *attempt {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t := r.targets[key]; t != nil && t.version == version && t.endpoint == endpoint {
+		return t.unwritten
+	}
+	return nil
+}
+
+func (r *Reconciler) retain(key types.NamespacedName, a *attempt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t := r.targets[key]; t != nil {
+		t.unwritten = a
+	}
 }
 
 func (r *Reconciler) forget(key types.NamespacedName) {
@@ -140,11 +207,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	now := r.now()
 	endpoint := device.Spec.BMC.Endpoint
 	status := &device.DeepCopyObject().(*inventory.Device).Status
-	contactNow, wait := r.due(req.NamespacedName, endpoint, cred.Version, now)
+	requested, err := r.refreshRequested(ctx, &device)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	contactNow, wait := r.due(req.NamespacedName, endpoint, cred.Version, &device.Status, now, requested)
+	observed := r.unwritten(req.NamespacedName, endpoint, cred.Version)
 	if contactNow {
 		a := contact(ctx, r.BMC, endpoint, cred, credErr, now)
-		wait = r.record(req.NamespacedName, endpoint, cred.Version, a.uncertain, now)
-		apply(status, a, device.Generation)
+		wait = r.record(req.NamespacedName, endpoint, cred.Version, &a, requested, now)
+		observed = &a
+	}
+	if observed != nil {
+		apply(status, *observed, device.Generation)
 	}
 	var all inventory.DeviceList
 	if err := r.Devices.List(ctx, &all); err != nil {
@@ -156,12 +231,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		patch := client.MergeFromWithOptions(device.DeepCopyObject().(*inventory.Device), client.MergeFromWithOptimisticLock{})
 		device.Status = *status
 		if err := r.Devices.Status().Patch(ctx, &device, patch); err != nil {
-			// The observation is not retained; contact again, still subject
-			// to the per-endpoint gap.
-			r.forget(req.NamespacedName)
+			r.retain(req.NamespacedName, observed)
 			return reconcile.Result{}, err
 		}
 	}
+	r.retain(req.NamespacedName, nil)
 	return reconcile.Result{RequeueAfter: wait}, nil
 }
 

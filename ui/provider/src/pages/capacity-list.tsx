@@ -16,7 +16,7 @@ import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
 import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
-import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
+import { capacityActions, slotPlace, useCapacityDevices, useCapacitySlots, useHardwareModels, useProjectLabels, withBinding, type SlotRecords } from '../lib/reservation';
 import { joinServers } from '../lib/server-list';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { useCallback, useMemo, useState } from 'react';
@@ -68,7 +68,8 @@ export default function CapacityList() {
   const serverDevices = namespace ? undefined : devicesRead.list;
   // Planned slots, listed beside installed servers; a pool or namespace view lists sale records alone.
   const slotsRead = useCapacitySlots(!!capacities && !namespace);
-  const slotRecords = namespace ? undefined : slotsRead.records;
+  const modelsRead = useHardwareModels(!!capacities && !namespace);
+  const slotRecords = useMemo(() => (namespace || !slotsRead.records ? undefined : { ...slotsRead.records, types: modelsRead.types }), [namespace, slotsRead.records, modelsRead.types]);
   const projectLabel = useProjectLabels(bound?.flatMap((capacity) => [capacity.reservedFor, capacity.machineProject]) ?? []);
   // A reserved server with no Machine bound offers Deliver a machine unless its
   // project already has one waiting on the class: those projects' Machines are read.
@@ -76,7 +77,7 @@ export default function CapacityList() {
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
   const rows = useMemo(
     () =>
-      bound && joinServers(bound, serverDevices, slotRecords?.claims).map(({ device: listed, capacity, extra, slot, arrived }): CapacityTableRow => {
+      bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, extra, slot, arrived }): CapacityTableRow => {
         if (!capacity && slot) return plannedSlotRow(slot, slotRecords);
         if (!capacity) return unregisteredRow(listed!, serverDevices ?? []);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
@@ -107,10 +108,12 @@ export default function CapacityList() {
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
         };
       }),
-    [bound, serverDevices, slotRecords, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
+    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data]
   );
   const shown = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.state, filters.server]);
-  const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || devicesRead.loaded || devicesRead.failed);
+  // Hardware models say which Devices and planned slots are servers; until they are read, none of those is known not to be.
+  const modelsUnread = !namespace && modelsRead.failed;
+  const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || ((devicesRead.loaded || devicesRead.failed) && (!!slotsRead.records || slotsRead.failed) && !!modelsRead.types));
   const deletion = useDeleteMachineCapacity();
   const [marking, setMarking] = useState<CapacityTableRow>();
   const [attaching, setAttaching] = useState<CapacityTableRow>();
@@ -147,6 +150,12 @@ export default function CapacityList() {
       {!isLoading && !error && !namespace && devicesRead.failed && (
         <Alert variant="warning" data-testid="fleet-plugin-capacity-devices-unread">
           <AlertDescription>Devices could not be read, so servers without a sale record are not listed.</AlertDescription>
+        </Alert>
+      )}
+
+      {!isLoading && !error && modelsUnread && (
+        <Alert variant="warning" data-testid="fleet-plugin-capacity-models-unread">
+          <AlertDescription>Hardware models could not be read, so planned slots and Devices without a sale record or a function are not listed.</AlertDescription>
         </Alert>
       )}
 

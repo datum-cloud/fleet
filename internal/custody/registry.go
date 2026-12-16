@@ -69,6 +69,16 @@ type Kind struct {
 	// Supersedes means a newer pending operation of this kind for the same
 	// authority cancels an older pending one.
 	Supersedes bool
+	// Stoppable means the coordinator stops a running operation of this
+	// kind when its requester asks or when the holder no longer matches its
+	// authority. Its objects implement ops.Stoppable, and its digest covers
+	// only their InputSpec. See Coordinator.stopActive.
+	Stoppable bool
+	BMCOnly   bool
+	// AdmitWithin, when positive, is how long after its create an operation
+	// of this kind may wait for admission. One still pending then is
+	// cancelled with Expired.
+	AdmitWithin time.Duration
 	// BootInterface names the Device interface whose MAC the snapshot
 	// captures, if the kind boots the server.
 	BootInterface func(ops.Operation) string
@@ -166,6 +176,7 @@ type Refusal struct {
 	// it reads is unreachable. The operation stays Pending and is checked
 	// again; it is never admitted on an undecided check.
 	Retry bool
+	Cause error
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -193,6 +204,12 @@ const (
 	ReasonInvalidEvidence        = "InvalidEvidence"
 	ReasonUndeclared             = "UndeclaredReason"
 	ReasonSnapshotInvalid        = "SnapshotInvalid"
+	// ReasonStopped ends a stoppable operation that was stopped: cancelled
+	// while pending, or settled by the site after the stop.
+	ReasonStopped = "Stopped"
+	// ReasonStopping is the status reason of an operation the coordinator
+	// is stopping. It is never a result reason.
+	ReasonStopping = "Stopping"
 )
 
 // Reasons the site framework raises for any kind.
@@ -208,6 +225,10 @@ const (
 	ReasonStale             = "Stale"
 	ReasonStepFailed        = "StepFailed"
 )
+
+const ReasonBMCSystemUnanswered = "BMCSystemUnanswered"
+
+const ReasonBMCRedfishStuck = "BMCRedfishStuck"
 
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed
@@ -226,9 +247,9 @@ func Unproven(status ops.OperationStatus) bool {
 
 // sharedReasons are the reasons every kind may raise.
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
-	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
+	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonBMCSystemUnanswered, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
 	ReasonSharedPublicKey, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
-	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid}
+	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid, ReasonStopped, ReasonAdoptedDevice}
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 
@@ -289,6 +310,9 @@ func (r *Registry) Register(kind Kind) error {
 	}
 	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
 		return fmt.Errorf("%s: proof of success needs required evidence", name)
+	}
+	if _, ok := kind.New().(ops.Stoppable); kind.Stoppable && !ok {
+		return fmt.Errorf("%s: a stoppable kind's objects implement ops.Stoppable", name)
 	}
 	if _, ok := r.kinds[name]; ok {
 		return fmt.Errorf("%s is already registered", name)

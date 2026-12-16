@@ -3,6 +3,7 @@ package capacity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,9 +11,11 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -290,5 +293,60 @@ func TestAFailedCommissioningTakesTheServerOutOfThePool(t *testing.T) {
 	}
 	if found := latest(passed, late, refused, again); found.Failed != "" || found.Evidence.Result != ops.CommissioningPassed || !found.FinishedAt.Equal(start.Add(3*time.Hour)) {
 		t.Fatalf("a newer passed run did not replace the failure: %+v", found)
+	}
+}
+
+// forbidAllocations answers every MachineAllocation list as forbidden, as a
+// projector role that does not grant it yet does.
+type forbidAllocations struct{ client.Client }
+
+func (c forbidAllocations) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*metal.MachineAllocationList); ok {
+		return apierrors.NewForbidden(schema.GroupResource{Group: metal.GroupVersion.Group, Resource: "machineallocations"}, "", errors.New("example: not granted"))
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// TestAnUnreadableAllocationListNeverPreparesCapacity projects capacity
+// through a reader that may not list MachineAllocations. Whether an
+// allocation adopted the server is then unknown, so no capacity is Prepared
+// or offered, whether or not it carries the marker. A released adopted server
+// whose marker staff cleared must not re-pool on an earlier passing
+// commissioning because the role lags.
+func TestAnUnreadableAllocationListNeverPreparesCapacity(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: "default", UID: "device-one"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Model: "example", Serial: "SERIAL-1", SystemUUID: "00000000-0000-4000-8000-000000000001"}}}
+	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: device.Namespace, Annotations: map[string]string{RegisteredDeviceUID: string(device.UID)}}, Spec: metal.MachineCapacitySpec{DeviceClaimRef: metal.LocalReference{Name: device.Name}, DeviceRef: &metal.LocalReference{Name: device.Name}}}
+	finished := metav1.NewTime(time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC))
+	raw, err := json.Marshal(ops.CommissioningEvidence{Result: ops.CommissioningPassed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := &ops.DeviceCommissioning{ObjectMeta: metav1.ObjectMeta{Name: "before-adoption", Namespace: device.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}}
+	passed.Spec.DeviceRef.Name = device.Name
+	passed.Status = ops.OperationStatus{Phase: ops.PhaseSucceeded, FinishedAt: &finished, Admission: &ops.OperationAdmission{Fence: 1}, AdmittedAt: &finished, Evidence: &runtime.RawExtension{Raw: raw}}
+	projector := &Projector{Reader: forbidAllocations{fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, passed).Build()}}
+
+	adopted := capacity.DeepCopyObject().(*metal.MachineCapacity)
+	adopted.Spec.Adoption = &metal.MachineAdoption{Hardware: metal.Hardware{CPU: metal.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: metal.HardwareMemory{Capacity: "2Gi"}}}
+	cleared := adopted.DeepCopyObject().(*metal.MachineCapacity)
+	cleared.Spec.Adoption = nil
+	for name, subject := range map[string]*metal.MachineCapacity{"adopted": adopted, "marker cleared after release": cleared, "never adopted": capacity} {
+		projection, err := projector.Evaluate(context.Background(), subject)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		prepared := apiMeta.FindStatusCondition(projection.Conditions, custody.ConditionPrepared)
+		if prepared == nil || prepared.Status == metav1.ConditionTrue || prepared.Reason != custody.ReasonAllocationsUnreadable || projection.Available() {
+			t.Fatalf("%s: projected %+v", name, projection.Conditions)
+		}
+		if offered, _, err := projector.Offer(context.Background(), subject); err != nil || offered {
+			t.Fatalf("%s: offered %v, %v", name, offered, err)
+		}
 	}
 }

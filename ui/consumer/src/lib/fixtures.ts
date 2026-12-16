@@ -200,6 +200,11 @@ export const fixtureMachines = {
       machines[i] = { ...machine, status: { ...machine.status, power: { state } } };
     }, FIXTURE_POWER_DELAY_MS);
   },
+  restart: (name: string, request: string): void => {
+    const index = machines.findIndex((c) => c.metadata.name === name);
+    if (index === -1) throw new ApiError(404, `machines "${name}" not found`);
+    machines[index] = { ...machines[index], spec: { ...machines[index].spec, restartRequest: request } };
+  },
   // Releasing keeps the Machine until Fleet frees its capacity and removes the
   // finalizer; nothing does that in fixture mode, so it stays Releasing.
   release: (name: string): void => {

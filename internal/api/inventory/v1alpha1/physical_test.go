@@ -38,7 +38,7 @@ func TestManualInventoryRecordsPassAdmission(t *testing.T) {
 		}
 		kind, ok := record["kind"].(string)
 		if !ok || crds[kind] == nil {
-			t.Fatal("expected one of the six physical kinds")
+			t.Fatal("expected one of the physical inventory kinds")
 		}
 		seen[kind] = true
 		if *inventoryRecords == manualInventoryExample {
@@ -60,8 +60,8 @@ func TestManualInventoryRecordsPassAdmission(t *testing.T) {
 	if count == 0 {
 		t.Fatal("no inventory records validated")
 	}
-	if *inventoryRecords == manualInventoryExample && len(seen) != 6 {
-		t.Fatal("manual example must exercise all six physical kinds")
+	if *inventoryRecords == manualInventoryExample && len(seen) != 8 {
+		t.Fatal("manual example must exercise the eight physical kinds it documents")
 	}
 	t.Logf("validated %d records for create and unchanged update; no API writes", count)
 }

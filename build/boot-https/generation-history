@@ -4,4 +4,4 @@
 # hack/boot-https/previous-image. Changing the number starts a new history
 # on every publish line: no publish carries anything from an image built
 # before the change.
-1
+2

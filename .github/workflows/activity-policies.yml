@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   test-activity-policies:
-    uses: datum-cloud/actions/.github/workflows/test-activity-policies.yaml@v1.32.0
+    uses: datum-cloud/actions/.github/workflows/test-activity-policies.yaml@v1.33.1
     with:
       policies-path: config/milo/activity/policies
       tests-path: test/activity-policies

@@ -115,6 +115,9 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
 	}
+	if refusal := storageUnread(admission.Device, ReasonDiskWipeDiskUnknown); refusal != nil {
+		return refusal
+	}
 	system := discoveredSystem(admission.Device)
 	if system == nil || system.Storage == nil {
 		return refuse(ReasonDiskWipeDiskUnknown, "the BMC must report the server's drives before a disk wipe: the Device's hardware record lists no drives for the recorded system, so no disk can be checked")

@@ -44,6 +44,8 @@ type Config struct {
 	Concurrency int `json:"concurrency,omitempty"`
 	// HealthProbeAddress serves /healthz and /readyz; empty disables them.
 	HealthProbeAddress string `json:"healthProbeAddress,omitempty"`
+
+	RefreshForInstallations bool `json:"refreshForInstallations,omitempty"`
 }
 
 // LoadConfig reads, defaults and validates a configuration file.

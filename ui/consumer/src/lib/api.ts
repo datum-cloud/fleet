@@ -235,6 +235,31 @@ export async function setMachinePower(projectId: string, name: string, state: Po
   });
 }
 
+// A restart sets spec.restartRequest to a new value. Fleet restarts the
+// server once for each value, so each click asks for one restart.
+export function restartRequest(now: number = Date.now()): string {
+  return `restart-${now.toString(36)}`;
+}
+
+export async function restartMachine(projectId: string, name: string): Promise<void> {
+  const request = restartRequest();
+  if (USE_FIXTURES) return fixtureMachines.restart(name, request);
+  await proxyFetch<unknown>(projectId, `${MACHINES_PATH}/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    body: { spec: { restartRequest: request } },
+    contentType: 'application/merge-patch+json',
+  });
+}
+
+export function useRestartMachine(projectId: string | undefined): UseMutationResult<void, ApiError, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name) => restartMachine(projectId as string, name),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+  });
+}
+
 export function useSetMachinePower(
   projectId: string | undefined
 ): UseMutationResult<void, ApiError, { name: string; state: PowerState }> {

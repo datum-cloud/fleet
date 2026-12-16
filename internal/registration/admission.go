@@ -176,15 +176,16 @@ func slotNamed(capacity *metal.MachineCapacity) error {
 	return nil
 }
 
-const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, Location, reservation, reservation release policy and HTTPS install target, and while planned its expected machine profile and delivery date; registration annotations cannot be added, changed or removed except by attaching a Device"
+const mutationDisabled = "registered capacity changes only its allocation policy, cleaning policy, pool label, Location, reservation, reservation release policy, HTTPS install target and adoption, and while planned its expected machine profile and delivery date; registration annotations cannot be added, changed or removed except by attaching a Device"
 
 // evaluateUpdate admits an update of capacity. An update that sets the
 // Device of planned capacity is an attach; see evaluateAttach. Otherwise
 // the update changes only the allocation policy, the cleaning policy
 // reference, the pool label, the Location, the reservation, the reservation
-// release policy and the HTTPS install target, and, while the capacity is
-// planned, its expected machine profile and delivery date. Planned capacity
-// stays Disabled and has no HTTPS install target. While the capacity is
+// release policy, the HTTPS install target and the adoption, and, while the
+// capacity is planned, its expected machine profile and delivery date.
+// Planned capacity stays Disabled and has no HTTPS install target or
+// adoption; adopted capacity follows evaluateAdoption. While the capacity is
 // Enabled, the only change is to Disabled or to its reservation and its
 // release policy, which change who may hold the server and nothing about
 // the server. Enabling
@@ -211,6 +212,9 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 		return errors.New(mutationDisabled)
 	case !next.Spec.HasDevice():
 		return handler.evaluatePlannedUpdate(ctx, name, request.UserInfo, previous, next)
+	}
+	if err := handler.evaluateAdoption(ctx, name, request, previous, next); err != nil {
+		return err
 	}
 	enabled := func(capacity metal.MachineCapacity) bool { return capacity.Spec.AllocationPolicy == "Enabled" }
 	unchanged := previous.Spec.AllocationPolicy == next.Spec.AllocationPolicy && reflect.DeepEqual(previous.Spec.CleaningPolicyRef, next.Spec.CleaningPolicyRef) && previous.Labels[PoolLabel] == next.Labels[PoolLabel]
@@ -275,8 +279,9 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 // onlyChangeableFields reports whether an update that attaches no Device
 // changes nothing but the allocation policy, the cleaning policy reference,
 // the pool label, the Location, the reservation, the reservation release
-// policy and the HTTPS install target, and, while the capacity is planned,
-// its expected machine profile and delivery date. Once a Device is attached
+// policy, the HTTPS install target and the adoption, and, while the
+// capacity is planned, its expected machine profile and delivery date. The
+// adoption has its own rules; see evaluateAdoption. Once a Device is attached
 // the expectations are history and are frozen. The DeviceClaim, the Device,
 // the reclaim policy and all other metadata, the registration annotations
 // included, never change here.
@@ -286,6 +291,7 @@ func onlyChangeableFields(previous, next metal.MachineCapacity) bool {
 		capacity.Spec.AllocationPolicy, capacity.Spec.CleaningPolicyRef, capacity.Spec.ReservedFor, capacity.Spec.ReservationReleasePolicy = "", metal.LocalReference{}, nil, ""
 		capacity.Spec.LocationRef = nil
 		capacity.Spec.HTTPSInstall = nil
+		capacity.Spec.Adoption = nil
 		if planned {
 			capacity.Spec.ExpectedMachineProfileRef, capacity.Spec.ExpectedDelivery = nil, ""
 		}
@@ -321,6 +327,8 @@ func (handler *Handler) evaluatePlannedUpdate(ctx context.Context, name string, 
 		return errors.New("capacity cannot leave Disabled: no Device is attached; planned capacity is never available")
 	case next.Spec.HTTPSInstall != nil:
 		return errors.New("planned capacity has no HTTPS install target; set it after a Device is attached")
+	case next.Spec.Adoption != nil:
+		return errors.New("planned capacity adopts nothing; adopt after a Device is attached")
 	case next.Spec.ExpectedMachineProfileRef == nil || next.Spec.ExpectedMachineProfileRef.Name == "":
 		return errors.New("planned capacity requires expectedMachineProfileRef")
 	case reflect.DeepEqual(previous.Spec.ExpectedMachineProfileRef, next.Spec.ExpectedMachineProfileRef):
@@ -428,6 +436,9 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	}
 	if err := slotNamed(&capacity); err != nil {
 		return err
+	}
+	if capacity.Spec.Adoption != nil {
+		return errors.New("an adoption is set by an update of registered capacity, once its cleaning policy and reservation are set")
 	}
 	if capacity.Spec.AllocationPolicy != "Disabled" || capacity.Spec.ReclaimPolicy != "Retain" || capacity.Spec.CleaningPolicyRef.Name != "" || !reflect.DeepEqual(capacity.Status, metal.MachineCapacityStatus{}) || len(capacity.OwnerReferences) != 0 || len(capacity.Finalizers) != 0 {
 		return errors.New("only Disabled/Retain registration with an explicitly unconfigured cleaning policy and no status or ownership is supported")
@@ -549,7 +560,7 @@ func (handler *Handler) profileExists(ctx context.Context, project Project, acto
 // annotations, as an installed registration pins them; every other field,
 // the reservation, pool label and Location included, is unchanged. It runs
 // the checks of an installed registration and also requires that the Device
-// matches the identity the DeviceClaim expects and is the only identified,
+// names the DeviceType the DeviceClaim expects and is the only identified,
 // non-Retired Device recorded at the claim. Two attaches of one capacity
 // race on its resourceVersion, so only one persists.
 func (handler *Handler) evaluateAttach(ctx context.Context, name string, request admission.Request, previous, next metal.MachineCapacity) error {
@@ -587,8 +598,7 @@ func (handler *Handler) evaluateAttach(ctx context.Context, name string, request
 		return err
 	}
 	if !capacity.MatchesClaim(claim, device) {
-		expected, recorded := claim.Spec.ExpectedIdentity, device.Spec.Identity
-		return fmt.Errorf("selected Device is %q, not the %q its DeviceClaim expects; correct the claim to accept a substitute", strings.TrimSpace(recorded.Manufacturer+" "+recorded.Model), strings.TrimSpace(expected.Manufacturer+" "+expected.Model))
+		return fmt.Errorf("selected Device is not the hardware model its DeviceClaim expects: %s; correct the claim to accept a substitute", capacity.ModelMismatch(claim, device))
 	}
 	if err := onlyCandidate(ctx, project, claim, device); err != nil {
 		return err

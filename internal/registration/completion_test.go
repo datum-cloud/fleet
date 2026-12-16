@@ -146,7 +146,7 @@ func TestCompletionRefusesEveryOtherDeviceField(t *testing.T) {
 		"endpoint":      func(d *inventory.Device) { d.Spec.BMC = &inventory.BMC{Endpoint: "https://192.0.2.21:443"} },
 		"no BMC":        func(d *inventory.Device) { d.Spec.BMC = nil },
 		"lifecycle":     func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning },
-		"role":          func(d *inventory.Device) { d.Spec.Role = "power" },
+		"function":      func(d *inventory.Device) { d.Spec.Function = "power" },
 		"serial":        func(d *inventory.Device) { d.Spec.Identity.Serial = "other" },
 		"model":         func(d *inventory.Device) { d.Spec.Identity.Model = "other" },
 		"provider host": func(d *inventory.Device) { d.Spec.ProviderHostRef = &inventory.ExternalReference{ID: "other"} },

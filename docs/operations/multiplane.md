@@ -638,9 +638,10 @@ name is derived from its assignment, and that the assignment is valid. While
 dispatch is on it starts each unanswered assignment that has no stored
 result, through the site runner, which fences and checks every step. An
 assignment below the Device's stored fence is refused. It publishes the
-fence it has seen for the Device and, for an assignment, its stored result,
-and it forgets a result once the coordinator has labelled the handoff
-answered. It writes a report only when its contents change, and the
+fence it has seen for the Device. For an assignment, it publishes the result
+that the handoff already carries, or else its stored result. It forgets a
+result once the coordinator has labelled the handoff answered. It writes a
+report only when its contents change, and the
 coordinator reads the last report written, with no age limit. See
 [site execution](site-execution.md#the-site-process).
 

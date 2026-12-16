@@ -123,6 +123,23 @@ func TestServiceInstallation(t *testing.T) {
 				}
 			})
 		}
+		for scenario, waits := range map[string]bool{"a drive could not be read": true, "the server reports no storage": false} {
+			t.Run(scenario, func(t *testing.T) {
+				current := device.DeepCopyObject().(*inventory.Device)
+				current.Status.Discovery.Inventory.Systems[0].Storage = nil
+				if waits {
+					current.Status.Conditions = append(current.Status.Conditions, storageLeftOut)
+				}
+				for gate, refusal := range map[string]*Refusal{
+					"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: current, Reader: env.admin, Operation: operation}),
+					"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, current, operation),
+				} {
+					if refusal == nil || refusal.Reason != ReasonTargetDisks || refusal.Retry != waits {
+						t.Errorf("%s refusal = %+v, want waits %t", gate, refusal, waits)
+					}
+				}
+			})
+		}
 	})
 	for _, scenario := range []string{"admitted", "wrong-disk", "wrong-mac", "inventory-drift", "no-first-boot", "wrong-first-boot"} {
 		t.Run("allocation-https/"+scenario, func(t *testing.T) {
@@ -252,6 +269,100 @@ func TestServiceInstallation(t *testing.T) {
 		if snapshot.Extra[SnapshotSystemID] != "System-1" || snapshot.BMCEndpoint == "" || snapshot.SystemUUID == "" || snapshot.BMCPublicKeySHA256 == "" {
 			t.Fatalf("snapshot = %+v", snapshot)
 		}
+	})
+
+	t.Run("a staff install waits for discovery that went stale, then is admitted", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		key := device.Status.Discovery.TLS.PublicKeySHA256
+		fence := e.custody(device.Name).Spec.Fence
+		e.discover(device, key, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		operation := e.serviceInstallation(device, nil)
+		if outcome := e.settle(device.Name); outcome.RequeueAfter == 0 {
+			t.Fatalf("a waiting staff install asked for no recheck: %+v", outcome)
+		}
+		status := e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		if !strings.Contains(status.Message, "waiting for discovery to read the BMC again") {
+			t.Fatalf("message = %q, want it to say what the install waits for", status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+		e.discover(device, key, e.clock.Now())
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+	})
+
+	t.Run("a staff install waiting on a stuck Redfish service names it", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		device.Status.Conditions = append(device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: metav1.ConditionFalse,
+			Reason: ReasonBMCRedfishStuck, Message: "refused", ObservedGeneration: device.Generation, LastTransitionTime: metav1.NewTime(e.clock.Now())})
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		for _, want := range []string{"Redfish service", "refuses every request", "out of band"} {
+			if !strings.Contains(status.Message, want) {
+				t.Fatalf("message = %q, want it to name the stuck Redfish service", status.Message)
+			}
+		}
+		if strings.Contains(status.Message, "older than") || strings.Contains(status.Message, "credential") {
+			t.Fatalf("message = %q, want neither stale discovery nor a credential blamed", status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a staff install waiting for discovery expires with what it waited for", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		e.discover(device, device.Status.Discovery.TLS.PublicKeySHA256, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		e.clock.Advance(DefaultStaffExpiry + time.Minute)
+		e.settle(device.Name)
+		status := e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
+		if !strings.Contains(status.Message, "discovery is older than") {
+			t.Fatalf("message = %q, want the condition it waited for", status.Message)
+		}
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a staff install waiting for discovery fails when the refresh finds another identity", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		key := device.Status.Discovery.TLS.PublicKeySHA256
+		fence := e.custody(device.Name).Spec.Fence
+		e.discover(device, key, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		e.discover(device, key, e.clock.Now())
+		device.Status.Conditions[0].Status = metav1.ConditionFalse
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
+		e.requireUntouched(device.Name, fence)
+	})
+
+	t.Run("a staff install fails at once when discovery found another identity", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		device.Status.Conditions[0].Status = metav1.ConditionFalse
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceIdentityMismatch)
+		e.requireUntouched(device.Name, fence)
 	})
 
 	t.Run("a staff install of an allocated or releasing Device is refused", func(t *testing.T) {
@@ -544,6 +655,65 @@ func TestCheckTargetSerial(t *testing.T) {
 				t.Fatalf("reason = %s", refusal.Reason)
 			}
 		})
+	}
+}
+
+var storageLeftOut = metav1.Condition{Type: inventory.ConditionDocumentsRead, Status: metav1.ConditionFalse, Reason: inventory.ReasonStorageUnread, Message: "System 1 storage left out, Drive 0: redfish: HTTP 500"}
+
+func TestWipesWaitForStorageDiscoveryCouldNotRead(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-unread", Namespace: "default", UID: "device-unread"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(7)}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(7)}}}}}}
+	unread := device.DeepCopyObject().(*inventory.Device)
+	unread.Status.Conditions = []metav1.Condition{storageLeftOut}
+	allocation := &metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-unread", Namespace: "default"}}
+	reader := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(allocation).Build()
+	release := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe", Namespace: "default"}, Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated(allocation.Name))}}
+	staff := &ops.DeviceDiskWipe{ObjectMeta: metav1.ObjectMeta{Name: "diskwipe", Namespace: "default"}, Spec: diskWipeSpec(device)}
+	for name, tc := range map[string]struct {
+		check  func(*inventory.Device) *Refusal
+		reason string
+	}{
+		"a release's wipe": {func(d *inventory.Device) *Refusal {
+			return checkWipePlan(context.Background(), &Admission{Operation: release, Device: d, Reader: reader})
+		}, ReasonPlanMismatch},
+		"a staff disk wipe": {func(d *inventory.Device) *Refusal {
+			return checkDiskWipe(context.Background(), &Admission{Operation: staff, Device: d, Reader: reader, Now: time.Now()})
+		}, ReasonDiskWipeDiskUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if refusal := tc.check(unread); refusal == nil || refusal.Reason != tc.reason || !refusal.Retry {
+				t.Fatalf("storage left out: refusal = %+v, want one that waits", refusal)
+			}
+			if refusal := tc.check(device); refusal == nil || refusal.Reason != tc.reason || refusal.Retry {
+				t.Fatalf("no storage reported: refusal = %+v, want a final one", refusal)
+			}
+		})
+	}
+}
+
+func TestAnInstallWaitsForStorageDiscoveryCouldNotRead(t *testing.T) {
+	device := func(status metav1.ConditionStatus, reason string, storage *inventory.ObservedStorage) *inventory.Device {
+		return &inventory.Device{
+			Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(7)}},
+			Status: inventory.DeviceStatus{
+				Discovery:  &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{ID: "System-1", UUID: uid(7), Storage: storage}}}},
+				Conditions: []metav1.Condition{{Type: inventory.ConditionDocumentsRead, Status: status, Reason: reason, Message: "System 1 storage left out, Drive 0: redfish: HTTP 500"}},
+			},
+		}
+	}
+	listed := &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{ID: "0", SerialNumber: "SN-A"}}}
+	refusal := checkTargetSerial(device(metav1.ConditionFalse, inventory.ReasonStorageUnread, nil), "SN-A")
+	if refusal == nil || refusal.Reason != ReasonTargetDisks || !refusal.Retry || !strings.Contains(refusal.Message, "Drive 0: redfish: HTTP 500") {
+		t.Fatalf("refusal = %+v", refusal)
+	}
+	for name, admitted := range map[string]*inventory.Device{
+		"the BMC reports no storage":       device(metav1.ConditionTrue, "DocumentsRead", nil),
+		"only another document failed":     device(metav1.ConditionFalse, "DocumentUnreadable", nil),
+		"this server's drives were listed": device(metav1.ConditionFalse, inventory.ReasonStorageUnread, listed),
+	} {
+		if refusal := checkTargetSerial(admitted, "SN-A"); refusal != nil {
+			t.Errorf("%s: refusal = %+v", name, refusal)
+		}
 	}
 }
 
@@ -947,5 +1117,61 @@ func TestNewRefusalMessagesFitStatus(t *testing.T) {
 	spec := ops.DeviceInstallationSpec{HTTPSInstall: &ops.HTTPSInstallInput{}, TargetDisks: []string{"serial:A", "serial:B"}}
 	if _, err := ServiceInstallSerial(spec); err == nil || len([]rune(err.Error())) > maxMessage {
 		t.Fatalf("serial refusal: %v", err)
+	}
+}
+
+func TestInstallationReadsThatFailWaitInsteadOfFailing(t *testing.T) {
+	scheme := newScheme(t)
+	unavailable := errors.New("etcdserver: request timed out")
+	failing := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return unavailable
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return unavailable
+		},
+	}).Build()
+	empty := fake.NewClientBuilder().WithScheme(scheme).Build()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-reads", Namespace: "default", UID: "device-reads"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{TLS: &inventory.ObservedTLS{PublicKeySHA256: strings.Repeat("ab", 32)}}
+
+	httpsInstall := func() *ops.DeviceInstallation {
+		spec := serviceInstallSpec(device)
+		spec.OperationEnvelope = envelope(device, providerUser, allocated("alloc-reads"))
+		spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: "02:00:00:00:00:01"}
+		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-reads", uid(7)), Namespace: "default", Labels: map[string]string{ops.LabelInstallationUID: uid(7)}}, Spec: spec}
+	}
+	sealedInstall := func() *ops.DeviceInstallation {
+		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-reads", uid(8)), Namespace: "default"}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: envelope(device, providerUser, allocated("alloc-reads")),
+			Image:             ops.ImageInput{Name: "debian-12", Digest: imageDigest}, Bootstrap: &ops.SealedInput{Ref: "seed", Digest: imageDigest}, BootInterface: "primary", Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot},
+		}}
+	}
+	installation := DeviceInstallationKind()
+	for name, tc := range map[string]struct {
+		check  func(client.Reader) *Refusal
+		reason string
+	}{
+		"the allocation of an HTTPS install": {func(reader client.Reader) *Refusal {
+			return checkAllocationHTTPSInstall(context.Background(), &Admission{Operation: httpsInstall(), Device: device, Reader: reader})
+		}, ReasonHolderMismatch},
+		"the sealed bootstrap payload": {func(reader client.Reader) *Refusal {
+			return installation.Check(context.Background(), &Admission{Operation: sealedInstall(), Device: device, Reader: reader})
+		}, ReasonBootstrapUnavailable},
+		"the other Devices for the BMC key": {func(reader client.Reader) *Refusal {
+			return (&Coordinator{Client: reader.(client.Client)}).sharedKey(context.Background(), device)
+		}, ReasonSharedPublicKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if refusal := tc.check(failing); refusal == nil || refusal.Reason != tc.reason || !refusal.Retry {
+				t.Fatalf("a read that failed: refusal = %+v, want a retried %s", refusal, tc.reason)
+			}
+			if name == "the other Devices for the BMC key" {
+				return
+			}
+			if refusal := tc.check(empty); refusal == nil || refusal.Reason != tc.reason || refusal.Retry {
+				t.Fatalf("an object that does not exist: refusal = %+v, want a final %s", refusal, tc.reason)
+			}
+		})
 	}
 }

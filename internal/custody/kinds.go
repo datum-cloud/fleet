@@ -16,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/sealed"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -258,10 +259,10 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
 				}
 				payload := &ops.SealedPayload{}
-				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); err != nil {
-					// Like every kind check, a read that fails refuses: the
-					// operation ends Failed and nothing is sent.
+				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); apierrors.IsNotFound(err) {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload cannot be read")
+				} else if err != nil {
+					return undecided(ReasonBootstrapUnavailable, "waiting: the sealed bootstrap payload could not be read: %v", err)
 				}
 				if sealed.Verify(payload, installation.Name, *reference) != nil {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
@@ -397,6 +398,9 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: reference.Name}, allocation); err != nil {
 		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
 	}
+	if refusal := storageUnread(admission.Device, ReasonPlanMismatch); refusal != nil {
+		return refusal
+	}
 	pin := allocation.Spec.CleaningPolicy
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), nil)
 	if err != nil {
@@ -427,12 +431,12 @@ func uncleanableDrive(wipe *ops.DeviceWipe) *Refusal {
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind(), DeviceDiskWipeKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind(), DeviceDiskWipeKind(), DeviceBMCResetKind(), DeviceManagementSessionKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules(), DiskWipeRules()) {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules(), DiskWipeRules(), BMCResetRules(), SessionRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}

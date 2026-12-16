@@ -96,9 +96,20 @@ func (api *liveAPI) actorWithUID(project, name, uid string, groups ...string) cl
 	return actor
 }
 
+// model records a one-unit server DeviceType in the namespace, once.
+func (api *liveAPI) model(name, namespace string) {
+	api.t.Helper()
+	height := 1.0
+	model := &inventory.DeviceType{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceTypeSpec{PhysicalMetadata: inventory.PhysicalMetadata{DisplayName: name},
+		ManufacturerRef: inventory.LocalReference{Name: "example-vendor"}, Model: name, Class: inventory.DeviceFunctionServer, ModelShape: &inventory.ModelShape{HeightUnits: &height}}}
+	if err := api.admin.Create(context.Background(), model); err != nil && !apierrors.IsAlreadyExists(err) {
+		api.t.Fatal(err)
+	}
+}
+
 func (api *liveAPI) device(name, namespace, serial, uuid string) *inventory.Device {
 	api.t.Helper()
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-" + name}, Identity: inventory.DeviceIdentity{Model: "test", Serial: serial, SystemUUID: uuid}}}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{ClaimRef: inventory.LocalReference{Name: "slot-" + name}, DeviceTypeRef: &inventory.LocalReference{Name: "test"}, Identity: inventory.DeviceIdentity{Model: "test", Serial: serial, SystemUUID: uuid}}}
 	if err := api.admin.Create(context.Background(), device); err != nil {
 		api.t.Fatal(err)
 	}

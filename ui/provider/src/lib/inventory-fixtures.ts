@@ -24,7 +24,7 @@
 // Device's depth is unknown.
 
 import type { Condition } from '../../../shared/conditions';
-import type { Device, DeviceClaim, DeviceStatus, DeviceLifecycle, PhysicalComponent, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, DeviceFunction, DeviceStatus, DeviceLifecycle, PhysicalComponent, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
 import { toInventory, type Inventory, type InventoryKind } from '../inventory';
 
 const NS = 'default';
@@ -204,6 +204,9 @@ const TYPES = {
     bank('psu-2', 'Rear', 1, 1, { offset: 0.9, cellMM: PSU }),
   ]),
 };
+// What each model is built as. The appliance has no class recorded: unknown, never guessed.
+const CLASSES: Partial<Record<keyof typeof TYPES, DeviceFunction>> = { server1U: 'server', server2U: 'server', leaf: 'network', mgmt: 'network', imported: 'network', patch: 'passive', pdu: 'power' };
+for (const [key, kind] of Object.entries(CLASSES)) TYPES[key as keyof typeof TYPES].spec.class = kind;
 
 /**
  * The imported switch's components: the same names, types and connectors as
@@ -468,13 +471,13 @@ for (const item of devices) {
 
 // Claims for the racked equipment. Devices with a reported placement use it;
 // the claim is the installation plan and history.
-function claim(name: string, rack: RackName, position: number, height: number, face: 'front' | 'rear', manufacturer: string, model: string): DeviceClaim {
+function claim(name: string, rack: RackName, position: number, height: number, face: 'front' | 'rear', model: string): DeviceClaim {
   return {
     kind: 'DeviceClaim', metadata: meta(name),
     spec: {
       displayName: `Installation · ${rack.slice(-3).toUpperCase()} U${position}`,
       lifecycle: 'Installation',
-      expectedIdentity: { manufacturer, model },
+      deviceTypeRef: { name: model },
       placement: { scope: 'RackUnits', facilityRef: { name: FIXTURE_FACILITY }, rackRef: { name: rack }, position, height, face },
     },
   };
@@ -484,10 +487,10 @@ const claims: DeviceClaim[] = [
   ...devices.flatMap(item => {
     const report = item.spec.reportedPlacement;
     if (!report?.rackRef || report.position === undefined || item.spec.claimRef.name !== `${item.metadata.name}-install`) return [];
-    return [claim(item.spec.claimRef.name, report.rackRef.name as RackName, report.position, report.height ?? 1, report.face ?? 'front', item.spec.identity.manufacturer ?? 'unknown', item.spec.identity.model)];
+    return [claim(item.spec.claimRef.name, report.rackRef.name as RackName, report.position, report.height ?? 1, report.face ?? 'front', item.spec.deviceTypeRef?.name ?? 'unknown')];
   }),
   // A planned installation with no Device registered yet.
-  claim('example-plan-a02-u35', 'example-rack-a02', 35, 1, 'front', 'example-compute', 'EX-C1'),
+  claim('example-plan-a02-u35', 'example-rack-a02', 35, 1, 'front', TYPES.server1U.metadata.name),
 ];
 
 // ---- Cables ----

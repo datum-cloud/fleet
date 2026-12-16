@@ -33,6 +33,8 @@ const (
 	RouteQuota          RouteKind = "Quota"
 	RouteLocation       RouteKind = "Location"
 	RouteAvailability   RouteKind = "ServiceAvailability"
+	RouteImage          RouteKind = "MachineImage"
+	RoutePredecessor    RouteKind = "Predecessor"
 )
 
 // RouteRequest keeps the dependency event itself in the workqueue. Index/List
@@ -76,7 +78,7 @@ func (m Mappers) Route(kind RouteKind) func(context.Context, client.Object) []Ro
 		}
 		request := RouteRequest{ClusterName: m.ClusterName, AuthorityID: m.Project.AuthorityID, ProjectUID: m.Project.UID, Kind: kind, Namespace: object.GetNamespace(), Name: object.GetName(), UID: object.GetUID()}
 		switch kind {
-		case RouteNetwork:
+		case RouteNetwork, RouteImage, RoutePredecessor:
 			request.Key = object.GetNamespace() + "/" + object.GetName()
 		case RouteQuota, RouteInterfaceClaim:
 			// A quota claim or an interface claim names its Machine only by
@@ -130,6 +132,10 @@ func (m Mappers) ResolveRoute(ctx context.Context, route RouteRequest) ([]Projec
 		return m.claimsByFieldE(ctx, IndexClaimUID, route.Key)
 	case RouteLocation, RouteAvailability:
 		return m.claimsByFieldE(ctx, IndexClaimLocationName, route.Key)
+	case RouteImage:
+		return m.installationsByFieldE(ctx, IndexInstallationImage, route.Key)
+	case RoutePredecessor:
+		return m.installationsByFieldE(ctx, IndexInstallationPredecessor, route.Key)
 	default:
 		return nil, ErrEventWiringUnavailable
 	}
@@ -162,8 +168,10 @@ func routeObject(route RouteRequest) (client.Object, error) {
 		return &fleetv1.MachineClass{}, nil
 	case RouteProfile:
 		return &fleetv1.MachineProfile{}, nil
-	case RouteInstallation:
+	case RouteInstallation, RoutePredecessor:
 		return &fleetv1.Installation{}, nil
+	case RouteImage:
+		return &fleetv1.MachineImage{}, nil
 	case RouteMachine:
 		return &fleetv1.Machine{}, nil
 	case RouteNetwork:

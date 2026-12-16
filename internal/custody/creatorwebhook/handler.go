@@ -41,7 +41,7 @@ import (
 const Path = "/validate-operation-creator"
 
 // Resources are the operation plurals whose creator the webhook governs.
-var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes"}
+var Resources = []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"}
 
 // Reviewer asks a provider project's API server whether actor may do what
 // attributes describe. An error means the review could not be made.
@@ -102,6 +102,22 @@ func bootstrapSecretRef(raw []byte) (any, bool, error) {
 	spec, _ := object["spec"].(map[string]any)
 	value, ok := spec["bootstrapSecretRef"]
 	return value, ok, nil
+}
+
+// sessionResource is the one operation whose spec an update may change.
+const sessionResource = "devicemanagementsessions"
+
+// specChanged reports whether an update changes spec, compared with exact
+// keys as the API server stores them.
+func specChanged(next, previous []byte) (bool, error) {
+	var after, before map[string]any
+	if err := json.Unmarshal(next, &after); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(previous, &before); err != nil {
+		return false, err
+	}
+	return !reflect.DeepEqual(after["spec"], before["spec"]), nil
 }
 
 // reviewSecretRead refuses unless the caller may get every Secret in the
@@ -171,6 +187,16 @@ func (h *Handler) Handle(ctx context.Context, request admission.Request) admissi
 		previous, err := creatorOf(request.OldObject.Raw)
 		if err != nil || previous == nil || creator == nil || *creator != *previous {
 			return admission.Denied("spec.creator cannot change")
+		}
+		// The one spec change a CRD allows, a session's stop request, is the
+		// creator's to make. Principals match by username. Every other
+		// kind's spec is immutable, so the rule names sessions only.
+		if request.Resource.Resource == sessionResource {
+			if changed, err := specChanged(request.Object.Raw, request.OldObject.Raw); err != nil {
+				return admission.Denied("the operation could not be decoded")
+			} else if changed && request.UserInfo.Username != creator.Username {
+				return admission.Denied("only the operation's creator may change its spec")
+			}
 		}
 		// The CRD keeps the spec immutable. This keeps an update from
 		// naming a Secret the create was never reviewed for, should that

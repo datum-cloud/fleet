@@ -2,6 +2,7 @@ package staging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -270,7 +271,6 @@ func TestInstallationRefusalsAreFinalAndCreateNoOperation(t *testing.T) {
 	for _, tt := range []struct {
 		name, image, predecessor, reason string
 	}{
-		{"image not published to the project", "unpublished-image", "", catalog.ReasonImageNotFound},
 		{"image withdrawn", "withdrawn-image", "", catalog.ReasonImageWithdrawn},
 		{"predecessor is not the current installation", imageName, "someone-elses", "PredecessorMismatch"},
 	} {
@@ -340,5 +340,132 @@ func TestHandlerStatusWritesPreserveCurrentInstallationRef(t *testing.T) {
 		if got.Status.CurrentInstallationRef == nil || got.Status.CurrentInstallationRef.Name != "install-current" {
 			t.Fatalf("%s: currentInstallationRef = %v, want it preserved", tt.name, got.Status.CurrentInstallationRef)
 		}
+	}
+}
+
+func TestInstallationWaitsForAnImageThatIsNotThereYet(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	machine := i.bound("early")
+	installation := i.ask(machine, imageName, "")
+
+	i.reconcile(installation)
+	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonImageNotFound, catalog.ReasonImageNotFound, metav1.ConditionUnknown)
+	if created := i.operations(); len(created) != 0 {
+		t.Fatalf("an Installation waiting for its image created %d operations", len(created))
+	}
+
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	i.reconcile(installation)
+	if got := i.current(installation); got.Status.Phase != InstallationInstalling && got.Status.Phase != InstallationReady {
+		t.Fatalf("after the image arrived: %+v", got.Status)
+	}
+	if created := i.operations(); len(created) != 1 {
+		t.Fatalf("operations after the image arrived = %d, want 1", len(created))
+	}
+}
+
+func TestInstallationWaitsForAPublicationBeingWritten(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	machine := i.bound("publishing")
+	s.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
+		Availability: fleetv1.ImageAvailable,
+		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
+	}})
+	copied := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: imageName}, Spec: fleetv1.MachineImageSpec{Source: &fleetv1.SourceReference{PublisherRef: i.handler.Images.Publisher, Name: imageName}}}
+	if err := i.public.Create(i.ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+	installation := i.ask(machine, imageName, "")
+
+	i.reconcile(installation)
+	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotEntitled, metav1.ConditionUnknown)
+
+	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", imageName); err != nil {
+		t.Fatal(err)
+	}
+	i.reconcile(installation)
+	if created := i.operations(); len(created) != 1 {
+		t.Fatalf("operations once the publication was recorded = %d, want 1", len(created))
+	}
+}
+
+func TestInstallationWaitsWhileTheImageCheckCannotComplete(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	machine := i.bound("unchecked")
+	answer := catalog.ErrAuthorizationUnavailable
+	i.handler.Images.Authorize = func(context.Context, *fleetv1.Installation, *fleetv1.MachineImage, *fleetv1.MachineImage) error {
+		return answer
+	}
+	installation := i.ask(machine, imageName, "")
+
+	request := manager.ProjectRequest{AuthorityID: consumerProject.AuthorityID, ProjectUID: consumerProject.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID}
+	out := i.handler.ReconcileEvent(i.ctx, request)
+	if inProgress := (manager.InProgressError{}); !errors.As(out.RetryError, &inProgress) {
+		t.Fatalf("retry = %v, want the check retried", out.RetryError)
+	}
+	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonAuthorizationUnavailable, catalog.ReasonAuthorizationUnavailable, metav1.ConditionUnknown)
+
+	answer = nil
+	i.reconcile(installation)
+	if created := i.operations(); len(created) != 1 {
+		t.Fatalf("operations once the check completed = %d, want 1", len(created))
+	}
+}
+
+func TestInstallationWaitsForAPredecessorStillInstalling(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	machine := i.bound("reinstalled")
+	first := i.ask(machine, imageName, "")
+	i.reconcile(first)
+	second := i.ask(machine, imageName, first.Name)
+
+	i.reconcile(second)
+	assertInstallation(t, i.current(second), InstallationPending, "PredecessorInstalling", "PredecessorInstalling", metav1.ConditionUnknown)
+	if created := i.operations(); len(created) != 1 {
+		t.Fatalf("operations while the predecessor installs = %d, want 1", len(created))
+	}
+
+	s.until("the predecessor is Ready", func() bool {
+		i.reconcile(first)
+		return i.current(first).Status.Phase == InstallationReady
+	})
+	i.reconcile(second)
+	if got := i.current(second); got.Status.Phase != InstallationInstalling && got.Status.Phase != InstallationReady {
+		t.Fatalf("after the predecessor finished: %+v", got.Status)
+	}
+	if created := i.operations(); len(created) != 2 {
+		t.Fatalf("operations after the predecessor finished = %d, want 2", len(created))
+	}
+}
+
+func TestInstallationFailsForAPredecessorThatCanNoLongerMatch(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	machine := i.bound("mismatched")
+	elsewhere := i.ask(&fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "other-machine"}}, imageName, "")
+	failed := i.ask(machine, imageName, "")
+	failed.Status.Phase = InstallationFailed
+	if err := i.public.Status().Update(i.ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	for _, predecessor := range []string{"absent", elsewhere.Name, failed.Name} {
+		installation := i.ask(machine, imageName, predecessor)
+		i.reconcile(installation)
+		assertInstallation(t, i.current(installation), InstallationFailed, "PredecessorMismatch", "PredecessorMismatch", metav1.ConditionFalse)
+	}
+	if created := i.operations(); len(created) != 0 {
+		t.Fatalf("mismatched predecessors created %d operations", len(created))
 	}
 }

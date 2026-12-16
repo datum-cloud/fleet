@@ -10,7 +10,7 @@ const meta = (name: string) => ({ name, namespace: 'default', uid: `${name}-uid`
 const facility: PhysicalRecord = { kind: 'Facility', metadata: meta('building'), spec: { displayName: 'Premises', locationRef: { name: 'geo-ref' } } };
 const site: PhysicalRecord = { kind: 'Site', metadata: meta('site'), spec: { displayName: 'Operational site', code: 'EX3', facilityRefs: [{ name: 'building' }, { name: 'building' }] } };
 const rack: PhysicalRecord = { kind: 'Rack', metadata: meta('rack'), spec: { displayName: 'Rack A', facilityRef: { name: 'building' } } };
-const plan: RawDeviceClaim = { metadata: meta('plan'), spec: { displayName: 'Install A', lifecycle: 'Installation', expectedIdentity: { model: 'Example' }, placement: { scope: 'RackMembership', rackRef: { name: 'rack' } } } };
+const plan: RawDeviceClaim = { metadata: meta('plan'), spec: { displayName: 'Install A', lifecycle: 'Installation', deviceTypeRef: { name: 'example' }, placement: { scope: 'RackMembership', rackRef: { name: 'rack' } } } };
 const device: RawDevice = { metadata: meta('device'), spec: { displayName: 'Device A', claimRef: { name: 'plan' }, identity: { model: 'Example' } } };
 const data = () => toInventory([plan], [device], [site, facility, rack]);
 function show(inventory = data()) {

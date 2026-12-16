@@ -9,6 +9,8 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -18,6 +20,8 @@ var (
 	// ErrStorageUnknown means discovery has not reported the server's drives.
 	ErrStorageUnknown = errors.New("the server's drives are not known")
 )
+
+var virtualMediaModels = []string{"Virtual Cdrom Device", "Virtual HDisk Device"}
 
 // MaxDrives bounds a manifest and a plan.
 const MaxDrives = 16
@@ -50,6 +54,8 @@ func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) (
 		switch {
 		case d.InVolume:
 			return nil, fmt.Errorf("%w: drive %s backs a RAID volume", ErrUncovered, d.ID)
+		case d.Absent:
+			return nil, fmt.Errorf("%w: drive %s is reported absent but not as an empty bay", ErrUncovered, d.ID)
 		case d.SerialNumber == "" || d.CapacityBytes <= 0:
 			return nil, fmt.Errorf("%w: drive %s reports no serial number or capacity", ErrUncovered, d.ID)
 		case seen[d.SerialNumber]:
@@ -75,7 +81,8 @@ func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) (
 // pinned drive discovery no longer reports is Missing. A drive with no
 // planned method is Uncovered, and so is every drive that shares its serial
 // number with another, a pinned drive whose model, protocol, media type or
-// capacity changed, and a drive that reports no serial number: none of them
+// capacity changed, a drive that reports no serial number or no capacity,
+// and a drive reported absent that still reports a capacity: none of them
 // can be matched to one physical drive.
 func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *inventory.ObservedStorage, disposed []string) ([]ops.PlannedDrive, error) {
 	if storage == nil {
@@ -89,7 +96,9 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 			current[d.SerialNumber] = d
 		}
 	}
-	unmatchable := func(d inventory.ObservedDrive) bool { return d.SerialNumber == "" || count[d.SerialNumber] > 1 }
+	unmatchable := func(d inventory.ObservedDrive) bool {
+		return d.SerialNumber == "" || count[d.SerialNumber] > 1 || d.CapacityBytes <= 0 || d.Absent
+	}
 	uncovered := func(p ops.PlannedDrive) ops.PlannedDrive {
 		p.State, p.Methods, p.Verify, p.TimePerTiB, p.Rule = ops.DriveUncovered, nil, nil, nil, ""
 		return p
@@ -170,6 +179,17 @@ func Cleanable(plan []ops.PlannedDrive) bool {
 	return !slices.ContainsFunc(plan, func(d ops.PlannedDrive) bool { return d.State != "" })
 }
 
+func StorageUnread(device *inventory.Device) *metav1.Condition {
+	if device == nil || StorageOf(device) != nil {
+		return nil
+	}
+	read := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDocumentsRead)
+	if read == nil || read.Status != metav1.ConditionFalse || read.Reason != inventory.ReasonStorageUnread {
+		return nil
+	}
+	return read
+}
+
 // StorageOf returns the drives discovery last observed for the Device's
 // system: the System whose UUID is the Device's, or the only System when the
 // Device records no UUID. It is nil when discovery has not reported storage.
@@ -191,10 +211,9 @@ func StorageOf(device *inventory.Device) *inventory.ObservedStorage {
 	if found == nil || found.Storage == nil {
 		return nil
 	}
-	// A USB drive with no capacity is an empty removable-media slot, such as
-	// a BMC's virtual media. It holds nothing to clean and no OS installs on
-	// it, so it is not one of the server's drives.
-	empty := func(drive inventory.ObservedDrive) bool { return drive.Protocol == "USB" && drive.CapacityBytes == 0 }
+	empty := func(drive inventory.ObservedDrive) bool {
+		return drive.CapacityBytes == 0 && (drive.Absent || drive.Protocol == "USB" && slices.Contains(virtualMediaModels, drive.Model))
+	}
 	if !slices.ContainsFunc(found.Storage.Drives, empty) {
 		return found.Storage
 	}

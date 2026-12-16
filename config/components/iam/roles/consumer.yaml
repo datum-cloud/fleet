@@ -9,6 +9,7 @@ spec:
   launchStage: Alpha
   inheritedRoles:
     - name: metal.datumapis.com-viewer
+    - name: metal.datumapis.com-session-operator
   includedPermissions:
     - metal.datumapis.com/machineprofiles.create
     - metal.datumapis.com/machineprofiles.update

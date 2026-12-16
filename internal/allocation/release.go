@@ -65,8 +65,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
 	// An allocation-only allocation pins no boot interface, so no wipe can
 	// clean its server. Its release is refused before anything changes
-	// unless nothing ran under it; the allocation then stays Active.
-	if ours && allocation.Spec.AllocationOnly && holder.Type == ops.HolderAllocation {
+	// unless nothing ran under it; the allocation then stays Active. An
+	// adopted allocation never takes this path: its server ran a workload
+	// Fleet did not install, so its release always wipes.
+	if ours && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() && holder.Type == ops.HolderAllocation {
 		if _, err := a.untouched(ctx, state, allocation); err != nil {
 			return false, err
 		}
@@ -75,6 +77,23 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
+			// An adopted allocation that never held its server is deleted
+			// instead of Released: a Released adopted allocation is the
+			// record that the server was adopted and wiped, and it would
+			// block adopting a server that was never touched.
+			if allocation.Spec.Adopted() {
+				if err := a.releaseQuota(ctx, allocation, machine); err != nil {
+					return false, err
+				}
+				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
+					return false, err
+				}
+				uid := allocation.UID
+				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+					return false, err
+				}
+				return true, nil
+			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
 		default:
@@ -332,7 +351,9 @@ func (a *Allocator) installing(ctx context.Context, state *ops.DeviceCustody, al
 // a wipe that ended Failed a new step follows, up to maxWipeSteps. Until a
 // wipe succeeds the cleaning gate stays open, so the server is not reused.
 func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
-	if allocation.Spec.AllocationOnly {
+	// An adopted server holds a workload Fleet did not install, so it is
+	// never "untouched": it is always wiped.
+	if allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() {
 		// Nothing ran on the server, so there is nothing to clean and no
 		// wipe is created.
 		return a.untouched(ctx, state, allocation)
@@ -421,6 +442,11 @@ func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, all
 func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) (bool, error) {
 	err := a.wipe(ctx, allocation, reference)
 	if errors.Is(err, errNothingToClean) {
+		// An adopted allocation pinned at least one drive, so a plan that
+		// covers none proves nothing was wiped.
+		if allocation.Spec.Adopted() {
+			return false, fmt.Errorf("%w: the plan for the adopted server covers no drive", ErrCleaningBlocked)
+		}
 		return true, nil
 	}
 	return false, err

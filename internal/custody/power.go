@@ -15,9 +15,22 @@ import (
 )
 
 // PowerDeadline bounds one power operation at the site: two minutes for
-// delivery and the site's checks, four BMC requests of at most 30 seconds each, the
-// three-minute observation of the outcome, and a minute of margin.
+// delivery and the site's checks, four BMC requests of at most 30 seconds each,
+// the three-minute observation of the outcome, and a minute of margin.
 const PowerDeadline = 8 * time.Minute
+
+// GracefulRestartDeadline bounds a graceful restart, whose outcome the site
+// observes for ten minutes while the operating system shuts down: the same
+// delivery, requests and margin as PowerDeadline around the longer window.
+const GracefulRestartDeadline = 15 * time.Minute
+
+// powerDeadline is the deadline of one power operation.
+func powerDeadline(operation ops.Operation) time.Duration {
+	if operation.(*ops.DevicePowerOperation).Spec.Action == ops.PowerGracefulRestart {
+		return GracefulRestartDeadline
+	}
+	return PowerDeadline
+}
 
 // Power refusal reasons. SystemUUIDMismatch and ResetTypeNotOffered are
 // raised by the coordinator and the site worker, NotPoweredOn by the worker
@@ -65,8 +78,9 @@ func DevicePowerOperationKind() Kind {
 		},
 		// Staff operations have generated names. The provider row names its
 		// operations from the Machine generation instead.
-		Naming:   GeneratedName,
-		Deadline: PowerDeadline,
+		Naming:      GeneratedName,
+		Deadline:    PowerDeadline,
+		DeadlineFor: powerDeadline,
 		// A newer pending provider operation for the same allocation
 		// replaces an older one, so only the latest power intent runs.
 		Supersedes: true,
@@ -94,6 +108,12 @@ func PowerRules() []Rule {
 			Naming: DeterministicName, Name: providerPowerName},
 		{Kind: "DevicePowerOperation", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}},
 	}
+}
+
+// DiscoveredSystem returns the system discovery read with the Device's
+// recorded system UUID, or nil.
+func DiscoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
+	return discoveredSystem(device)
 }
 
 // discoveredSystem returns the system discovery read with the Device's

@@ -79,7 +79,7 @@ field or view.
    | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Planned slots tabs |
    | DeviceType | The faceplate drawn from the model's layout, then a dense component table |
    | Manufacturer | None: Device types and Devices tabs |
-   | Claim | Placement, expected hardware (linked to its DeviceType when exactly one readable model matches the manufacturer and model key) and registered devices. A registered device that reports another model is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
+   | Claim | Placement, expected hardware (its DeviceType, linked when readable), expected serial and registered devices. A registered device of another DeviceType, or of none, is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
 
 3. **Secondary detail goes in tabs held in the URL** (`?tab=`), for example
    a Device's Location and Hardware & management. Tabs hold
@@ -437,7 +437,8 @@ pixel identity or completed authenticated staging acceptance.
   The Rack page layout is described under [Rack page](#rack-page-implemented).
 - Create Facility/Rack facts; rack height is optional. Create an Installation
   plan at a known Facility or Rack (grouped Facilities / Racks) with unknown
-  unit position, then separately register a Device with a real serial or
+  unit position, a required hardware model from the catalog (re-read at
+  submit, like a Device's) and an optional expected serial, then separately register a Device with a real serial or
   system UUID and typed components. The Device form starts with the
   planned slot; a plan that already has a device reads "· has device" in
   amber. Selecting a plan or a catalog model never fills observed identity or
@@ -2013,23 +2014,27 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
-### Server test and Device role (proposed)
+### Server test and Device function
 
-`Device.spec.role` (server, network, power or passive; see
-[Device role](../operations/physical-inventory.md#device-role)) is now in the
-API. The UI still decides "is this a server" from evidence, in three places,
-and does not read the role yet. Each should switch as follows in a later
-slice:
+A Device's effective function is its own `spec.function` when set, else its
+DeviceType's `spec.class`, else none (server, network, power or passive; see
+[Device class and function](../operations/physical-inventory.md#device-class-and-function)).
+The UI reads the effective function, never the class alone: two boxes of one
+model can be deployed differently (`effectiveFunction` in
+`provider/src/lib/hardware-catalog.ts`).
 
-| Place | Today | With role |
-| --- | --- | --- |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
-| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+| Place | Test |
+| --- | --- |
+| `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | A MachineCapacity names the Device; otherwise effective function `server`. A Device with no effective function is not a server, even with a BMC. A server without a BMC gets the "Record its BMC endpoint" step |
+| `plannedServerSlot` in `provider/src/lib/server-list.ts`: a planned slot with no Device and no capacity on the Servers page | The slot's DeviceType has class `server`. Nothing is inferred from other Devices; an unlisted or unclassified model is not a server |
+| `offeredServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationChoices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, and the effective function is `server` or unset. A Device whose function or model class says network, power or passive is not offered; an unclassified one still is. When DeviceTypes cannot be read, only the Device's own function excludes it |
 
-A Device a MachineCapacity names still shows its capacity whatever its role,
-so a mistaken role cannot hide a server that is sold. The Servers list itself
-reads MachineCapacities and does not change.
+A Device a MachineCapacity names still shows its capacity whatever its
+function, so a mistaken value cannot hide a server that is sold. The Servers
+page reads DeviceTypes with the Devices and planned slots. If they cannot be
+read, it says so and lists no planned slot without a sale record and no unsold
+Device that sets no function; the Devices list and Device page show such a
+Device's sale as unreadable rather than guessing either way.
 
 ## Deliberate gaps and decisions
 
@@ -2040,7 +2045,7 @@ reads MachineCapacities and does not change.
 | PowerFeed creation; component or endpoint edits | API kinds exist, but these forms are not implemented. Existing records remain browsable; no dead action buttons |
 | Online/active/connected badges, occupancy/free units | No verified evidence projection; never infer health/readiness from inventory |
 | Power utilization | Views accept observed telemetry through `TelemetrySource`; only `none` (every build) and a fixture-only mock exist. The real source is [proposed](inventory-telemetry.md) |
-| Device role in the UI; primary IP, cages/maps/address, cable length/color | The role is in the API but not shown or used yet ([above](#server-test-and-device-role-proposed)); the rest have no matching authoritative fields in the present contract |
+| Device role in the UI; primary IP, cages/maps/address, cable length/color | The Device function and DeviceType class are in the API but not shown or used yet ([above](#server-test-and-device-function-proposed)); the rest have no matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
 | Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |

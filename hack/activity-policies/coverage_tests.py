@@ -24,17 +24,18 @@ PLURAL = {
     "DevicePowerOperation": "devicepoweroperations", "DeviceWipe": "devicewipes", "DeviceInstallation": "deviceinstallations",
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
-    "DeviceDiskWipe": "devicediskwipes",
+    "DeviceDiskWipe": "devicediskwipes", "DeviceBMCReset": "devicebmcresets", "DeviceManagementSession": "devicemanagementsessions",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
+    "MachineManagementSession": "machinemanagementsessions",
 }
 FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider.metal.datumapis.com"
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
-          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe"]:
+          "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceBMCReset", "DeviceManagementSession"]:
     GROUP_OF[k] = FLEET
-for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation"]:
+for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation", "MachineManagementSession"]:
     GROUP_OF[k] = METAL
 for k in ["MachineOffering", "MachineOfferingAssignment"]:
     GROUP_OF[k] = PROVIDER
@@ -171,6 +172,28 @@ for kind, word, name, display, nbtype in inventory:
     shown = {"displayName": display}
     labels = {"netbox.miloapis.com/source": "example-source", "netbox.miloapis.com/type": nbtype, "netbox.miloapis.com/id": "42"}
     ann = {"netbox.miloapis.com/mapping-revision": "r1"}
+    sourced = obj(kind, name, shown, labels=labels, annotations=ann, generation=2)
+    for verb in ("list", "watch", "deletecollection"):
+        t(f"{kind} importer {verb} without a name", kind, audit(kind, verb, user=NB_USER), no_match=True)
+    t(f"{kind} importer list with a body", kind, audit(kind, "list", user=NB_USER,
+      resp={"kind": kind + "List", "metadata": {}, "items": [sourced]}), no_match=True)
+    for shape, response in [("metadata only", None), ("sourced", sourced), ("unsourced", obj(kind, name, shown))]:
+        t(f"{kind} importer get, {shape}", kind, audit(kind, "get", name, user=NB_USER, resp=response), no_match=True)
+        t(f"{kind} importer delete, {shape}", kind, audit(kind, "delete", name, user=NB_USER, resp=response),
+          "delete", f"{NB_USER} deleted {word} {name}")
+    t(f"{kind} importer create", kind, audit(kind, "create", name, user=NB_USER),
+      "import-create-without-body", f"netbox-provider imported {word} {name} from NetBox")
+    t(f"{kind} importer update", kind, audit(kind, "update", name, user=NB_USER, resp=sourced),
+      "import-update", f"netbox-provider updated {word} {display} from NetBox ({nbtype} #42, mapping r1)")
+    t(f"{kind} importer generateName without a body", kind, audit(kind, "create", user=NB_USER), no_match=True)
+    t(f"{kind} importer generateName without a returned name", kind, audit(kind, "create", user=NB_USER,
+      resp={"metadata": {"generateName": "item-"}}), no_match=True)
+    t(f"{kind} importer patch without generation", kind, audit(kind, "patch", name, user=NB_USER,
+      resp=obj(kind, name, shown, labels=labels, annotations=ann)), no_match=True)
+    t(f"{kind} importer generateName with a body", kind, audit(kind, "create", user=NB_USER, resp=sourced),
+      "create-generated", f"{NB_USER} added {word} {display}")
+    for verb in ("patch", "update"):
+        t(f"{kind} unnamed importer {verb}", kind, audit(kind, verb, user=NB_USER), no_match=True)
     t(f"{kind} imported", kind, audit(kind, "patch", name, user=NB_USER, code=201, uri_query=FM,
       resp=obj(kind, name, shown, labels=labels, annotations=ann, generation=1)),
       "import-create", f"netbox-provider imported {word} {display} from NetBox ({nbtype} #42, mapping r1)")
@@ -389,6 +412,8 @@ ops = [
      f"asked to force off server {dev}", "Force off of server {s} {o}"),
     ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
      f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
+    ("DeviceBMCReset", "BMC reset", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
+     f"asked to reset the BMC of server {dev}", "BMC reset of server {s} {o}"),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
@@ -436,6 +461,62 @@ for kind, word, spec, request, result in ops:
       req=obj(kind, name, staff_spec, labels=dev_uid), resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Succeeded"})),
       no_match=True)
     negatives(kind, name)
+
+# A graceful restart is worded like the other power actions.
+graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
+graceful_name = f"{dev}-devicepoweroperation-graceful"
+t("DevicePowerOperation graceful restart requested for an allocation", "DevicePowerOperation",
+  audit("DevicePowerOperation", "create", None, user=FLEET_USER, resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid)),
+  "request-for-allocation", f"Fleet asked to gracefully restart server {dev} for allocation {alloc}")
+t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
+  audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
+        resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
+  "succeeded", f"Graceful restart of server {dev} succeeded")
+
+# ---- management sessions -------------------------------------------------
+kind = "DeviceManagementSession"
+name = f"{alloc}-session-1"
+METAL_PROVIDER = "metal-provider@example.com"
+spec = {"deviceRef": {"name": dev}, "authority": for_alloc, "sequence": 1, "profile": "Power", "ttl": "30m"}
+stopped = dict(spec, stopRequested=True)
+t(f"{kind} opened for an allocation", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec, labels=dev_uid)),
+  "open", f"{METAL_PROVIDER} opened a Power management session on server {dev} for allocation {alloc}")
+t(f"{kind} metadata-level request", kind, audit(kind, "create", name, user=METAL_PROVIDER), "request",
+  f"{METAL_PROVIDER} requested a management session {name}")
+t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec)),
+  "request", f"{METAL_PROVIDER} requested a management session {name}")
+t(f"{kind} stop requested with a merge patch", kind, audit(kind, "patch", name, user=METAL_PROVIDER, req={"spec": {"stopRequested": True}},
+  resp=obj(kind, name, stopped, labels=dev_uid)), "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} stop requested with an update", kind, audit(kind, "update", name, user=METAL_PROVIDER, req=obj(kind, name, stopped, labels=dev_uid),
+  resp=obj(kind, name, stopped, labels=dev_uid)), "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} stop requested with a JSON Patch", kind, audit(kind, "patch", name, user=METAL_PROVIDER,
+  req=[{"op": "add", "path": "/spec/stopRequested", "value": True}], resp=obj(kind, name, stopped, labels=dev_uid)),
+  "stop", f"{METAL_PROVIDER} asked to end management session {name}")
+t(f"{kind} finalizer write by Fleet on a stopped session is not described", kind, audit(kind, "update", name, user=COORDINATOR,
+  req=obj(kind, name, stopped, labels=dev_uid), resp=obj(kind, name, stopped, labels=dev_uid)), no_match=True)
+t(f"{kind} metadata write that keeps the session running is not described", kind, audit(kind, "update", name, user=METAL_PROVIDER,
+  req=obj(kind, name, spec, labels=dev_uid), resp=obj(kind, name, spec, labels=dev_uid)), no_match=True)
+t(f"{kind} metadata-level write is not described", kind, audit(kind, "patch", name, user=METAL_PROVIDER), no_match=True)
+t(f"{kind} deleted", kind, audit(kind, "delete", name, user=METAL_PROVIDER), "delete", f"{METAL_PROVIDER} deleted management session {name}")
+for phase, rule_name, outcome in (("Succeeded", "succeeded", "ended"), ("Failed", "failed", "failed: synthetic failure"),
+                                  ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
+    t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure"})),
+      rule_name, f"Management session on server {dev} {outcome}")
+t(f"{kind} stopped without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, stopped, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded"})),
+  "failed", f"Management session on server {dev} failed: DeadlineExceeded")
+t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Cancelled"})),
+  "cancelled", f"Management session on server {dev} was cancelled")
+t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+  resp=obj(kind, name, spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
+                                     "message": "the device-uid label does not match the Device"})),
+  "ended-without-device-uid", f"Management session {name} on server {dev} failed: the device-uid label does not match the Device")
+for phase in ("Admitted", "Dispatched"):
+    t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase})), no_match=True)
+negatives(kind, name)
 
 # ---- plans, custody, policies -------------------------------------------
 t("DeviceCommissioningPlan proposed", "DeviceCommissioningPlan", audit("DeviceCommissioningPlan", "create", "burnin-v3",
@@ -505,6 +586,22 @@ mspec = {"machineClassRef": {"name": "general-purpose"}, "machineProfileRef": {"
 t("Machine created by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
   "create-with-body", f"{CUST} created machine web-1 in us-central-1")
 t("Machine created, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} created machine web-1")
+for label, patch in [
+    ("clears annotations", {"metadata": {"annotations": None}}),
+    ("clears reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": None}}}),
+    ("tests power", [{"op": "test", "path": "/spec/powerState", "value": "Off"}]),
+    ("changes a sibling", [{"op": "add", "path": "/spec/powerStateOther", "value": "Off"}]),
+]:
+    t(f"Machine patch {label}", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=patch,
+      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed machine web-1")
+t("Machine clears optional power state", "Machine", audit("Machine", "patch", "web-1", user=CUST,
+  req=[{"op": "remove", "path": "/spec/powerState"}], resp=obj("Machine", "web-1", mspec)),
+  "update", f"{CUST} changed machine web-1")
+t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
+  req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
+t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"restartRequest": "restart-1"}},
+  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} asked to restart machine web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
   resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},
@@ -523,6 +620,32 @@ t("Installation requested, metadata level", "Installation", audit("Installation"
 t("Installation deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete", f"{CUST} deleted OS install web-1-install-1")
 t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update", f"{CUST} changed OS install web-1-install-1")
 negatives("Installation", "web-1-install-1")
+SESSION, FLEET_CONTROL = "MachineManagementSession", "system:control@fleet.datumapis.com"
+sspec = {"machineRef": {"name": "web-1"}, "profile": "Boot", "clientPublicKey": "ed25519:" + "A" * 43 + "=", "ttl": "15m"}
+t("MachineManagementSession opened with generateName", SESSION, audit(SESSION, "create", None, user=CUST, resp=obj(SESSION, "web-1-x7k2p", sspec)),
+  "open", f"{CUST} opened a Boot BMC session web-1-x7k2p on machine web-1")
+t("MachineManagementSession opened by name", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST, resp=obj(SESSION, "web-1-bmc", sspec)),
+  "open", f"{CUST} opened a Boot BMC session web-1-bmc on machine web-1")
+t("MachineManagementSession opened, metadata level", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST),
+  "create", f"{CUST} added BMC session web-1-bmc")
+t("MachineManagementSession ready", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ready", "expiresAt": "2026-12-09T19:15:00Z"})),
+  "ready", "BMC session web-1-bmc on machine web-1 is ready until 2026-12-09T19:15:00Z")
+for outcome, words in (("Succeeded", "ended: ClosedByClient"), ("Failed", "failed: ClosedByClient"), ("Cancelled", "was cancelled: ClosedByClient")):
+    t(f"MachineManagementSession ended {outcome}", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+      resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ended", "result": {"outcome": outcome, "reason": "ClosedByClient"}})),
+      "ended", f"BMC session web-1-bmc on machine web-1 {words}")
+t("MachineManagementSession ended without a reason", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": "Ended", "result": {"outcome": "Succeeded"}})),
+  "ended", "BMC session web-1-bmc on machine web-1 ended")
+for phase in ("Pending", "Ending"):
+    t(f"MachineManagementSession {phase} is not described", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
+      resp=obj(SESSION, "web-1-bmc", sspec, status={"phase": phase})), no_match=True)
+t("MachineManagementSession finalizer write by Fleet is not described", SESSION, audit(SESSION, "patch", "web-1-bmc", user=FLEET_CONTROL,
+  resp=obj(SESSION, "web-1-bmc", sspec)), no_match=True)
+t("MachineManagementSession closed", SESSION, audit(SESSION, "delete", "web-1-bmc", user=CUST), "delete", f"{CUST} deleted BMC session web-1-bmc")
+t("MachineManagementSession changed", SESSION, audit(SESSION, "patch", "web-1-bmc", user=CUST), "update", f"{CUST} changed BMC session web-1-bmc")
+negatives(SESSION, "web-1-bmc")
 
 
 # ---- creates with generateName -------------------------------------------
@@ -530,10 +653,16 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
-                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install")]:
+                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install"),
+                   ("MachineManagementSession", "BMC session")]:
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")
     t(f"{kind} created with generateName, metadata level", kind, audit(kind, "create", None), no_match=True)
+
+
+for kind in PLURAL:
+    for verb in ("patch", "update", "delete"):
+        t(f"{kind} unnamed {verb}", kind, audit(kind, verb), no_match=True)
 
 
 # ---- emit YAML ----------------------------------------------------------

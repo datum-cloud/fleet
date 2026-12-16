@@ -17,7 +17,7 @@ import (
 // kind is added here and to Resources.
 var governed = []string{
 	"deviceinstallations", "devicewipes", "devicepoweroperations",
-	"devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes",
+	"devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes", "devicebmcresets", "devicemanagementsessions",
 }
 
 // TestEveryOperationKindIsGoverned requires the webhook's resource list to

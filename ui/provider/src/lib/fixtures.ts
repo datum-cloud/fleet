@@ -416,7 +416,7 @@ function claim(name: string, position: number): RawDeviceClaim {
     metadata: { name, namespace: INVENTORY_NAMESPACE, creationTimestamp: '2026-01-02T03:04:05Z' },
     spec: {
       lifecycle: 'Installation',
-      expectedIdentity: { manufacturer: 'Example Vendor', model: 'Example 1U' },
+      deviceTypeRef: { name: 'example-1u' },
       placement: { scope: 'RackUnits', facilityRef: { name: 'example-facility' }, rackRef: { name: 'rack-01' }, position, height: 1, face: 'front' },
     },
   };

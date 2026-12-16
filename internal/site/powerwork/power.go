@@ -34,11 +34,13 @@ const (
 const resetStep = "reset"
 
 // Defaults, from #173: the outcome must be observed within three minutes of
-// the command.
+// the command. A graceful restart waits for the operating system to shut
+// down first, so it gets ten.
 const (
-	DefaultObserveTimeout = 3 * time.Minute
-	defaultPoll           = 2 * time.Second
-	defaultOutage         = time.Minute
+	DefaultObserveTimeout         = 3 * time.Minute
+	DefaultGracefulObserveTimeout = 10 * time.Minute
+	defaultPoll                   = 2 * time.Second
+	defaultOutage                 = time.Minute
 )
 
 // Power is the DevicePowerOperation worker.
@@ -47,7 +49,8 @@ type Power struct {
 	// defaults to two seconds.
 	Poll time.Duration
 	// ObserveTimeout bounds how long after the command the requested state
-	// may take to appear. It defaults to three minutes.
+	// may take to appear. It defaults to three minutes, and to ten for a
+	// graceful restart.
 	ObserveTimeout time.Duration
 	// Outage bounds how long the BMC may be unreadable while the worker
 	// waits. It defaults to one minute.
@@ -65,6 +68,14 @@ func (p Power) now() time.Time {
 		return p.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// observeWindow is how long after the command the result may take.
+func (p Power) observeWindow(action ops.PowerAction) time.Duration {
+	if action == ops.PowerGracefulRestart {
+		return positive(p.ObserveTimeout, DefaultGracefulObserveTimeout)
+	}
+	return positive(p.ObserveTimeout, DefaultObserveTimeout)
 }
 
 func positive(value, fallback time.Duration) time.Duration {
@@ -202,7 +213,13 @@ func (p Power) Run(ctx context.Context, work *site.Work) (any, error) {
 		}
 	}
 	if result == nil {
-		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command", positive(p.ObserveTimeout, DefaultObserveTimeout))
+		if action == ops.PowerGracefulRestart {
+			// The operating system may be slow to shut down, so the
+			// restart may still happen. The operation ends Failed with
+			// the unproven reason, and nothing is sent again.
+			return nil, refuse(site.ReasonStep, "the restart was not observed within %s of the graceful restart command; the operating system may still restart the server, so the outcome is unknown", p.observeWindow(action))
+		}
+		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command", p.observeWindow(action))
 	}
 	sentAt := sent.RequestSentAt
 	return evidence(&sentAt, sent.Before, result.after, result.proof), nil
@@ -263,7 +280,7 @@ type outcome struct {
 // before the command.
 func (p Power) watch(ctx context.Context, conn *site.RedfishConnection, sent payload) (*outcome, error) {
 	poll := positive(p.Poll, defaultPoll)
-	closes := sent.RequestSentAt.Add(positive(p.ObserveTimeout, DefaultObserveTimeout))
+	closes := sent.RequestSentAt.Add(p.observeWindow(sent.Action))
 	outage := positive(p.Outage, defaultOutage)
 	var failingSince time.Time
 	seenOff := false

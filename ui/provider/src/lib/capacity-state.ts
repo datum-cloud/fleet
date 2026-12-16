@@ -152,6 +152,8 @@ const PREPARED: Record<string, Finding> = {
   NoCurrentPlan: { key: 'not-ready', reason: 'No approved qualification plan applies to the server.', next: 'Approve a qualification plan for it' },
   PlanAmbiguous: { key: 'not-ready', reason: 'More than one qualification plan applies to the server.', next: 'Leave one plan that applies' },
   PlanChanged: { key: 'not-ready', reason: 'Its qualification plan changed since it was last qualified.', next: 'Qualify the server again' },
+  Adopted: { key: 'reserved', label: 'Adopted', reason: 'Already in use; qualify it before it is sold.' },
+  AllocationsUnreadable: { key: 'unknown', reason: 'Fleet cannot check whether the server was adopted, so it stays out of the pool.' },
 };
 
 // Healthy=False reasons. NotPrepared repeats Prepared, which explains it.

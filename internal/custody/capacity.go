@@ -21,6 +21,16 @@ const (
 // Device attached and so is never Prepared, Healthy or Available.
 const ReasonNoDevice = "NoDevice"
 
+// ReasonAdopted is the Prepared reason of capacity whose Device incarnation
+// was adopted, and has not passed a commissioning since: it ran a workload
+// Fleet did not install, so no earlier evidence describes it.
+const ReasonAdopted = "Adopted"
+
+// ReasonAllocationsUnreadable is the Prepared reason when the projector may
+// not read allocations. Whether an allocation adopted the server is then
+// unknown, and unknown is never Prepared.
+const ReasonAllocationsUnreadable = "AllocationsUnreadable"
+
 // CleaningState is what the cleaning policy owner said about a capacity's
 // cleaning policy reference.
 type CleaningState string
@@ -96,6 +106,13 @@ type CapacityInputs struct {
 	// Duplicate is true when another Device in the provider scope shares
 	// one of the Device's identity aliases.
 	Duplicate bool
+	// AdoptedAt is when the latest allocation that adopted this Device
+	// incarnation was created, or nil when none did. Only a commissioning
+	// that finished after it prepares the server.
+	AdoptedAt *time.Time
+	// AllocationsUnreadable is true when the allocations could not be read
+	// for want of permission, so AdoptedAt is unknown rather than nil.
+	AllocationsUnreadable bool
 }
 
 // CapacityProjection is the derived status: the three conditions and the
@@ -140,6 +157,10 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		prepared = no(ConditionPrepared, "DeviceUnidentified", "the Device has no hardware ID, so it cannot back capacity")
 	case in.DeviceReplaced:
 		prepared = no(ConditionPrepared, "DeviceReplaced", "the capacity was registered for another incarnation of its Device")
+	case in.AllocationsUnreadable:
+		prepared = no(ConditionPrepared, ReasonAllocationsUnreadable, "the projector may not read allocations, so it cannot tell whether the server was adopted")
+	case in.AdoptedAt != nil && (latest == nil || !latest.FinishedAt.After(*in.AdoptedAt)):
+		prepared = no(ConditionPrepared, ReasonAdopted, "the server was adopted running a workload Fleet did not install; only a commissioning that passes after the adoption prepares it")
 	case latest == nil:
 		prepared = no(ConditionPrepared, "NotCommissioned", "no commissioning has succeeded")
 	case latest.Failed != "":

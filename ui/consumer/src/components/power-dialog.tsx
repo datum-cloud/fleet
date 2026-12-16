@@ -1,13 +1,13 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
 import { POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
 import type { PowerState } from '../../../shared/fleet-api';
-import { ApiError, useSetMachinePower } from '../lib/api';
+import { ApiError, useRestartMachine, useSetMachinePower } from '../lib/api';
 import { powerRequest, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { PowerIcon, PowerOffIcon } from 'lucide-react';
+import { PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
 import { useParams } from 'react-router';
 
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
@@ -124,6 +124,64 @@ export function PowerDialog({
       confirmLabel={`Power ${word}`}
       confirmValue={name ?? ''}
       confirmType={state === 'Off' ? 'danger' : 'primary'}
+      onConfirm={confirm}
+    />
+  );
+}
+
+/** The header button that opens a RestartDialog, for a server that is on. */
+export function RestartButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button
+      type="quaternary"
+      theme="outline"
+      size="xs"
+      htmlType="button"
+      data-testid="fleet-plugin-restart-button"
+      icon={<Icon icon={RotateCwIcon} size={12} />}
+      onClick={onClick}>
+      Restart
+    </Button>
+  );
+}
+
+// Restart asks for one restart after the user types the machine's name.
+// Errors go to a toast, without the API's text, and the dialog stays open.
+export function RestartDialog({
+  name,
+  onOpenChange,
+}: {
+  /** The machine to restart; the dialog is closed when absent. */
+  name: string | undefined;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { projectId } = useParams<{ projectId: string }>();
+  const mutation = useRestartMachine(projectId);
+
+  const confirm = async () => {
+    if (!name) return;
+    try {
+      await mutation.mutateAsync(name);
+      toast.success(`Requested a restart of ${name}`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        toast.error("You don't have permission to restart this machine.");
+      } else {
+        toast.error("Couldn't restart the machine.");
+      }
+      throw error;
+    }
+  };
+
+  return (
+    <ConfirmDeleteDialog
+      open={!!name}
+      onOpenChange={onOpenChange}
+      title={`Restart ${name ?? ''}?`}
+      description="The server restarts once. Anything running on it stops while it restarts."
+      confirmLabel="Restart"
+      confirmValue={name ?? ''}
+      confirmType="danger"
       onConfirm={confirm}
     />
   );

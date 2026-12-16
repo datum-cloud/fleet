@@ -52,7 +52,7 @@ func TestTheSiteAPICarriesAPayloadBesideItsAssignment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatcher := &Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return token, nil }))
+	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, "", func() (string, error) { return token, nil }))
 	defer server.Close()
 	remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
 	if err != nil {

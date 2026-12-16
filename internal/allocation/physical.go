@@ -27,8 +27,8 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(device), state); err != nil {
 		return nil, err
 	}
-	last := state.Spec.LastResult
-	if !Free(state, device) || last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || last.Fence < 1 || last.Fence != state.Spec.Fence || last.Evidence == nil {
+	last := custody.CurrentResult(&state.Spec)
+	if !Free(state, device) || last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || last.Fence < 1 || last.Evidence == nil {
 		return nil, fmt.Errorf("%w: no current successful wipe for this device incarnation", ErrPhysicalInputs)
 	}
 	wipe := &ops.DeviceWipe{}

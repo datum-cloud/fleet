@@ -274,6 +274,16 @@ func TestAnotherProcessesRecordIsNotThisOnes(t *testing.T) {
 	}
 }
 
+// TestASiteWithNoWriterIsNotSetUp: the site is refused before the manager is
+// used, so the test needs no manager.
+func TestASiteWithNoWriterIsNotSetUp(t *testing.T) {
+	f := newFixture(t)
+	f.cell.Writer = ""
+	if err := f.cell.SetupWithManager(nil); err == nil {
+		t.Fatal("a site with no writer was set up")
+	}
+}
+
 // TestARecordTheCacheHasNotShownIsKept: the worker's record reaches the API
 // server while a reconcile still reads the handoff as it was before. That
 // reconcile keeps the record, because the worker goes on to its first

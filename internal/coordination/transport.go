@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/dynamic"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -83,23 +85,53 @@ type Observation struct {
 	ObservedAt       time.Time           `json:"observedAt"`
 	Fence            FenceReport         `json:"fence"`
 	Result           *custody.SiteResult `json:"result,omitempty"`
+	// Progress is the running assignment's latest progress result, phase
+	// Dispatched or Verifying, until its final Result replaces it. It is
+	// never taken for a final result: a site that lost its store runs the
+	// assignment's recovery, not a replay of its progress.
+	Progress *custody.SiteResult `json:"progress,omitempty"`
 	// Began is the site's record, on an assignment's handoff, that it began
 	// the assignment. Nil means no site process began it.
 	Began *Began `json:"began,omitempty"`
 	// Delivery is the site enrollment's delivery declaration, on a report
 	// handoff. Nil means the site could not read a valid one.
 	Delivery *DeliveryDeclaration `json:"delivery,omitempty"`
+	Holds    []site.Hold          `json:"holds,omitempty"`
+	// Relay is the site's relay endpoint, on a report handoff. Nil means the
+	// site reports none.
+	Relay *RelayDeclaration `json:"relay,omitempty"`
+}
+
+// RelayDeclaration is where a management session's client reaches the
+// site's gateway through the session relay: an https URL with a host.
+type RelayDeclaration struct {
+	Endpoint string `json:"endpoint"`
 }
 
 // Began is the site's record that it began one assignment: the operation and
-// the fence it ran under, and when the record was written. The site writes
-// it, and waits for the API server to confirm the write, before the
-// assignment's first effect on a server or a boot endpoint. A handoff with
-// no record and no result was begun by no site process, so nothing ran.
+// the fence it ran under, when the record was written, and the site process
+// that wrote it. The site writes it, and waits for the API server to confirm
+// the write, before the assignment's first effect on a server or a boot
+// endpoint. A handoff with no record and no result was begun by no site
+// process, so nothing ran.
 type Began struct {
 	Operation ops.OperationReference `json:"operation"`
 	Fence     int64                  `json:"fence"`
 	At        time.Time              `json:"at"`
+	// Writer is the site process that wrote the record, as NewWriter names
+	// it. A process knows a record as its own only by it.
+	Writer string `json:"writer,omitempty"`
+}
+
+// NewWriter names a site process as the writer of its begun records: its
+// host name, which tells a person which Pod wrote a record, and a UUID,
+// which tells two site processes apart.
+func NewWriter() (string, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
+	return host + "_" + string(uuid.NewUUID()), nil
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment
@@ -358,6 +390,21 @@ func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.Off
 	return methods, true, nil
 }
 
+// RelayEndpoint reads the site's relay endpoint from the Device's report
+// handoff. A missing or foreign report, or one with no valid endpoint,
+// reports none.
+func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, error) {
+	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	if err != nil {
+		return "", false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || observation.Relay == nil || site.ValidRelayEndpoint(observation.Relay.Endpoint) != nil {
+		return "", false, nil
+	}
+	return observation.Relay.Endpoint, true, nil
+}
+
 // Results returns each unanswered assignment's reflected result. A result
 // counts only when it is for exactly the assignment the handoff carries.
 func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
@@ -368,14 +415,24 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 	var out []site.Stored
 	for index := range list.Items {
 		spec, observation, err := h.reflected(&list.Items[index])
-		if err != nil || observation.Result == nil || observation.AssignmentDigest != Digest(spec.AssignmentJSON) {
+		if err != nil || observation.AssignmentDigest != Digest(spec.AssignmentJSON) {
+			continue
+		}
+		// The final result, when the site holds one, replaces its progress.
+		reported := observation.Result
+		if reported == nil {
+			reported = observation.Progress
+			if reported == nil || !site.Progressing(reported.Phase) {
+				continue
+			}
+		} else if site.Progressing(reported.Phase) {
 			continue
 		}
 		var assignment site.Assignment
 		if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || list.Items[index].GetName() != AssignmentName(assignment) {
 			continue
 		}
-		result := *observation.Result
+		result := *reported
 		if result.Operation != assignment.Operation || result.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+result.Device {
 			continue
 		}
@@ -397,7 +454,14 @@ func namespaceOf(device string) string {
 // copy too, and then marks the assignment answered, so the cell deletes its
 // copy of the result. A crash between the two deletes the Secret again on
 // the retry.
+//
+// A progress result is not answered: the handoff keeps it until the site
+// replaces it with the final result, and the coordinator accepts the same
+// progress again without a change.
 func (h *Hub) Forget(ctx context.Context, stored site.Stored) error {
+	if site.Progressing(stored.Result.Phase) {
+		return nil
+	}
 	assignment := site.Assignment{Device: stored.Device, Operation: stored.Result.Operation, Fence: stored.Result.Fence}
 	name := AssignmentName(assignment)
 	if err := h.payloads().Delete(ctx, PayloadName(assignment), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

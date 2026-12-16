@@ -87,7 +87,7 @@ def main():
         raise Failure('usage: hack/run-standalone-smoke.sh (no arguments)')
     timeout = seconds('FLEET_SMOKE_TIMEOUT_SECONDS', 1200)
     cleanup_timeout = seconds('FLEET_SMOKE_CLEANUP_TIMEOUT_SECONDS', 120)
-    for tool in ('docker', 'kind', 'kubectl', 'kustomize', 'git'):
+    for tool in ('docker', 'kind', 'kubectl', 'kustomize', 'git', 'openssl'):
         if shutil.which(tool) is None:
             raise Failure('missing required tool: ' + tool)
     os.chdir(sys.argv[1])

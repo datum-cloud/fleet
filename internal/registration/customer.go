@@ -122,7 +122,7 @@ func customerChecks(request admission.Request) ([]authorization.ResourceAttribut
 	switch request.Resource.Resource {
 	case "machines":
 		var object metal.Machine
-		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineClassRef.Name == "" || object.Spec.MachineProfileRef.Name == "" || len(object.Spec.NetworkInterfaces) != 0 || object.Spec.InitialInstallationRef != nil || object.Spec.PowerState != "" && object.Spec.PowerState != "Off" {
+		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineClassRef.Name == "" || object.Spec.MachineProfileRef.Name == "" || len(object.Spec.NetworkInterfaces) != 0 || object.Spec.InitialInstallationRef != nil || object.Spec.PowerState != "" && object.Spec.PowerState != "Off" || object.Spec.RestartRequest != "" {
 			return nil, invalid
 		}
 		checks = append(checks, attributes("use", "machineclasses", "", object.Spec.MachineClassRef.Name), attributes("use", "machineprofiles", "", object.Spec.MachineProfileRef.Name))

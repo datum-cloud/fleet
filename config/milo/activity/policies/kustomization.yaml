@@ -35,6 +35,8 @@ resources:
   - deviceinstallation-policy.yaml
   - devicecommissioning-policy.yaml
   - devicediskwipe-policy.yaml
+  - devicebmcreset-policy.yaml
+  - devicemanagementsession-policy.yaml
   - devicecommissioningplan-policy.yaml
   - devicecommissioningplanapproval-policy.yaml
   - devicecustody-policy.yaml
@@ -45,3 +47,4 @@ resources:
   - machineclass-policy.yaml
   - machine-policy.yaml
   - installation-policy.yaml
+  - machinemanagementsession-policy.yaml

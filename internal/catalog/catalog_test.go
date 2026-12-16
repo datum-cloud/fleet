@@ -163,6 +163,15 @@ func TestResolvePinsThePublishedIncarnationAndDigest(t *testing.T) {
 // TestResolveRefusesEveryUnentitledImage covers each way a project can
 // name an image it is not entitled to, and each refusal reason.
 func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
+	waits := map[string]bool{
+		"no such image":                                   true,
+		"a copy with no publication record":               true,
+		"a copy recreated after publication":              true,
+		"a provider image recreated under the same name":  true,
+		"a provider image recreated with the same digest": true,
+		"a published copy edited to name another image":   true,
+		"an unavailable authorizer":                       true,
+	}
 	for _, test := range []struct {
 		name   string
 		change func(*fixture)
@@ -236,6 +245,9 @@ func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
 			_, err := f.catalog.Resolve(f.ctx, f.with(consumer), installation(test.image))
 			if got := reason(t, err); got != test.reason {
 				t.Fatalf("reason = %s, want %s", got, test.reason)
+			}
+			if refusal := (*Refusal)(nil); errors.As(err, &refusal) && refusal.Wait != waits[test.name] {
+				t.Fatalf("wait = %t, want %t: %s", refusal.Wait, waits[test.name], refusal.Message)
 			}
 		})
 	}
