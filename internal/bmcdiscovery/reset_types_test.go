@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -216,6 +217,13 @@ func TestPinnedReadDiagnosis(t *testing.T) {
 				if auth.Status != wantAuth || discovered.Status != wantDiscovery || discovered.Reason != reason || !strings.Contains(diagnosis.Message, fmt.Sprintf("%s: redfish: HTTP %d", tc.label, code)) {
 					t.Fatalf("auth=%+v discovered=%+v diagnosis=%+v", auth, discovered, diagnosis)
 				}
+				fault := reason
+				if wantDiscovery == metav1.ConditionTrue {
+					fault = ""
+				}
+				if got := custody.BMCFault(h.get(t, name)); got != fault {
+					t.Fatalf("custody reads the fault as %q, want %q", got, fault)
+				}
 				if wantDiscovery != metav1.ConditionTrue && status.Discovery.Inventory != nil {
 					t.Fatal("failed required read published inventory")
 				}
@@ -294,6 +302,9 @@ func TestStuckRedfishIsNotAWrongPassword(t *testing.T) {
 			if discovered.Status != metav1.ConditionFalse || discovered.Reason != ReasonRedfishStuck || !strings.Contains(discovered.Message, "refuses every request") ||
 				!strings.Contains(discovered.Message, "out of band") || strings.Contains(discovered.Message, server.URL) {
 				t.Fatalf("Discovered = %+v", discovered)
+			}
+			if fault := custody.BMCFault(h.get(t, name)); fault != custody.ReasonBMCRedfishStuck {
+				t.Fatalf("custody reads the fault as %q", fault)
 			}
 			mu.Lock()
 			stuck = false

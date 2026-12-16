@@ -116,7 +116,7 @@ func checkAutomaticBMCReset(reset *ops.DeviceBMCReset, device *inventory.Device)
 // Device now stands, or nothing when it read the BMC or has not tried.
 func BMCFault(device *inventory.Device) string {
 	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered)
-	if condition == nil || condition.ObservedGeneration != device.Generation || condition.Status != metav1.ConditionFalse {
+	if condition == nil || condition.ObservedGeneration != device.Generation || condition.Status == metav1.ConditionTrue {
 		return ""
 	}
 	return condition.Reason
