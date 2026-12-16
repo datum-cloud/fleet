@@ -1059,11 +1059,12 @@ provider project, same queries and 10-second refresh), matched to the Device by
 `spec.deviceRef` in the inventory namespace.
 
 - **Which Devices.** A server is a Device whose effective function is `server`
-  (its own, else its DeviceType's class), or one a MachineCapacity already
-  names (`serverDevice`; see [Server test and Device function](#server-test-and-device-function)).
-  Switches, PDUs and patch panels show no capacity strip. This is the Go
-  `IsServer` the server status projector uses to decide which Devices get a
-  `ServerStatus`, and the Devices list uses the same test. A planned slot has no
+  (its own, else its DeviceType's class). A Device with no function whose
+  model has no class is a server when it records a BMC endpoint or a
+  MachineCapacity names it (`serverDevice`; see [Server test and Device function](#server-test-and-device-function)).
+  Switches, PDUs and patch panels show no capacity strip. The effective-function
+  part is the Go `IsServer` the server status projector uses to decide which
+  Devices get a `ServerStatus`, and the Devices list uses the same test. A planned slot has no
   Device and no summary; the Servers page keeps its Delivered state.
 - **Sale.** Fleet's summary of the server (`ServerStatus`, read by
   `lib/server-status.ts`), the same badge as the Servers page: the stage
@@ -1136,10 +1137,9 @@ It keeps the Device page's URL (`inventory?kind=Device&record=…`). The
 proposal's own route, `/servers/<device>`, needs a new host page registration
 and is left for later. Non-server Devices keep the Device page.
 
-- **Which Devices.** The Servers list's test (`lib/server-list.ts`): a BMC
-  endpoint, a sale record naming it, or the model of such a Device
-  (`isServerDevice` in `lib/server-page.ts`). Decision D19 (revised) moves the
-  role to `DeviceType.spec.role`; that role replaces the heuristic once it lands.
+- **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
+  in `lib/server-page.ts`); see
+  [Server test and Device function](#server-test-and-device-function).
 - **Header.** Stage and health badges from `ServerStatus`, then the Device
   page's identity strip and sale strip, unchanged. Actions: **Power ▾** (the
   existing power control as a menu of the actions the BMC offers), **Qualify**,
@@ -2137,13 +2137,19 @@ model can be deployed differently (`effectiveFunction` in
 
 | Place | Test |
 | --- | --- |
-| `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | A MachineCapacity names the Device; otherwise effective function `server`. A Device with no effective function is not a server, even with a BMC. A server without a BMC gets the "Record its BMC endpoint" step |
+| `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | Effective function `server`. Any other function or class (network, power, passive) is not a server, even with a BMC or a MachineCapacity. Fallback for unclassified models: a Device with no effective function is a server when it records a BMC endpoint or a MachineCapacity names it. A server without a BMC gets the "Record its BMC endpoint" step |
 | `IsServer` in `internal/api/inventory/v1alpha1` (Go): `serverstatus.Projector`, which Devices get a `ServerStatus` | Effective function `server`, the rule `serverDevice` ports; a MachineCapacity that names a Device also makes it a server. Planned capacity names no Device and gets none |
 | `plannedServerSlot` in `provider/src/lib/server-list.ts`: a planned slot with no Device and no capacity on the Servers page | The slot's DeviceType has class `server`. Nothing is inferred from other Devices; an unlisted or unclassified model is not a server |
 | `offeredServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationChoices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, and the effective function is `server` or unset. A Device whose function or model class says network, power or passive is not offered; an unclassified one still is. When DeviceTypes cannot be read, only the Device's own function excludes it |
 
-A Device a MachineCapacity names still shows its capacity whatever its
-function, so a mistaken value cannot hide a server that is sold. The Servers
+The fallback exists because many hardware models have no class yet, and
+without it their servers would drop off the Servers pages. It goes once every
+model is classified, leaving the effective function alone, as Go's `IsServer`
+has it. An explicit class wins over the fallback: a Device whose model is
+classed as a switch or PDU is not a server even when a MachineCapacity names
+it, so a wrong class hides a sold Device until the class is corrected. The
+server status projector still writes such a Device a `ServerStatus`, because Go
+counts any Device a MachineCapacity names. The Servers
 page reads DeviceTypes with the Devices and planned slots. If they cannot be
 read, it says so and lists no planned slot without a sale record and no unsold
 Device that sets no function; the Devices list and Device page show such a

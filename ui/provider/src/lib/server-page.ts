@@ -20,9 +20,9 @@ const WORDS = SERVER_PAGE.hardware;
 /**
  * Whether a Device gets the Server page: the Servers list's own test
  * (serverDevice), so a server reads the same on both pages. It is Go's
- * inventory IsServer: the Device's function, else its hardware model's class.
- * A Device with neither is not a server, even with a BMC. Unlike Go, a Device
- * a MachineCapacity names (namedByCapacity) is a server whatever its class.
+ * inventory IsServer, the Device's function else its hardware model's class,
+ * plus a fallback for unclassified models (a BMC endpoint or a sale record)
+ * that goes once every model is classified.
  */
 export function isServerDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean {
   return !!serverDevice(device, types, namedByCapacity);

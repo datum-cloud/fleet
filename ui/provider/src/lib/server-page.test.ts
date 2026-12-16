@@ -41,6 +41,31 @@ describe('isServerDevice', () => {
     expect(isServerDevice(device('example-srv-a01-01'), types)).toBe(true);
     expect(isServerDevice(device('example-leaf-a01'), types)).toBe(false);
   });
+
+  describe('fallback for unclassified models', () => {
+    const base = device('example-srv-a01-01');
+    const model = (spec: Record<string, unknown>) => ({ ...inventoryFixture.physical.find(record => record.kind === 'DeviceType')!, metadata: { name: 'example-model-x', namespace: base.metadata.namespace }, spec }) as (typeof inventoryFixture.physical)[number];
+    const on = (model: string, bmc?: string): Device => ({ ...base, spec: { ...base.spec, function: undefined, deviceTypeRef: { name: model }, bmc: bmc ? { ...base.spec.bmc, endpoint: bmc } : undefined } }) as Device;
+    const unclassified = [model({ manufacturer: 'Example', model: 'X1' })];
+    const aSwitch = [model({ manufacturer: 'Example', model: 'X1', class: 'switch' })];
+
+    it('counts an unclassified model with a BMC endpoint', () => {
+      expect(isServerDevice(on('example-model-x', 'https://bmc.example.test'), unclassified)).toBe(true);
+    });
+
+    it('counts an unclassified model with a sale record', () => {
+      expect(isServerDevice(on('example-model-x'), unclassified, true)).toBe(true);
+    });
+
+    it('leaves out an unclassified model with no BMC endpoint and no sale record', () => {
+      expect(isServerDevice(on('example-model-x'), unclassified)).toBe(false);
+    });
+
+    it('leaves out a model classed as anything but server, even with a BMC endpoint or a sale record', () => {
+      expect(isServerDevice(on('example-model-x', 'https://bmc.example.test'), aSwitch)).toBe(false);
+      expect(isServerDevice(on('example-model-x', 'https://bmc.example.test'), aSwitch, true)).toBe(false);
+    });
+  });
 });
 
 describe('uplinkRows', () => {

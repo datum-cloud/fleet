@@ -22,17 +22,20 @@ describe('joinServers', () => {
     expect(rows).toEqual([{ device: withBmc, capacity: sold }, { device: unsold }, { capacity: orphan }]);
   });
 
-  it('takes a Device a sale record names as a server, with or without a BMC', () => {
-    const named = device('server-d', { deviceTypeRef: { name: 'example-switch' }, identity: { model: 'example-other' } } as Partial<Device['spec']>);
+  it('takes a Device of an unclassified model that a sale record names as a server, without a BMC, but not one of a model classed otherwise', () => {
+    const named = device('server-d', { deviceTypeRef: { name: 'example-unclassified' }, identity: { model: 'example-other' } } as Partial<Device['spec']>);
     const sale = capacity('sale-d', 'server-d');
     expect(joinServers([sale], [named], [], types)).toEqual([{ device: named, capacity: sale }]);
+    const aSwitch = device('switch-d', { deviceTypeRef: { name: 'example-switch' }, identity: { model: 'example-other' } } as Partial<Device['spec']>);
+    expect(joinServers([capacity('sale-e', 'switch-d')], [aSwitch], [], types).map((row) => row.device?.metadata.name)).not.toContain('switch-d');
   });
 
   it('takes a Device of a server model with no BMC recorded as a server, and leaves other Devices out', () => {
     expect(joinServers([], [withBmc, noBmc, switchDevice], [], types).map((row) => row.device?.metadata.name)).toEqual(['server-a', 'server-c']);
   });
 
-  it('lets a Device function, or else its model class, decide; a BMC alone never makes a server', () => {
+  // The BMC fallback for unclassified models goes once every model is classified.
+  it('lets a Device function, or else its model class, decide; a BMC makes a server only for an unclassified model', () => {
     const typed = (name: string, type: string, spec: Partial<Device['spec']> = {}) => device(name, { deviceTypeRef: { name: type }, ...spec } as Partial<Device['spec']>);
     const servers = joinServers([], [
       typed('model-server', 'example-1u'),
@@ -43,7 +46,7 @@ describe('joinServers', () => {
       typed('unclassified-with-bmc', 'example-unclassified', { bmc: { endpoint: 'https://192.0.2.21' } }),
       typed('not-in-catalog', 'example-not-in-catalog', { bmc: { endpoint: 'https://192.0.2.22' } }),
     ], [], types).map((row) => row.device?.metadata.name);
-    expect(servers).toEqual(['model-server', 'override-server']);
+    expect(servers).toEqual(['model-server', 'override-server', 'unclassified-with-bmc', 'not-in-catalog']);
   });
 
   it('lists only Devices that set their function while the hardware models are unread', () => {

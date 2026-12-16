@@ -213,16 +213,24 @@ export type DeviceUsage =
   | { kind: 'none'; usage: Usage; steps: RegistrationStep[] };
 
 /**
- * Whether a listed Device is a server. A Device a MachineCapacity names is
- * one, whatever its function. Otherwise its effective function decides: its
- * own, else its hardware model's class. A Device with neither is not a
- * server, even with a BMC. Undefined when it sets no function and the
- * hardware models could not be read (`types` undefined).
+ * Whether a listed Device is a server. Its effective function decides first:
+ * its own, else its hardware model's class. Server is a server; any other
+ * function or class (switch, PDU and so on) is not, even with a BMC or a sale
+ * record.
+ *
+ * Fallback for unclassified models: with no function and a model that has no
+ * class, a Device is a server when it records a BMC endpoint or a
+ * MachineCapacity names it. Go's IsServer has no such fallback. It stays only
+ * until every hardware model is classified, then goes, leaving IsServer alone.
+ *
+ * Undefined when it sets no function and the hardware models could not be read
+ * (`types` undefined), unless a MachineCapacity names it.
  */
 export function serverDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean | undefined {
-  if (namedByCapacity) return true;
   const effective = effectiveFunction(device, types);
-  return effective === null ? undefined : effective === 'server';
+  if (effective === null) return namedByCapacity ? true : undefined;
+  if (effective) return effective === 'server';
+  return namedByCapacity || !!device.spec.bmc?.endpoint?.trim();
 }
 
 const MODELS_UNREAD = 'Hardware models could not be read, so whether this Device is a server is unknown.';
