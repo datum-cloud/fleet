@@ -207,7 +207,9 @@ temperature or fan value is kept between scrapes.
   found at the next System read, up to an hour later. Until then a qualified
   scrape publishes its readings under the old assignment.
 - A mismatched UUID is kept like any other, so its scrapes fail for up to an hour
-  without a read each time.
+  without a read each time. Reading again after each mismatch would spend a read
+  per scrape and hang the BMC. A corrected assignment takes effect only with a
+  restart, which reads the System at once.
 - A System read that fails is tried again on the next scrape, unless the failure
   blocks the target's admission.
 - A scrape refused after its reads succeeded, such as for a changed sensor, keeps
