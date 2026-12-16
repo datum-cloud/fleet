@@ -85,5 +85,8 @@ request text and test fixtures, for details of a real deployment.
 Values a build or deployment needs from a real environment come from outside the
 repository, such as a repository variable or a patch in the deploying
 repository. `hack/validate-ip-literals.sh` fails CI on an unlisted IPv4 literal
-and on an unlisted global or unique local IPv6 literal; it does not catch names
-or links.
+and on an unlisted global or unique local IPv6 literal.
+`hack/validate-deployment-names.sh` fails CI on rack, cluster and domain names
+in the form real deployments use, and on links to the private infrastructure
+repository. Neither catches a bare site code, a serial number, a MAC address or
+a person's name, so check for those yourself.
