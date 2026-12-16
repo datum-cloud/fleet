@@ -121,7 +121,7 @@ func (r Reset) Run(ctx context.Context, work *site.Work) (any, error) {
 	if refusal == nil {
 		controller, refusal = ready(ctx, connection)
 	}
-	if refusal != nil && (refusal.Reason == custody.ReasonBMCManagerUnproven || refusal.Reason == custody.ReasonBMCBusy) {
+	if refusal != nil && refusal.Reason != site.ReasonBMCUnavailable && refusal.Reason != custody.ReasonResetTypeNotOffered {
 		return nil, refusal
 	}
 	if refusal == nil && spec.Method != ops.BMCResetIPMI {
@@ -192,6 +192,9 @@ func (r Reset) run(ctx context.Context, work *site.Work, connection *site.Manage
 
 func ready(ctx context.Context, connection *site.ManagerConnection) (redfish.Controller, *custody.Refusal) {
 	controller, err := connection.BMC.Controller(ctx, connection.Target)
+	if refusal := impostor(err); refusal != nil {
+		return controller, refusal
+	}
 	switch {
 	case errors.Is(err, redfish.ErrManagerUnproven):
 		return controller, because(refuse(custody.ReasonBMCManagerUnproven, "the site cannot show that the BMC's manager serves this server alone, so it sent nothing"), err)
@@ -202,7 +205,9 @@ func ready(ctx context.Context, connection *site.ManagerConnection) (redfish.Con
 	case err != nil:
 		return controller, because(refuse(site.ReasonBMCUnavailable, "the BMC's manager could not be read, so the site sent nothing"), err)
 	}
-	if err := connection.BMC.ControllerIdle(ctx, controller); errors.Is(err, redfish.ErrControllerBusy) {
+	if err := connection.BMC.ControllerIdle(ctx, controller); impostor(err) != nil {
+		return controller, impostor(err)
+	} else if errors.Is(err, redfish.ErrControllerBusy) {
 		return controller, because(refuse(custody.ReasonBMCBusy, "the BMC shows virtual media inserted, an update or a task running, so the site sent nothing"), err)
 	} else if err != nil {
 		return controller, because(refuse(custody.ReasonBMCBusy, "the site could not show that no virtual media, update or task is in use, so it sent nothing"), err)
@@ -210,13 +215,26 @@ func ready(ctx context.Context, connection *site.ManagerConnection) (redfish.Con
 	return controller, nil
 }
 
+func impostor(err error) *custody.Refusal {
+	switch {
+	case errors.Is(err, redfish.ErrPinMismatch):
+		return because(refuse(site.ReasonPublicKeyMismatch, "the BMC presented a key other than the approved one, so the site sent nothing"), err)
+	case errors.Is(err, redfish.ErrIdentity):
+		return because(refuse(custody.ReasonDeviceIdentityMismatch, "the BMC reports another system, so the site sent nothing"), err)
+	}
+	return nil
+}
+
 func send(ctx context.Context, bmc *redfish.Client, controller redfish.Controller) error {
 	err := bmc.ResetController(ctx, controller)
+	if refusal := impostor(err); refusal != nil {
+		return refusal
+	}
 	var status redfish.Status
 	switch {
 	case err == nil:
 		return nil
-	case errors.As(err, &status) && status.Code < 500, errors.Is(err, redfish.ErrUnauthorized), errors.Is(err, redfish.ErrUnsupported), errors.Is(err, redfish.ErrPinMismatch):
+	case errors.As(err, &status) && status.Code < 500, errors.Is(err, redfish.ErrUnauthorized), errors.Is(err, redfish.ErrUnsupported):
 		return because(refuse(custody.ReasonResetTypeNotOffered, "the BMC refused a %s of its manager", controller.ResetType()), err)
 	case ctx.Err() != nil:
 		return context.Cause(ctx)

@@ -33,6 +33,7 @@ const (
 	otherUUID = "00000000-0000-4000-8000-0000000000b2"
 	system    = "/redfish/v1/Systems/A"
 	manager   = "/redfish/v1/Managers/M"
+	tasks     = "/redfish/v1/TaskService"
 )
 
 type bmc struct {
@@ -49,11 +50,31 @@ type bmc struct {
 	status     int
 	dropAnswer bool
 	stuck      bool
+	rekeyAfter string
+	rekeyed    bool
 	resets     []string
 	server     *httptest.Server
 }
 
 func newBMC(t *testing.T) *bmc {
+	t.Helper()
+	certificate, replacement := selfSigned(t), selfSigned(t)
+	b := &bmc{recovers: true, outage: 4, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
+	b.server = httptest.NewUnstartedServer(b)
+	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.rekeyed {
+			return &tls.Config{Certificates: []tls.Certificate{replacement}}, nil
+		}
+		return nil, nil
+	}}
+	b.server.StartTLS()
+	t.Cleanup(b.server.Close)
+	return b
+}
+
+func selfSigned(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -64,12 +85,7 @@ func newBMC(t *testing.T) *bmc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bmc{recovers: true, outage: 4, uuid: uuid, types: []string{"ForceRestart"}, serves: system, status: http.StatusNoContent}
-	b.server = httptest.NewUnstartedServer(b)
-	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	b.server.StartTLS()
-	t.Cleanup(b.server.Close)
-	return b
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func (b *bmc) pin() string {
@@ -109,6 +125,12 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(b.status)
 		return
 	}
+	if path == b.rekeyAfter {
+		b.rekeyed = true
+	}
+	if b.rekeyed {
+		w.Header().Set("Connection", "close")
+	}
 	if b.down > 0 {
 		b.down--
 		panic(http.ErrAbortHandler)
@@ -122,7 +144,8 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	docs := map[string]any{
-		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}},
+		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}, "Tasks": map[string]string{"@odata.id": tasks}},
+		tasks:                 map[string]any{"@odata.id": tasks},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
 		system: map[string]any{"@odata.id": system, "Id": "A", "UUID": b.uuid, "PowerState": "On",
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "ForceOff"}}}},
@@ -315,6 +338,10 @@ func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
 		"the manager serves another server":       {setup: func(b *bmc) { b.hung, b.serves = true, "/redfish/v1/Systems/B" }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCManagerUnproven},
 		"media is inserted":                       {setup: func(b *bmc) { b.hung, b.inserted = true, true }, method: ops.BMCResetIPMI, reason: custody.ReasonBMCBusy},
 		"another server answers at this endpoint": {setup: func(b *bmc) { b.uuid = otherUUID }, method: ops.BMCResetIPMI, reason: custody.ReasonDeviceIdentityMismatch},
+		"the key changes before the checks":       {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, system }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes during the idle check":   {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, manager+"/VirtualMedia/CD" }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes before the reset":        {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, tasks }, reason: custody.ReasonPublicKeyMismatch},
+		"the key changes and IPMI is asked for":   {setup: func(b *bmc) { b.hung, b.rekeyAfter = true, system }, method: ops.BMCResetIPMI, reason: custody.ReasonPublicKeyMismatch},
 		"the login fails":                         {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrLogin, reason: custody.ReasonIPMIResetNotSent, sends: 1},
 		"the password is too long":                {setup: func(b *bmc) { b.stuck = true }, fails: ipmi.ErrCredential, reason: custody.ReasonIPMIResetNotSent, sends: 1},
 	} {

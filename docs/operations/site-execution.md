@@ -479,8 +479,14 @@ also need `ipmi: true` for the model: see
   not Fleet uses it. Give each BMC its own long random password.
 - IPMI takes a password of at most 20 bytes and a username of at most 16. The
   site refuses a longer one with `IPMIResetNotSent`.
-- When Redfish answers nothing, the site cannot see whether media or an update
-  is in use. A reset during a firmware update can break the BMC.
+- When Redfish answers nothing, or refuses every request, the site cannot see
+  whether media, an update or a task is in use, and it sends the IPMI reset
+  anyway. Automatic resets do this too. A reset during a firmware update can
+  break the BMC, so turn off automatic IPMI resets for a model before you
+  update its firmware outside Fleet.
+
+The site never turns to IPMI when the BMC shows a key other than the approved
+one or reports another system. It sends nothing, and the reset fails.
 
 Enable it only where the BMCs sit on a management network that nothing but the
 site and its operators can reach.
@@ -488,8 +494,8 @@ site and its operators can reach.
 **Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
 BMC directly. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
 must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
-over HTTP/1.1. A site with a `socks5://` proxy and IPMI resets enabled stops at
-start.
+over HTTP/1.1. A site with a `socks5://` proxy, which Redfish
+accepts, stops at start if IPMI resets are enabled, so leave them off there.
 
 With Envoy as the proxy:
 
