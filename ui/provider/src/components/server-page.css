@@ -1,0 +1,8 @@
+/* The Server page. Layout, type and colour are datum-ui and host utilities; these rules reach into shared
+   inventory parts the page reuses, which take no class of their own. */
+/* The inventory edit and power controls wrap their buttons; let them sit in the action bar's own row. */
+.server-actions .inventory-management-compact,.server-actions .inventory-power-control { display:contents; }
+/* Fact sections size to their grid column, not to their widest table. */
+.server-hardware .inventory-fact-section { grid-template-columns:minmax(0,1fr); }
+/* The record page's tabs scroll sideways on a phone instead of widening the page. */
+.inventory-record-tabs [role="tablist"] { max-width:100%; overflow-x:auto; }

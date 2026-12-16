@@ -29,7 +29,7 @@ describe('capacityUsage: Fleet\'s summary, as the Servers page shows it', () => 
     ['in use', stateOf({ stage: 'InUse' }), 'In use', 'muted'],
     ['offered, reserved', stateOf({ stage: 'Offered', reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'p' } }), 'Offered', 'muted'],
     ['needing action', stateOf({ stage: 'Qualified', health: 'NeedsAction' }), 'Qualified', 'warning'],
-    ['unknown, never free', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered', 'warning'],
+    ['unknown, never free and grey', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered', 'muted'],
   ])('%s', (_, state, label, tone) => {
     expect(capacityUsage(state)).toMatchObject({ label, tone, key: state.stage, health: state.health, state });
   });
@@ -115,7 +115,7 @@ describe('deviceUsage on the preview fixtures', () => {
 
   it('is unreadable, never guessed, for a Device that sets no function while the hardware models are unread', () => {
     expect(deviceUsage(named(FIXTURE_NAMES.leaf), read, devices, {}, undefined)).toMatchObject({ kind: 'unreadable', reason: expect.stringContaining('Hardware models could not be read') });
-    // A Device a sale record names is a server whatever its model says.
+    // While the models are unread, a Device a sale record names counts as a server.
     expect(deviceUsage(named(FIXTURE_NAMES.availableServer), read, devices, {}, undefined)?.kind).toBe('capacity');
   });
 

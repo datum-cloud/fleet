@@ -558,11 +558,11 @@ describe('Phone columns', () => {
     // Machine, State and Server are the first three, the ones a phone shows before any scroll.
     expect(within(table).getAllByRole('columnheader').slice(0, 3).map((h) => h.textContent?.trim())).toEqual([expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/)]);
     project.unmount();
-    renderPage(BASE);
+    renderPage(`${BASE}?tab=all`);
     const servers = await screen.findByTestId('fleet-plugin-capacity-table');
     expect(servers).toHaveClass('fleet-phone-columns');
-    // An unreserved server a Machine uses names that Machine's project in the phone's Project column, since Machine starts off screen.
-    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('.fleet-phone-only [data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
+    // An unreserved server a Machine uses names that Machine's project in the Customer column.
+    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
     const reserved = within(servers).getByText('central1-baremetal-04').closest('tr')!;
     expect(reserved.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toBeNull();
   });
@@ -570,7 +570,7 @@ describe('Phone columns', () => {
 
 describe('Capacity links', () => {
   it("links a bound server's Machine to its detail", async () => {
-    renderPage(BASE);
+    renderPage(`${BASE}?tab=all`);
     await waitFor(() =>
       expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getByRole('link', { name: 'web-01' })).toHaveAttribute(
         'href',

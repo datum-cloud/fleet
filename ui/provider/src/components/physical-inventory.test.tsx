@@ -138,6 +138,8 @@ describe('hardware directory', () => {
     fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
     fireEvent.click(within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'Example compute server' }));
     expect(screen.getByText('SYNTHETIC-0001')).toBeInTheDocument();
+    // A server opens on the Server page; its components are on Hardware & cabling.
+    fireEvent.click(screen.getByRole('tab', { name: 'Hardware & cabling' }));
     // The component table is always under the picture: no toggle.
     const rows = within(screen.getByRole('table', { name: 'Components and Cables' })).getAllByRole('row').slice(1);
     expect(rows.map(row => within(row).getAllByRole('cell')[1].textContent)).toEqual(['Power inlet IEC C14', 'Network SFP28']);

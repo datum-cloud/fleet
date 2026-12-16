@@ -10,7 +10,12 @@ activity` read the sentences they produce.
 
 Status: **implemented and tested offline**. activitytool v0.11.0 validates
 every policy and runs sentence tests that cover every rule. Where Milo
-records only audit metadata, only the shorter sentences below appear. See
+records request and response bodies for Fleet's API groups, ActivityQuery
+answers with Fleet's sentences in full (install runs, wipes, power
+operations, allocations and sale changes, with their actions and actors).
+Elsewhere, until Milo records request and
+response bodies for Fleet's API groups, only the shorter sentences below
+appear. See
 [What has to happen before they run](#what-has-to-happen-before-they-run).
 
 ## What a change reads like
@@ -119,11 +124,18 @@ filter finds a server's changes, operations, allocations and sale changes:
   || (spec.resource.kind == 'MachineCapacity' && spec.resource.name == '<device claim name>')
 ```
 
-A Cable names Devices only by name, so its sentences carry no Device UID. The
-History tab finds a server's cable changes by listing the Cables that name the
-Device and filtering on their names.
+A Cable names Devices only by name, so its sentences carry no Device UID. A
+server's cable changes are found by listing the Cables that name the Device
+and filtering on their names; the History tab (slice P5) does not do this
+yet, so it lists no cable changes.
 
 ## What has to happen before they run
+
+An environment is past steps 1 and 2 when an ActivityQuery (`spec.filter` as
+in the section above, for one server) returns full sentences with actions,
+actors and allocations. There, Fleet's controllers come back as actor type
+`system` with changeSource `system`, and staff as type `user` with
+changeSource `human`. Step 3 is open everywhere.
 
 1. **Milo must record Fleet's request and response bodies.** A Milo audit
    policy may log `fleet.datumapis.com`, `metal.datumapis.com` and
