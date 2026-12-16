@@ -172,7 +172,6 @@ func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
 		"a published copy edited to name another image":   true,
 		"an unavailable authorizer":                       true,
 		"a copy being deleted":                            true,
-		"a publication record being deleted":              true,
 	}
 	for _, test := range []struct {
 		name   string

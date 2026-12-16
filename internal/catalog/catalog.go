@@ -138,7 +138,7 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 		return Image{}, err
 	}
 	if !record.DeletionTimestamp.IsZero() {
-		return Image{}, wait(ReasonImageNotEntitled, "waiting: the record that publishes MachineImage %q to this project is being deleted", local.Name)
+		return Image{}, refuse(ReasonImageNotEntitled, "the record that publishes MachineImage %q to this project is being deleted", local.Name)
 	}
 	if record.Spec != publication(consumer, local, source) {
 		return Image{}, notEntitled

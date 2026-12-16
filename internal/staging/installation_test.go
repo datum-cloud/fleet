@@ -366,6 +366,63 @@ func TestInstallationWaitsForAnImageThatIsNotThereYet(t *testing.T) {
 	}
 }
 
+func TestInstallationDoesNotStartFromAnImageBeingDeleted(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	machine := i.bound("deleting")
+	deleting := func(c client.Client, object client.Object) {
+		t.Helper()
+		key := client.ObjectKeyFromObject(object)
+		if err := c.Get(i.ctx, key, object); err != nil {
+			t.Fatal(err)
+		}
+		object.SetFinalizers([]string{"example.com/held"})
+		if err := c.Update(i.ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Delete(i.ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(i.ctx, key, object); err != nil || object.GetDeletionTimestamp().IsZero() {
+			t.Fatalf("%s is not being deleted: %v", key, err)
+		}
+	}
+	image := func(namespace, name string) *fleetv1.MachineImage {
+		return &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	}
+	for _, tt := range []struct {
+		name   string
+		delete func()
+		phase  string
+		reason string
+		status metav1.ConditionStatus
+	}{
+		{"source", func() { deleting(i.admin, image(providerNamespace, "source")) }, InstallationFailed, catalog.ReasonImageWithdrawn, metav1.ConditionFalse},
+		{"record", func() {
+			var records fleetv1.MachineImagePublicationList
+			if err := i.admin.List(i.ctx, &records, client.InNamespace(providerNamespace)); err != nil {
+				t.Fatal(err)
+			}
+			for index := range records.Items {
+				if records.Items[index].Spec.Source.Name == "record" {
+					deleting(i.admin, &records.Items[index])
+				}
+			}
+		}, InstallationFailed, catalog.ReasonImageNotEntitled, metav1.ConditionFalse},
+		{"copy", func() { deleting(i.public, image("default", "copy")) }, InstallationPending, catalog.ReasonImageNotFound, metav1.ConditionUnknown},
+	} {
+		i.publishImage(tt.name, fleetv1.ImageAvailable)
+		tt.delete()
+		installation := i.ask(machine, tt.name, "")
+		i.reconcile(installation)
+		assertInstallation(t, i.current(installation), tt.phase, tt.reason, tt.reason, tt.status)
+		if created := i.operations(); len(created) != 0 {
+			t.Fatalf("%s: an image being deleted created %d operations", tt.name, len(created))
+		}
+	}
+}
+
 func TestInstallationWaitsForAPublicationBeingWritten(t *testing.T) {
 	s := startStack(t)
 	s.server(1)
