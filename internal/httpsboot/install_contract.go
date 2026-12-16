@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/utils/ptr"
 )
 
 // Boot-port routes. Each is served only to the source address the window is
@@ -351,7 +353,8 @@ type OverwrittenMember struct {
 
 func (s InstallerStatus) Equal(other InstallerStatus) bool {
 	return s.State == other.State && s.Code == other.Code && s.Bootstrap == other.Bootstrap && s.Conflict == other.Conflict && slices.EqualFunc(s.Wiped, other.Wiped, func(a, b WipedDisk) bool {
-		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed) && a.BootEntry == b.BootEntry
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Device == b.Device && slices.Equal(a.Found, b.Found) && slices.Equal(a.Removed, b.Removed) && a.BootEntry == b.BootEntry &&
+			ptr.Equal(a.FoundDropped, b.FoundDropped) && ptr.Equal(a.RemovedDropped, b.RemovedDropped)
 	}) && slices.Equal(s.Overwritten, other.Overwritten)
 }
 

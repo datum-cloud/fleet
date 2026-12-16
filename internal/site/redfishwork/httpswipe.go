@@ -416,11 +416,27 @@ func (k HTTPSWipe) failed(work *site.Work, plan wipePlan, status httpsboot.Windo
 		startedAt := metaNow(started)
 		evidence.StartedAt = &startedAt
 	}
-	for _, disk := range installer.Wiped {
-		evidence.Disks = append(evidence.Disks, ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
-			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
-	}
+	evidence.Disks = wipedEvidence(work, installer.Wiped)
 	return &site.FailedWith{Err: cause, Evidence: evidence}
+}
+
+// wipedEvidence leaves out each field the manager that admitted the wipe did
+// not say it reads: that manager would refuse the whole evidence.
+func wipedEvidence(work *site.Work, disks []httpsboot.WipedDisk) []ops.WipedDiskEvidence {
+	extra := work.Snapshot.Extra
+	var out []ops.WipedDiskEvidence
+	for _, disk := range disks {
+		evidence := ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
+			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed)}
+		if extra[custody.SnapshotWipeBootEntry] == custody.WipeBootEntryAccepted {
+			evidence.BootEntry = disk.BootEntry
+		}
+		if extra[custody.SnapshotWipeDropped] == custody.WipeDroppedAccepted {
+			evidence.FoundDropped, evidence.RemovedDropped = disk.FoundDropped, disk.RemovedDropped
+		}
+		out = append(out, evidence)
+	}
+	return out
 }
 
 func (k HTTPSWipe) wipedSubset(plan wipePlan, disks []httpsboot.WipedDisk) error {
@@ -615,10 +631,7 @@ func (k HTTPSWipe) evidence(work *site.Work, plan wipePlan, written wipeWritten,
 	started, _ := work.JournaledAt(wipeFlow.powerOn)
 	startedAt, completedAt := metaNow(started), metaNow(written.CompletedAt)
 	evidence.StartedAt, evidence.CompletedAt = &startedAt, &completedAt
-	for _, disk := range written.Disks {
-		evidence.Disks = append(evidence.Disks, ops.WipedDiskEvidence{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device,
-			Found: slices.Clone(disk.Found), Removed: slices.Clone(disk.Removed), BootEntry: disk.BootEntry})
-	}
+	evidence.Disks = wipedEvidence(work, written.Disks)
 	if !closeFailedAt.IsZero() {
 		return site.Noted{Evidence: evidence, Message: "the disks are wiped, but the boot endpoint could not be shown to have closed the wipe window. " +
 			"It closes by itself when its report window ends, and until then a new install of this server is refused"}, nil

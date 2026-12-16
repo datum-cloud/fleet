@@ -2316,6 +2316,14 @@ spec:
                         bootEntry:
                           type: string
                           pattern: ^[0-9A-F]{4}$
+                        foundDropped:
+                          type: integer
+                          format: int32
+                          minimum: 0
+                        removedDropped:
+                          type: integer
+                          format: int32
+                          minimum: 0
                       required:
                       - serial
                       - sizeBytes

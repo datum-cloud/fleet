@@ -2250,6 +2250,26 @@ know, so a wipe that sent them to it would wipe its disks and then end
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe's evidence carries the fields, and the earlier manager refuses it.
 
+### Rolling onto the build that counts dropped signatures
+
+This build adds `foundDropped` and `removedDropped` to each disk of a wipe's
+record: how many signature kinds the size limit left out of `found` and
+`removed`. 0 means the list is full. A record without the count, such as one
+from an earlier build, may be trimmed.
+
+- **Apply the `BootWindow` and `DeviceDiskWipe` CRDs first,** then roll the
+  manager, the sites and the boot endpoint. With an old CRD the API server
+  drops the counts.
+- **Run no disk wipe until the endpoint has rolled.** An endpoint replica from
+  an earlier build refuses the new installer's report, so the disks are wiped
+  with no record of them.
+- **A site sends the counts and `bootEntry` only when the admission asks for
+  them,** with `wipeEvidenceDropped: accepted` and
+  `wipeEvidenceBootEntry: accepted`. A wipe an earlier manager admitted
+  records neither, even when the manager could read `bootEntry`.
+- **Do not roll the manager back while a wipe it admitted is running.** The
+  earlier manager refuses evidence with the counts.
+
 ### Rolling onto the build that removed the installer pin
 
 Earlier builds pinned each image to one installer build. The manager sent

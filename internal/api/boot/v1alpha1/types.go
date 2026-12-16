@@ -220,6 +220,11 @@ type WipedDisk struct {
 	Found     []string `json:"found,omitempty"`
 	Removed   []string `json:"removed,omitempty"`
 	BootEntry string   `json:"bootEntry,omitempty"`
+	// FoundDropped and RemovedDropped count the kinds the status signature
+	// limit left out of Found and Removed. Nil means nobody recorded it, so
+	// the list may be trimmed.
+	FoundDropped   *int32 `json:"foundDropped,omitempty"`
+	RemovedDropped *int32 `json:"removedDropped,omitempty"`
 }
 
 type DiskConflict struct {

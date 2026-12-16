@@ -36,6 +36,10 @@ const (
 	SnapshotWipeRequesterUID = "wipeRequesterUID"
 	SnapshotWipeBootRoot     = "wipeEvidenceBootRoot"
 	WipeBootRootAccepted     = "accepted"
+	SnapshotWipeBootEntry    = "wipeEvidenceBootEntry"
+	WipeBootEntryAccepted    = "accepted"
+	SnapshotWipeDropped      = "wipeEvidenceDropped"
+	WipeDroppedAccepted      = "accepted"
 )
 
 const (
@@ -250,7 +254,7 @@ func diskWipeSnapshot(admission *Admission) map[string]string {
 	}
 	wipe := admission.Operation.(*ops.DeviceDiskWipe)
 	extra[SnapshotWipeRequester], extra[SnapshotWipeRequesterUID] = wipe.Spec.Creator.Username, wipe.Spec.Creator.UID
-	extra[SnapshotWipeBootRoot] = WipeBootRootAccepted
+	extra[SnapshotWipeBootRoot], extra[SnapshotWipeBootEntry], extra[SnapshotWipeDropped] = WipeBootRootAccepted, WipeBootEntryAccepted, WipeDroppedAccepted
 	for key, value := range extra {
 		if value == "" {
 			delete(extra, key)
@@ -275,7 +279,8 @@ func validateDiskWipeEvidence(operation ops.Operation, evidence *ops.DiskWipeEvi
 	}
 	seen, booted := map[string]bool{}, false
 	for _, disk := range evidence.Disks {
-		wiped := httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: disk.Found, Removed: disk.Removed, BootEntry: disk.BootEntry}
+		wiped := httpsboot.WipedDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Device: disk.Device, Found: disk.Found, Removed: disk.Removed, BootEntry: disk.BootEntry,
+			FoundDropped: disk.FoundDropped, RemovedDropped: disk.RemovedDropped}
 		if err := wiped.Validate(); err != nil {
 			return fmt.Errorf("a wiped disk: %w", err)
 		}
