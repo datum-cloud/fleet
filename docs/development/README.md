@@ -60,6 +60,13 @@ the site's relay endpoint, the site worker, and progress results that publish
 a session's connection. The Fleet provider for Metal creates them for a
 customer's `MachineManagementSession`.
 
+The [server status summary](server-status.md) is **implemented and verified
+against envtest**: a read-only `ServerStatus` per physical server, written by
+the capacity projector's identity after each capacity pass, with the nine
+lifecycle stages, health with reasons, the next step and who holds the server.
+It is not yet verified in a live Milo environment, and the staff UI does not
+read it yet.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
