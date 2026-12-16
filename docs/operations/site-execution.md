@@ -606,8 +606,8 @@ How it works and what it checks is in
 
 **Before you turn it on:**
 
-1. Roll out the `BootWindow` CRD, the boot endpoint and the manager of this
-   build. An older endpoint refuses the erase window, and the site refuses a
+1. Roll out the `BootWindow` and `DeviceCustody` CRDs, the boot endpoint and
+   the manager of this build, the CRDs first. An older endpoint refuses the erase window, and the site refuses a
    wipe that an older manager admitted. Both fail with nothing erased.
 2. Check the cleaning policy's `timePerTiB` against the slowest drive. A drive
    is written once and read once. A wipe that runs out of time fails, and its
@@ -643,6 +643,31 @@ endpoint is back.
 **To stop a wipe,** set `FLEET_DEVICE_WIPE` to `Disabled` and restart the site.
 The new process closes the erase window, and the server stops writing within
 five minutes. Drives that were already overwritten stay so.
+
+**Before you roll back the `BootWindow` CRD or the endpoint,** delete every
+erase window. The earlier CRD does not know the purpose `Erase`, so the API
+server refuses the next write to such a window, even one that only closes it.
+
+1. Stop running wipes as above. A server whose wipe was stopped stays held.
+2. List the erase windows, in the endpoint's cluster, and wait until each reads
+   `true` under `CLOSED`:
+
+```sh
+kubectl -n fleet-boot-windows get bootwindows | grep -E '^NAME| Erase '
+```
+
+3. Delete each one by name. Its Secret goes with it:
+
+```sh
+kubectl -n fleet-boot-windows delete bootwindow <name>
+```
+
+4. Roll back the sites, then the endpoint, then the CRD.
+
+If the CRD was rolled back first, put the new one back and start again. If it
+cannot go back, delete the windows all the same: a delete is not checked against
+the schema. The installer then loses its window and stops writing within five
+minutes.
 
 **When a wipe fails,** the server is powered off and stays held, and the
 `DeviceWipe` message names each drive that was not finished by serial number.
