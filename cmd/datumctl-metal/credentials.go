@@ -25,7 +25,7 @@ type credentials struct {
 }
 
 // restConfig returns the project API's configuration: the kubeconfig when
-// --kubeconfig or --context names one, and otherwise the project's control
+// --kubeconfig names one, and otherwise the project's control
 // plane with datumctl's credentials. It never falls back to an ambient
 // kubeconfig, which may reach some other cluster.
 func (c credentials) restConfig() (*rest.Config, error) {

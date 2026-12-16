@@ -78,12 +78,16 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          if gh api repos/datum-cloud/datumctl-plugins/contents/plugins/metal.yaml --silent; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::The catalog has no metal entry yet; add it by hand from this release's checksums.txt."
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          # Only a 404 means the entry is missing; any other failure fails
+          # the job rather than skip an update that should happen.
+          status=$(gh api -i repos/datum-cloud/datumctl-plugins/contents/plugins/metal.yaml 2>/dev/null | head -1 | awk '{print $2}' || true)
+          case "$status" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "::notice::The catalog has no metal entry yet; add it by hand from this release's checksums.txt."
+              echo "exists=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Could not read the catalog entry (HTTP ${status:-none})"; exit 1 ;;
+          esac
       - name: Update the metal plugin manifest
         if: steps.entry.outputs.exists == 'true'
         uses: datum-cloud/actions/update-plugin-index@v1.33.1
