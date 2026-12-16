@@ -157,6 +157,33 @@ describe('MachineList', () => {
     expect(headers()).not.toContain('Address');
   });
 
+  it('pages a long list, so every machine can be reached', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => toMachine({ ...FIXTURE_MACHINES[0], metadata: { name: `m-${String(i).padStart(3, '0')}` } }));
+    mockResult({ data: many(120) });
+    const { unmount } = renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    expect(within(table).getAllByRole('link')).toHaveLength(50);
+    expect(screen.getByText('Showing 1 to 50 of 120 rows')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Page 3' }));
+    expect(within(table).getAllByRole('link')).toHaveLength(20);
+    expect(within(table).getByText('m-119')).toBeInTheDocument();
+    unmount();
+
+    mockResult({ data: many(50) });
+    renderPage();
+    expect(within(screen.getByTestId('fleet-plugin-machine-table')).getAllByRole('link')).toHaveLength(50);
+    expect(screen.queryByRole('navigation', { name: 'Table pagination' })).toBeNull();
+  });
+
+  it('lists a machine whose status is partly written beside the others', () => {
+    const partial = { ...FIXTURE_MACHINES[0], metadata: { name: 'half-written' }, status: { requestedHardware: {}, allocatedHardware: {}, power: {}, network: { interfaces: [{}] } } } as never;
+    mockResult({ data: [FIXTURE_MACHINES[0], partial].map(toMachine) });
+    renderPage();
+    const row = screen.getByText('half-written').closest('tr') as HTMLElement;
+    expect(within(row).getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'example' })).toBeInTheDocument();
+  });
+
   it('always shows Location, even with one place', () => {
     mockResult({ data: FIXTURE_MACHINES.slice(0, 1).map(toMachine) });
     renderPage();

@@ -237,6 +237,14 @@ describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s o
 });
 
 describe('MachineDetail', () => {
+  it('shows a machine whose status is partly written', () => {
+    const partial = { ...FIXTURE_MACHINES[3], status: { ...FIXTURE_MACHINES[3].status, requestedHardware: {}, allocatedHardware: {}, placement: {}, power: {}, network: { interfaces: [{ name: 'primary' }] } } } as RawMachine;
+    mockResult({ data: toMachineDetail(partial) });
+    renderPage('web-1');
+    expect(screen.getByTestId('fleet-plugin-interface-primary')).toHaveTextContent('No address');
+    expect(screen.getByTestId('fleet-plugin-machine-hardware')).toHaveTextContent('Pending');
+  });
+
   it('links back to the machines list', () => {
     mockResult({ isLoading: true });
     renderPage();

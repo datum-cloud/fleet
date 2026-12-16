@@ -169,7 +169,7 @@ function NetworkCard({ machine }: { machine: MachineDetailModel }) {
                 ) : (
                   <span className="text-muted-foreground text-xs">No address</span>
                 )}
-                <span className="text-muted-foreground text-xs wrap-break-word">{i.network}</span>
+                {i.network && <span className="text-muted-foreground text-xs wrap-break-word">{i.network}</span>}
               </dd>
             </div>
           ))

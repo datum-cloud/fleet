@@ -3,10 +3,10 @@
 
 import { findCondition, isConditionTrue, type Condition } from '../../shared/conditions';
 import type {
-  List,
   Machine as RawMachine,
   MachineClass as RawMachineClass,
   MachineProfile as RawMachineProfile,
+  NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
@@ -21,7 +21,6 @@ import {
 } from '../../shared/wording';
 
 export type { Condition, RawMachine };
-export type RawMachineList = List<RawMachine>;
 
 export type MachinePhase = 'Pending' | 'Bound' | 'Ready' | 'Releasing' | 'Rejected';
 
@@ -129,6 +128,12 @@ export function machinePhase(
   return { phase: 'Pending', reason: findCondition(conditions, 'Bound')?.reason };
 }
 
+const interfaceAddresses = (i: NetworkInterfaceStatus): string[] =>
+  (i.addresses ?? []).map((a) => a.address).filter(Boolean);
+
+// The CRD leaves interfaces and allocated hardware open, and a status can be
+// read while it is still being filled in, so a nested field the wire type
+// requires may be missing. One such Machine must not fail the whole list.
 export function toMachine(raw: RawMachine): Machine {
   const conditions = raw.status?.conditions ?? [];
   const deleting = !!raw.metadata.deletionTimestamp;
@@ -137,6 +142,7 @@ export function toMachine(raw: RawMachine): Machine {
   // Listings show what was requested, never a guess: an unresolved request
   // stays blank rather than falling back to the profile or allocation.
   const requested = raw.status?.requestedHardware;
+  const cpu = [requested?.cpu?.cores && `${requested.cpu.cores} cores`, requested?.cpu?.architecture];
   return {
     name: raw.metadata.name,
     phase,
@@ -146,9 +152,9 @@ export function toMachine(raw: RawMachine): Machine {
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
     powerObserved: raw.status?.power?.state,
-    cpu: requested ? `${requested.cpu.cores} cores · ${requested.cpu.architecture}` : undefined,
-    memory: requested?.memory.capacity,
-    addresses: (raw.status?.network?.interfaces ?? []).flatMap((i) => (i.addresses ?? []).map((a) => a.address)),
+    cpu: cpu.filter(Boolean).join(' · ') || undefined,
+    memory: requested?.memory?.capacity,
+    addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
     createdAt: raw.metadata.creationTimestamp,
     installation: raw.status?.currentInstallationRef?.name ?? raw.spec.initialInstallationRef?.name,
     word,
@@ -158,8 +164,6 @@ export function toMachine(raw: RawMachine): Machine {
 // ---- Catalog: what this project can deploy ----
 
 export type { RawMachineClass, RawMachineProfile };
-export type RawMachineClassList = List<RawMachineClass>;
-export type RawMachineProfileList = List<RawMachineProfile>;
 
 export interface CatalogProfile extends ProfileSummary {
   name: string;
@@ -228,8 +232,8 @@ export interface MachineCondition {
 
 export interface MachineInterface {
   name: string;
-  /** The network's name; its namespace is internal. */
-  network: string;
+  /** The network's name; its namespace is internal. Absent until reported. */
+  network?: string;
   addresses: string[];
   ready?: 'True' | 'False' | 'Unknown';
 }
@@ -280,13 +284,13 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     ...toMachine(raw),
     deletingSince: raw.metadata.deletionTimestamp,
     acceptedProfile: status.acceptedProfileRef?.name,
-    placement: status.placement?.locationRef.name,
-    hardware: status.allocatedHardware && hardwareLines(status.allocatedHardware.hardware),
+    placement: status.placement?.locationRef?.name,
+    hardware: status.allocatedHardware?.hardware && hardwareLines(status.allocatedHardware.hardware),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({
       name: i.name,
-      network: i.network.name,
-      addresses: (i.addresses ?? []).map((a) => a.address),
+      network: i.network?.name,
+      addresses: interfaceAddresses(i),
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,
     })),
     // An absent condition is Unknown. The message is dropped here so no

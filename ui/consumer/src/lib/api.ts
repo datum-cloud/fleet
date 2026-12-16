@@ -1,5 +1,6 @@
 import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from './fixtures';
-import type { PowerState } from '../../../shared/fleet-api';
+import type { List, PowerState } from '../../../shared/fleet-api';
+import { readAllPages } from '../../../shared/paging';
 import {
   isSettling,
   toCatalog,
@@ -9,9 +10,8 @@ import {
   type CatalogOffering,
   type Machine,
   type RawMachine,
-  type RawMachineList,
-  type RawMachineClassList,
-  type RawMachineProfileList,
+  type RawMachineClass,
+  type RawMachineProfile,
 } from '../types';
 import {
   useMutation,
@@ -73,7 +73,7 @@ function getProjectScopedBase(projectId: string): string {
 async function proxyFetch<T>(
   projectId: string,
   path: string,
-  init: { method?: string; body?: unknown; contentType?: string } = {}
+  init: { method?: string; body?: unknown; contentType?: string; signal?: AbortSignal } = {}
 ): Promise<T> {
   const res = await fetch(`${getProjectScopedBase(projectId)}${path}`, {
     method: init.method ?? 'GET',
@@ -82,6 +82,7 @@ async function proxyFetch<T>(
       ...(init.body !== undefined && { 'Content-Type': init.contentType ?? 'application/json' }),
     },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    signal: init.signal,
   });
   if (!res.ok) {
     const status = (await res.json().catch(() => ({}))) as { message?: string };
@@ -90,10 +91,21 @@ async function proxyFetch<T>(
   return res.json() as Promise<T>;
 }
 
-export async function fetchMachines(projectId: string): Promise<Machine[]> {
+/**
+ * Every item of a list in the project's control plane: the whole list, or a
+ * failed read. Aborting the signal stops it between pages too.
+ */
+async function listAll<T>(projectId: string, path: string, signal?: AbortSignal): Promise<T[]> {
+  return readAllPages<T>(
+    path,
+    (page) => proxyFetch<List<T>>(projectId, page, { signal }),
+    (message) => new ApiError(502, message)
+  );
+}
+
+export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<Machine[]> {
   if (USE_FIXTURES) return fixtureMachines.list().map(toMachine);
-  const body = await proxyFetch<RawMachineList>(projectId, `${MACHINES_PATH}?limit=100`);
-  return (body.items ?? []).map(toMachine);
+  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachine);
 }
 
 export function useMachines(
@@ -102,7 +114,7 @@ export function useMachines(
   return useQuery({
     queryKey: [PLUGIN_ID, 'machines', projectId],
     enabled: !!projectId,
-    queryFn: () => fetchMachines(projectId as string),
+    queryFn: ({ signal }) => fetchMachines(projectId as string, signal),
     refetchInterval: (query) => (settling(query.state.data) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS),
     ...MACHINE_QUERY,
   });
@@ -110,20 +122,20 @@ export function useMachines(
 
 // MachineClasses and MachineProfiles are cluster-scoped in the project's
 // control plane: the project's own definitions or ones published into it.
-export async function fetchCatalog(projectId: string): Promise<CatalogOffering[]> {
+export async function fetchCatalog(projectId: string, signal?: AbortSignal): Promise<CatalogOffering[]> {
   if (USE_FIXTURES) return toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
   const [classes, profiles] = await Promise.all([
-    proxyFetch<RawMachineClassList>(projectId, `${METAL_API}/machineclasses?limit=100`),
-    proxyFetch<RawMachineProfileList>(projectId, `${METAL_API}/machineprofiles?limit=100`),
+    listAll<RawMachineClass>(projectId, `${METAL_API}/machineclasses`, signal),
+    listAll<RawMachineProfile>(projectId, `${METAL_API}/machineprofiles`, signal),
   ]);
-  return toCatalog(classes.items ?? [], profiles.items ?? []);
+  return toCatalog(classes, profiles);
 }
 
 export function useCatalog(projectId: string | undefined): UseQueryResult<CatalogOffering[], ApiError> {
   return useQuery({
     queryKey: [PLUGIN_ID, 'catalog', projectId],
     enabled: !!projectId,
-    queryFn: () => fetchCatalog(projectId as string),
+    queryFn: ({ signal }) => fetchCatalog(projectId as string, signal),
     refetchInterval: REFETCH_INTERVAL_MS,
     retry: false,
   });
