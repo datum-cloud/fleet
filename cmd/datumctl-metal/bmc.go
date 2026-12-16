@@ -65,7 +65,7 @@ func newBMCCommand() *cobra.Command {
 	flags.StringVar(&opts.listen, "listen", "127.0.0.1:0", "loopback address of the local Redfish endpoint")
 	flags.StringVar(&opts.relayCA, "relay-ca-file", "", "PEM roots for the relay's TLS (default: the system roots)")
 	flags.StringVar(&opts.kubeconfig, "kubeconfig", "", "kubeconfig of the project's API, instead of the project datumctl selected; skips the Bare Metal access check")
-	flags.StringVar(&opts.context, "context", "", "kubeconfig context to use, instead of the project datumctl selected; skips the Bare Metal access check")
+	flags.StringVar(&opts.context, "context", "", "context in --kubeconfig to use; needs --kubeconfig")
 	_ = cmd.RegisterFlagCompletionFunc("profile", cobra.FixedCompletions([]string{"Observe", "Power", "Boot"}, cobra.ShellCompDirectiveNoFileComp))
 	cmd.ValidArgsFunction = plugin.WithFlagCompletion(nil)
 	return cmd

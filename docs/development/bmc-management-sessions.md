@@ -183,6 +183,9 @@ session's recorded result:
 
 A command is never reported `Proven` unless the session recorded it so.
 `boot --restart` does not restart a server whose override was not shown set.
+It reads the power state once, before the override, to choose between
+`ForceRestart` and `On`. A server that changes state meanwhile may get the
+wrong one; the session then records it as refused or not proven.
 Only one session may be open on a Machine, so these commands run one after
 another.
 
@@ -215,12 +218,12 @@ datumctl only where the deploying repository publishes it.
 
 ### With a kubeconfig
 
-`--kubeconfig <path>` and `--context <name>` use a kubeconfig that reaches the
-project control plane, instead of datumctl's project and credentials. That
-API is not a Datum Cloud project, so the access check is skipped. The
-standalone smoke runs `datumctl-metal bmc` this way. Without datumctl and
-without either flag, the plugin stops rather than use whatever kubeconfig the
-environment holds.
+`--kubeconfig <path>`, optionally with `--context <name>`, uses a kubeconfig
+that reaches the project control plane, instead of datumctl's project and
+credentials. That API is not a Datum Cloud project, so the access check is
+skipped. The standalone smoke runs `datumctl-metal bmc` this way. Without
+datumctl and without `--kubeconfig`, the plugin stops rather than use
+whatever kubeconfig the environment holds; `--context` alone is refused.
 
 ### Exit codes
 

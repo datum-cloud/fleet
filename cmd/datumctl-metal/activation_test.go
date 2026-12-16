@@ -139,7 +139,7 @@ func TestActivationGate(t *testing.T) {
 // plugin this way.
 func TestKubeconfigSkipsTheGate(t *testing.T) {
 	calls := withProject(t, &fakeEntitlements{})
-	for _, args := range [][]string{{"bmc", "--kubeconfig", "/nonexistent", "machine-a"}, {"power", "on", "--context", "lab", "machine-a"}} {
+	for _, args := range [][]string{{"bmc", "--kubeconfig", "/nonexistent", "machine-a"}, {"power", "on", "--kubeconfig", "/nonexistent", "--context", "lab", "machine-a"}} {
 		*calls = nil
 		code, _, stderr := execute(args...)
 		if code != exitError || !strings.Contains(stderr, errSessionsReached.Error()) || strings.Join(*calls, ",") != "sessions" {

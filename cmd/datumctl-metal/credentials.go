@@ -35,11 +35,18 @@ func (c credentials) restConfig() (*rest.Config, error) {
 		}
 		return projectConfig(c.Plugin, c.Project)
 	}
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	rules.ExplicitPath = c.Kubeconfig
-	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: c.Context}).ClientConfig()
+	if c.Kubeconfig == "" {
+		// --context alone would read $KUBECONFIG or ~/.kube/config, which
+		// may reach some other cluster.
+		return nil, errors.New("--context needs --kubeconfig")
+	}
+	file, err := clientcmd.LoadFromFile(c.Kubeconfig)
 	if err != nil {
-		return nil, fmt.Errorf("no MachineManagementSession API: run this as datumctl metal bmc, or pass --kubeconfig: %w", err)
+		return nil, fmt.Errorf("no MachineManagementSession API: read --kubeconfig: %w", err)
+	}
+	config, err := clientcmd.NewNonInteractiveClientConfig(*file, c.Context, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("no MachineManagementSession API in --kubeconfig: %w", err)
 	}
 	config.UserAgent = userAgent()
 	return config, nil

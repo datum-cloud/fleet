@@ -446,6 +446,10 @@ func (c *localClient) system(ctx context.Context) (*System, error) {
 // send sends one command and reads what the endpoint says about it.
 func (c *localClient) send(ctx context.Context, method, path, command string, body any) attempt {
 	a := attempt{command: command}
+	if ctx.Err() != nil {
+		a.reason = "cancelled before it was sent"
+		return a
+	}
 	request, err := c.request(ctx, method, path, body)
 	if err != nil {
 		a.reason = err.Error()

@@ -88,7 +88,23 @@ func TestPluginCredentialsNeedAProject(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// A kubeconfig flag wins over the plugin environment.
+	// --context alone would read an ambient kubeconfig.
+	t.Setenv("KUBECONFIG", writeKubeconfig(t))
+	if _, err := (credentials{Context: "lab", Project: "project-a", Plugin: pc}).restConfig(); err == nil || !strings.Contains(err.Error(), "--context needs --kubeconfig") {
+		t.Fatalf("--context alone = %v", err)
+	}
 	if _, err := (credentials{Kubeconfig: filepath.Join(t.TempDir(), "missing"), Project: "project-a", Plugin: pc}).restConfig(); err == nil || !strings.Contains(err.Error(), "--kubeconfig") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// writeKubeconfig is a valid kubeconfig with a context named lab.
+func writeKubeconfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	data := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: \"https://192.0.2.1\"}}]\nusers: [{name: u, user: {token: t}}]\ncontexts: [{name: lab, context: {cluster: c, user: u}}]\ncurrent-context: lab\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

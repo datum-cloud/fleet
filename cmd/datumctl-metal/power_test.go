@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -62,6 +64,24 @@ func TestPowerRestartNotProven(t *testing.T) {
 	}
 	if len(report.Commands) != 1 || report.Commands[0].Result != machineaction.Unproven || !strings.Contains(report.Commands[0].Reason, "LastResetTime") || report.Outcome != "Failed" {
 		t.Fatalf("report = %+v", report)
+	}
+}
+
+// failingDelete ends the session, then reports that the delete failed.
+type failingDelete struct{ *sessiontest.World }
+
+func (f failingDelete) Delete(ctx context.Context, namespace, name string) error {
+	return errors.Join(f.World.Delete(ctx, namespace, name), errors.New("delete failed"))
+}
+
+// A command that may have had an effect still exits 3 when a later step,
+// such as the session delete, also fails; it is never exited as a refusal.
+func TestPowerNotProvenOutranksALaterError(t *testing.T) {
+	world := simulated(t, sessiontest.NewBMC().WithoutResetTime())
+	stub(t, &newSessions, func(credentials) (machineaction.Sessions, error) { return failingDelete{world}, nil })
+	code, stdout, stderr := execute("power", "restart", "worker-01")
+	if code != exitNotProven || !strings.Contains(stdout, "Unproven") || !strings.Contains(stderr, "delete failed") {
+		t.Fatalf("power restart = %d %q %q", code, stdout, stderr)
 	}
 }
 

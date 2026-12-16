@@ -52,7 +52,7 @@ func (o *actionOptions) register(cmd *cobra.Command, profiles ...string) {
 	flags.DurationVar(&o.timeout, "timeout", machineaction.DefaultResultTimeout, "how long to wait for the session's result once it ends")
 	flags.StringVar(&o.relayCA, "relay-ca-file", "", "PEM roots for the relay's TLS (default: the system roots)")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig of the project's API, instead of the project datumctl selected; skips the Bare Metal access check")
-	flags.StringVar(&o.context, "context", "", "kubeconfig context to use, instead of the project datumctl selected; skips the Bare Metal access check")
+	flags.StringVar(&o.context, "context", "", "context in --kubeconfig to use; needs --kubeconfig")
 	cmd.ValidArgsFunction = plugin.WithFlagCompletion(nil)
 }
 
@@ -191,10 +191,20 @@ func runAction(cmd *cobra.Command, opts actionOptions, machine string, plan mach
 			return errors.Join(printErr, err)
 		}
 	}
+	code := reportExitCode(report)
+	if code == exitNotProven {
+		// A command may have had an effect the session did not show. That
+		// outranks a later error, such as a failed delete or a closed
+		// stream, which would otherwise exit as a refusal.
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), err)
+		}
+		return &exitCodeError{code: code}
+	}
 	if err != nil {
 		return err
 	}
-	if code := reportExitCode(report); code != 0 {
+	if code != 0 {
 		return &exitCodeError{code: code}
 	}
 	return nil

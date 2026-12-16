@@ -21,6 +21,8 @@ permissions: {}
 jobs:
   release-plugin:
     name: Build and attach the plugin archives
+    # A prerelease must not reach the catalog customers install from.
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     permissions:
       # goreleaser uploads the archives and checksums.txt to the release.
@@ -67,7 +69,23 @@ jobs:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_APP_PRIVATE_KEY }}
           repositories: datumctl-plugins
+          permission-contents: write
+          permission-pull-requests: write
+      # The first catalog entry is added by hand. Until it exists there is
+      # nothing to update, and the release should not fail for it.
+      - name: Check the catalog has a metal entry
+        id: entry
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if gh api repos/datum-cloud/datumctl-plugins/contents/plugins/metal.yaml --silent; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The catalog has no metal entry yet; add it by hand from this release's checksums.txt."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Update the metal plugin manifest
+        if: steps.entry.outputs.exists == 'true'
         uses: datum-cloud/actions/update-plugin-index@v1.33.1
         with:
           index-repo: datum-cloud/datumctl-plugins
