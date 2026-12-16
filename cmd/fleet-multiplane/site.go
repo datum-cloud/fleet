@@ -301,8 +301,12 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	// The site may get a payload by name and may not list or watch
 	// payloads, so it reads them from the API server, never a cache.
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
+	writer, err := coordination.NewWriter()
+	if err != nil {
+		return err
+	}
 	reconciler := &coordination.SiteReconciler{
-		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Writer: writer, Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
 		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile}, BootstrapPayloads: options.bootstrapPayloads,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)
@@ -311,9 +315,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 			}
 			return custody.ParseOffered(data)
 		},
-	}
-	if relayEndpoint != "" {
-		reconciler.Relay = func() (string, error) { return relayEndpoint, nil }
+		Relay: func() (string, error) { return relayEndpoint, nil },
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err

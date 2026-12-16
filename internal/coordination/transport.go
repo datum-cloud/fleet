@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/dynamic"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -107,14 +109,29 @@ type RelayDeclaration struct {
 }
 
 // Began is the site's record that it began one assignment: the operation and
-// the fence it ran under, and when the record was written. The site writes
-// it, and waits for the API server to confirm the write, before the
-// assignment's first effect on a server or a boot endpoint. A handoff with
-// no record and no result was begun by no site process, so nothing ran.
+// the fence it ran under, when the record was written, and the site process
+// that wrote it. The site writes it, and waits for the API server to confirm
+// the write, before the assignment's first effect on a server or a boot
+// endpoint. A handoff with no record and no result was begun by no site
+// process, so nothing ran.
 type Began struct {
 	Operation ops.OperationReference `json:"operation"`
 	Fence     int64                  `json:"fence"`
 	At        time.Time              `json:"at"`
+	// Writer is the site process that wrote the record, as NewWriter names
+	// it. A process knows a record as its own only by it.
+	Writer string `json:"writer,omitempty"`
+}
+
+// NewWriter names a site process as the writer of its begun records: its
+// host name, which tells a person which Pod wrote a record, and a UUID,
+// which tells two site processes apart.
+func NewWriter() (string, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
+	return host + "_" + string(uuid.NewUUID()), nil
 }
 
 // DeliveryDeclaration is the delivery methods the site's enrollment
