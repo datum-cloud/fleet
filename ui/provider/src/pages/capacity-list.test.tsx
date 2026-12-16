@@ -2393,6 +2393,24 @@ describe('CapacityList names', () => {
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
   });
 
+  it('empties the search box at Clear filters, before a slow host clears the address', async () => {
+    mockResult({ data: [registered, ...filler] });
+    const host = renderInHost();
+    const table = await screen.findByTestId('fleet-plugin-capacity-table');
+    await within(table).findByText('Example Org / Edge');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example Org' } });
+    await waitFor(() => expect(host.query()).toBe('Example Org'));
+    const clearButton = (await screen.findAllByRole('button', { name: 'Clear filters' }))[0];
+    host.hold();
+    fireEvent.click(clearButton);
+    // The host is still loading, so the address keeps the old search; the box does not.
+    expect(host.query()).toBe('Example Org');
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+    await host.release();
+    await waitFor(() => expect(host.query()).toBeNull());
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
+  });
+
   it('drops unapplied search text when Clear filters runs before the pause', async () => {
     mockResult({ data: [registered, ...filler] });
     const host = renderInHost();

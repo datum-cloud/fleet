@@ -207,9 +207,17 @@ export default function CapacityList() {
   );
   // Clear remounts the search box, so it drops any text not yet applied.
   const [clears, setClears] = useState(0);
+  // Until the address loses its search, the remounted box starts empty, not
+  // with the old search: in staff-portal the address changes only after the
+  // host's loaders finish.
+  const [clearing, setClearing] = useState(false);
+  useEffect(() => {
+    if (clearing && !filters.search) setClearing(false);
+  }, [clearing, filters.search]);
   // Clear filters leaves the view and the grouping as they are.
   const clear = () => {
     setClears((count) => count + 1);
+    setClearing(true);
     setParams((previous) => {
       const result = writeServerQuery(previous, { ...readServerQuery(previous), facets: {} });
       for (const key of [...FILTER_KEYS, 'namespace']) result.delete(key);
@@ -392,7 +400,7 @@ export default function CapacityList() {
         <div className="flex flex-col gap-4">
           <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
           <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-            <ServerSearch key={clears} search={filters.search} onSearch={(search) => setFilters({ search })} />
+            <ServerSearch key={clears} search={clearing ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
             <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
             {plannedOptions.length > 0 && <FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} />}
             <PlannedCounts rows={rows ?? []} state={filters.planned ?? ''} onState={(planned) => setFilters({ planned })} />
