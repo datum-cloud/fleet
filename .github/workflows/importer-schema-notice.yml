@@ -1,0 +1,18 @@
+name: importer-schema-notice
+# Tells the author of a Device, Cable or PowerFeed schema change that a
+# downstream importer pins that schema. It never fails the pull request.
+on:
+  pull_request:
+    paths:
+      - config/components/inventory/crds/**
+permissions:
+  contents: read
+jobs:
+  notice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with: {fetch-depth: 2}
+    - run: ./hack/notice-importer-schema.sh

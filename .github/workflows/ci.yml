@@ -222,6 +222,8 @@ jobs:
     - run: ./hack/boot-https/test-check-boot-notices.sh
     - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh
     - run: ./hack/test-validate-workflows.sh
+    - run: shellcheck -S warning hack/notice-importer-schema.sh hack/test-notice-importer-schema.sh
+    - run: ./hack/test-notice-importer-schema.sh
     - run: ./hack/boot-https/check-root-fingerprints
   # Builds the whole HTTPS boot image for both platforms, twice and without
   # cache, against a throwaway root whose key is deleted at once, and fails
