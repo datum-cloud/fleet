@@ -1,0 +1,338 @@
+# The catalog of BMC faults. docs/troubleshooting/bmc-faults.md explains the
+# fields and shows this file as a table. internal/bmctest checks every entry.
+faults:
+  - issue: 312
+    title: A rejected BMC credential is sent again before its interval
+    vendor: any
+    model: any
+    firmware: any
+    symptom: >-
+      A BMC that locks an account after a few failed logins can lock the one
+      Fleet uses, because Fleet sent a credential the BMC had already refused
+      again after a restart, a failed status write or an unclear answer.
+    fix:
+      state: merged
+      pulls: [685]
+      summary: A refused credential waits the full interval on every path, unless its Secret or the BMC endpoint changes.
+    tests:
+      - {package: internal/bmcdiscovery, name: TestARestartDoesNotResendARejectedCredential, proves: fix}
+      - {package: internal/bmcdiscovery, name: TestAFailedStatusWriteKeepsTheRejection, proves: fix}
+      - {package: internal/bmcdiscovery, name: TestALoginTheBMCDidNotAcceptIsNotRetriedBeforeTheInterval, proves: fix}
+    fixture:
+      source: described
+      from: The issue was found in review. No locked account was recorded.
+    hardware:
+      result: unproven
+      evidence: The issue records no run on hardware.
+
+  - issue: 384
+    title: The HTTP boot override stays set when the vendor name changes
+    vendor: MSI
+    model: CX171-S4056
+    firmware: unknown
+    symptom: >-
+      The BMC refuses a null boot URL with HTTP 400 and needs an empty string.
+      Fleet chose the empty string by exact vendor name, so a BMC that reports
+      another name kept its one-time HTTP boot override.
+    fix:
+      state: merged
+      pulls: [509]
+      summary: A clear refused with HTTP 400 is sent once more in the other form.
+    tests:
+      - {package: internal/site/redfishwork, name: TestHTTPSInstallRestoresAfterManufacturerRename, proves: fix}
+    fixture:
+      source: described
+      from: The refusal of a null boot URL was seen on this model. The changed vendor name is a guess.
+    hardware:
+      result: unproven
+      evidence: No BMC that reports another vendor name has been seen, and whether a refused clear changes nothing has not been checked on hardware.
+
+  - issue: 401
+    title: A firmware setting that never applies is retried without limit
+    vendor: unknown
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      Every HTTPS install powers the server on for up to 10 minutes to apply
+      the firmware HTTP boot setting, however often that has failed.
+    fix:
+      state: merged
+      pulls: [514]
+      summary: After a failed attempt Fleet refuses to power the server on for that setting until the settings change or a person clears the hold.
+    tests:
+      - {package: internal/site/redfishwork, name: TestHTTPSInstallHoldsASettingThatDidNotApply, proves: fix}
+    fixture:
+      source: described
+      from: The issue was found in review. It names no server that did this.
+    hardware:
+      result: unproven
+      evidence: The issue records no run on hardware.
+
+  - issue: 439
+    title: A BMC endpoint given as a hostname is never discovered
+    vendor: any
+    model: any
+    firmware: any
+    symptom: >-
+      Inventory accepted a BMC address given as a hostname, and discovery then
+      reported the BMC as unreachable for good.
+    fix:
+      state: merged
+      pulls: [518]
+      summary: Inventory refuses any BMC address other than an IPv4 address with a port over HTTPS.
+    tests:
+      - {package: internal/api/inventory/v1alpha1, name: TestBMCEndpointsDiscoveryRefusesAreRejected, proves: fix}
+    fixture:
+      source: described
+      from: The fault is in Fleet's own checks, so the test uses made-up addresses and no BMC.
+    hardware:
+      result: unproven
+      evidence: The issue records no run on hardware.
+
+  - issue: 473
+    title: A USB drive that reports no capacity is left out of a wipe
+    vendor: unknown
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      A USB stick or SD module whose BMC omits its capacity looked like an
+      empty slot, so Fleet left it out of the wipe and its data could reach
+      the next customer.
+    fix:
+      state: merged
+      pulls: [686]
+      summary: Fleet skips a drive with no capacity only when the BMC reports the bay empty or the drive is the BMC's own virtual media. It refuses the server for any other.
+    tests:
+      - {package: internal/bmcdiscovery, name: TestDiscoveredPopulatedDriveWithoutCapacityIsNotDropped, proves: fix}
+    fixture:
+      source: described
+      from: Built from the issue. No populated drive without a capacity has been seen.
+    hardware:
+      result: unproven
+      evidence: The issue records no run on hardware.
+
+  - issue: 493
+    title: One unreadable BMC document blocks a server's power
+    vendor: unknown
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      The BMC answers HTTP 500 for one document and every other read works.
+      Fleet dropped the whole read, so power requests waited with no reason
+      shown on the Machine.
+    fix:
+      state: partial
+      pulls: [689]
+      summary: Discovery leaves out a document it can spare and names it. The Machine does not yet show why a request waits, and still shows an old power state as current.
+    tests:
+      - {package: internal/bmcdiscovery, name: TestAnUnreadableDriveLeavesDiscoveryCurrentAndNamesTheDocument, proves: fix}
+      - {package: internal/redfish, name: TestInventoryLeavesOutAnUnreadableDocumentAndNamesIt, proves: fix}
+    fixture:
+      source: described
+      from: Built from the issue's account of the HTTP 500.
+    hardware:
+      result: unproven
+      evidence: Three lab servers read in full with the fix. No server with an unreadable drive or Manager document has been found to try it on.
+
+  - issue: 517
+    title: A firmware setting that never applies is retried after a restart
+    vendor: unknown
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      The site kept its hold on a server whose firmware setting never applies
+      only in memory, so each site restart powered the server on again.
+    fix:
+      state: merged
+      pulls: [653]
+      summary: The hold is stored with the Device's report, where it outlives the site process and operators can read it.
+    tests:
+      - {package: internal/coordination, name: TestAHoldOutlivesTheSiteProcessOnTheDevicesReport, proves: fix}
+    fixture:
+      source: described
+      from: The issue follows from the code for issue 401. It names no server that did this.
+    hardware:
+      result: unproven
+      evidence: The issue records no run on hardware.
+
+  - issue: 558
+    title: Fleet cannot drive Supermicro controllers
+    vendor: Supermicro
+    model: AS-1126HS-TN
+    firmware: 01.07.05.04
+    symptom: >-
+      The BIOS ships with HTTP boot off, so the BMC refuses a one-time HTTP
+      boot with HTTP 400 although it lists the value. The BIOS reports the
+      setting by display name, which Fleet did not recognize.
+    fix:
+      state: partial
+      pulls: [561]
+      summary: Fleet reads and writes the setting in the form the BIOS reports. Installs from virtual media, and power and reset as operations of their own, have not been tried.
+    tests:
+      - {package: internal/redfish, name: TestFindHTTPBootSettingInTheSupermicroRegistry, proves: fix}
+      - {package: internal/redfish, name: TestFindHTTPBootSettingAcrossValueForms, proves: fix}
+    fixture:
+      source: recorded
+      from: A trimmed BIOS attribute registry from this model.
+    hardware:
+      result: partly
+      evidence: Fleet discovered four servers of this model and installed an OS over HTTPS five times. On at least two of them staff had turned HTTP boot on by hand first.
+
+  - issue: 562
+    title: The controller stops serving the System after about 780 reads
+    vendor: MSI
+    model: CX171-S4056
+    firmware: 1.46.20260616
+    symptom: >-
+      The System answers HTTP 500 and the rest of Redfish answers. It starts
+      after about 780 reads of the System since the controller last restarted,
+      whatever the rate, the connections or the fields asked for.
+    fix:
+      state: partial
+      pulls: [681, 695]
+      summary: A site that allows it resets the controller before an operation starts. Fleet's telemetry still causes the hang, and the change that slows it is not on main.
+    tests:
+      - {package: internal/site, name: TestControllerResetRecoversABMCWhoseManagerNamesNoServer, proves: fix}
+      - {package: internal/site/bmcwork, name: TestWhatASiteRecordsForEachBMCFault, proves: fix}
+      - {package: internal/bmcdiscovery, name: TestWhatDiscoveryRecordsForEachBMCFault, proves: fault}
+    fixture:
+      source: partly
+      from: The Manager and System documents and the text of the HTTP 500 were recorded from this model. The rest of the service is made up.
+    hardware:
+      result: partly
+      evidence: Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. The 72-hour run without a hang has not passed.
+
+  - issue: 587
+    title: HTTP boot goes out of the first NIC whatever NIC was asked for
+    vendor: Supermicro
+    model: AS-1126HS-TN
+    firmware: unknown
+    symptom: >-
+      The BMC binds a one-time HTTP boot to the first NIC. When only another
+      NIC reaches the boot network, a burn-in waited out its whole window and
+      failed without saying why.
+    fix:
+      state: merged
+      pulls: [684]
+      summary: The burn-in's failure names the NIC the firmware used. The BMC still chooses the NIC.
+    tests:
+      - {package: internal/site/redfishwork, name: TestHTTPSBurnInNothingFetchedNamesTheArmedNIC, proves: fix}
+    fixture:
+      source: described
+      from: Built from what an install on this model showed.
+    hardware:
+      result: unproven
+      evidence: The issue records no burn-in on this model with the fix.
+
+  - issue: 600
+    title: The BMC refuses to restore the boot order
+    vendor: Supermicro
+    model: AS-1126HS-TN
+    firmware: unknown
+    symptom: >-
+      The BMC shows the boot order and refuses to change it with the Redfish
+      error PropertyUnknown, so the HTTP boot entry stays first after a failed
+      install.
+    fix:
+      state: merged
+      pulls: [602]
+      summary: Fleet sends the change once and says that this BMC does not allow it, what that costs, and that a successful install fixes it.
+    tests:
+      - {package: internal/redfish, name: TestRestoreBootOrderOnABMCThatRefusesIt, proves: fix}
+      - {package: internal/site/redfishwork, name: TestHTTPSInstallSendsARefusedBootOrderOnce, proves: fix}
+    fixture:
+      source: partly
+      from: The fake BMC returns the error this model returned. The other refusals are made up.
+    hardware:
+      result: unproven
+      evidence: The refusal was seen on this model. The issue records no run of the new message on it.
+
+  - issue: 665
+    title: Redfish refuses everyone and looks like a wrong password
+    vendor: Supermicro
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      Redfish refuses every request, even the anonymous one, while the BMC's
+      web page loads and IPMI accepts the same login.
+    fix:
+      state: merged
+      pulls: [687]
+      summary: Discovery names a stuck Redfish service apart from a rejected password and asks for a reset out of band. Issue 690 covers the reset.
+    tests:
+      - {package: internal/bmcdiscovery, name: TestStuckRedfishIsNotAWrongPassword, proves: fix}
+      - {package: internal/bmcdiscovery, name: TestWhatDiscoveryRecordsForEachBMCFault, proves: fix}
+    fixture:
+      source: described
+      from: Built from the issue. The status code is not stated, so the tests try both 401 and 403.
+    hardware:
+      result: unproven
+      evidence: An IPMI cold reset sent by hand cleared two servers. The issue records no run of Fleet's diagnosis on one.
+
+  - issue: 690
+    title: Fleet cannot reset a BMC whose Redfish service has failed
+    vendor: Supermicro, MSI
+    model: unknown
+    firmware: unknown
+    symptom: >-
+      Redfish refuses every request, accepts the connection and never replies,
+      or refuses the reset itself, so no reset sent through it can work.
+    fix:
+      state: merged
+      pulls: [714]
+      summary: A site that allows it sends an IPMI cold reset. A BMC that answers nothing over Redfish gets one only when staff ask for IPMI by name.
+    tests:
+      - {package: internal/site/bmcwork, name: TestWhatASiteRecordsForEachBMCFault, proves: fix}
+      - {package: internal/site/bmcwork, name: TestStaffCanColdResetABMCThatNeverReplies, proves: fix}
+      - {package: internal/site/bmcwork, name: TestIPMITakesOverOnlyWhereRedfishCannotReset, proves: fix}
+      - {package: internal/ipmi, name: TestAColdResetIsSentOnce, proves: fix}
+    fixture:
+      source: described
+      from: Built from the issue's table of faults. No failed Redfish service was recorded.
+    hardware:
+      result: unproven
+      evidence: One IPMI cold reset recovered a controller that answered HTTP 500 for its System, after 2m29s. Redfish had not failed completely there, and the issue does not say that Fleet sent the reset.
+
+  - issue: 693
+    title: A hung BMC on an idle server stays hung
+    vendor: MSI
+    model: CX171-S4056
+    firmware: 1.46.20260616
+    symptom: >-
+      Fleet reset a hung BMC only when an operation started, and an operation
+      starts only after a good read in the last two hours. A BMC hung for
+      longer was never reset and its operations expired.
+    fix:
+      state: merged
+      pulls: [713]
+      summary: Fleet orders a reset when discovery finds a hung BMC, for the server models and firmware a site's settings name.
+    tests:
+      - {package: internal/bmcrecovery, name: TestAHungBMCOnAnIdleServerGetsOneReset, proves: fix}
+      - {package: internal/bmcdiscovery, name: TestWhatDiscoveryRecordsForEachBMCFault, proves: fix}
+    fixture:
+      source: partly
+      from: Discovery reads the documents recorded from this model. The recovery test starts from a condition written by hand.
+    hardware:
+      result: unproven
+      evidence: The fault was reproduced on hardware before the fix. The issue records no automatic reset of an idle server.
+
+  - issue: 709
+    title: An install can use up the reads the controller serves
+    vendor: MSI
+    model: CX171-S4056
+    firmware: 1.46.20260616
+    symptom: >-
+      Installs, wipes, power operations and BMC sessions read the System every
+      2 to 5 seconds while they wait, so a few in a row can reach the limit in
+      issue 562.
+    fix:
+      state: none
+      summary: Not fixed on main.
+    tests:
+      - {package: internal/bmcdiscovery, name: TestPollingTheSystemUsesUpTheReadsAnMSIControllerServes, proves: fault}
+    fixture:
+      source: partly
+      from: The documents were recorded from this model. The fake BMC's limit is lower than the real one, to keep the test short.
+    hardware:
+      result: unproven
+      evidence: The read rates come from the code and have not been measured on hardware.
