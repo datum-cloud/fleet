@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,9 +31,11 @@ const maxSecretFileBytes = 16 << 10
 // the caller registers one, and each kind it runs takes its Redfish target
 // from the admitted snapshot. proxy, when set, opens the connection to
 // every BMC; it is the site's, never one Device's. The pin decides on
-// either route.
-func Runner(name string, store *site.Store, results *site.Results, credentialDir string, proxy redfish.Dial) *site.Runner {
-	access := site.RedfishAccess{Credentials: fileCredentials{Dir: credentialDir}, Snapshot: func(site.Assignment) bool { return true }}
+// either route. networks are the management networks the site's BMCs live
+// in: the site refuses a snapshot endpoint outside them, and with none it
+// refuses every assignment.
+func Runner(name string, store *site.Store, results *site.Results, credentialDir string, proxy redfish.Dial, networks []netip.Prefix) *site.Runner {
+	access := site.RedfishAccess{Credentials: fileCredentials{Dir: credentialDir}, Snapshot: func(site.Assignment) bool { return true }, Networks: networks, RequireNetworks: true}
 	access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
 		return redfish.NewPinnedClientDial(endpoint, username, password, pin, 30*time.Second, proxy)
 	}
