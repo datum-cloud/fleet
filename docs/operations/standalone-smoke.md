@@ -76,7 +76,7 @@ The `session` phase is fleet-manager's session controller and the customer:
 1. It runs the controller fleet-manager runs, on watches of the customer's
    `MachineManagementSession` and the provider's `DeviceManagementSession`. It
    reads the relay endpoint from the simulator site, as fleet-manager does.
-2. It runs the `datumctl-metal-bmc` binary with a kubeconfig for the
+2. It runs `datumctl-metal bmc` with a kubeconfig for the
    `fleet-session-customer` ServiceAccount, which may only open, read and
    delete sessions in `fleet-project-a`.
 3. Through the connector's local Redfish endpoint it reads the System, sends

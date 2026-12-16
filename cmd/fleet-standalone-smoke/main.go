@@ -59,7 +59,7 @@ func main() {
 	flag.StringVar(&devices, "devices", "synthetic-device-central-01", "comma-separated Devices the site serves (coordinate, session)")
 	flag.StringVar(&customerToken, "customer-token-file", "", "the session customer's ServiceAccount token (session)")
 	flag.StringVar(&relayCA, "relay-ca-file", "", "PEM roots that trust the BMC session relay (session)")
-	flag.StringVar(&connector, "connector", "/datumctl-metal-bmc", "the datumctl-metal-bmc binary (session)")
+	flag.StringVar(&connector, "connector", "/datumctl-metal", "the datumctl-metal plugin binary (session)")
 	flag.StringVar(&enrollmentFile, "enrollment-file", "", "the simulator site's enrollment, whose BMC details a customer must never see (session)")
 	flag.StringVar(&options.ProviderNamespace, "provider-namespace", options.ProviderNamespace, "synthetic provider namespace")
 	flag.StringVar(&options.FirstNamespace, "first-namespace", options.FirstNamespace, "first consumer namespace stand-in")

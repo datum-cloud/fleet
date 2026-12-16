@@ -60,7 +60,8 @@ type Session struct {
 	// Gateways reads a session's connection, as fleet-manager does: the
 	// operation's progress and the site's relay endpoint.
 	Gateways staging.SessionGateways
-	// Connector is the datumctl-metal-bmc binary.
+	// Connector is the datumctl-metal plugin binary. The smoke runs its bmc
+	// command with a kubeconfig, which skips the Bare Metal access check.
 	Connector string
 	// CustomerToken is the customer's ServiceAccount token file. The
 	// customer may open sessions in the first consumer namespace and
@@ -187,7 +188,7 @@ func (r Runner) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	connector := exec.CommandContext(ctx, s.Connector, "--kubeconfig", kubeconfig, "--namespace", r.Options.FirstNamespace,
+	connector := exec.CommandContext(ctx, s.Connector, "bmc", "--kubeconfig", kubeconfig, "--namespace", r.Options.FirstNamespace,
 		"--profile", string(ops.ProfileBoot), "--ttl", "10m", "--relay-ca-file", s.RelayCA, r.Options.ClaimName)
 	connector.Env = append(os.Environ(), "TMPDIR="+dir)
 	connector.Stderr = os.Stderr

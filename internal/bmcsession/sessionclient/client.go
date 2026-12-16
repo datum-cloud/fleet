@@ -147,6 +147,96 @@ func ready(current *fleetv1.MachineManagementSession) (connector.Session, bool, 
 	return connector.Session{}, false, nil
 }
 
+// ErrNoResult is returned when a session is gone and its result was not
+// seen.
+var ErrNoResult = errors.New("the session is gone, and its result was not seen")
+
+// Follow reads the session and starts watching it. The function it returns
+// waits until the session's result is recorded. Call Follow before deleting
+// the session: the Fleet provider for Metal records the result, then lets
+// the object go, and the watch sees that last version.
+func (c *Client) Follow(ctx context.Context, namespace, name string) (func(context.Context) (*fleetv1.SessionResult, error), error) {
+	key := client.ObjectKey{Namespace: namespace, Name: name}
+	current := &fleetv1.MachineManagementSession{}
+	if err := c.API.Get(ctx, key, current); err != nil {
+		return nil, err
+	}
+	if result := recorded(current); result != nil {
+		return func(context.Context) (*fleetv1.SessionResult, error) { return result, nil }, nil
+	}
+	watcher, err := c.watch(ctx, namespace, name, current.ResourceVersion)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (*fleetv1.SessionResult, error) {
+		for {
+			result, gone, done := followResult(ctx, watcher, name)
+			watcher.Stop()
+			if result != nil {
+				return result, nil
+			}
+			if gone {
+				return nil, ErrNoResult
+			}
+			if done {
+				return nil, context.Cause(ctx)
+			}
+			// The watch closed or expired: read the session again.
+			current := &fleetv1.MachineManagementSession{}
+			if err := c.API.Get(ctx, key, current); apierrors.IsNotFound(err) {
+				return nil, ErrNoResult
+			} else if err != nil {
+				return nil, err
+			}
+			if result := recorded(current); result != nil {
+				return result, nil
+			}
+			if watcher, err = c.watch(ctx, namespace, name, current.ResourceVersion); err != nil {
+				return nil, err
+			}
+		}
+	}, nil
+}
+
+func (c *Client) watch(ctx context.Context, namespace, name, resourceVersion string) (watch.Interface, error) {
+	var list fleetv1.MachineManagementSessionList
+	return c.API.Watch(ctx, &list, client.InNamespace(namespace), client.MatchingFields{"metadata.name": name},
+		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: resourceVersion, AllowWatchBookmarks: true}})
+}
+
+// followResult reads one watch until the session's result is recorded, the
+// session is gone, ctx ends (done) or the watch ends (none of them).
+func followResult(ctx context.Context, watcher watch.Interface, name string) (result *fleetv1.SessionResult, gone, done bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false, true
+		case event, open := <-watcher.ResultChan():
+			if !open || event.Type == watch.Error {
+				return nil, false, false
+			}
+			current, ok := event.Object.(*fleetv1.MachineManagementSession)
+			if !ok || current.Name != name {
+				continue
+			}
+			if result := recorded(current); result != nil {
+				return result, false, false
+			}
+			if event.Type == watch.Deleted {
+				return nil, true, false
+			}
+		}
+	}
+}
+
+// recorded is the session's result once it has ended.
+func recorded(session *fleetv1.MachineManagementSession) *fleetv1.SessionResult {
+	if session.Status.Phase == fleetv1.SessionEnded && session.Status.Result != nil {
+		return session.Status.Result
+	}
+	return nil
+}
+
 // Delete deletes the session. One already gone is not an error.
 func (c *Client) Delete(ctx context.Context, namespace, name string) error {
 	session := &fleetv1.MachineManagementSession{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
