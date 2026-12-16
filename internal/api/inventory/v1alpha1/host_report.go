@@ -32,7 +32,9 @@ type DeviceHostReportSpec struct {
 	// the Device's before it shows the report as that server's.
 	SystemUUID string           `json:"systemUUID"`
 	Source     HostReportSource `json:"source"`
-	// ObservedAt is when the host was read. It never moves back.
+	// ObservedAt is when the host was read, by the writer's clock: a time from
+	// a host whose clock runs ahead would block every later report. It never
+	// moves back.
 	ObservedAt metav1.Time `json:"observedAt"`
 	// NetworkPorts are the physical ports the host sees. Nil means they were
 	// not read.

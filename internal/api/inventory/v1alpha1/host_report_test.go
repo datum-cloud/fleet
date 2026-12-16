@@ -30,6 +30,11 @@ func TestDeviceHostReportSchema(t *testing.T) {
 	if errs := admit(t, "DeviceHostReport", object(t, syntheticHostReport()), nil); len(errs) > 0 {
 		t.Fatalf("report rejected: %v", errs)
 	}
+	behindController := syntheticHostReport()
+	behindController.Spec.NetworkPorts[0].PCIAddress = "10000:01:00.0"
+	if errs := admit(t, "DeviceHostReport", object(t, behindController), nil); len(errs) > 0 {
+		t.Fatalf("five-digit PCI domain rejected: %v", errs)
+	}
 	unread := syntheticHostReport()
 	unread.Spec.NetworkPorts = nil
 	if errs := admit(t, "DeviceHostReport", object(t, unread), nil); len(errs) > 0 {

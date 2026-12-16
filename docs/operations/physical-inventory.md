@@ -54,6 +54,12 @@ and device ID, driver, firmware version, speed and link. It names its source,
 
 - **One per Device.** The report has the Device's name and UID. A new reading
   replaces the old one, and an older reading cannot replace a newer one.
+- **The writer's clock.** `observedAt` comes from the writer, never from the
+  server. A time in the future blocks every later report until that time passes
+  or someone deletes the report.
+- **A recreated Device.** A report stays with one Device UID. When a Device was
+  deleted and created again under the same name, the writer deletes the old
+  report before it creates the new one.
 - **Separate from Device status.** Fleet trusts Device status to prove which
   server it has, so only BMC discovery writes it. A host report has its own
   role, and a BMC read never changes it.
