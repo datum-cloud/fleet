@@ -19,8 +19,9 @@ const WORDS = SERVER_PAGE.hardware;
 
 /**
  * Whether a Device gets the Server page: the Servers list's own test
- * (server-list.ts), so a server reads the same on both pages. Once
- * DeviceType.spec.role lands (decision D19, revised), that role replaces it.
+ * (serverDevice), so a server reads the same on both pages. It is Go's
+ * inventory IsServer: the Device's function, else its hardware model's class.
+ * A Device with neither is not a server, even with a BMC.
  */
 export function isServerDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean {
   return !!serverDevice(device, types, namedByCapacity);

@@ -29,7 +29,7 @@ describe('capacityUsage: Fleet\'s summary, as the Servers page shows it', () => 
     ['in use', stateOf({ stage: 'InUse' }), 'In use', 'muted'],
     ['offered, reserved', stateOf({ stage: 'Offered', reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'p' } }), 'Offered', 'muted'],
     ['needing action', stateOf({ stage: 'Qualified', health: 'NeedsAction' }), 'Qualified', 'warning'],
-    ['unknown, never free', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered', 'warning'],
+    ['unknown, never free and grey', stateOf({ stage: 'Offered', health: 'Unknown' }), 'Offered', 'muted'],
   ])('%s', (_, state, label, tone) => {
     expect(capacityUsage(state)).toMatchObject({ label, tone, key: state.stage, health: state.health, state });
   });

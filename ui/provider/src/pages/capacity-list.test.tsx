@@ -337,7 +337,7 @@ describe('CapacityList', () => {
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
 
-  it('never colours a server in use as a warning, and never reads unknown as available', () => {
+  it('never colours a server in use or unknown as a warning, and never reads unknown as available', () => {
     const base = toMachineCapacity(FIXTURE_CAPACITIES[0]);
     const capacities = [{ ...base, name: 'busy' }, { ...base, name: 'sick' }, { ...base, name: 'unreported' }];
     mockResult({ data: capacities });
@@ -350,7 +350,7 @@ describe('CapacityList', () => {
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     expect(within(row(table, 'busy')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'neutral');
     expect(within(row(table, 'sick')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'attention');
-    expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'attention');
+    expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('data-tone', 'neutral');
     expect(within(row(table, 'unreported')).getByTestId('fleet-plugin-capacity-state')).not.toHaveAttribute('data-tone', 'positive');
   });
 

@@ -88,7 +88,9 @@ export const HEALTH_LABEL = Object.fromEntries(Object.entries(HEALTH_KEY).map(([
 /** Health in the order a person scans for it: problems first. */
 export const HEALTH_ORDER: ServerHealth[] = ['NeedsAction', 'Unknown', 'OK'];
 
-const HEALTH_TONE: Record<ServerHealth, CapacityTone> = { OK: 'neutral', NeedsAction: 'attention', Unknown: 'attention' };
+// Unknown is grey, like every other Unknown on the staff pages: not knowing a
+// server's state is not a warning about the server.
+const HEALTH_TONE: Record<ServerHealth, CapacityTone> = { OK: 'neutral', NeedsAction: 'attention', Unknown: 'neutral' };
 
 // Green only for a server anyone can buy now; one in use, reserved or
 // waiting stays grey, as a customer's server is never a warning.
