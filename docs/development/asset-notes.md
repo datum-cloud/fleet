@@ -47,9 +47,10 @@ spec:
   `PowerPanel`, `PowerFeed`, `Cable`, `Manufacturer` or `DeviceType` in
   `fleet.datumapis.com`, or `MachineCapacity` in `metal.datumapis.com`. The UID
   is required: a record later created under the same name is a different asset
-  and does not inherit the notes. Admission does not read the target, so it
-  does not check that the record exists or that the UID is current; the writer
-  copies both from the record it shows.
+  and does not inherit the notes. Nothing checks the target: admission does
+  not read it, so a note can name a record that does not exist, or a UID that
+  is not the current record's. The writer copies both from the record it
+  shows, and a reader must not take a note as proof that its record exists.
 - **Type.** `Note` is a free note. `WipeRecord` records a wipe done outside
   Fleet's own `DeviceWipe`, such as one by hand or by another tool. `Ticket`
   links the record to a ticket.
@@ -57,6 +58,9 @@ spec:
   blank. `links` holds up to 16 HTTPS addresses, each with an optional title of
   up to 200 characters. Photos and documents stay where they are (a drive, an
   issue); Fleet stores only the address.
+- **No limit on how many.** Nothing limits how many notes a record or a
+  project holds; each is up to 8 KiB of text. There is no quota for notes
+  yet.
 
 ## Who wrote it
 
@@ -96,17 +100,22 @@ and the validating webhook refuses it again. A correction is a new note.
 Only the note admin role may delete a note. A note author cannot delete their
 own note, so a note cannot be quietly withdrawn after others have read it. The
 admin removes notes written on the wrong record or holding something that must
-not stay, such as a password. Activity records that the note was deleted and
-by whom, and never copied its text.
+not stay. Deleting a note removes it from the API, not from the audit log:
+see [Deleting does not erase the text](#deleting-does-not-erase-the-text).
 
 No role grants `update` or `patch` on notes, so labels and annotations are not
 editable either.
 
 | Role | Grants |
 | --- | --- |
-| `fleet.datumapis.com-device-operations-viewer` | `get`, `list` and `watch` on notes, with custody and operations |
-| `fleet.datumapis.com-asset-note-author` | `create`; inherits the viewer |
-| `fleet.datumapis.com-asset-note-admin` | `create` and `delete`; inherits the viewer |
+| `fleet.datumapis.com-asset-note-viewer` | `get`, `list` and `watch` on notes |
+| `fleet.datumapis.com-asset-note-author` | `create`; inherits the note viewer and the device operations viewer |
+| `fleet.datumapis.com-asset-note-admin` | `create` and `delete`; inherits the note viewer and the device operations viewer |
+
+Reading notes needs the note viewer. The device operations viewer does not
+grant it, so the roles that inherit that viewer, such as the power and disk
+wipe operators, do not read notes: a note can hold details that not every
+operator should see. Bind the note viewer to each operator who needs notes.
 
 ## Listing a record's notes
 
@@ -142,8 +151,15 @@ yet seen on Milo. A delete without those annotations, from a root without
 the webhook or while `fleet-registration` is down, reads
 `admin@example.com deleted note note-x7k2p`.
 
-No sentence includes the note's text, so deleting a note removes the text
-everywhere.
+### Deleting does not erase the text
+
+No Activity sentence includes a note's text, but the audit log keeps it. The
+sentence for a new note reads the created object, so Milo must record
+`fleet.datumapis.com` creates at the `RequestResponse` level (see
+[Activity policies](activity-policies.md)), and that audit event holds the
+whole note, text included. Deleting the note leaves that event in place. A
+note that held a password or another secret still exposed it to everyone who
+can read the audit log: change the secret, do not rely on the delete.
 
 ## Where it ships
 
@@ -151,6 +167,15 @@ The component `config/components/device-operations` holds the CRD, the
 ProtectedResource, the roles and the webhooks. `config/milo` installs all of
 it; `config/milo-synthetic` installs the kind, ProtectedResource and roles
 without webhooks; `config/standalone` installs the CRD and its author policy.
+
+The webhook configurations in `asset-note-webhook.yaml` ship without a CA
+bundle, as the other registration webhooks do. Before a root API server can
+call them, patch each of the three webhooks' `clientConfig.caBundle` to the
+CA that signs `fleet-registration`'s serving certificate, along with the
+other inputs in the
+[registration rollout](inventory-capacity-registration.md#production-packaging-and-rollout).
+Until then every note create and edit is refused, and every note delete
+goes ahead without naming its record in Activity.
 
 ## Tests
 

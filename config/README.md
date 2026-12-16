@@ -89,7 +89,7 @@ legacy management-cluster install and will be removed. See
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, `AssetNote`, their ProtectedResources, the
 coordinator, requester, viewer, power operator, cleaning policy admin and note
-author and admin roles, and the creator, cleaning policy and note author
+viewer, author and admin roles, and the creator, cleaning policy and note author
 webhooks. `config/milo` includes all of it, and the `fleet-registration` server
 serves the webhooks at `/validate-operation-creator`,
 `/validate-cleaning-policy`, `/mutate-asset-note-author` and

@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-asset-note-viewer
+  annotations:
+    kubernetes.io/display-name: Fleet Asset Note Viewer
+    kubernetes.io/description: Read the notes staff and tools wrote about physical records. A note can hold details that not every operator should see, so the device operations viewer does not grant this. Bind it to operators who need notes.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/assetnotes.get
+    - fleet.datumapis.com/assetnotes.list
+    - fleet.datumapis.com/assetnotes.watch

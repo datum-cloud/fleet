@@ -288,9 +288,11 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-cleaning-policy-admin": p(group+"cleaningpolicies", "create", "get", "list", "watch", "delete"),
 		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
-			p(group+"devicediskwipes", read...), p(group+"devicebmcresets", read...), p(group+"devicemanagementsessions", read...), p(group+"assetnotes", read...)),
-		// No role updates or patches a note: its spec is immutable. Only the
-		// admin deletes one.
+			p(group+"devicediskwipes", read...), p(group+"devicebmcresets", read...), p(group+"devicemanagementsessions", read...)),
+		// Notes have a reader of their own: the device operations viewer, and
+		// every operator that inherits it, does not read them. No role updates
+		// or patches a note: its spec is immutable. Only the admin deletes one.
+		"fleet.datumapis.com-asset-note-viewer":                  p(group+"assetnotes", read...),
 		"fleet.datumapis.com-asset-note-author":                  p(group+"assetnotes", "create"),
 		"fleet.datumapis.com-asset-note-admin":                   p(group+"assetnotes", "create", "delete"),
 		"fleet.datumapis.com-device-commissioning-operator":      p(group+"devicecommissionings", "create"),
@@ -332,8 +334,16 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			t.Fatalf("%s = %v, want %v", name, actual, expected)
 		}
 		inherits := len(current.Spec.Inherited) != 0
-		if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") || name == "fleet.datumapis.com-device-bmc-reset-operator" || strings.HasPrefix(name, "fleet.datumapis.com-asset-note-") {
-			if len(current.Spec.Inherited) != 1 || current.Spec.Inherited[0].Name != "fleet.datumapis.com-device-operations-viewer" {
+		var inherited []string
+		for _, role := range current.Spec.Inherited {
+			inherited = append(inherited, role.Name)
+		}
+		if name == "fleet.datumapis.com-asset-note-author" || name == "fleet.datumapis.com-asset-note-admin" {
+			if !slices.Equal(inherited, []string{"fleet.datumapis.com-device-operations-viewer", "fleet.datumapis.com-asset-note-viewer"}) {
+				t.Fatalf("%s inherits %v, want the viewer and the note viewer", name, inherited)
+			}
+		} else if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") || name == "fleet.datumapis.com-device-bmc-reset-operator" {
+			if !slices.Equal(inherited, []string{"fleet.datumapis.com-device-operations-viewer"}) {
 				t.Fatalf("%s inherits only the viewer", name)
 			}
 		} else if inherits {
@@ -374,6 +384,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	for staff, own := range map[string]string{
 		"fleet.datumapis.com-device-operations-viewer":           "",
 		"fleet.datumapis.com-server-status-viewer":               "",
+		"fleet.datumapis.com-asset-note-viewer":                  "",
 		"fleet.datumapis.com-device-power-operator":              group + "devicepoweroperations.create",
 		"fleet.datumapis.com-device-commissioning-operator":      group + "devicecommissionings.create",
 		"fleet.datumapis.com-device-commissioning-plan-author":   group + "devicecommissioningplans.create",
@@ -387,6 +398,10 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			permissions = append(permissions, roles[inherited.Name].Spec.Included...)
 		}
 		for _, permission := range permissions {
+			// Only the note roles read notes.
+			if strings.HasPrefix(permission, group+"assetnotes.") && !strings.HasPrefix(staff, "fleet.datumapis.com-asset-note-") {
+				t.Fatalf("%s reads notes: %s", staff, permission)
+			}
 			if strings.HasSuffix(permission, ".create") && permission != own {
 				t.Fatalf("%s may create %s", staff, permission)
 			}

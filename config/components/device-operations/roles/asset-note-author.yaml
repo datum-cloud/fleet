@@ -9,5 +9,6 @@ spec:
   launchStage: Alpha
   inheritedRoles:
     - name: fleet.datumapis.com-device-operations-viewer
+    - name: fleet.datumapis.com-asset-note-viewer
   includedPermissions:
     - fleet.datumapis.com/assetnotes.create
