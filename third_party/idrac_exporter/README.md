@@ -11,7 +11,7 @@ The [proposal](../../docs/enhancements/hardware-telemetry/README.md) selects
 upstream, and the [exporter gaps](../../docs/enhancements/hardware-telemetry/exporter-gaps.md)
 cover false zeros, incomplete coverage and unsafe tenant labels. The additive
 entrypoint avoids upstream session creation/deletion, HEAD probes, raw debug
-payload logs, partial-success behavior and cached collection. Missing readings
+payload logs, partial-success behavior and cached sensor readings. Missing readings
 use pointer fields over the upstream models, without changing upstream APIs.
 These changes are local, not upstream contributions or a production qualification.
 
@@ -164,6 +164,9 @@ Sensor IDs require explicit MemberId and duplicates fail the whole scrape.
 - `fleet_hardware_collection_started_timestamp_seconds`: emitted only for a
   successful current read, using the start of that scrape, never a cached last
   success. This establishes collection age, NOT BMC sensor measurement freshness.
+- `fleet_hardware_system_read_timestamp_seconds`: when the BMC last served the
+  System that `idrac_system_health` comes from, up to an hour before the scrape.
+  Emitted only with a successful collection.
 
 Coverage is structural, not proof that a BMC silently omitted a physical sensor
 or that its measurement is current. Hardware inventory baselines, firmware
@@ -176,10 +179,49 @@ All requests are GET-only, redirect-free and same HTTPS origin under
 next links, rejects cycles/duplicates/count mismatches, and fetches members
 explicitly rather than trusting `$expand`. Bounds are 16 pages per collection,
 1024 members/sensors, 128 requests per scrape, 2 MiB per response, and the whole
-scrape deadline. Concurrent scrapes do not share cached results or queue more
+scrape deadline. Concurrent scrapes do not share sensor readings or queue more
 BMC work: the HTTP adapter rejects overlap, and the collector fails it closed.
 Legacy Thermal arrays with next links or mismatched advertised counts are
 unsupported and fail closed; they are never reported as complete coverage.
+
+### How often the System is read
+
+Some BMC firmware stops serving the System after a fixed number of reads since
+the BMC last restarted. One AMI MegaRAC build fails after about 780, whatever the
+rate and even with `$select`, and then installs, wipes and discovery fail until
+the BMC restarts. The service root, the collections, Chassis and Thermal do not
+count towards it.
+
+So the source reads the System at most once an hour for each target, shared by
+the ordinary and qualified scrapes. Every scrape still reads Thermal, and no
+temperature or fan value is kept between scrapes.
+
+- `idrac_system_health` can be up to an hour old. Its read time is
+  `fleet_hardware_system_read_timestamp_seconds`.
+- If any other read in a scrape fails, the kept System is dropped, so the next
+  scrape that gets that far reads it again. A BMC that restarts, moves or is
+  replaced fails at least one scrape if scrapes are closer together than its
+  outage.
+- Every connection still has to present the pinned TLS key.
+- A BMC that starts to report another System UUID while every read succeeds is
+  found at the next System read, up to an hour later. Until then a qualified
+  scrape publishes its readings under the old assignment.
+- A mismatched UUID is kept like any other, so its scrapes fail for up to an hour
+  without a read each time. Reading again after each mismatch would spend a read
+  per scrape and hang the BMC. A corrected assignment takes effect only with a
+  restart, which reads the System at once.
+- A System read that fails is tried again on the next scrape, unless the failure
+  blocks the target's admission.
+- A scrape refused after its reads succeeded, such as for a changed sensor, keeps
+  the System read.
+
+This limits one source process, and a restarted one reads the System on its first
+scrape. Other readers spend the same count and are not limited here:
+
+- BMC discovery reads the System about once per pass, hourly by default. With
+  this source that is about two reads an hour on an idle server.
+- Installs, wipes, power operations and BMC sessions read it repeatedly while
+  they wait for the server's power state.
 
 Synthetic tests exercise missing/null/zero/negative readings, unhealthy and
 unknown status, missing sections after success, identity selection, pagination,
@@ -272,8 +314,9 @@ missed control-plane updates.
 ### Source checks and output
 
 Verified BMC TLS/pinning and dedicated read-only credentials remain mandatory.
-The live selected System UUID must match the assignment before and after Thermal
-collection. Canonical nonzero UUIDs are required (BMC hexadecimal case may vary).
+The selected System UUID must match the assignment. It is read after Thermal
+collection, or stands from a read in the past hour (see
+[How often the System is read](#how-often-the-system-is-read)). Canonical nonzero UUIDs are required (BMC hexadecimal case may vary).
 Only one advertised System is supported. Present System/Chassis associations
 must be unambiguous and match assigned paths; Thermal must resolve to the assigned
 path. Missing associations rely on the explicit physical mapping. Unexpected or
