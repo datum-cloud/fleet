@@ -117,8 +117,11 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
-	if version, err := httpsboot.ConfigVersion(body); err == nil && version == httpsboot.WipeConfigVersion {
+	switch version, _ := httpsboot.ConfigVersion(body); version {
+	case httpsboot.WipeConfigVersion:
 		return in.runWipe(ctx, client, configURL, body)
+	case httpsboot.EraseConfigVersion:
+		return in.runErase(ctx, client, configURL, body)
 	}
 	config, err := installConfig(body, configURL)
 	if err != nil {
