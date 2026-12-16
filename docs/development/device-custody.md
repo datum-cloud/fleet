@@ -2308,8 +2308,8 @@ and what the site saw.
 | Piece | Decision |
 | --- | --- |
 | Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung` and `method`, which is `Redfish` or `IPMI`. Without `method` the site resets over Redfish, and over IPMI if it allows IPMI and Redfish cannot send a reset. CEL requires `serviceRequest`. |
-| Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
-| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. |
+| Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. A staff reset still expires after the 5 minutes every staff operation has. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
+| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a failed BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports, for the Device as it stands, `BMCSystemUnanswered`, or `BMCRedfishStuck` with `method: IPMI`. |
 | Site checks | The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
 | Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise, or one IPMI cold reset. If the BMC refuses the `Manager.Reset` and the site allows IPMI, the cold reset follows. A reset the BMC may have acted on is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
 | Evidence | The method, whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
@@ -2354,10 +2354,13 @@ the BMC again.
 - It orders one at most an hour after the last, and two in 24 hours. It counts
   the reset records, staff resets included, so the limit holds across a
   restart. Deleting a Device's reset records clears its count.
-- The reset sets `onlyIfHung`, and custody refuses one from the release
-  controller without it. If the BMC answers by the time the site runs it,
-  the site sends nothing and the reset ends `Failed` with `BMCAnswered`, which
-  the limit does not count.
+- The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
+  the site sends nothing and the reset ends `Failed` with `BMCAnswered`. If
+  discovery reads the BMC before custody admits the reset, it ends `Failed`
+  with `BMCNotHung`. The limit counts neither.
+- Custody checks the hang itself, so the release controller's credential cannot
+  reset a healthy BMC. It does not check the model: only the manager reads
+  `bmcRecovery`.
 - The release controller's identity creates it. Its row queues, and it runs
   ahead of an installation that waits for discovery, since that wait cannot
   end while the BMC hangs.
