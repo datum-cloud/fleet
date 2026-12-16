@@ -11,7 +11,7 @@ import { FieldSelect } from './field-select';
 import { CHANGED } from './reserve-capacity-dialog';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, useMachineProfiles } from '../lib/api';
 import { attachDevice, attachRefusal, POOL_PATTERN, registerPlannedCapacity, registrationLocations, registrationPermission } from '../lib/capacity-registration';
-import { capacityState } from '../lib/capacity-state';
+import { plannedState } from '../lib/capacity-state';
 import { displayLabel } from '../lib/display-names';
 import { readFailure, writeFailure } from '../lib/failure';
 import { fetchCapacity } from '../lib/reservation';
@@ -124,7 +124,7 @@ export function AttachServerDialog({ row, onClose, onDone }: { row: CapacityTabl
   const [changed, setChanged] = useState(false);
   const device = row?.arrived?.length === 1 ? row.arrived[0] : undefined;
   const close = () => { write.reset(); setChanged(false); onClose(); };
-  const state = live.data && capacityState(live.data);
+  const state = live.data && plannedState(live.data);
   const blocked = live.error ? readFailure(live.error).reason
     : !row?.arrived?.length ? 'No server is recorded at this slot.'
       : !device ? 'More than one server is recorded at this slot.'
