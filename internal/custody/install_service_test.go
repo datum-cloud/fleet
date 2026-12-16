@@ -283,6 +283,59 @@ func TestServiceInstallation(t *testing.T) {
 		}
 	})
 
+	for _, unverified := range []bool{true, false} {
+		t.Run(fmt.Sprintf("staff reinstall a server an earlier allocation used, unverified handoff %v", unverified), func(t *testing.T) {
+			env := e.sub(t)
+			env.coord.Config.UnverifiedHandoff = unverified
+			device := fresh()
+			earlier := "alloc-earlier-" + device.Name
+			released := env.allocation(device, earlier, metal.AllocationReleased)
+			installed := serviceInstallSpec(device)
+			installed.OperationEnvelope = envelope(device, providerUser, allocated(earlier))
+			installed.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			finished := metav1.NewTime(env.clock.Now())
+			installation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(earlier, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n)}}, Spec: installed}
+			env.create(installation)
+			installation.Status = ops.OperationStatus{Admission: admitted(1), Fence: 1, Phase: ops.PhaseSucceeded, FinishedAt: &finished}
+			if err := env.admin.Status().Update(env.ctx, installation); err != nil {
+				t.Fatal(err)
+			}
+			proven := env.handoffWipe(device, &released.Spec, "wipe-proven-"+device.Name, 1, nil)
+			wipe := env.handoffWipe(device, &released.Spec, "wipe-failed-"+device.Name, 2, func(wipe *ops.DeviceWipe) {
+				wipe.Spec.Authority = allocated(earlier)
+				wipe.Status.Phase, wipe.Status.Evidence = ops.PhaseFailed, nil
+			})
+			if holder, err := EarlierHolder(env.ctx, env.admin, device, ""); err != nil || holder == "" {
+				t.Fatalf("no record of the earlier holder: %q, %v", holder, err)
+			}
+
+			operation := env.serviceInstallation(device, nil)
+			env.settle(device.Name)
+			status := env.requirePhase(operation, ops.PhaseAdmitted, "")
+			if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderService {
+				t.Fatalf("holder = %+v, want Service", holder)
+			}
+			if err := env.result(device.Name, ops.PhaseSucceeded, encode(t, firstBoot(status, device))); err != nil {
+				t.Fatal(err)
+			}
+			env.settle(device.Name)
+			env.requirePhase(operation, ops.PhaseSucceeded, "")
+			if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+				t.Fatalf("holder after the staff install = %+v, want None", holder)
+			}
+			next := "alloc-next-" + device.Name
+			for claim, err := range map[string]error{
+				"with no wipe":               env.coord.ClaimNeverHeld(env.ctx, device.Name, device.UID, next),
+				"with a wipe from before it": env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, next, proven.Wipe, proven.Fence),
+				"with the failed wipe":       env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, next, wipe.Wipe, wipe.Fence),
+			} {
+				if !errors.Is(err, ErrUnavailable) {
+					t.Errorf("a customer's claim %s after the staff install = %v", claim, err)
+				}
+			}
+		})
+	}
+
 	t.Run("a staff install waits for discovery that went stale, then is admitted", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()

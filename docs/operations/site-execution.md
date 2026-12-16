@@ -188,7 +188,12 @@ The simulator overlay does not serve power and still refuses `powerState: On`.
 A server is bound only with a verified wipe, which its last release made. A
 new server has none. `--physical-unverified-handoff` binds a server that nobody
 has held yet without one and admits its installations; without the flag such a
-bind is refused. A server with an earlier holder needs the wipe either way.
+bind is refused. A server with an earlier holder needs the wipe either way. The
+refusal covers customers only: staff can still install on such a server once no
+holder and no live allocation has it, with the flag on or off, because a staff
+installation puts no customer on it. The staff installation is no wipe. Binding
+the server to a customer for installation afterwards still needs a verified
+one, made after the staff installation, and only a release makes one.
 Only a listed lab root may turn the flag on, and a render check fails any other
 root that does; see [unverified handoff](../../config/README.md#unverified-handoff).
 

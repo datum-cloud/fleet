@@ -427,3 +427,76 @@ func TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld(t *testing.T) {
 		t.Fatal("a refused bind took the server")
 	}
 }
+
+// TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe reinstalls a
+// server whose release failed and whom staff then freed by hand. The staff
+// installation is admitted, sent to the site and finishes, whatever the
+// unverified handoff setting. The next project still cannot bind the server.
+func TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe(t *testing.T) {
+	env, device, first := unverified(t)
+	delete(env.runner.Kinds, "DeviceWipe")
+	env.releaseUntilWipeFails(first, machine(1), "the server was freed by a site that cannot wipe it")
+	if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(first), first); err != nil {
+		t.Fatal(err)
+	}
+	first.Status.Phase = fleetv1.AllocationReleased
+	if err := env.admin.Status().Update(env.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	state := env.custody(device.Name)
+	state.Spec.Holder, state.Spec.Fence = ops.Holder{Type: ops.HolderNone}, state.Spec.Fence+1
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	remote := &handoffSite{Site: env.site}
+	env.loop.Courier.Sites.Sites[siteName] = remote
+	serial := cleaning.StorageOf(device).Drives[0].SerialNumber
+	digest := "sha256:" + strings.Repeat("b", 64)
+	for round, setting := range []bool{true, false} {
+		env.allocator.UnverifiedHandoff, env.loop.Coordinator.Config.UnverifiedHandoff = setting, setting
+		staff := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-install-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}, Spec: ops.DeviceInstallationSpec{
+			OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "staff@example.com", UID: "staff-uid"}, DeviceRef: ops.DeviceReference{Name: device.Name}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "reinstall a used server"}}},
+			Image:             ops.ImageInput{Name: "example-os", Digest: imageDigest, FirmwareModes: []string{"UEFI"}, Downloads: []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: "https://images.example/os.raw@" + digest}}},
+			BootInterface:     device.Spec.Interfaces[0].Name, TargetDisks: []string{httpsboot.TargetDisk(serial)}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}}
+		if err := env.admin.Create(env.ctx, staff); err != nil {
+			t.Fatal(err)
+		}
+		settle := func() {
+			t.Helper()
+			for changed := true; changed; {
+				outcome, err := env.loop.Coordinator.Reconcile(env.ctx, device.Name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed = outcome.Changed
+			}
+			if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(staff), staff); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settle()
+		active := env.custody(device.Name).Spec.ActiveOperation
+		if staff.Status.Phase != ops.PhaseAdmitted || active == nil || active.Name != staff.Name {
+			t.Fatalf("setting %v: the staff installation = %+v", setting, staff.Status)
+		}
+		if err := env.loop.Courier.Deliver(env.ctx, device.Name); err != nil || remote.deliveries != round+1 {
+			t.Fatalf("setting %v: dispatched %d times, %v", setting, remote.deliveries, err)
+		}
+		at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+		evidence, err := json.Marshal(ops.InstallationEvidence{Steps: []ops.StepEvidence{{Name: "install-report-verified", CompletedAt: at}},
+			FirstBoot: &ops.FirstBootEvidence{SystemUUID: strings.ToLower(staff.Status.Snapshot.SystemUUID), RootDiskSerial: serial, ImageDigest: digest, BootMode: "UEFI", ReportedAt: at, From: "192.0.2.22"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.loop.Coordinator.AcceptResult(env.ctx, custody.SiteResult{Site: siteName, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded, Evidence: evidence}); err != nil {
+			t.Fatal(err)
+		}
+		settle()
+		if staff.Status.Phase != ops.PhaseSucceeded || !Free(env.custody(device.Name), env.device(device.Name)) {
+			t.Fatalf("setting %v: the staff installation ended %+v", setting, staff.Status)
+		}
+		if next, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
+			t.Fatalf("setting %v: another project's request after the staff installation = %+v, %v", setting, next, err)
+		}
+	}
+}
