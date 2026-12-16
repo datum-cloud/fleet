@@ -32,7 +32,7 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 		return nil, fmt.Errorf("%w: no current successful wipe for this device incarnation", ErrPhysicalInputs)
 	}
 	wipe := &ops.DeviceWipe{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: last.Name}, wipe); err != nil {
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: last.Name}, wipe); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("%w: missing admitted wipe", ErrPhysicalInputs)
 		}
@@ -41,7 +41,21 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 	if err := custody.WipeProvesHandoff(device, policy, manifest, wipe, last.Fence, last.Evidence); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPhysicalInputs, err)
 	}
+	if err := custody.PhysicalWipeProven(wipe, last.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPhysicalInputs, err)
+	}
 	return &fleetv1.CleanHandoff{Wipe: last.Name, Fence: last.Fence}, nil
+}
+
+func (a *Allocator) neverHeld(ctx context.Context, device *inventory.Device, unproven error) error {
+	earlier, err := custody.EarlierHolder(ctx, a.Custody.Client, device, "")
+	if err != nil {
+		return err
+	}
+	if earlier != "" {
+		return fmt.Errorf("%w; %s shows the server had an earlier holder, so it needs a verified wipe", unproven, earlier)
+	}
+	return nil
 }
 
 func pinPhysicalTarget(target *fleetv1.HTTPSInstallTarget, device *inventory.Device, drives []ops.ManifestDrive) (*ops.HTTPSInstallInput, error) {

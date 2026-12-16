@@ -549,6 +549,25 @@ type WipeEvidence struct {
 	Steps        []StepEvidence `json:"steps,omitempty"`
 	WipedDisks   []string       `json:"wipedDisks,omitempty"`
 	PolicyDigest string         `json:"policyDigest,omitempty"`
+	// Drives is what was done to each drive, by serial number. A site that
+	// erases a physical server's drives always records it.
+	Drives []DriveWipeEvidence `json:"drives,omitempty"`
+	// SystemUUID is the server the cleaning environment ran on, and
+	// SourceAddress the address it reported from.
+	SystemUUID    string `json:"systemUUID,omitempty"`
+	SourceAddress string `json:"sourceAddress,omitempty"`
+}
+
+// DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
+// overwritten, and every byte read back and compared.
+type DriveWipeEvidence struct {
+	Name             string         `json:"name"`
+	SerialNumber     string         `json:"serialNumber"`
+	CapacityBytes    int64          `json:"capacityBytes"`
+	Method           CleaningMethod `json:"method"`
+	Verify           VerifyMode     `json:"verify"`
+	OverwrittenBytes int64          `json:"overwrittenBytes"`
+	VerifiedBytes    int64          `json:"verifiedBytes"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }

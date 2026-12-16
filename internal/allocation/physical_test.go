@@ -17,6 +17,7 @@ import (
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/simwork"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -29,6 +30,54 @@ type handoffSite struct {
 func (remote *handoffSite) Deliver(context.Context, site.Assignment, *site.Payload) error {
 	remote.deliveries++
 	return nil
+}
+
+type provenWipe struct{ simwork.Wipe }
+
+func (k provenWipe) Run(ctx context.Context, work *site.Work) (any, error) {
+	result, err := k.Wipe.Run(ctx, work)
+	if err != nil {
+		return nil, err
+	}
+	var spec ops.DeviceWipeSpec
+	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+		return nil, err
+	}
+	evidence := result.(ops.WipeEvidence)
+	for _, drive := range spec.Drives {
+		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: drive.Name, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes,
+			Method: ops.MethodOverwrite, Verify: ops.VerifyFull, OverwrittenBytes: drive.CapacityBytes, VerifiedBytes: drive.CapacityBytes})
+	}
+	return evidence, nil
+}
+
+func unverified(t *testing.T) (*env, *inventory.Device, *fleetv1.MachineAllocation) {
+	t.Helper()
+	env := startEnv(t)
+	device := env.server(1)
+	for index := range device.Status.Discovery.Inventory.Systems {
+		if system := &device.Status.Discovery.Inventory.Systems[index]; system.Storage != nil {
+			system.Storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+		}
+	}
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: cleaning.StorageOf(device).Drives[0].SerialNumber}
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.allocator.PhysicalHTTPS, env.allocator.UnverifiedHandoff = true, true
+	env.loop.Coordinator.Config.UnverifiedHandoff = true
+	first, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Spec.CleanHandoff != nil {
+		t.Fatalf("allocation = %+v", first.Spec)
+	}
+	return env, device, first
 }
 
 func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
@@ -45,6 +94,7 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	if err := env.admin.Update(env.ctx, capacity); err != nil {
 		t.Fatal(err)
 	}
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
 	env.allocator.PhysicalHTTPS = true
 	if _, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
 		t.Fatalf("allocation without prior wipe: %v", err)
@@ -169,9 +219,8 @@ func TestPhysicalTargetUsesNamedInterfaceAndExactCoveredSerial(t *testing.T) {
 	}
 }
 
-// A site with no physical wipe worker binds a physical server without a
-// clean handoff, only when it says so. The same input otherwise still
-// needs a prior wipe.
+// A server nobody has held binds with no clean handoff, only when the manager
+// says so. The same input otherwise still needs a prior wipe.
 func TestPhysicalUnverifiedHandoffBindsWithoutAWipe(t *testing.T) {
 	env := startEnv(t)
 	device := env.server(1)
@@ -220,8 +269,8 @@ func TestPhysicalUnverifiedHandoffBindsWithoutAWipe(t *testing.T) {
 
 // The setting skips the wipe proof when a physical server is bound. It does
 // not open the way back: a server released under it stays held for its
-// release, and is offered to no one, until a wipe of it has succeeded. While
-// the site runs no wipe, another project cannot bind the server.
+// release, and is offered to no one, until a wipe of it has succeeded. The
+// next project then binds it with that wipe's proof, whatever the setting.
 func TestPhysicalUnverifiedHandoffReleaseStillNeedsAVerifiedWipe(t *testing.T) {
 	env := startEnv(t)
 	device := env.server(1)
@@ -248,8 +297,8 @@ func TestPhysicalUnverifiedHandoffReleaseStillNeedsAVerifiedWipe(t *testing.T) {
 		t.Fatalf("allocation = %+v", first.Spec)
 	}
 
-	// The site accepts the wipe and never runs it, as a site with no
-	// physical wipe worker does.
+	// The site accepts the wipe and never reports a result.
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
 	env.site.mu.Lock()
 	env.site.holdDeliver = true
 	env.site.mu.Unlock()
@@ -301,7 +350,80 @@ func TestPhysicalUnverifiedHandoffReleaseStillNeedsAVerifiedWipe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if second.Spec.CleanHandoff == nil || second.Spec.CleanHandoff.Wipe != state.Spec.LastResult.Name {
+		t.Fatalf("the next project binds with no proof: %+v", second.Spec)
+	}
 	if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != second.Name {
 		t.Fatalf("holder after the wipe = %+v", holder)
+	}
+}
+
+// TestPhysicalUnverifiedHandoffFreesNoServerOnAPlanEchoedBack gives a physical
+// server a wipe whose evidence only repeats the plan's drive names, as a
+// simulated site's does. The wipe is recorded, and the server stays held.
+func TestPhysicalUnverifiedHandoffFreesNoServerOnAPlanEchoedBack(t *testing.T) {
+	env, device, first := unverified(t)
+	env.releaseUntilWipeFails(first, machine(1), "the server was freed on evidence that names no drive's serial number")
+	env.requireReleaseStillOpen(device, first)
+	if second, err := env.allocator.Allocate(env.ctx, env.request(2)); err == nil {
+		t.Fatalf("another project bound the server: %+v", second.Spec)
+	}
+}
+
+// TestAWipeWorkerThatArrivesLateStartsNoWipeByItself releases a server at a
+// site with no wipe worker until its release gave up, and then gives the site
+// one. The server stays held for a person, and nothing is erased.
+func TestAWipeWorkerThatArrivesLateStartsNoWipeByItself(t *testing.T) {
+	env, device, first := unverified(t)
+	delete(env.runner.Kinds, "DeviceWipe")
+	env.releaseUntilWipeFails(first, machine(1), "the server was freed by a site that cannot wipe it")
+	env.requireEveryWipeStepFailed(first, site.ReasonUnsupportedKind)
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
+	for range 5 {
+		if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(first), first); err != nil {
+			t.Fatal(err)
+		}
+		if released, err := env.allocator.Release(env.ctx, first, machine(1)); released || !errors.Is(err, ErrWipeFailed) {
+			t.Fatalf("release = %v, %v", released, err)
+		}
+		if err := env.loop.Pass(env.ctx); err != nil {
+			t.Logf("pass: %v", err)
+		}
+	}
+	env.requireEveryWipeStepFailed(first, site.ReasonUnsupportedKind)
+	if err := env.admin.Get(env.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(first.Name, maxWipeSteps+1)}, &ops.DeviceWipe{}); err == nil {
+		t.Fatal("the new worker got a wipe nobody asked for")
+	}
+	env.requireReleaseStillOpen(device, first)
+}
+
+// TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld frees a server
+// by hand, with no wipe, as staff with write access to custody could. The
+// setting must not let another project have it, at the bind or at the claim.
+func TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld(t *testing.T) {
+	env, device, first := unverified(t)
+	if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(first), first); err != nil {
+		t.Fatal(err)
+	}
+	first.Status.Phase = fleetv1.AllocationReleased
+	if err := env.admin.Status().Update(env.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	state := env.custody(device.Name)
+	state.Spec.Holder, state.Spec.Fence = ops.Holder{Type: ops.HolderNone}, state.Spec.Fence+1
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if !Free(env.custody(device.Name), env.device(device.Name)) {
+		t.Fatal("custody does not read free, so nothing is tested")
+	}
+	if second, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("another project's request for the unwiped server = %+v, %v", second, err)
+	}
+	if err := env.allocator.Custody.ClaimNeverHeld(env.ctx, device.Name, device.UID, "allocation-of-another-project"); !errors.Is(err, custody.ErrUnavailable) {
+		t.Fatalf("a claim of the unwiped server = %v", err)
+	}
+	if !Free(env.custody(device.Name), env.device(device.Name)) {
+		t.Fatal("a refused bind took the server")
 	}
 }

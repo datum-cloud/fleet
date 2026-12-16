@@ -202,22 +202,25 @@ func TestServiceInstallation(t *testing.T) {
 		})
 	}
 
-	// An allocation with no clean handoff is admitted only where the site has
-	// no physical wipe worker and says so. A proof it does record is still
+	// An allocation with no clean handoff is admitted only where the manager
+	// says so, and only on a server with no earlier holder. A proof it does record is still
 	// honored; the CRD refuses an incomplete one before admission sees it.
 	for _, tt := range []struct {
 		name       string
 		unverified bool
 		proof      string
 		wantReason string
+		earlier    string
 	}{
-		{"no-handoff-refused", false, "", ReasonTargetDisks},
-		{"no-handoff-admitted", true, "", ""},
-		{"complete-proof-admitted", false, "proven", ""},
+		{"no-handoff-refused", false, "", ReasonTargetDisks, ""},
+		{"no-handoff-admitted", true, "", "", ""},
+		{"no-handoff-after-an-allocation", true, "", ReasonTargetDisks, "allocation"},
+		{"no-handoff-after-an-installation", true, "", ReasonTargetDisks, "installation"},
+		{"complete-proof-admitted", false, "proven", "", ""},
 		// The setting admits an allocation with no proof. It never excuses
 		// a proof that names a wipe custody cannot find.
-		{"forged-proof-refused", false, "forged", ReasonTargetDisks},
-		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks},
+		{"forged-proof-refused", false, "forged", ReasonTargetDisks, ""},
+		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks, ""},
 	} {
 		t.Run("allocation-https/unverified/"+tt.name, func(t *testing.T) {
 			env := e.sub(t)
@@ -238,6 +241,15 @@ func TestServiceInstallation(t *testing.T) {
 			})
 			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {
 				t.Fatal(err)
+			}
+			switch tt.earlier {
+			case "allocation":
+				env.allocation(device, "alloc-of-an-earlier-project", metal.AllocationReleased)
+			case "installation":
+				earlier := serviceInstallSpec(device)
+				earlier.OperationEnvelope = envelope(device, providerUser, allocated("alloc-of-an-earlier-project"))
+				earlier.HTTPSInstall = spec.HTTPSInstall
+				env.create(&ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-of-an-earlier-project", uid(n+9000)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n + 9000)}}, Spec: earlier})
 			}
 			request := uid(n)
 			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, request), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: spec}

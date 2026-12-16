@@ -77,8 +77,9 @@ type Config struct {
 	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
 	// UnverifiedHandoff admits a physical HTTPS installation for an
-	// allocation that records no clean handoff. It matches the allocator's
-	// setting of the same name, for a site with no physical wipe worker.
+	// allocation that records no clean handoff, while no record shows that
+	// the server had an earlier holder. It matches the allocator's setting
+	// of the same name.
 	UnverifiedHandoff bool
 }
 

@@ -240,17 +240,24 @@ func progressRank(phase ops.Phase) int {
 // incarnation, so a Device recreated after selection is never claimed for an
 // allocation made against the earlier one.
 func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
-	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0)
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, false)
+}
+
+// ClaimNeverHeld claims a Device with no verified wipe, and only while no
+// record shows that it, or one of its drives, served another allocation. The
+// records are read in the same conditional update that takes the Device.
+func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true)
 }
 
 func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
 	if wipe == "" || fence < 1 {
 		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
 	}
-	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence)
+	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence, false)
 }
 
-func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
+func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, neverHeld bool) error {
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
@@ -289,6 +296,13 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return err
 		} else if occupant != "" && occupant != allocation {
 			return fmt.Errorf("%w: allocation %s still names the Device", ErrUnavailable, occupant)
+		}
+		if neverHeld {
+			if earlier, err := EarlierHolder(ctx, c.Client, device, allocation); err != nil {
+				return err
+			} else if earlier != "" {
+				return fmt.Errorf("%w: %s shows the server had an earlier holder, and no verified wipe since is named", ErrUnavailable, earlier)
+			}
 		}
 		spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
 		return nil

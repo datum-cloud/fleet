@@ -371,6 +371,11 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	}
 	switch wipe.Status.Phase {
 	case ops.PhaseSucceeded:
+		if allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted()) {
+			if err := custody.PhysicalWipeProven(wipe, wipe.Status.Evidence); err != nil {
+				return false, fmt.Errorf("%w: %v", ErrWipeFailed, err)
+			}
+		}
 		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
 		failed, err := a.failedSteps(ctx, allocation.Name, current.Step)
@@ -442,10 +447,10 @@ func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, all
 func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) (bool, error) {
 	err := a.wipe(ctx, allocation, reference)
 	if errors.Is(err, errNothingToClean) {
-		// An adopted allocation pinned at least one drive, so a plan that
-		// covers none proves nothing was wiped.
-		if allocation.Spec.Adopted() {
-			return false, fmt.Errorf("%w: the plan for the adopted server covers no drive", ErrCleaningBlocked)
+		// An adopted or physical allocation pinned at least one drive, so a
+		// plan that covers none proves nothing was wiped.
+		if allocation.Spec.Adopted() || allocation.Spec.HTTPSInstall != nil {
+			return false, fmt.Errorf("%w: the plan for the server covers no drive", ErrCleaningBlocked)
 		}
 		return true, nil
 	}

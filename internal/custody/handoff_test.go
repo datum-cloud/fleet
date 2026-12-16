@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,11 +28,13 @@ func (e *env) handoffWipe(device *inventory.Device, target *metal.MachineAllocat
 		e.t.Fatal(err)
 	}
 	var disks []string
+	var erased []ops.DriveWipeEvidence
 	for _, drive := range plan {
 		disks = append(disks, drive.Name)
+		erased = append(erased, erasedDrive(drive))
 	}
 	finished := metav1.NewTime(e.clock.Now())
-	evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "overwrite", CompletedAt: finished}}, WipedDisks: disks, PolicyDigest: target.CleaningPolicy.Digest}
+	evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "overwrite", CompletedAt: finished}}, WipedDisks: disks, PolicyDigest: target.CleaningPolicy.Digest, Drives: erased}
 	wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: device.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 		Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("released-before-"+name)), Step: 1,
 			Policy: target.CleaningPolicy.CleaningPolicyReference, Assurance: target.CleaningPolicy.Spec.Assurance, BootInterface: "primary", Drives: plan},
@@ -52,6 +55,11 @@ func (e *env) handoffWipe(device *inventory.Device, target *metal.MachineAllocat
 		e.t.Fatal(err)
 	}
 	return &metal.CleanHandoff{Wipe: name, Fence: fence}
+}
+
+func erasedDrive(drive ops.PlannedDrive) ops.DriveWipeEvidence {
+	return ops.DriveWipeEvidence{Name: drive.Name, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes, Method: ops.MethodOverwrite, Verify: ops.VerifyFull,
+		OverwrittenBytes: drive.CapacityBytes, VerifiedBytes: drive.CapacityBytes}
 }
 
 // unreadableWipes fails every list of wipes.
@@ -139,6 +147,16 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 				wipe.Status.Evidence = &runtime.RawExtension{Raw: []byte(encode(t, ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "overwrite", CompletedAt: metav1.Now()}}, PolicyDigest: target.CleaningPolicy.Digest}))}
 			})
 		}, "does not account for every drive"},
+		{"a wipe whose evidence only repeats the plan's drive names", func(env *env, device *inventory.Device, target *metal.MachineAllocationSpec) *metal.CleanHandoff {
+			return env.handoffWipe(device, target, "wipe-echoed-evidence", fence, func(wipe *ops.DeviceWipe) {
+				var evidence ops.WipeEvidence
+				if err := json.Unmarshal(wipe.Status.Evidence.Raw, &evidence); err != nil {
+					t.Fatal(err)
+				}
+				evidence.Drives = nil
+				wipe.Status.Evidence.Raw = []byte(encode(t, evidence))
+			})
+		}, "does not name every planned drive by its serial number"},
 		{"a wipe a later wipe of this Device superseded", func(env *env, device *inventory.Device, target *metal.MachineAllocationSpec) *metal.CleanHandoff {
 			proof := env.handoffWipe(device, target, "wipe-superseded", fence, nil)
 			env.handoffWipe(device, target, "wipe-of-a-later-release", fence+2, nil)

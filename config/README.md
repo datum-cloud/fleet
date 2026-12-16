@@ -458,10 +458,32 @@ kustomize build config/overlays/synthetic-staging >/dev/null
 
 ## Unverified handoff
 
-The manager's `--physical-unverified-handoff` flag binds a physical server to
-a customer with no verified wipe before it, and admits that server's
-installations. It exists for a site that has no worker to wipe physical drives
-yet. It must never reach production.
+The manager's `--physical-unverified-handoff` flag binds a physical server
+that nobody has held yet to a customer with no verified wipe before it, and
+admits that server's installations. Only a release wipes a server, so a new one
+has no wipe to show. The flag must never reach production.
+
+The flag never hands on a used server. A server counts as used when:
+
+- another allocation names it or pinned one of its drives by serial number, in
+  any phase, or
+- an installation or a wipe was made on it for another allocation.
+
+Such a server needs a verified wipe with the flag on or off. The allocator
+checks this when it picks a server, custody checks it again in the same write
+that claims it, and once more before it admits or sends each installation. A
+server freed by hand without a wipe is therefore refused, and so is one that
+was bound allocation-only before. While the records cannot be read, nothing is
+bound.
+
+What stays the same when a manager with this rule replaces an earlier one that
+ran with the flag:
+
+- The flag is still accepted, so no manager fails to start.
+- An allocation that already holds its server keeps it, and its Machine runs on.
+- An installation that was already sent to the site runs to its end.
+- A new installation for an existing allocation is refused only when the
+  records show that its server had an earlier holder.
 
 `hack/validate-unverified-handoff.sh` renders every Kustomize root under
 `config` and fails if a root turns the flag on, unless the root is on the
@@ -471,7 +493,7 @@ listed. The list holds one root:
 
 | Lab root | Why it may turn the flag on |
 | --- | --- |
-| `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers from a site with no physical wipe worker. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
+| `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers which have never been wiped. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
 
 A new root is refused until it is added to that list with its reason. A file
 that names the flag outside a lab root also fails, because a deploying

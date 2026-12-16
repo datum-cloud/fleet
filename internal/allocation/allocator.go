@@ -206,10 +206,11 @@ type Allocator struct {
 	BootInterface string
 	TargetDisks   []string
 	PhysicalHTTPS bool
-	// UnverifiedHandoff binds a physical server without a verified wipe.
-	// The site has no worker that wipes physical drives yet, so no server
-	// can show one. The allocation then records no clean handoff, and the
-	// coordinator admits its installations only under the same setting.
+	// UnverifiedHandoff binds a physical server that nobody has held yet
+	// without a verified wipe: only a release makes one, so a new server
+	// can show none. The allocation then records no clean handoff, and the
+	// coordinator admits its installations only under the same setting. A
+	// server with an earlier holder needs the wipe whatever this says.
 	UnverifiedHandoff bool
 	// AllocationOnly names the Devices this allocator binds without boot
 	// or install inputs. Their allocations pin neither, so no installation
@@ -423,7 +424,7 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		case proof != nil:
 			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
 		case a.UnverifiedHandoff:
-			err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+			err = a.Custody.ClaimNeverHeld(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
 		default:
 			return false, ErrPhysicalInputs
 		}
@@ -728,8 +729,11 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 		// A clean handoff proves a server was wiped of the last tenant's
 		// data. An adopted server holds its own consumer's workload, and
 		// wiping it would destroy that workload.
-		if !a.UnverifiedHandoff && adoption == nil {
+		if adoption == nil {
 			handoff, err = a.cleanHandoff(ctx, device, policy, drives)
+			if errors.Is(err, ErrPhysicalInputs) && a.UnverifiedHandoff {
+				err = a.neverHeld(ctx, device, err)
+			}
 			if err != nil {
 				return nil, err
 			}
