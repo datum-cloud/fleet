@@ -152,7 +152,7 @@ func TestBMCResets(t *testing.T) {
 		waiting := e.providerOp(device, "alloc-waiting", "a")
 		e.settle(device.Name)
 		e.requirePhase(waiting, ops.PhasePending, ReasonDiscoveryNotCurrent)
-		e.bmcFault(device, metav1.ConditionFalse, ReasonBMCSystemUnanswered)
+		e.bmcFault(device, metav1.ConditionUnknown, ReasonBMCSystemUnanswered)
 		spec := bmcResetSpec(device)
 		spec.Creator, spec.OnlyIfHung = ops.Creator{Username: releaseUser, UID: releaseUser + "-uid"}, true
 		operation := e.bmcReset(spec)
@@ -169,8 +169,8 @@ func TestBMCResets(t *testing.T) {
 			onlyIfHung bool
 			reason     string
 		}{
-			"hung":                     {metav1.ConditionFalse, ReasonBMCSystemUnanswered, true, ""},
-			"hung without onlyIfHung":  {metav1.ConditionFalse, ReasonBMCSystemUnanswered, false, ReasonCreatorNotPermitted},
+			"hung":                     {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, true, ""},
+			"hung without onlyIfHung":  {metav1.ConditionUnknown, ReasonBMCSystemUnanswered, false, ReasonCreatorNotPermitted},
 			"healthy":                  {metav1.ConditionTrue, "Discovered", true, ReasonBMCNotHung},
 			"unread for another cause": {metav1.ConditionFalse, ReasonBMCRedfishStuck, true, ReasonBMCNotHung},
 		} {
@@ -238,7 +238,7 @@ func TestABMCFaultIsReadForTheDeviceAsItStands(t *testing.T) {
 		t.Fatalf("a Device nothing has read: %q", fault)
 	}
 	for generation, want := range map[int64]string{1: "", 2: ReasonBMCSystemUnanswered} {
-		device.Status.Conditions = []metav1.Condition{{Type: inventory.ConditionDiscovered, Status: metav1.ConditionFalse, Reason: ReasonBMCSystemUnanswered, ObservedGeneration: generation}}
+		device.Status.Conditions = []metav1.Condition{{Type: inventory.ConditionDiscovered, Status: metav1.ConditionUnknown, Reason: ReasonBMCSystemUnanswered, ObservedGeneration: generation}}
 		if fault := BMCFault(device); fault != want {
 			t.Fatalf("a fault seen at generation %d: %q, want %q", generation, fault, want)
 		}

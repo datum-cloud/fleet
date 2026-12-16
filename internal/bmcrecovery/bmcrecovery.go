@@ -151,9 +151,11 @@ func State(device *inventory.Device) string {
 		return stateUnread
 	case condition.Status == metav1.ConditionTrue:
 		return stateHealthy
-	case condition.Reason == custody.ReasonBMCSystemUnanswered:
+	}
+	switch custody.BMCFault(device) {
+	case custody.ReasonBMCSystemUnanswered:
 		return stateHung
-	case condition.Reason == custody.ReasonBMCRedfishStuck:
+	case custody.ReasonBMCRedfishStuck:
 		return stateStuck
 	}
 	return stateUnread
