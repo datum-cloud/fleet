@@ -641,8 +641,8 @@ and the Installation UID. The Installation's predecessor must be the Machine's
 current installation, and bootstrap data goes through the sealed store. An
 Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
 conditions, for a condition that clears by itself: its MachineImage does not exist
-yet (`ImageNotFound`), the image's publication record is not written yet
-(`ImageNotEntitled`), the image-use check could not complete
+yet or is being deleted (`ImageNotFound`), the image's publication record is not
+written yet or is being deleted (`ImageNotEntitled`), the image-use check could not complete
 (`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
 an Installation of the same Machine that has not finished (`PredecessorInstalling`).
 A MachineImage event or the predecessor's status change wakes it. It fails for an

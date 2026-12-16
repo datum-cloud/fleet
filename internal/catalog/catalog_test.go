@@ -171,6 +171,8 @@ func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
 		"a provider image recreated with the same digest": true,
 		"a published copy edited to name another image":   true,
 		"an unavailable authorizer":                       true,
+		"a copy being deleted":                            true,
+		"a publication record being deleted":              true,
 	}
 	for _, test := range []struct {
 		name   string
@@ -233,6 +235,9 @@ func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
 			source.Spec.Availability = fleetv1.ImageWithdrawn
 			_ = f.provider.Update(f.ctx, source)
 		}, imageName, ReasonImageWithdrawn},
+		{"a provider image being deleted", func(f *fixture) { f.deleting(f.source()) }, imageName, ReasonImageWithdrawn},
+		{"a copy being deleted", func(f *fixture) { f.deleting(f.copy()) }, imageName, ReasonImageNotFound},
+		{"a publication record being deleted", func(f *fixture) { f.deleting(f.record()) }, imageName, ReasonImageNotEntitled},
 		{"a creator without use permission", func(f *fixture) { f.allowed = errors.New("denied") }, imageName, ReasonImageNotEntitled},
 		{"an unavailable authorizer", func(f *fixture) { f.allowed = ErrAuthorizationUnavailable }, imageName, ReasonAuthorizationUnavailable},
 		{"no authorizer", func(f *fixture) { f.catalog.Authorize = nil }, imageName, ReasonAuthorizationUnavailable},
@@ -248,6 +253,55 @@ func TestResolveRefusesEveryUnentitledImage(t *testing.T) {
 			}
 			if refusal := (*Refusal)(nil); errors.As(err, &refusal) && refusal.Wait != waits[test.name] {
 				t.Fatalf("wait = %t, want %t: %s", refusal.Wait, waits[test.name], refusal.Message)
+			}
+		})
+	}
+}
+
+func (f *fixture) source() (client.Client, client.Object) {
+	return f.provider, &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: providerNS, Name: imageName}}
+}
+
+func (f *fixture) copy() (client.Client, client.Object) {
+	return f.consumer, &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: imageName}}
+}
+
+func (f *fixture) record() (client.Client, client.Object) {
+	records := &fleetv1.MachineImagePublicationList{}
+	if err := f.provider.List(f.ctx, records); err != nil || len(records.Items) != 1 {
+		panic(fmt.Sprintf("records = %d, %v", len(records.Items), err))
+	}
+	return f.provider, &records.Items[0]
+}
+
+// deleting deletes an object that a finalizer keeps.
+func (f *fixture) deleting(c client.Client, object client.Object) {
+	key := client.ObjectKeyFromObject(object)
+	if err := c.Get(f.ctx, key, object); err != nil {
+		panic(err)
+	}
+	object.SetFinalizers([]string{"example.com/held"})
+	if err := c.Update(f.ctx, object); err != nil {
+		panic(err)
+	}
+	if err := c.Delete(f.ctx, object); err != nil {
+		panic(err)
+	}
+	if err := c.Get(f.ctx, key, object); err != nil || object.GetDeletionTimestamp().IsZero() {
+		panic(fmt.Sprintf("%s is not being deleted: %v", key, err))
+	}
+}
+
+func TestPublishRefusesAnObjectBeingDeleted(t *testing.T) {
+	for name, object := range map[string]func(*fixture) (client.Client, client.Object){
+		"the provider image": (*fixture).source, "the copy": (*fixture).copy, "the publication record": (*fixture).record,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.deleting(object(f))
+			err := f.catalog.Publish(f.ctx, f.provider, f.with(consumer), "default", imageName)
+			if err == nil || !strings.Contains(err.Error(), "being deleted") {
+				t.Fatalf("err = %v, want a refusal that names the deletion", err)
 			}
 		})
 	}

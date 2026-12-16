@@ -112,6 +112,9 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	} else if err != nil {
 		return Image{}, err
 	}
+	if !local.DeletionTimestamp.IsZero() {
+		return Image{}, wait(ReasonImageNotFound, "waiting: MachineImage %q in this namespace is being deleted", local.Name)
+	}
 	notEntitled := refuse(ReasonImageNotEntitled, "MachineImage %q is not published to this project", local.Name)
 	if tenancy.Supported(consumer.Ref) != nil || tenancy.Supported(c.Publisher) != nil {
 		return Image{}, refuse(ReasonImageNotEntitled, "a tenant must be a Milo Project or, in standalone mode, a Namespace")
@@ -134,8 +137,14 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	} else if err != nil {
 		return Image{}, err
 	}
+	if !record.DeletionTimestamp.IsZero() {
+		return Image{}, wait(ReasonImageNotEntitled, "waiting: the record that publishes MachineImage %q to this project is being deleted", local.Name)
+	}
 	if record.Spec != publication(consumer, local, source) {
 		return Image{}, notEntitled
+	}
+	if !source.DeletionTimestamp.IsZero() {
+		return Image{}, refuse(ReasonImageWithdrawn, "MachineImage %q is withdrawn: its provider image is being deleted", local.Name)
 	}
 	if source.Spec.Availability != fleetv1.ImageAvailable {
 		return Image{}, refuse(ReasonImageWithdrawn, "MachineImage %q is withdrawn", local.Name)
@@ -225,6 +234,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 	if source.Spec.Definition == nil {
 		return fmt.Errorf("catalog: %s is not a provider definition", name)
 	}
+	if !source.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("catalog: the provider image %s is being deleted", name)
+	}
 	if check != nil {
 		if err := check(source); err != nil {
 			return err
@@ -237,6 +249,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 		}
 		if local.Spec.Source == nil || *local.Spec.Source != (fleetv1.SourceReference{PublisherRef: c.Publisher, Name: name}) {
 			return fmt.Errorf("%w: %s/%s names another source", ErrConflict, namespace, name)
+		}
+		if !local.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("catalog: the copy %s/%s is being deleted", namespace, name)
 		}
 	} else if err != nil {
 		return err
@@ -252,6 +267,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 		}
 		if record.Spec != want {
 			return fmt.Errorf("%w: %s", ErrConflict, record.Name)
+		}
+		if !record.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("catalog: the publication record %s is being deleted", record.Name)
 		}
 	} else if err != nil {
 		return err
