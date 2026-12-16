@@ -872,10 +872,43 @@ Device's stored fence. The private custody namespace on the hub host is gone.
 ### Machine power
 
 The manager's `PowerProjector` is the only writer of `Machine.status.power`. It
-reports the power state discovery last observed. A Machine with no active
+reports the power state discovery last observed, and `Unknown` once the reading
+behind it is older than twice the discovery interval (two hours), the age at
+which custody stops admitting power operations. A Machine with no active
 allocation has no power. The harness runners call the same projection. In the
-manager, custody, allocation and Device events in the provider project wake
-the consumer's Machines.
+manager, custody, allocation, power operation and Device events in the provider
+project wake the consumer's Machines. No object changes when a reading becomes
+too old, so the coordinator's loop, which reads every Device on each pass,
+wakes them once for each reading that does.
+
+#### Why a power request waits
+
+The projector also writes the Machine's `PowerRequestFulfilled` condition. A
+Machine that asks for nothing does not have it. It follows the latest request:
+it changes when the request is fulfilled, replaced or withdrawn, and
+`observedGeneration` is the Machine generation it describes. Withdrawing a
+request removes it, after any operation that already carries the request ends.
+
+| Status | Reason | Meaning |
+| --- | --- | --- |
+| `True` | `Fulfilled` | The server is in the requested state, or the request was carried out. |
+| `False` | `InProgress` | Fleet is carrying out the request. |
+| `False` | `WaitingForOtherWork` | Other work on the server, such as an installation, comes first. |
+| `Unknown` | `WaitingForPowerReading` | Fleet has no current reading of the server's power. |
+| `Unknown` | `ServerNotResponding` | The same, because discovery reports `BMCSystemUnanswered` or `BMCRedfishStuck`. |
+| `False` | `WaitingForProvider` | Staff must fix the server's records or BMC key first. |
+| `False` | `NotSupported` | The server does not offer the action, or Fleet does no work on it. |
+| `False` | `Refused` | The request was refused, at admission, at the site, or when the manager could not create the operation. |
+| `False` | `Failed` | The request ended without the requested result. Fleet does not repeat it. |
+| `Unknown` | `ResultUnknown` | The request ended and nothing proves what it did. For `powerState` it becomes `Fulfilled` or `Failed` when the server is read again. |
+| `False` | `PowerChangedSince` | The request was carried out, and the power changed afterwards. |
+
+A customer reads this condition, so its messages are fixed text. They name no
+server, address, operation or person, and quote no internal error. The operation
+keeps the internal reason and message for staff. A test fails when a reason that
+a power operation may carry has no customer answer.
+
+#### The one writer of power
 
 Admission keeps power to that one writer. RBAC alone cannot: Milo authorizes a
 status write with the Machine's `update` and `patch` permissions, which the
@@ -887,6 +920,9 @@ the projector's identity.
 | Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. The same flag names the only remover of the [Machine protection finalizer](#machine-deletion-and-protection). |
 | Standalone (`config/standalone`) | A ValidatingAdmissionPolicy on `machines/status` | The smoke runner's service account, which runs the projector for its fixtures |
 | Synthetic Milo root and multi-plane local Milo | None. Neither runs `fleet-registration`, and Milo ignores policies stored in a project. RBAC grants Machine status only to the manager, but the consumer roles' `update` permission still reaches it. | See [Points for a person](#points-for-a-person) |
+
+The webhook compares `status.power` only. `PowerRequestFulfilled` has the
+protection of every other Machine condition.
 
 Who can write Machine status, and who can change power:
 
@@ -1948,12 +1984,12 @@ lab](../operations/redfish-lab.md) describes.
 | Piece | Decision |
 | --- | --- |
 | Request | The Metal provider asks the allocator for the Machine's power and its restart request. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
-| When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
+| When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. One exception keeps an older request from undoing a newer one: while power is `Unknown`, a changed `powerState` still replaces a `powerState` request that has not run. It never replaces a restart then. |
 | Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. The allocator also writes the token to the allocation's status as the last one served, with the version it read, before it creates the operation. A token equal to that record is never served, so deleting the old operations does not make the Machine's current token look new. A crash between the status write and the create loses that restart, and a create that fails gives the record back where it can; the owner asks again with a new token, and the server is never restarted twice for one. A restart comes first in its generation: that generation runs no other power operation, so the Machine's CRD refuses an update that sets a new `restartRequest` and changes `powerState` together, and the two are asked in separate updates. The refusal covers one update only: when the manager has not yet read a restart and the owner then changes `powerState`, it reads both at one generation, runs the restart, and serves the power change only at the next generation, which any further change to the Machine's spec raises. The restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
 | Restart action | `GracefulRestart` when discovery observed that the BMC offers it, otherwise `ForceRestart`. A BMC whose reset types discovery could not read gets `ForceRestart`, which the site checks against the live BMC. The site watches a graceful restart for ten minutes, because the operating system shuts down first, and the other actions for three. A graceful restart not seen in that window ends `Failed` with reason `StepFailed`, which custody counts as unproven: the operating system may still restart the server, and the message says the outcome is unknown. The operation model has no separate unknown phase. Fleet does not follow it with a forced restart, because the request asked for one restart. The customer asks again with a new token. Only a provider restart carries `restartRequest`, and only a customer restart is graceful: the staff menu keeps its four actions. |
 | Adopted Machines | The allocation records the Machine's `powerState` at the bind, and `powerState` is served only once the customer has changed it from that value. Fleet records that change on the allocation's status, so setting the bind-time value again afterwards asks for it. A restart, or any update that leaves `powerState` alone, never turns the bind-time value into a request. An adopted allocation made before the bind-time value was recorded serves nothing until the customer changes `powerState` from the value Fleet first reads from its Machine. Restart needs no extra rule: the token the Machine carried at the bind is recorded as asking for nothing. |
 | Rollout order | An older site worker refuses `GracefulRestart` with `InputMismatch`, because it does not know the action, and the restart ends `Failed`. Upgrade the site cell with or before the manager. |
-| Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. |
+| Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. A reading past the age limit is `Unknown` too. The `PowerRequestFulfilled` condition says [why a request waits](#why-a-power-request-waits). |
 | Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends `Failed`. |
 | Not yet verified | The manager's power projector makes the power request under `--physical-customer-lifecycle`. No run on a physical site has verified it. The synthetic staging provider does not make it: it accepts only Machines whose power is unset or `Off`, and the harness runners do not change power. |
 

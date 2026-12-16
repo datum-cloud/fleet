@@ -404,6 +404,11 @@ type Loop struct {
 	BMCs interface {
 		Recover(ctx context.Context, devices []inventory.Device) error
 	}
+	// Power, when set, sees the Devices and custody each pass read, to
+	// announce a power reading that became too old.
+	Power interface {
+		Expire(devices []inventory.Device, custodies []ops.DeviceCustody)
+	}
 }
 
 // maxSteps bounds the reconciles of one Device in one pass.
@@ -441,6 +446,9 @@ func (l *Loop) Pass(ctx context.Context) error {
 		if err := l.BMCs.Recover(ctx, devices.Items); err != nil {
 			failed = errors.Join(failed, err)
 		}
+	}
+	if l.Power != nil {
+		l.Power.Expire(devices.Items, custodies.Items)
 	}
 	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {

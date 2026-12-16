@@ -705,7 +705,7 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 
 // preserveRequest carries forward the fields other writers own: the
 // projectors' requested-hardware snapshot with its RequestResolved
-// condition and power, and the installation handler's current installation.
+// condition, power and the power request's condition, and the installation handler's current installation.
 // This handler replaces Machine status wholesale and must never drop or
 // rewrite them.
 func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus {
@@ -714,6 +714,9 @@ func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus 
 	next.CurrentInstallationRef = current.CurrentInstallationRef
 	if resolved := apiMeta.FindStatusCondition(current.Conditions, controller.ConditionRequestResolved); resolved != nil {
 		next.Conditions = append(next.Conditions, *resolved)
+	}
+	if requested := apiMeta.FindStatusCondition(current.Conditions, fleetv1.ConditionPowerRequestFulfilled); requested != nil {
+		next.Conditions = append(next.Conditions, *requested)
 	}
 	return next
 }
