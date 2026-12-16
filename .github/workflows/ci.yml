@@ -141,7 +141,7 @@ jobs:
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-    - uses: datum-cloud/actions/docker-hub-mirror@bed5b38f73c67114f42c1ed750d215386967ffb1
+    - uses: datum-cloud/actions/docker-hub-mirror@31ea26c1936dfe03e64c2ec6da66d63d96195a31
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -249,7 +249,7 @@ jobs:
         build: [1, 2]
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-    - uses: datum-cloud/actions/docker-hub-mirror@bed5b38f73c67114f42c1ed750d215386967ffb1
+    - uses: datum-cloud/actions/docker-hub-mirror@31ea26c1936dfe03e64c2ec6da66d63d96195a31
     - env:
         ROOT: ${{ needs.boot-https-root.outputs.pem }}
       run: base64 -d <<<"$ROOT" > "$RUNNER_TEMP/fixture-root.pem"
@@ -288,7 +288,7 @@ jobs:
     timeout-minutes: 35
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-    - uses: datum-cloud/actions/docker-hub-mirror@bed5b38f73c67114f42c1ed750d215386967ffb1
+    - uses: datum-cloud/actions/docker-hub-mirror@31ea26c1936dfe03e64c2ec6da66d63d96195a31
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: true}
     - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
