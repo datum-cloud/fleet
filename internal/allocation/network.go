@@ -172,6 +172,8 @@ func NetworkCondition(machine *fleetv1.Machine, ready bool, err error) metav1.Co
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "NetworkUseNotAuthorized", "The Machine's creator may not use a requested Network."
 	case errors.Is(err, network.ErrNotReady):
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "NetworkNotReady", "A requested Network is missing, not ready, or does not carry a requested address family."
+	case errors.Is(err, network.ErrInterfaceName):
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "InterfaceNameTooLong", "An interface name is longer than the 15 characters the network owner accepts."
 	case errors.Is(err, network.ErrAttachmentUnknown):
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "AttachmentPointUnknown", "Inventory does not say where an interface is cabled."
 	case errors.Is(err, network.ErrConflict):

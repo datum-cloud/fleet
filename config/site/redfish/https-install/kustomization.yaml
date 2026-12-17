@@ -41,6 +41,7 @@ patches:
         path: /spec/template/spec/containers/0/env
         value:
           - {name: FLEET_SITE_PROVIDER, value: hardware}
+          - {name: FLEET_BMC_NETWORKS, value: "${FLEET_BMC_SERVICE_IP}/32"}
           - {name: HOME, value: /tmp}
       - op: add
         path: /spec/template/spec/containers/0/envFrom

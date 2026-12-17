@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -24,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -49,8 +51,9 @@ func NewScheme() (*runtime.Scheme, error) {
 
 // NewManager builds the discovery controller. The manager's cluster is the
 // Milo project; a second cluster reads only labelled Secrets in the credential
-// namespace. There is no leader election: run exactly one replica.
-func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc BMC) (manager.Manager, error) {
+// namespace. There is no leader election: run exactly one replica. Each option
+// edits the manager's options last.
+func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc BMC, options ...func(*manager.Options)) (manager.Manager, error) {
 	namespaces := map[string]cache.Config{}
 	for _, ns := range c.DeviceNamespaces {
 		namespaces[ns] = cache.Config{}
@@ -59,13 +62,17 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 	if probe == "" {
 		probe = "0"
 	}
-	mgr, err := manager.New(milo, manager.Options{
+	managerOptions := manager.Options{
 		Scheme:                 scheme,
 		Cache:                  cache.Options{DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields()},
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: probe,
 		LeaderElection:         false,
-	})
+	}
+	for _, option := range options {
+		option(&managerOptions)
+	}
+	mgr, err := manager.New(milo, managerOptions)
 	if err != nil {
 		return nil, fmt.Errorf("build Milo project manager: %w", err)
 	}
@@ -149,6 +156,20 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: installation.Namespace, Name: installation.Spec.DeviceRef.Name}}}
 		})
 		controllerBuilder = controllerBuilder.Watches(&ops.DeviceInstallation{}, request)
+	}
+	if c.RefreshAfterPowerOperations {
+		r.Custody = mgr.GetAPIReader()
+		custodies, err := cache.New(milo, cache.Options{Scheme: scheme, DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields(),
+			DefaultWatchErrorHandler: func(ctx context.Context, reflector *toolscache.Reflector, err error) {
+				r.custodyWatchFailed(log.IntoContext(ctx, mgr.GetLogger()), reflector, err)
+			}})
+		if err != nil {
+			return nil, fmt.Errorf("build DeviceCustody cache: %w", err)
+		}
+		if err := mgr.Add(manager.RunnableFunc(custodies.Start)); err != nil {
+			return nil, err
+		}
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Func(source.Kind(custodies, &ops.DeviceCustody{}, r.custodyEvents()).Start))
 	}
 	err = controllerBuilder.
 		WithOptions(controller.Options{MaxConcurrentReconciles: c.Concurrency}).

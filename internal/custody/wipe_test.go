@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ type records struct {
 	allocations   []metal.MachineAllocation
 	installations []ops.DeviceInstallation
 	wipes         []ops.DeviceWipe
+	custodies     []ops.DeviceCustody
 	err           error
 }
 
@@ -111,6 +113,8 @@ func (r records) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 	switch list := list.(type) {
 	case *metal.MachineAllocationList:
 		list.Items = r.allocations
+	case *ops.DeviceCustodyList:
+		list.Items = r.custodies
 	case *ops.DeviceInstallationList:
 		list.Items = r.installations
 	case *ops.DeviceWipeList:
@@ -121,8 +125,8 @@ func (r records) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 }
 
 func TestEarlierHolderFindsEveryTrace(t *testing.T) {
-	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001"}}
-	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{SerialNumber: "serial-disk-0", CapacityBytes: 4096}}}}}}}
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(1), Serial: "SERIAL-1"}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{UUID: uid(1), Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{SerialNumber: "serial-disk-0", CapacityBytes: 4096}}}}}}}
 	allocation := func(name, deviceName, serial, phase string) metal.MachineAllocation {
 		return metal.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: metal.MachineAllocationSpec{DeviceRef: metal.AllocatedDeviceReference{Name: deviceName}, Drives: []ops.ManifestDrive{{SerialNumber: serial}}}, Status: metal.MachineAllocationStatus{Phase: phase}}
 	}
@@ -133,10 +137,26 @@ func TestEarlierHolderFindsEveryTrace(t *testing.T) {
 		}
 		return envelope
 	}
+	marked := func(name string, held ops.HeldServer) records {
+		return records{custodies: []ops.DeviceCustody{{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: ops.DeviceCustodySpec{Held: &held}}}}
+	}
+	ranOn := func(snapshot ops.DeviceSnapshot) records {
+		return records{installations: []ops.DeviceInstallation{{Spec: ops.DeviceInstallationSpec{OperationEnvelope: operation("server-example-002", "theirs")}, Status: ops.OperationStatus{Snapshot: &snapshot}}}}
+	}
 	for name, test := range map[string]struct {
 		records records
 		held    bool
 	}{
+		"this allocation's own mark":           {marked(device.Name, ops.HeldServer{Allocation: "mine", SystemUUIDs: []string{uid(1)}}), false},
+		"the mark of an earlier allocation":    {marked(device.Name, ops.HeldServer{Allocation: "theirs"}), true},
+		"a mark with this system UUID":         {marked("server-example-002", ops.HeldServer{Allocation: "theirs", SystemUUIDs: []string{uid(1)}}), true},
+		"a mark with this serial number":       {marked("server-example-002", ops.HeldServer{Allocation: "theirs", SerialNumbers: []string{"serial-1"}}), true},
+		"a mark with one of these drives":      {marked("server-example-002", ops.HeldServer{Allocation: "theirs", DriveSerials: []string{"serial-disk-0"}}), true},
+		"its own mark under another name":      {marked("server-example-002", ops.HeldServer{Allocation: "mine", SystemUUIDs: []string{uid(1)}}), true},
+		"another server's mark":                {marked("server-example-002", ops.HeldServer{Allocation: "theirs", SystemUUIDs: []string{uid(2)}, SerialNumbers: []string{"serial-2"}, DriveSerials: []string{"serial-other"}}), false},
+		"an installation on this system UUID":  {ranOn(ops.DeviceSnapshot{SystemUUID: strings.ToUpper(uid(1))}), true},
+		"an installation on this serial":       {ranOn(ops.DeviceSnapshot{Extra: map[string]string{SnapshotSerialNumber: "SERIAL-1"}}), true},
+		"an installation on another server":    {ranOn(ops.DeviceSnapshot{SystemUUID: uid(2)}), false},
 		"nothing":                              {records{}, false},
 		"this allocation's own records":        {records{allocations: []metal.MachineAllocation{allocation("mine", device.Name, "serial-disk-0", metal.AllocationActive)}, installations: []ops.DeviceInstallation{{Spec: ops.DeviceInstallationSpec{OperationEnvelope: operation(device.Name, "mine")}}}}, false},
 		"a released allocation":                {records{allocations: []metal.MachineAllocation{allocation("theirs", device.Name, "", metal.AllocationReleased)}}, true},

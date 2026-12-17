@@ -130,7 +130,7 @@ func TestLostCustodyKeepsTheMachinePendingWithItsOwnReason(t *testing.T) {
 }
 
 // Every status the handler writes replaces Machine status wholesale, so each
-// path must carry the power projector's field forward.
+// path must carry the power projector's field and condition forward.
 func TestHandlerStatusWritesPreserveStatusPower(t *testing.T) {
 	s := startStack(t)
 	s.server(1)
@@ -139,6 +139,7 @@ func TestHandlerStatusWritesPreserveStatusPower(t *testing.T) {
 		t.Helper()
 		current := s.get(claim)
 		current.Status.Power = &fleetv1.PowerStatus{State: "On"}
+		apiMeta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{Type: fleetv1.ConditionPowerRequestFulfilled, Status: metav1.ConditionFalse, Reason: fleetv1.ReasonPowerRefused, Message: "refused"})
 		if err := s.public.Status().Update(s.ctx, current); err != nil {
 			t.Fatal(err)
 		}
@@ -177,6 +178,7 @@ func TestHandlerStatusWritesPreserveStatusPower(t *testing.T) {
 		if got.Status.Power == nil || got.Status.Power.State != "On" {
 			t.Fatalf("%s: status.power = %#v, want On preserved", tt.name, got.Status.Power)
 		}
+		assertCondition(t, got, fleetv1.ConditionPowerRequestFulfilled, metav1.ConditionFalse, fleetv1.ReasonPowerRefused)
 	}
 }
 

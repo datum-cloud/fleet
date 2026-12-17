@@ -348,3 +348,18 @@ func TestEraseStopsWhenTheServersDisksChange(t *testing.T) {
 		t.Fatalf("the erase went on to the next disk: %+v", l.last())
 	}
 }
+
+func TestEraseReportsNothingErasedWhenADiskAppearsDuringTheLastOne(t *testing.T) {
+	l := newEraseLab(t)
+	l.second.onWrite = func(offset int64) {
+		if offset > 0 {
+			nvme(l.sys, "nvme2n1", "S5XXNA0R777777", eraseDiskBytes/512, 512)
+		}
+	}
+	if err := l.install(); RefusalCode(err) != CodeEraseUnplanned {
+		t.Fatalf("a disk that appeared: %v", err)
+	}
+	if last := l.last(); last.State != httpsboot.InstallerFailed || !last.Disks[1].Complete() {
+		t.Fatalf("last post %+v", last)
+	}
+}

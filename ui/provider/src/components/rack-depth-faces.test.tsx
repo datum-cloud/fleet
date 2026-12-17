@@ -42,8 +42,9 @@ describe('rack elevation by face', () => {
     // The other side of a half-depth device shows unverified units, not free space.
     const u42 = within(face('front')).getByText('U42').parentElement!;
     expect(u42).not.toHaveTextContent('—');
-    const u41 = within(face('front')).getByText('U41').parentElement!;
-    expect(within(u41).getByLabelText('Occupancy unverified')).toBeInTheDocument();
+    // U41 starts a run of units no record names on the front: one "not recorded" block, never free.
+    const run = within(face('front')).getAllByTestId('rack-unrecorded').find(item => item.style.gridRow.startsWith('2 /'));
+    expect(run).toHaveTextContent('not recorded');
     // Nothing may claim free, open or available space.
     expect(within(face('front')).queryByText(/(?<!not )free|open|available/i)).not.toBeInTheDocument();
   });

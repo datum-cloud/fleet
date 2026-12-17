@@ -1,5 +1,5 @@
 import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../shared/fleet-api';
-import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, platformFetch, proxyFetch } from './api';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
 import { namedType } from './hardware-catalog';
 import { projectRef, sameConsumer, type BindingPhase, type MachineReclaim, type PlannedStateView } from './capacity-state';
@@ -58,7 +58,7 @@ export function projectLabel(project: ProjectRecord, organization?: Named): stri
 const RESOURCE_MANAGER_API = `/apis/${PROJECT_GROUP}/v1alpha1`;
 
 async function fetchProjectLabel(name: string): Promise<string> {
-  if (USE_FIXTURES) return (await import('./machine-fixtures')).fixtureProjectLabel(name);
+  if (USE_FIXTURES) return (await import('./fleet-scale-fixture')).FLEET_SCALE_PROJECT_LABELS[name] ?? (await import('./machine-fixtures')).fixtureProjectLabel(name);
   const project = await platformFetch<ProjectRecord>(`${RESOURCE_MANAGER_API}/projects/${encodeURIComponent(name)}`);
   const owner = project.spec?.ownerRef;
   if (!owner?.name || (owner.kind && owner.kind !== 'Organization')) return projectLabel(project);
@@ -94,7 +94,7 @@ export function useProjectLabels(names: (string | undefined)[]): (name: string) 
 }
 
 export async function capacityDevices(): Promise<Device[]> {
-  return USE_FIXTURES ? (await import('./inventory-fixtures')).inventoryFixture.devices : fetchInventoryCollection<Device>('devices');
+  return USE_FIXTURES ? (await fleetScale())?.devices ?? (await import('./inventory-fixtures')).inventoryFixture.devices : fetchInventoryCollection<Device>('devices');
 }
 
 /**
@@ -187,6 +187,8 @@ export interface AllocationRecord {
     machineRef: { namespace: string; name: string };
     /** Made through a reserved-only offering: the capacity's release policy applies to it. */
     reservedOnly?: boolean;
+    /** What Fleet accepted: the offering the allocation was made through. */
+    accepted?: { machineOfferingRef?: { name: string } };
     /** Made for an allocation-only server: never shared. */
     allocationOnly?: boolean;
   };
@@ -194,7 +196,7 @@ export interface AllocationRecord {
 }
 
 export async function allocationRecords(): Promise<AllocationRecord[]> {
-  return USE_FIXTURES ? structuredClone((await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAllProvider<AllocationRecord>(`${METAL_API}/machineallocations`);
+  return USE_FIXTURES ? structuredClone((await fleetScale())?.allocations ?? (await import('./machine-fixtures')).FIXTURE_ALLOCATIONS) : listAllProvider<AllocationRecord>(`${METAL_API}/machineallocations`);
 }
 
 /** An allocation's phase as the UI reads it: none written yet is Pending; Released is history; anything else is not known. */
@@ -239,6 +241,7 @@ export function withBinding(capacity: MachineCapacity, records?: AllocationRecor
     machineConsumer: consumerRef,
     ...(phase && phase !== 'Released' && { machinePhase: phase }),
     ...(bound[0].spec.reservedOnly && { machineReservedOnly: true }),
+    ...(bound[0].spec.accepted?.machineOfferingRef?.name && { machineOffering: bound[0].spec.accepted.machineOfferingRef.name }),
     ...(bound[0].spec.allocationOnly && { machineAllocationOnly: true }),
     ...(reclaim && { machineReclaim: reclaim }),
   };

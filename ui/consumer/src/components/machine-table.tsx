@@ -204,6 +204,9 @@ function Filters({ machines }: { machines: Machine[] }) {
   );
 }
 
+export const MACHINE_PAGE_SIZE = 50;
+const PAGE_SIZES = [MACHINE_PAGE_SIZE, 100];
+
 // A machine already releasing has nothing left to release.
 export function MachineTable({
   machines,
@@ -234,6 +237,7 @@ export function MachineTable({
       data={machines}
       columns={withActions}
       getRowId={(machine) => machine.name}
+      pageSize={MACHINE_PAGE_SIZE}
       defaultSort={[{ id: 'name', desc: false }]}
       searchFn={matchesSearch}
       filterFns={FILTER_FNS}
@@ -251,6 +255,7 @@ export function MachineTable({
           }
         />
       </div>
+      {machines.length > MACHINE_PAGE_SIZE && <DataTable.Pagination pageSizes={PAGE_SIZES} />}
     </DataTable.Client>
   );
 }

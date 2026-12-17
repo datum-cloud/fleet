@@ -1,18 +1,13 @@
 package custody
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math/big"
 	"slices"
 	"time"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 )
 
@@ -124,56 +119,4 @@ func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 		}
 	}
 	return nil
-}
-
-// EarlierHolder returns the record that shows the Device, or one of its
-// drives, served an allocation other than except, or "" when none does. It
-// counts an allocation in any phase that names the Device or pinned one of
-// the drives, and an installation or wipe made under another allocation. A
-// record is never forgotten because it ended: a server it names can hold a
-// customer's data, whatever custody says, until a wipe proves otherwise.
-func EarlierHolder(ctx context.Context, reader client.Reader, device *inventory.Device, except string) (string, error) {
-	serials := map[string]bool{}
-	if storage := cleaning.StorageOf(device); storage != nil {
-		for _, drive := range storage.Drives {
-			if drive.SerialNumber != "" {
-				serials[drive.SerialNumber] = true
-			}
-		}
-	}
-	var allocations metal.MachineAllocationList
-	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
-		return "", err
-	}
-	for index := range allocations.Items {
-		allocation := &allocations.Items[index]
-		if allocation.Name == except {
-			continue
-		}
-		if allocation.Spec.DeviceRef.Name == device.Name || slices.ContainsFunc(allocation.Spec.Drives, func(drive ops.ManifestDrive) bool { return serials[drive.SerialNumber] }) {
-			return "allocation " + allocation.Name, nil
-		}
-	}
-	var installations ops.DeviceInstallationList
-	if err := reader.List(ctx, &installations, client.InNamespace(device.Namespace)); err != nil {
-		return "", err
-	}
-	var wipes ops.DeviceWipeList
-	if err := reader.List(ctx, &wipes, client.InNamespace(device.Namespace)); err != nil {
-		return "", err
-	}
-	operations := make([]ops.Operation, 0, len(installations.Items)+len(wipes.Items))
-	for index := range installations.Items {
-		operations = append(operations, &installations.Items[index])
-	}
-	for index := range wipes.Items {
-		operations = append(operations, &wipes.Items[index])
-	}
-	for _, operation := range operations {
-		envelope := operation.Envelope()
-		if holder := envelope.Authority.AllocationRef; envelope.DeviceRef.Name == device.Name && holder != nil && holder.Name != except {
-			return "operation " + operation.GetName() + " of allocation " + holder.Name, nil
-		}
-	}
-	return "", nil
 }

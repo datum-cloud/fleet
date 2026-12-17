@@ -9,7 +9,8 @@ import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords }
 
 const rack = fixturePhysicalRecords[1];
 /** Units drawn as unverified: every unit without a placement. */
-const unverifiedUnits = (elevation: HTMLElement) => within(elevation).queryAllByLabelText('Occupancy unverified').length;
+// Units no record names read "not recorded" once per run; each run says how many units it covers.
+const unverifiedUnits = (elevation: HTMLElement) => within(elevation).queryAllByTestId('rack-unrecorded').reduce((sum, run) => sum + Number(run.dataset.units), 0);
 it.each([true, false, undefined])('draws reported Device geometry with explicit depth %s', fullDepth => {
   const device = { ...fixturePhysicalDevices[0], spec: { ...fixturePhysicalDevices[0].spec, reportedPlacement: { revision: 1 as const, observedAt: '2026-11-21T00:00:00Z', reason: 'Synthetic survey', reference: 'ticket/synthetic', rackRef: { name: rack.metadata.name }, position: 12, height: 4, face: 'rear' as const, fullDepth } } };
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([fixturePhysicalClaims[0]], [device], [rack])} /></MemoryRouter></QueryClientProvider>);

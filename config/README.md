@@ -466,8 +466,16 @@ has no wipe to show. The flag must never reach production.
 The flag never hands on a used server. A server counts as used when:
 
 - another allocation names it or pinned one of its drives by serial number, in
-  any phase, or
-- an installation or a wipe was made on it for another allocation.
+  any phase,
+- an installation or a wipe was made on it for another allocation, or
+- its custody, or that of a server with the same system UUID, serial number or
+  drive, is marked as held by another allocation before.
+
+The mark outlives the other records and the Device, so a server whose records
+were deleted, or that was registered again under another name, is still refused.
+See [a used server is remembered](../docs/development/device-custody.md#a-used-server-is-remembered).
+A Device with no system UUID or serial number, or whose drives discovery has not
+read, is not bound either.
 
 Such a server needs a verified wipe with the flag on or off. The allocator
 checks this when it picks a server, custody checks it again in the same write
@@ -476,6 +484,11 @@ server freed by hand without a wipe is therefore refused, and so is one that
 was bound allocation-only before. While the records cannot be read, nothing is
 bound.
 
+This covers servers that Fleet installs. An allocation-only customer reaches the
+server outside Fleet, and Fleet neither wipes that server nor looks for an
+earlier holder before the bind, so such a customer can read what an earlier
+holder left. The provider must clean a server before it reserves it that way.
+
 What stays the same when a manager with this rule replaces an earlier one that
 ran with the flag:
 
@@ -483,7 +496,8 @@ ran with the flag:
 - An allocation that already holds its server keeps it, and its Machine runs on.
 - An installation that was already sent to the site runs to its end.
 - A new installation for an existing allocation is refused only when the
-  records show that its server had an earlier holder.
+  records show that its server had an earlier holder. It waits while the Device
+  does not show which server it is.
 
 `hack/validate-unverified-handoff.sh` renders every Kustomize root under
 `config` and fails if a root turns the flag on, unless the root is on the
@@ -675,9 +689,9 @@ permission on it.
 Bind the provider's people to `metal.datumapis.com-provider` (full access) or
 `metal.datumapis.com-provider-viewer` (read only) in the provider project. The
 manager's identity needs `metal.datumapis.com-controller` in the provider
-project too: the publisher reads offerings, assignments, profiles and capacity
-reservations there and writes assignment and offering status, and it writes
-MachineClasses in consumer projects.
+project too: the publisher reads offerings, assignments, profiles, capacity
+reservations and MachineAllocations there and writes assignment and offering
+status, and it writes MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or
@@ -806,7 +820,10 @@ The other order also works, for an environment that installs the CRDs only
 once the manager is ready. The manager logs `if kind is a CRD, it should be
 installed before calling Start` with the kind, reports ready, and serves the
 other kinds. It looks for the missing kind every 10 seconds and serves it once
-it is installed, with no restart. v0.0.17 and earlier exit or never become
+it is installed, with no restart. A kind that is installed but lacks a field
+this manager needs is served with limits: while the Installation definition is
+an older one, new installations wait with reason `MachineNotRecorded`, and
+those already running finish. v0.0.17 and earlier exit or never become
 ready in that order (#701).
 
 ## Current readiness boundary

@@ -13,7 +13,7 @@ const fixtureDevice = (name: string) => inventoryFixture.devices.find(device => 
 const systemUUID = (name: string) => fixtureDevice(name).spec.identity.systemUUID;
 
 // The Device incarnation is a label carrying the Device's UID.
-const incarnation = (name: string) => ({ [LABEL_DEVICE_UID]: fixtureDevice(name).metadata.uid! });
+export const incarnation = (name: string) => ({ [LABEL_DEVICE_UID]: fixtureDevice(name).metadata.uid! });
 
 /** `admitted` is the fence custody admitted the operation at; a refusal before admission has none. */
 function operation(device: string, suffix: string, created: number, action: PowerAction, reason: string, status: { phase: OperationPhase; reason?: string; message?: string; evidence?: PowerEvidence; admitted?: number }, creator = 'staff@example.com'): DevicePowerOperation {

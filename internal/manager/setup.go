@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -49,6 +50,9 @@ type SetupOptions struct {
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
+	// PowerExpiry, when set, wakes the consumers' Machines when a Device's
+	// power reading becomes too old, which no object change announces.
+	PowerExpiry *PowerExpiry
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -168,6 +172,9 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			// An installation's phase and result wake the consumer's
 			// Installation that asked for it.
 			&ops.DeviceInstallation{},
+			// A power operation that waits or is refused changes only its
+			// own status, which the Machine's power request reports.
+			&ops.DevicePowerOperation{},
 			// A management session's phase, connection and result wake the
 			// customer's session that asked for it.
 			&ops.DeviceManagementSession{},
@@ -176,6 +183,11 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			&providerv1.MachineOffering{}, &providerv1.MachineOfferingAssignment{},
 		} {
 			if err := events.Watch(watchProvider(options, object)); err != nil {
+				return err
+			}
+		}
+		if options.PowerExpiry != nil {
+			if err := events.Watch(source.TypedChannel(options.PowerExpiry.events, typedProviderEventMap(options.ProviderProject))); err != nil {
 				return err
 			}
 		}

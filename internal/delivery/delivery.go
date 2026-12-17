@@ -297,6 +297,9 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	}
 	if installation, ok := operation.(*ops.DeviceInstallation); ok && installation.Spec.HTTPSInstall != nil {
 		if refusal := c.Coordinator.CheckHTTPSInstallDispatch(ctx, device, installation); refusal != nil {
+			if refusal.Detail != "" {
+				return fmt.Errorf("%w: %s", refusal, refusal.Detail)
+			}
 			return refusal
 		}
 	}
@@ -404,6 +407,11 @@ type Loop struct {
 	BMCs interface {
 		Recover(ctx context.Context, devices []inventory.Device) error
 	}
+	// Power, when set, sees the Devices and custody each pass read, to
+	// announce a power reading that became too old.
+	Power interface {
+		Expire(devices []inventory.Device, custodies []ops.DeviceCustody)
+	}
 	// ServerStatus, when set, writes every server's ServerStatus summary
 	// after capacity status, so the summary reads the conditions this pass
 	// wrote.
@@ -448,12 +456,20 @@ func (l *Loop) Pass(ctx context.Context) error {
 			failed = errors.Join(failed, err)
 		}
 	}
+	if l.Power != nil {
+		l.Power.Expire(devices.Items, custodies.Items)
+	}
+	if err := l.Coordinator.VoidMovedProofs(ctx, devices.Items, custodies.Items); err != nil {
+		failed = errors.Join(failed, err)
+	}
 	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
-			l.Courier.complete = false
-			continue
+			if !errors.Is(err, custody.ErrHeldMarkDropped) {
+				l.Courier.complete = false
+				continue
+			}
 		}
 		if err := l.Courier.Deliver(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))

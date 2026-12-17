@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -18,8 +19,10 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/simwork"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type handoffSite struct {
@@ -426,6 +429,13 @@ func TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld(t *testing.T) {
 	if !Free(env.custody(device.Name), env.device(device.Name)) {
 		t.Fatal("a refused bind took the server")
 	}
+
+	if err := env.admin.Delete(env.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
+		t.Fatalf("another project's request once the allocation's record was deleted = %+v, %v", second, err)
+	}
 }
 
 // TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe reinstalls a
@@ -498,5 +508,170 @@ func TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe(t *testing.T) 
 		if next, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
 			t.Fatalf("setting %v: another project's request after the staff installation = %+v, %v", setting, next, err)
 		}
+	}
+}
+
+// TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere frees a wiped server, and
+// then its drive is read in a server another customer holds and is back
+// before anyone asks for the first server. Discovery never reads the first
+// server without the drive.
+func TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		read  time.Duration
+		bound bool
+	}{{"after the wipe", time.Minute, false}, {"only before the wipe", -time.Hour, true}} {
+		t.Run(test.name, func(t *testing.T) {
+			env := startEnv(t)
+			device := env.server(1)
+			storage := cleaning.StorageOf(device)
+			storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+			if err := env.admin.Status().Update(env.ctx, device); err != nil {
+				t.Fatal(err)
+			}
+			capacity := env.capacity(device.Name)
+			capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+			if err := env.admin.Update(env.ctx, capacity); err != nil {
+				t.Fatal(err)
+			}
+			env.runner.Kinds["DeviceWipe"] = provenWipe{}
+			first, err := env.allocator.Allocate(env.ctx, env.request(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.release(first, machine(1))
+			env.allocator.PhysicalHTTPS = true
+
+			other := env.server(2)
+			if err := env.loop.Coordinator.Claim(env.ctx, other.Name, other.UID, "allocation-of-customer-2"); err != nil {
+				t.Fatal(err)
+			}
+			own := cleaning.StorageOf(other).Drives[0].SerialNumber
+			finished := env.custody(device.Name).Spec.LastResult.FinishedAt
+			for _, read := range []struct {
+				serial string
+				at     time.Duration
+			}{{storage.Drives[0].SerialNumber, test.read}, {own, test.read + time.Second}} {
+				other = env.device(other.Name)
+				other.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = read.serial
+				other.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(finished.Add(read.at))
+				if err := env.admin.Status().Update(env.ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.loop.Pass(env.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound, err := env.allocator.Allocate(env.ctx, env.request(3))
+			if test.bound && (err != nil || bound.Spec.CleanHandoff == nil) || !test.bound && !errors.Is(err, ErrInsufficientCapacity) {
+				t.Fatalf("the next customer's request = %+v, %v", bound, err)
+			}
+			if !test.bound {
+				if available := apiMeta.FindStatusCondition(env.capacity(device.Name).Status.Conditions, custody.ConditionAvailable); available == nil || available.Status != metav1.ConditionFalse || available.Reason != "WipeProofEnded" || !strings.Contains(available.Message, other.Name) {
+					t.Fatalf("the capacity says %+v", available)
+				}
+			}
+			if wipe := (&ops.DeviceWipe{}); env.admin.Get(env.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(first.Name, 1)}, wipe) != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+				t.Fatalf("the wipe's own record changed: %+v", wipe.Status)
+			}
+		})
+	}
+}
+
+// wiped returns a physical server that a release wiped and freed.
+func wiped(t *testing.T) (*env, *inventory.Device) {
+	t.Helper()
+	env := startEnv(t)
+	device := env.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
+	first, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.release(first, machine(1))
+	env.allocator.PhysicalHTTPS = true
+	return env, device
+}
+
+// TestARefusedClaimIsLogged ends the proof of a wipe after an allocation was
+// made on it and before custody is claimed. The allocation goes, so the log is
+// where staff learn why.
+func TestARefusedClaimIsLogged(t *testing.T) {
+	env, device := wiped(t)
+	capacity, current := env.capacity(device.Name), env.device(device.Name)
+	made, err := env.allocator.newAllocation(env.ctx, env.request(2), capacity, current, fleetv1.Hardware{}, "fleet-machine-602")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.create(made)
+	state := env.custody(device.Name)
+	proof := made.Spec.CleanHandoff
+	state.Spec.WipeProof = &ops.WipeProof{Wipe: proof.Wipe, Fence: proof.Fence, Began: metav1.Now(), Ended: "EXAMPLE-WHY-IT-ENDED"}
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	ctx := log.IntoContext(env.ctx, funcr.New(func(_, args string) { logged.WriteString(args) }, funcr.Options{}))
+	if held, err := env.allocator.claim(ctx, made); err != nil || held {
+		t.Fatalf("claim = %v, %v", held, err)
+	}
+	if !strings.Contains(logged.String(), "EXAMPLE-WHY-IT-ENDED") || !strings.Contains(logged.String(), made.Name) {
+		t.Fatalf("the log says %q", logged.String())
+	}
+}
+
+// TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain deletes the
+// custody of a wiped server. Custody is kept for its mark and is still
+// Terminating when the next customer asks.
+func TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain(t *testing.T) {
+	env, device := wiped(t)
+	if err := env.admin.Delete(env.ctx, env.custody(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.loop.Pass(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state := env.custody(device.Name); state == nil || state.DeletionTimestamp.IsZero() {
+		t.Fatalf("custody = %+v, so nothing is tested", state)
+	}
+	if bound, err := env.allocator.Allocate(env.ctx, env.request(2)); err != nil || bound.Spec.CleanHandoff == nil {
+		t.Fatalf("the next customer's request = %+v, %v", bound, err)
+	}
+}
+
+// TestTheNextReleaseReplacesAnEndedProof ends the proof a customer's server
+// was claimed on. The release of that server wipes it again, and the next
+// customer is bound on the new wipe.
+func TestTheNextReleaseReplacesAnEndedProof(t *testing.T) {
+	env, device := wiped(t)
+	second, err := env.allocator.Allocate(env.ctx, env.request(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := env.custody(device.Name)
+	if proof := state.Spec.WipeProof; proof == nil || proof.Wipe != second.Spec.CleanHandoff.Wipe || proof.Fence != second.Spec.CleanHandoff.Fence || len(proof.DriveSerials) != 1 {
+		t.Fatalf("custody records %+v for %+v", state.Spec.WipeProof, second.Spec.CleanHandoff)
+	}
+	state.Spec.WipeProof.Ended = "a drive moved"
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	env.release(second, machine(2))
+	third, err := env.allocator.Allocate(env.ctx, env.request(3))
+	if err != nil || third.Spec.CleanHandoff.Wipe == second.Spec.CleanHandoff.Wipe {
+		t.Fatalf("the next customer's request = %+v, %v", third, err)
+	}
+	if proof := env.custody(device.Name).Spec.WipeProof; proof.Ended != "" || proof.Wipe != third.Spec.CleanHandoff.Wipe {
+		t.Fatalf("custody records %+v", proof)
 	}
 }

@@ -1001,6 +1001,22 @@ may order wipes. The audit log keeps the real caller beside an impersonated
 one; see the wipe's
 [identity limits](../development/device-custody.md#identity-limits).
 
+### Which boot entry a disk wipe records
+
+A disk wipe records, as a disk's `bootEntry`, the UEFI boot entry the server
+would have started from, if that entry starts from a disk being wiped. The
+installer reads the boot order from the top and stops at the first active
+entry whose GPT partition is on a disk in the server.
+
+It skips an active entry whose partition it cannot find, such as one left by
+a disk that was removed, and goes on to the next. So `bootEntry` is not
+always the first active disk entry in the firmware's list. The installer logs
+nothing about a skipped entry.
+
+When the entry it stops at is on a disk the wipe does not name, or no entry
+matches, no disk has a `bootEntry`. An unreadable boot order or partition
+list does the same. None of these fails the wipe.
+
 ## Configuring a site
 
 A hardware site with none of the settings below runs exactly as before and

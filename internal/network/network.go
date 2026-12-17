@@ -27,6 +27,9 @@ var (
 	// ErrNotReady means a Network is missing, not ready, or does not carry
 	// a requested address family.
 	ErrNotReady = errors.New("the network is not ready for this request")
+	// ErrInterfaceName means the network owner accepts no interface of a
+	// requested name.
+	ErrInterfaceName = errors.New("the network owner does not accept the interface name")
 	// ErrAttachmentUnknown means inventory cannot say where an interface is
 	// cabled.
 	ErrAttachmentUnknown = errors.New("the interface's attachment point is unknown")

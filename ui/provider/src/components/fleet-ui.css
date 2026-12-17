@@ -1,0 +1,3 @@
+/* Lime for OK, Free and done steps (proposal "Design system notes"). datum-ui has the token (--card-tertiary,
+   aurora moss in light, pine forge in dark) but no class that uses it, so the host ships none. */
+.fleet-lime { background:var(--card-tertiary); color:var(--tertiary); border-color:transparent; }

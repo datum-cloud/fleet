@@ -58,7 +58,7 @@ func installationDeadline(operation ops.Operation) time.Duration {
 // TargetDisksUnknown for them, so it is declared from both.
 func installationReasons() []Reason {
 	reasons := []Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth},
-		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}}
+		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}, {Name: ReasonPredecessorMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonPredecessorUnknown, RaisedBy: RaisedByCoordinator}}
 	reasons = append(reasons, bootstrapReasons...)
 	reasons = append(reasons, networkBootReasons...)
 	for _, reason := range workerReasons {

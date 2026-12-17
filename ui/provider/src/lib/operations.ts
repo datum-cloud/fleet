@@ -1,0 +1,293 @@
+// Long-running operations (proposal slice P4): power operations,
+// qualifications (DeviceCommissioning), wipes (DeviceWipe, from a release)
+// and installs (DeviceInstallation). Every kind carries the coordinator's
+// OperationStatus: its phase, when it was admitted, the deadline the
+// coordinator computed and recorded at admission (internal/custody, per
+// kind and per operation) and when it finished. Custody names each Device's
+// active operation with the same phase, admission and deadline.
+//
+// operationView is the one function the Servers list's row, the Server page
+// and Servers › Operations call, so a server's operation reads the same
+// everywhere. Elapsed time is counted from admission, never a guessed ETA.
+// Past the recorded deadline it reads Needs action. Fleet records no
+// expected duration apart from that deadline (a qualification's deadline is
+// its burn-in plus the method's overhead, not an estimate), so nothing here
+// says "taking longer than expected": that state waits for a recorded one.
+
+import { useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
+import { OPERATIONS_WORDS as W } from '../../../shared/wording';
+import { useCustody } from './device-power';
+import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
+import { INVENTORY_NAMESPACE } from './inventory-namespace';
+
+export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceInstallation';
+export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DevicePowerOperation'];
+const PLURAL: Record<OperationKind, string> = {
+  DevicePowerOperation: 'devicepoweroperations',
+  DeviceCommissioning: 'devicecommissionings',
+  DeviceWipe: 'devicewipes',
+  DeviceInstallation: 'deviceinstallations',
+};
+
+/** What the page reads of any operation kind: the envelope and the coordinator's status. */
+export interface RawOperation {
+  kind?: string;
+  metadata: ObjectMeta & { annotations?: Record<string, string> };
+  spec: {
+    deviceRef: { name: string };
+    creator?: { username: string };
+    authority?: { serviceRequest?: { reason: string }; allocationRef?: { name: string } };
+    action?: PowerAction;
+    plan?: { name?: string; content?: { burnIn?: { duration?: string } } };
+  };
+  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string };
+}
+
+/** One operation, by kind, with the times the page reads. */
+export interface OperationRecord {
+  kind: OperationKind;
+  name: string;
+  /** The Device it runs on. */
+  device: string;
+  phase?: OperationPhase;
+  reason?: string;
+  message?: string;
+  createdAt?: string;
+  admittedAt?: string;
+  deadline?: string;
+  finishedAt?: string;
+  /** A power operation's action. */
+  action?: PowerAction;
+  /** A bulk batch's request ID, from the reason ("… (request r-1a2b3c4d)"). */
+  requestId?: string;
+  /**
+   * Milliseconds the operation is expected to take, when Fleet records one.
+   * None does today; "Taking longer than expected" appears only with it.
+   */
+  expectedMs?: number;
+  /** Who asked: a staff member's reason, or the allocation it serves. */
+  why?: string;
+}
+
+const ENDED = new Set<OperationPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
+const isKind = (kind: string): kind is OperationKind => (OPERATION_KINDS as string[]).includes(kind);
+
+/** A Go duration as metav1.Duration writes it ("2h0m0s", "45m", "90s"), in milliseconds. */
+export function goDurationMs(text: string | undefined): number | undefined {
+  if (!text) return undefined;
+  const units: Record<string, number> = { h: 3_600_000, m: 60_000, s: 1_000, ms: 1, us: 0.001, µs: 0.001, ns: 0.000001 };
+  let total = 0;
+  let matched = '';
+  for (const part of text.matchAll(/(\d+(?:\.\d+)?)(ms|us|µs|ns|h|m|s)/g)) { total += Number(part[1]) * units[part[2]]; matched += part[0]; }
+  return matched === text && total > 0 ? total : undefined;
+}
+
+const REQUEST = /\(request (r-[0-9a-f]{8})\)/;
+
+export function operationRecord(kind: OperationKind, raw: RawOperation): OperationRecord {
+  const reason = raw.spec.authority?.serviceRequest?.reason;
+  const annotated = raw.metadata.annotations?.['fleet.datumapis.com/change-reason'];
+  const requestId = (reason && REQUEST.exec(reason)?.[1]) ?? (annotated && REQUEST.exec(annotated)?.[1]) ?? undefined;
+  return {
+    kind,
+    name: raw.metadata.name,
+    device: raw.spec.deviceRef.name,
+    ...(raw.status?.phase && { phase: raw.status.phase }),
+    ...(raw.status?.reason && { reason: raw.status.reason }),
+    ...(raw.status?.message && { message: raw.status.message }),
+    ...(raw.metadata.creationTimestamp && { createdAt: raw.metadata.creationTimestamp }),
+    ...(raw.status?.admittedAt && { admittedAt: raw.status.admittedAt }),
+    ...(raw.status?.deadline && { deadline: raw.status.deadline }),
+    ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
+    ...(raw.spec.action && { action: raw.spec.action }),
+    ...(requestId && { requestId }),
+    ...((reason ?? raw.spec.authority?.allocationRef?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name }),
+  };
+}
+
+/** "45 s", "12 min", "2 h 10 min": elapsed time, whole units. */
+export function durationWords(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 90) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 90) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+export type OperationTiming = 'normal' | 'slow' | 'overdue';
+
+/** How one operation reads, everywhere. */
+export interface OperationView {
+  running: boolean;
+  /** "Qualifying" while running, "Qualification" once ended; a power operation names its action. */
+  kindLabel: string;
+  phaseLabel: string;
+  elapsedMs?: number;
+  elapsed?: string;
+  /** Past the plan's expected duration (slow) or past Fleet's deadline (overdue: Needs action). Running only. */
+  timing: OperationTiming;
+  timingLabel?: string;
+  timingHint?: string;
+  /** "Qualifying · Sent to the site · 2 h 10 min". */
+  line: string;
+}
+
+const time = (value?: string) => { const at = value ? Date.parse(value) : NaN; return Number.isFinite(at) ? at : undefined; };
+
+/**
+ * The one reading of an operation: its phase, the time since Fleet admitted
+ * it (to its end once ended), and whether it is past the plan's expected
+ * duration or past Fleet's own deadline.
+ */
+export function operationView(record: OperationRecord, now: number): OperationView {
+  const running = !ENDED.has(record.phase);
+  const words = W.kinds[record.kind];
+  // The kind's word only: custody, which the rows and the Server page read, does not record a power operation's action.
+  const kindLabel = running ? words.running : words.ended;
+  const phaseLabel = record.phase ? W.phases[record.phase] : W.phases.unknown;
+  const start = time(record.admittedAt) ?? time(record.createdAt);
+  const end = running ? now : time(record.finishedAt);
+  const elapsedMs = start !== undefined && end !== undefined ? Math.max(0, end - start) : undefined;
+  const deadline = time(record.deadline);
+  const timing: OperationTiming = !running ? 'normal'
+    : deadline !== undefined && now > deadline ? 'overdue'
+      : record.expectedMs && elapsedMs !== undefined && elapsedMs > record.expectedMs ? 'slow' : 'normal';
+  const elapsed = elapsedMs !== undefined ? durationWords(elapsedMs) : undefined;
+  return {
+    running,
+    kindLabel,
+    phaseLabel,
+    ...(elapsedMs !== undefined && { elapsedMs, elapsed }),
+    timing,
+    ...(timing === 'slow' && { timingLabel: W.timing.slow, timingHint: W.timing.slowHint(durationWords(record.expectedMs!)) }),
+    ...(timing === 'overdue' && { timingLabel: W.timing.overdue, timingHint: W.timing.overdueHint(new Date(deadline!).toISOString().replace('T', ' ').slice(0, 16) + ' UTC') }),
+    line: [kindLabel, phaseLabel, elapsed].filter(Boolean).join(' · '),
+  };
+}
+
+// ---- Reading ----
+
+export interface OperationsRead {
+  records: OperationRecord[];
+  /** Kinds that could not be read: listed as unknown, never as none running. */
+  unreadable: OperationKind[];
+}
+
+async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
+  const items: RawOperation[] = [];
+  const seen = new Set<string>();
+  let continuation = '';
+  do {
+    const page = await proxyFetch<{ items?: RawOperation[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL[kind]}?limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
+    items.push(...(page.items ?? []));
+    continuation = page.metadata?.continue ?? '';
+    if (continuation && seen.has(continuation)) throw new ApiError(502, 'Operation pagination repeated');
+    seen.add(continuation);
+  } while (continuation);
+  return items.map((raw) => operationRecord(kind, raw));
+}
+
+/** Every operation of the four kinds; a kind that cannot be read is named, never shown as empty. */
+export async function fetchOperations(): Promise<OperationsRead> {
+  if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations(), unreadable: [] };
+  const results = await Promise.allSettled(OPERATION_KINDS.map(listKind));
+  return {
+    records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
+    unreadable: OPERATION_KINDS.filter((_, index) => results[index].status === 'rejected'),
+  };
+}
+
+export const OPERATIONS_QUERY_KEY = [PLUGIN_ID, 'operations', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
+
+/**
+ * Every operation of the four kinds, for Servers › Operations only: it is
+ * the whole history of four collections, so it is read while that tab is
+ * open, not for the rows.
+ */
+export function useOperations(enabled = true) {
+  return useQuery({ queryKey: OPERATIONS_QUERY_KEY, queryFn: fetchOperations, enabled, refetchInterval: 10_000, retry: false });
+}
+
+/** A running operation as custody names it: the same phase, admission and deadline the operation's status carries. */
+export function custodyOperation(custody: DeviceCustody): OperationRecord | undefined {
+  const active = custody.spec.activeOperation;
+  if (!active || !isKind(active.kind)) return undefined;
+  return { kind: active.kind, name: active.name, device: custody.spec.deviceRef.name, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline };
+}
+
+/** What runs on each Device, from the custody collection: one record per Device, so the read stays the size of the fleet. */
+export interface RunningRead {
+  byDevice: Map<string, OperationRecord>;
+  /** True when custody could not be read: what runs is unknown, never "nothing". */
+  failed: boolean;
+}
+
+async function fetchCustodies(): Promise<DeviceCustody[]> {
+  if (USE_FIXTURES) {
+    const { fixtureCustodyWithOperation, fixtureOperations } = await import('./operation-fixtures');
+    return [...new Set(fixtureOperations().map((record) => record.device))].flatMap((name) => { const custody = fixtureCustodyWithOperation(name); return custody ? [custody] : []; });
+  }
+  const items: DeviceCustody[] = [];
+  const seen = new Set<string>();
+  let continuation = '';
+  do {
+    const page = await proxyFetch<{ items?: DeviceCustody[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicecustodies?limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
+    items.push(...(page.items ?? []));
+    continuation = page.metadata?.continue ?? '';
+    if (continuation && seen.has(continuation)) throw new ApiError(502, 'Custody pagination repeated');
+    seen.add(continuation);
+  } while (continuation);
+  return items;
+}
+
+/**
+ * The running operation of every Device, for the Servers rows and the
+ * Operations tab's count. `uidOf` gives a listed Device's UID: a custody whose
+ * device-uid label names another incarnation is not this Device's.
+ */
+export function useRunningOperations(enabled: boolean, uidOf: (device: string) => string | undefined): RunningRead {
+  const read = useQuery({ queryKey: [...OPERATIONS_QUERY_KEY, 'custodies'], queryFn: fetchCustodies, enabled, refetchInterval: 10_000, retry: false });
+  const byDevice = useMemo(() => {
+    const out = new Map<string, OperationRecord>();
+    for (const custody of read.data ?? []) {
+      // As the Server page's custody read does: only a custody that names the listed Device's incarnation counts.
+      const uid = uidOf(custody.spec.deviceRef.name);
+      if (!uid || custody.metadata.labels?.[LABEL_DEVICE_UID] !== uid) continue;
+      const record = custodyOperation(custody);
+      if (record) out.set(record.device, record);
+    }
+    return out;
+  }, [read.data, uidOf]);
+  return { byDevice, failed: read.isError };
+}
+
+const startedAt = (record: OperationRecord) => time(record.admittedAt) ?? time(record.createdAt) ?? 0;
+
+/** A Device's running operation, newest first when records disagree; undefined when none runs. */
+export function runningFor(records: OperationRecord[] | undefined, device: string): OperationRecord | undefined {
+  return records?.filter((record) => record.device === device && !ENDED.has(record.phase)).sort((a, b) => startedAt(b) - startedAt(a))[0];
+}
+
+/** Running operations, and those that ended within `windowMs` of now, newest first. */
+export function recentOperations(records: OperationRecord[], now: number, windowMs = 24 * 3_600_000): OperationRecord[] {
+  return records.filter((record) => !ENDED.has(record.phase) || (time(record.finishedAt) ?? 0) >= now - windowMs).sort((a, b) => startedAt(b) - startedAt(a));
+}
+
+export const isRunning = (record: OperationRecord) => !ENDED.has(record.phase);
+
+// ---- One Device's running operation, for the Server page ----
+
+/**
+ * The Device's running operation, as custody names it: the same record the
+ * Servers rows read from the custody collection, so operationView reads it
+ * the same. Custody is the authority on what runs on a Device and is already
+ * read for the Server page's power, so this adds no read.
+ */
+export function useDeviceOperation(device: Device | undefined): OperationRecord | undefined {
+  const custody = useCustody(device);
+  return custody.data ? custodyOperation(custody.data) : undefined;
+}

@@ -367,12 +367,14 @@ type MachineCapacityList struct {
 }
 
 type MachineSpec struct {
-	MachineClassRef        LocalReference            `json:"machineClassRef"`
-	MachineProfileRef      LocalReference            `json:"machineProfileRef"`
-	LocationRef            LocalReference            `json:"locationRef"`
-	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
-	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
-	PowerState             string                    `json:"powerState,omitempty"`
+	MachineClassRef        LocalReference  `json:"machineClassRef"`
+	MachineProfileRef      LocalReference  `json:"machineProfileRef"`
+	LocationRef            LocalReference  `json:"locationRef"`
+	InitialInstallationRef *LocalReference `json:"initialInstallationRef,omitempty"`
+	// NetworkInterfaces asks for at most 16 interfaces, as many as the
+	// MachineAllocation records in status.network.
+	NetworkInterfaces []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
+	PowerState        string                    `json:"powerState,omitempty"`
 	// RestartRequest asks for one restart of the Machine's server. Each new
 	// value asks for one restart; setting the same value again, or clearing
 	// it, asks for nothing. A value the Machine already carried when Fleet
@@ -393,8 +395,15 @@ type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
 }
+
+// NetworkInterfaceRequest asks for one interface on a customer Network.
 type NetworkInterfaceRequest struct {
-	Name          string              `json:"name"`
+	// Name is the profile slot and the Device inventory interface it names,
+	// at most 63 characters, the limit of that interface and of the
+	// MachineAllocation's record. A network owner may take fewer.
+	Name string `json:"name"`
+	// Network is at most 63 characters of namespace and 253 of name, as
+	// Kubernetes allows.
 	Network       NamespacedReference `json:"network"`
 	IPFamilies    []string            `json:"ipFamilies,omitempty"`
 	Addresses     []AddressRequest    `json:"addresses,omitempty"`
@@ -479,6 +488,47 @@ type RequestedHardwareSource struct {
 	ProfileDigest string `json:"profileDigest"`
 }
 
+// ConditionPowerRequestFulfilled says whether the power a Machine asks for,
+// with spec.powerState or spec.restartRequest, was carried out, and if not,
+// why. A Machine that asks for nothing does not have it. The manager's power
+// projector is its only writer.
+const ConditionPowerRequestFulfilled = "PowerRequestFulfilled"
+
+// PowerRequestFulfilled reasons. A customer reads them, so they name nothing
+// about the provider's server, its management controller or its staff.
+const (
+	// ReasonPowerFulfilled: True. The server is in the requested state, or
+	// the request was carried out.
+	ReasonPowerFulfilled = "Fulfilled"
+	// ReasonPowerInProgress: False. Fleet is carrying out the request.
+	ReasonPowerInProgress = "InProgress"
+	// ReasonPowerWaitingForOtherWork: False. Other work on the server comes
+	// first.
+	ReasonPowerWaitingForOtherWork = "WaitingForOtherWork"
+	// ReasonPowerWaitingForReading: Unknown. Fleet has no current reading of
+	// the server's power.
+	ReasonPowerWaitingForReading = "WaitingForPowerReading"
+	// ReasonPowerServerNotResponding: Unknown. Fleet has no current reading
+	// because the server's management controller does not answer.
+	ReasonPowerServerNotResponding = "ServerNotResponding"
+	// ReasonPowerWaitingForProvider: False. The provider must resolve a
+	// problem with the server first.
+	ReasonPowerWaitingForProvider = "WaitingForProvider"
+	// ReasonPowerNotSupported: False. Fleet cannot do this on the server.
+	ReasonPowerNotSupported = "NotSupported"
+	// ReasonPowerRefused: False. The request was refused.
+	ReasonPowerRefused = "Refused"
+	// ReasonPowerFailed: False. The request ended without the requested
+	// result.
+	ReasonPowerFailed = "Failed"
+	// ReasonPowerResultUnknown: Unknown. The request ended and Fleet could
+	// not confirm what it did.
+	ReasonPowerResultUnknown = "ResultUnknown"
+	// ReasonPowerChangedSince: False. The request was carried out, and the
+	// server's power changed afterwards.
+	ReasonPowerChangedSince = "PowerChangedSince"
+)
+
 type MachineStatus struct {
 	Phase                  string                   `json:"phase,omitempty"`
 	Placement              *Placement               `json:"placement,omitempty"`
@@ -518,6 +568,20 @@ type InstallationSpec struct {
 }
 type InstallationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// MachineUID is the Machine this Installation is for, recorded the first
+	// time Fleet finds one of the name spec.machineRef gives. A Machine
+	// recreated under that name is another one, and Fleet does not install on
+	// it for this Installation.
+	MachineUID string `json:"machineUID,omitempty"`
+	// PredecessorUID is the Installation that spec.expectedPredecessor named
+	// when Fleet first resolved it, or None. Another one created later under
+	// that name is not the predecessor.
+	PredecessorUID string `json:"predecessorUID,omitempty"`
+	// LastRunUID is the last Installation that had ended and may have changed
+	// the Machine's server when Fleet first saw this one, or None. Once
+	// another one may have, this one does not run, unless it is the
+	// predecessor.
+	LastRunUID string `json:"lastRunUID,omitempty"`
 	// ResolvedImage is the provider image and digest Fleet admitted.
 	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
 	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`

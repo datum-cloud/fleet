@@ -25,7 +25,7 @@ function CreateTaskButton({ href, allowed, label, hint }: { href: string; allowe
   return <div className="inventory-management-controls" title={hint?.text}><Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!allowed} aria-describedby={hint?.id} onClick={() => { if (allowed) void navigate(href); }}>Create {label}</Button>{hint && <span id={hint.id} className="inventory-visually-hidden">{hint.text}</span>}</div>;
 }
 
-function InventoryManagementForm({ kind, record, facilities: sourceFacilities, claims: sourceClaims = [], devices: sourceDevices = [], feeds: sourceFeeds = [], racks: sourceRacks = [], catalog: sourceCatalog = [], cables: sourceCables = [], compact = false, issues: sourceIssues, createHref, task = false, onDone }: { kind: ManagedKind; record?: ManagedRecord; facilities: PhysicalRecord[]; claims?: DeviceClaim[]; devices?: Device[]; feeds?: PhysicalRecord[]; racks?: PhysicalRecord[]; catalog?: PhysicalRecord[]; cables?: PhysicalRecord[]; compact?: boolean; issues?: Inventory['issues']; createHref?: string; task?: boolean; onDone?: () => void }) {
+function InventoryManagementForm({ kind, record, facilities: sourceFacilities, claims: sourceClaims = [], devices: sourceDevices = [], feeds: sourceFeeds = [], racks: sourceRacks = [], catalog: sourceCatalog = [], cables: sourceCables = [], compact = false, issues: sourceIssues, createHref, task = false, onDone, editLabel = 'Edit display name' }: { kind: ManagedKind; record?: ManagedRecord; facilities: PhysicalRecord[]; claims?: DeviceClaim[]; devices?: Device[]; feeds?: PhysicalRecord[]; racks?: PhysicalRecord[]; catalog?: PhysicalRecord[]; cables?: PhysicalRecord[]; compact?: boolean; issues?: Inventory['issues']; createHref?: string; task?: boolean; onDone?: () => void; /** The edit button's label: the Server page calls it Edit record. */ editLabel?: string }) {
   const client = useQueryClient();
   const onReadFailure = useContext(InventoryReadAccessContext);
   const [readIssues, setReadIssues] = useState<Inventory['issues']>({});
@@ -159,7 +159,7 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
   </div>;
   return <section className={`inventory-management ${compact ? 'inventory-management-compact' : ''}`}>
     {open && <InventoryDraftGuard dirty={dirty} pending={pending} uncertain={uncertain} />}
-    <InventoryFormSurface open={open && permission.data === true && !permission.error && !issues[kind]} task={task} title={record ? 'Edit display name' : `Create ${kindLabel}`} status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!allowed} aria-describedby={hint?.id} onClick={begin}>{record ? 'Edit display name' : `Create ${kindLabel}`}</Button>}>
+    <InventoryFormSurface open={open && permission.data === true && !permission.error && !issues[kind]} task={task} title={record ? 'Edit display name' : `Create ${kindLabel}`} status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!allowed} aria-describedby={hint?.id} onClick={begin}>{record ? editLabel : `Create ${kindLabel}`}</Button>}>
     <InventoryForm onSubmit={save} message={message}>
       <fieldset className="inventory-form-gate" disabled={!allowed || blocked || pending}>
       {/* Unreadable collections leave a list incomplete, never empty: the gap is stated in amber. */}
