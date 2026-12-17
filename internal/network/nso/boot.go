@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -111,7 +112,8 @@ func (b BootAttachments) get(ctx context.Context, name string) (*networkingv1.Ne
 
 // Attach creates the operation's boot attachment claim once and returns nil
 // once NSO reports the port on the boot network, ErrPending until then, and
-// ErrExhausted or ErrRefused when NSO reports IPAM refused its address.
+// ErrExhausted or ErrRefused when NSO reports IPAM refused its address. It
+// returns ErrRefused for a boot interface name longer than a claim takes.
 func (b BootAttachments) Attach(ctx context.Context, allocation *fleetv1.MachineAllocation, operation string) error {
 	if err := b.valid(); err != nil {
 		return err
@@ -119,6 +121,9 @@ func (b BootAttachments) Attach(ctx context.Context, allocation *fleetv1.Machine
 	name := bootaddress.ClaimName(operation)
 	claim, err := b.get(ctx, name)
 	if apierrors.IsNotFound(err) {
+		if iface := allocation.Spec.BootInterface; utf8.RuneCountInString(iface) > maxInterfaceName {
+			return fmt.Errorf("%w: the boot interface name %s is longer than the %d characters NSO accepts", bootaddress.ErrRefused, iface, maxInterfaceName)
+		}
 		device := &inventory.Device{}
 		if err := b.Client.Get(ctx, client.ObjectKey{Namespace: allocation.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
 			return err

@@ -130,6 +130,37 @@ func TestBootAttachmentIsTheOperationsOwnClaim(t *testing.T) {
 	}
 }
 
+func TestBootAttachmentRefusesAnInterfaceNameNoClaimTakes(t *testing.T) {
+	ctx := context.Background()
+	for name, want := range map[string]error{strings.Repeat("a", 15): bootaddress.ErrPending, strings.Repeat("a", 16): bootaddress.ErrRefused} {
+		source, api, allocation := bootFixture(t, interceptor.Funcs{})
+		allocation.Spec.BootInterface = name
+		device := &inventory.Device{}
+		if err := api.Get(ctx, client.ObjectKey{Namespace: bootNamespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
+			t.Fatal(err)
+		}
+		device.Spec.Interfaces[0].Name = name
+		if err := api.Update(ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		cable := &inventory.Cable{}
+		if err := api.Get(ctx, client.ObjectKey{Namespace: bootNamespace, Name: "cable-example-1"}, cable); err != nil {
+			t.Fatal(err)
+		}
+		cable.Spec.Lanes[0].A.ComponentID = name
+		if err := api.Update(ctx, cable); err != nil {
+			t.Fatal(err)
+		}
+		if err := source.Attach(ctx, allocation, "alloc-example-install-1"); !errors.Is(err, want) {
+			t.Errorf("a name of %d characters: %v, want %v", len(name), err, want)
+		}
+		claims := &networkingv1.NetworkInterfaceClaimList{}
+		if err := api.List(ctx, claims); err != nil || (len(claims.Items) == 0) != errors.Is(want, bootaddress.ErrRefused) {
+			t.Errorf("a name of %d characters left %d claims, %v", len(name), len(claims.Items), err)
+		}
+	}
+}
+
 // TestNoAddressIsClaimedBeforeTheBootNICIsProgrammed reads no address while
 // the port is not on the boot network, even one NSO already bound.
 func TestNoAddressIsClaimedBeforeTheBootNICIsProgrammed(t *testing.T) {
