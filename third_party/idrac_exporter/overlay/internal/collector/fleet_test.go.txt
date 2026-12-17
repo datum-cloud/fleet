@@ -27,7 +27,7 @@ func TestMain(main *testing.M) {
 	main.Run()
 }
 
-func admitFixture(t *testing.T, source *FleetCollector) {
+func admitFixture(t *testing.T, source *FleetCollector) *hardwaretelemetryadmission.Store {
 	t.Helper()
 	source.target.PhysicalUUID = "00000000-0000-4000-8000-000000000001"
 	directory := t.TempDir()
@@ -46,6 +46,7 @@ func admitFixture(t *testing.T, source *FleetCollector) {
 	if err := source.SetAdmission(store); err != nil {
 		t.Fatal(err)
 	}
+	return store
 }
 
 func fleetFixture(t *testing.T) (*FleetCollector, *httptest.Server, map[string]string) {
@@ -235,7 +236,9 @@ func TestFleetNoRedirectAndAuthRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer collector.client.CloseIdleConnections()
-			admitFixture(t, collector)
+			store := admitFixture(t, collector)
+			now := time.Unix(1000, 0)
+			store.Now = func() time.Time { return now }
 			fleetGather(t, collector)
 			if calls.Load() != 1 {
 				t.Fatal("redirect followed")
@@ -243,6 +246,12 @@ func TestFleetNoRedirectAndAuthRetry(t *testing.T) {
 			fleetGather(t, collector)
 			if (status == 401 || status == 403) && calls.Load() != 1 {
 				t.Fatal("authentication retried")
+			}
+			sent := calls.Load()
+			now = now.Add(hardwaretelemetryadmission.RetryAfter)
+			fleetGather(t, collector)
+			if calls.Load() != sent+1 {
+				t.Fatal("no retry after the window")
 			}
 		})
 	}

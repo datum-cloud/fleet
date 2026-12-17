@@ -53,6 +53,7 @@ jobs:
             platforms: linux/amd64,linux/arm64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           platforms: ${{ matrix.platforms }}

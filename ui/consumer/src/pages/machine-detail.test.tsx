@@ -237,6 +237,44 @@ describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s o
 });
 
 describe('MachineDetail', () => {
+  it('shows a machine whose status is partly written', () => {
+    const partial = { ...FIXTURE_MACHINES[3], status: { ...FIXTURE_MACHINES[3].status, requestedHardware: {}, allocatedHardware: {}, placement: {}, power: {}, network: { interfaces: [{ name: 'primary' }, {}] } } } as RawMachine;
+    mockResult({ data: toMachineDetail(partial) });
+    renderPage('web-1');
+    const primary = screen.getByTestId('fleet-plugin-interface-primary');
+    expect(primary).toHaveTextContent('No address');
+    expect(primary.querySelectorAll('dd > *')).toHaveLength(1);
+    expect(screen.getByTestId('fleet-plugin-interface-1')).toHaveTextContent('Unnamed interface');
+    expect(screen.getByTestId('fleet-plugin-machine-hardware')).toHaveTextContent('Pending');
+  });
+
+  it('says the hardware is not reported yet, and still offers power, once a server is assigned', () => {
+    const raw = { ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, allocatedHardware: { hardware: {} } } };
+    mockResult({ data: toMachineDetail(raw) });
+    renderPage();
+    expect(within(screen.getByTestId('fleet-plugin-machine-hardware')).getByLabelText("Pending: The server's hardware isn't reported yet.")).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-power-button')).toBeInTheDocument();
+  });
+
+  it('keeps the machine when a refresh fails, and says so', () => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(500, 'x') });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-overview')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
+    expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
+  });
+
+  it.each([
+    [404, 'fleet-plugin-machine-not-found'],
+    [403, 'fleet-plugin-restricted'],
+  ])('hides the machine last read on a %i', (status, shown) => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(status, 'x') });
+    renderPage();
+    expect(screen.getByTestId(shown)).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-machine-overview')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Release' })).toBeNull();
+  });
+
   it('links back to the machines list', () => {
     mockResult({ isLoading: true });
     renderPage();

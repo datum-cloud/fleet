@@ -51,6 +51,20 @@ export function ErrorState({ title, onRetry }: { title: string; onRetry: () => v
   );
 }
 
+/** Above data that is still shown: the latest read failed, so it may be out of date. */
+export function RefreshFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-3" data-testid="fleet-plugin-refresh-failed">
+      <Text as="p" className="fleet-warn text-sm">
+        {`Couldn't refresh ${what}. This may be out of date.`}
+      </Text>
+      <Button type="secondary" theme="outline" size="xs" htmlType="button" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 export function ErrorOrRestrictedState({
   error,
   errorTitle,

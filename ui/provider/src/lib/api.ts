@@ -3,6 +3,7 @@ import { toInventory, inventoryResources, type InventoryKind, type Inventory, ty
 import { useInventoryRead } from './inventory-read';
 import { INVENTORY_NAMESPACE, inInventoryNamespace } from './inventory-namespace';
 import { PROVIDER_METAL_API_GROUP, type List, type PhysicalRecord } from '../../../shared/fleet-api';
+import { readAllPages } from '../../../shared/paging';
 import {
   toMachineCapacity,
   toMachineOffering,
@@ -98,22 +99,9 @@ export async function platformFetch<T>(path: string, init: { method?: string; bo
   return envelope.data as T;
 }
 
-/**
- * Every item of a list in a project's control plane, page by page. A
- * continue token seen twice fails the read rather than loop or truncate.
- */
+/** Every item of a list in a project's control plane, page by page: the whole list, or a failed read. */
 export async function listAllPages<T>(project: string, path: string): Promise<T[]> {
-  const items: T[] = [];
-  const seen = new Set<string>();
-  let token = '';
-  do {
-    const page = await proxyFetch<List<T>>(project, `${path}${path.includes('?') ? '&' : '?'}limit=100${token ? `&continue=${encodeURIComponent(token)}` : ''}`);
-    items.push(...(page.items ?? []));
-    token = page.metadata?.continue ?? '';
-    if (token && seen.has(token)) throw new ApiError(502, `Pagination repeated: ${path}`);
-    seen.add(token);
-  } while (token);
-  return items;
+  return readAllPages<T>(path, (page) => proxyFetch<List<T>>(project, page), (message) => new ApiError(502, message));
 }
 
 /** Every item of a list in the provider project. */

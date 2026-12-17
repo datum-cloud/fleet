@@ -3,6 +3,8 @@ package allocation
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,5 +70,12 @@ func TestAttachKeepsProvenUIDsWhenALaterInterfaceFails(t *testing.T) {
 	}
 	if got := stored.Status.Network.Interfaces; len(got) != 2 || got[0].Claim.UID != "claim-uid-primary" || got[1].Claim.UID != "" {
 		t.Fatalf("recorded = %+v", got)
+	}
+}
+
+func TestNetworkConditionSaysAnInterfaceNameIsTooLong(t *testing.T) {
+	err := fmt.Errorf("%w: an-interface-name", network.ErrInterfaceName)
+	if got := NetworkCondition(&fleetv1.Machine{}, false, err); got.Status != metav1.ConditionFalse || got.Reason != "InterfaceNameTooLong" || !strings.Contains(got.Message, "15 characters") {
+		t.Fatalf("condition = %+v", got)
 	}
 }

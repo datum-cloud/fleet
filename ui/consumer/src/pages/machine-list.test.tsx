@@ -30,7 +30,7 @@ const createMock = vi.fn();
 
 vi.mock('@datum-cloud/datum-ui/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-function mockResult(result: { data?: unknown; isLoading?: boolean; error?: unknown }) {
+function mockResult(result: { data?: unknown; isLoading?: boolean; error?: unknown; refetch?: unknown }) {
   useMachinesMock.mockReturnValue({
     data: undefined,
     isLoading: false,
@@ -155,6 +155,73 @@ describe('MachineList', () => {
     mockResult({ data: FIXTURE_MACHINES.slice(0, 3).map(toMachine) });
     renderPage();
     expect(headers()).not.toContain('Address');
+  });
+
+  it('pages a long list, so every machine can be reached', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => toMachine({ ...FIXTURE_MACHINES[0], metadata: { name: `m-${String(i).padStart(3, '0')}` } }));
+    mockResult({ data: many(120) });
+    const { unmount } = renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    expect(within(table).getAllByRole('link')).toHaveLength(50);
+    expect(screen.getByText('Showing 1 to 50 of 120 rows')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Page 3' }));
+    expect(within(table).getAllByRole('link')).toHaveLength(20);
+    expect(within(table).getByText('m-119')).toBeInTheDocument();
+    unmount();
+
+    for (const [count, pager] of [[50, false], [51, true]] as const) {
+      mockResult({ data: many(count) });
+      const page = renderPage();
+      expect(within(screen.getByTestId('fleet-plugin-machine-table')).getAllByRole('link')).toHaveLength(50);
+      expect(!!screen.queryByRole('navigation', { name: 'Table pagination' })).toBe(pager);
+      page.unmount();
+    }
+  });
+
+  it('offers 50 or 100 machines a page', async () => {
+    mockResult({ data: Array.from({ length: 120 }, (_, i) => toMachine({ ...FIXTURE_MACHINES[0], metadata: { name: `m-${i}` } })) });
+    renderPage();
+    const size = screen.getAllByRole('combobox').find((box) => box.textContent === '50') as HTMLElement;
+    fireEvent.keyDown(size, { key: 'Enter' });
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['50', '100']);
+    fireEvent.keyDown(screen.getByRole('option', { name: '100' }), { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-machine-table').querySelectorAll('tbody tr')).toHaveLength(100));
+  });
+
+  it('keeps the list when a refresh fails, and says so', () => {
+    const refetch = vi.fn();
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine), error: new ApiError(500, 'secret detail'), refetch });
+    renderPage();
+    expect(screen.getByRole('link', { name: 'example' })).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
+    const note = screen.getByRole('status');
+    expect(note).toHaveTextContent("Couldn't refresh machines. This may be out of date.");
+    expect(document.body.innerHTML).not.toContain('secret detail');
+    fireEvent.click(within(note).getByRole('button', { name: 'Retry' }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the empty state when a refresh fails', () => {
+    mockResult({ data: [], error: new ApiError(500, 'x') });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-refresh-failed')).toBeInTheDocument();
+  });
+
+  it('hides the list once access is refused', () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine), error: new ApiError(403, 'x') });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-machine-table')).toBeNull();
+  });
+
+  it('lists a machine whose status is partly written beside the others', () => {
+    const partial = { ...FIXTURE_MACHINES[0], metadata: { name: 'half-written' }, status: { requestedHardware: {}, allocatedHardware: {}, power: {}, network: { interfaces: [{}] } } } as never;
+    mockResult({ data: [FIXTURE_MACHINES[0], partial].map(toMachine) });
+    renderPage();
+    const row = screen.getByText('half-written').closest('tr') as HTMLElement;
+    expect(within(row).getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'example' })).toBeInTheDocument();
   });
 
   it('always shows Location, even with one place', () => {
