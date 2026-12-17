@@ -754,7 +754,9 @@ turned off, the BMC no longer passes the site's checks after a restart, or a
 newer operation has the server.
 The release tries three times in all. Then a person decides. A drive that is
 missing, was swapped, or does not read back needs a replacement before the
-server can be cleaned.
+server can be cleaned. The server status then says that taking the server back
+has stopped, with the last wipe's reason, and so does the allocation's
+`Cleaning` condition.
 
 **When a capacity says `WipeProofEnded`,** discovery read one of the server's
 drives in a server that a customer holds, after the last wipe began. Custody's

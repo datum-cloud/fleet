@@ -113,6 +113,14 @@ type CapacityInputs struct {
 	// AllocationsUnreadable is true when the allocations could not be read
 	// for want of permission, so AdoptedAt is unknown rather than nil.
 	AllocationsUnreadable bool
+	// Occupant is the Active or Releasing allocation that names this Device
+	// incarnation, or "". The allocator and custody give the server to nobody
+	// else while there is one.
+	Occupant string
+	// InstallsNeedWipe is true when the capacity is given only to customers who
+	// install on it. The allocator refuses each of them a used server that no
+	// verified wipe shows clean.
+	InstallsNeedWipe bool
 }
 
 // CapacityProjection is the derived status: the three conditions and the
@@ -197,6 +205,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "CustodyMissing", "the Device has no custody")
 	case custody.Holder.Type != ops.HolderNone || custody.ActiveOperation != nil:
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
+	case in.Occupant != "":
+		available = no(ConditionAvailable, "StillAllocated", "custody has no holder, but allocation "+in.Occupant+" still names the server")
 	case unproven(custody) != "":
 		available = no(ConditionAvailable, "WipeProofEnded", unproven(custody))
 	case !in.AllocationPolicyEnabled:
@@ -209,11 +219,21 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = condition(ConditionAvailable, metav1.ConditionUnknown, "CleaningPolicyUnknown", "the cleaning policy owner could not be reached")
 	case in.Cleaning != CleaningResolved:
 		available = no(ConditionAvailable, "CleaningPolicyUnresolved", "the cleaning policy reference does not resolve")
+	case in.InstallsNeedWipe && custody.Held != nil && !wiped(custody):
+		available = no(ConditionAvailable, "WipeRequired", "an allocation held the server before, and no verified wipe since is its latest operation")
 	default:
 		available = condition(ConditionAvailable, metav1.ConditionTrue, "Available", "the server can be allocated")
 	}
 	out.Conditions = []metav1.Condition{prepared, healthy, available}
 	return out
+}
+
+// wiped reports whether custody's current result is a successful wipe that
+// proves each drive by serial number. The allocator checks the wipe itself as
+// well, so this can be true for a wipe that it refuses, never the reverse.
+func wiped(spec *ops.DeviceCustodySpec) bool {
+	last := CurrentResult(spec)
+	return last != nil && last.Kind == "DeviceWipe" && last.Phase == ops.PhaseSucceeded && len(wipeProof(last.Name, last.Fence, last.Evidence, last.FinishedAt).DriveSerials) != 0
 }
 
 // DeviceIncarnation is one Device incarnation: its name and the UID the

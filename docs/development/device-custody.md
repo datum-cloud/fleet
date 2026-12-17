@@ -378,6 +378,20 @@ update). A retry finds the same allocation by its name.
     not proof of a clean disk, so it gets a new step, up to step 3. Then the
     release stops with `ErrWipeFailed`, and the `Cleaning` gate stays open.
   - Quota deletes the claim and observes it gone.
+
+  **A release that stops says why.** The allocation's `Cleaning` condition is
+  `False` while the release cannot go on. Only staff can read an allocation.
+
+  | Reason | What stopped it | What clears it |
+  | --- | --- | --- |
+  | `WipeFailed` | The last wipe failed, or its evidence does not show every drive erased. The message names the wipe and its reason | Nothing today. A finished wipe never runs again |
+  | `NoWipeMethod` | The site offers no network boot, so no wipe was made | The site offers it |
+  | `DriveMissing`, `DriveUncovered` | Discovery does not report a drive, or no method covers it. After ten minutes the release makes a wipe anyway, which fails | The drive can be cleaned again, or the reason becomes `WipeFailed` |
+  | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
+  | `CustodyLost` | Custody no longer names an `Active` allocation, or the Device was recorded again | Custody names the allocation again |
+
+  The server status shows the same, with a next step. See
+  [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
 - **Done.** Custody returns the Device to `None` only when no gate or
   operation remains. Then the allocation becomes `Released`.
 
@@ -1724,6 +1738,21 @@ inputs, and nothing else writes them.
   commissionings once, not once per capacity, and so does each projector
   pass. A capacity whose reads or evaluation fail is skipped; the error is
   returned only when nothing is offered.
+- **Never Available by mistake.** Two reasons cover a free server that nobody
+  can be given. Both are also refused by the allocator, so neither stops
+  anything that worked.
+  - `StillAllocated`: custody has no holder, but an `Active` or `Releasing`
+    allocation names the server. It also shows for a moment at the end of each
+    release.
+  - `WipeRequired`: an allocation held the server before, and its latest
+    operation is not a wipe that proves each drive by serial number. It applies
+    only where the manager serves physical customers, and only to capacity with
+    an install target, because each customer who gets such capacity installs on
+    it. Capacity with no install target is bound allocation-only, needs no wipe,
+    and stays `Available`. The projector may not read `DeviceWipes`, so it does
+    not see each reason the allocator has to refuse a wipe, such as a drive added
+    since. A server that was never used stays `Available`, also on a site that
+    asks for a verified wipe of every server.
 - **Grants.** Every identity that evaluates capacity, the Metal provider and
   the projector, lists Devices across the provider project, because a
   duplicate in any namespace withdraws an offer.

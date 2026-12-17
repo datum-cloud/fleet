@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -16,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // ManagedByLabel marks every ServerStatus the projector writes. The projector
@@ -24,6 +26,28 @@ const (
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedByValue = "fleet-server-status-projector"
 )
+
+// strandedStates maps each reason of a server that nobody can use until staff
+// act to its label on the gauge. A server can be in more than one state.
+var strandedStates = map[string]string{
+	custody.ReasonWipeFailed:     "wipe_failed",
+	custody.ReasonNoWipeMethod:   "no_wipe_method",
+	custody.ReasonDriveMissing:   "drive_missing",
+	custody.ReasonDriveUncovered: "drive_uncovered",
+	custody.ReasonNoDriveToWipe:  "no_drive_to_wipe",
+	custody.ReasonCustodyLost:    "custody_lost",
+	reasonHolderEnded:            "holder_ended",
+	reasonNotACustomer:           "not_a_customer",
+	"WipeProofEnded":             "wipe_proof_ended",
+	"WipeRequired":               "wipe_required",
+}
+
+var stranded = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "fleet_stranded_servers",
+	Help: "Servers that stay out of use until staff act, by state, as of the last status pass.",
+}, []string{"state"})
+
+func init() { metrics.Registry.MustRegister(stranded) }
 
 // Reservations says which consumer each server is reserved for. Today it is
 // read from MachineCapacity.spec.reservedFor (CapacityReservations). When
@@ -49,6 +73,10 @@ func (CapacityReservations) Reservations(_ context.Context, _ string, capacities
 	return out, nil
 }
 
+// Customers returns the projects that are customers now, by name, or an error
+// while that is not known.
+type Customers func(ctx context.Context) (map[string]bool, error)
+
 // Projector writes one ServerStatus per server in its namespace. A server is
 // a Device for which inventory.IsServer holds (its own function, else its
 // DeviceType's class), a Device a MachineCapacity names, or the Device name a
@@ -63,6 +91,9 @@ type Projector struct {
 	Namespace string
 	// Reservations defaults to CapacityReservations.
 	Reservations Reservations
+	// Customers is nil when the manager serves a fixed set of projects, which
+	// says nothing about the others.
+	Customers Customers
 	// DiscoveryMaxAge defaults to the coordinator's default.
 	DiscoveryMaxAge time.Duration
 	Now             func() time.Time
@@ -91,13 +122,24 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	if err := p.Reader.List(ctx, &capacities, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list MachineCapacities: %w", err)
 	}
+	// Allocations before custody: a release frees custody before it ends its
+	// allocation, so an allocation read Active with custody read free later
+	// has lost its server.
+	var allocations metal.MachineAllocationList
+	if err := p.Reader.List(ctx, &allocations, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list MachineAllocations: %w", err)
+	}
 	var custodies ops.DeviceCustodyList
 	if err := p.Reader.List(ctx, &custodies, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeviceCustodies: %w", err)
 	}
-	var allocations metal.MachineAllocationList
-	if err := p.Reader.List(ctx, &allocations, client.InNamespace(p.Namespace)); err != nil {
-		return nil, fmt.Errorf("list MachineAllocations: %w", err)
+	// Not knowing the customers costs one line of a summary, so it fails
+	// nothing.
+	var customers map[string]bool
+	if p.Customers != nil {
+		if known, err := p.Customers(ctx); err == nil {
+			customers = known
+		}
 	}
 	reservations := p.Reservations
 	if reservations == nil {
@@ -154,7 +196,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
-		in.Allocations = allocations.Items
+		in.Allocations, in.Customers = allocations.Items, customers
 		if in.Device != nil {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec
@@ -201,11 +243,19 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 	}
 	var failed error
 	seen := map[string]bool{}
+	counts := map[string]int{}
 	for _, in := range inputs {
 		seen[in.Name] = true
-		if err := p.write(ctx, in.Name, current[in.Name], Derive(in)); err != nil && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
+		status := Derive(in)
+		for _, reason := range status.Reasons {
+			counts[reason.Reason]++
+		}
+		if err := p.write(ctx, in.Name, current[in.Name], status); err != nil && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", in.Name, err))
 		}
+	}
+	for reason, state := range strandedStates {
+		stranded.WithLabelValues(state).Set(float64(counts[reason]))
 	}
 	for name, status := range current {
 		if seen[name] || status.Labels[ManagedByLabel] != ManagedByValue {

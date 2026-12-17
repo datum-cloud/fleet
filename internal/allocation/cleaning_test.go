@@ -313,6 +313,7 @@ func TestAWipeIsNeverPlannedForARecreatedDevice(t *testing.T) {
 	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: reference.Name}, &ops.DeviceWipe{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("no wipe may be created for a recreated Device: %v", err)
 	}
+	e.requireStopped(allocation, custody.ReasonCustodyLost, "recorded again")
 }
 
 // TestADriveThatStaysMissingFailsTheWipeAndBlocksReuse creates the wipe once

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -367,6 +368,80 @@ func TestEveryHealthReason(t *testing.T) {
 	got = run(t, "Namespace consumer", bound(namespaced), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})
 	if got.HeldBy.Project != "" || got.HeldBy.Summary != "Namespace example-tenant" {
 		t.Errorf("held by = %+v", got.HeldBy)
+	}
+
+	// A release that cannot go on says so, with the cause and the next step.
+	for reason, next := range map[string]string{
+		custody.ReasonWipeFailed:     "Keep it held; Fleet cannot wipe it again yet",
+		custody.ReasonNoWipeMethod:   "Give the site network boot; the release then goes on",
+		custody.ReasonNoDriveToWipe:  "Check the server's drives and its cleaning policy",
+		custody.ReasonDriveMissing:   "Put the drive back, then let discovery read the server",
+		custody.ReasonDriveUncovered: "Check the server's drives and its cleaning policy",
+		custody.ReasonCustodyLost:    "Keep it out of use until its custody record is repaired",
+		"":                           "",
+	} {
+		stopped := bound(newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, reason, "the detail.")))
+		stopped.Custody = holding(ops.HolderRelease)
+		stopped.Capacities[0].Status.Conditions[1] = health("IdentityChanged")
+		got = run(t, "Release stopped "+reason, stopped, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: orDefault(reason, "CleaningStopped"), next: next, held: ops.HeldByRelease})
+		if !strings.HasPrefix(got.Summary, "Taking the server back from example-machine in example-project has stopped: ") || !strings.HasSuffix(got.Summary, " (the detail).") || got.Reasons[1].Reason != "IdentityChanged" {
+			t.Errorf("stopped release = %+v", got)
+		}
+	}
+	releasing := bound(newAllocation(metal.AllocationReleasing))
+	releasing.Custody = holding(ops.HolderRelease)
+	run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing"})
+	holder := func(kind ops.HolderType, allocation string) *ops.DeviceCustodySpec {
+		spec := holding(kind)
+		spec.Holder.AllocationRef = &ops.LocalReference{Name: allocation}
+		return spec
+	}
+	for name, spec := range map[string]*ops.DeviceCustodySpec{"no one": holding(ops.HolderNone), "another allocation": holder(ops.HolderAllocation, "example-allocation-2")} {
+		lost := bound(newAllocation(metal.AllocationActive))
+		lost.Custody = spec
+		got = run(t, "Custody names "+name, lost, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: "Keep it out of use until its custody record is repaired", held: ops.HeldByCustomer})
+		if got.Summary != "Used by example-machine in example-project, but Fleet's custody record no longer says so." {
+			t.Errorf("summary = %q", got.Summary)
+		}
+	}
+	current := bound(newAllocation(metal.AllocationActive))
+	current.Custody = holder(ops.HolderAllocation, "example-allocation")
+	run(t, "Custody names the allocation", current, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
+	// An undo that did not happen leaves a holder that is over.
+	for name, allocations := range map[string][]metal.MachineAllocation{"no longer exists": nil, "is Released": {newAllocation(metal.AllocationReleased)}} {
+		ended := bound(allocations...)
+		ended.Custody = holder(ops.HolderAllocation, "example-allocation")
+		got = run(t, "The holder "+name, ended, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "HolderEnded", next: "Keep it held; Fleet cannot free it yet"})
+		if got.Summary != "Held for allocation example-allocation, which "+name+", so no release will free the server." {
+			t.Errorf("summary = %q", got.Summary)
+		}
+	}
+	// The Device was recorded again, so the allocation is another
+	// incarnation's, and custody still names it.
+	replaced := newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonCustodyLost, "the Device was recorded again"))
+	replaced.Labels[deviceUIDLabel] = "example-uid-0"
+	again := bound(replaced)
+	again.Capacities[0].Status.Conditions[2] = held(ops.HolderRelease)
+	again.Custody = holder(ops.HolderRelease, "example-allocation")
+	run(t, "A release stopped at another incarnation", again, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "CustodyLost"})
+	// Leaving the customer set releases nothing. Not knowing the set says
+	// nothing, as in every case above.
+	gone := bound(newAllocation(metal.AllocationActive))
+	gone.Customers = map[string]bool{"example-project-2": true}
+	got = run(t, "The project is no customer", gone, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Make the project a customer again, or keep the server held"})
+	if got.Reasons[1].Reason != "NotACustomer" || got.Summary != "Used by example-machine in example-project. Its project is gone or is no longer a customer." {
+		t.Errorf("no customer = %+v", got)
+	}
+	gone.Customers["example-project"] = true
+	if got = run(t, "The project is a customer", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"}); len(got.Reasons) != 1 {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+	tenant := newAllocation(metal.AllocationActive)
+	tenant.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
+	gone.Allocations = []metal.MachineAllocation{tenant}
+	run(t, "A namespace is no project", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
+	for _, reason := range []string{"StillAllocated", "WipeRequired"} {
+		run(t, reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
 	}
 
 	// Unreported conditions are never OK.

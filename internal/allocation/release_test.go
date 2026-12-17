@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -156,6 +157,10 @@ func TestAServerAnAllocationStillNamesIsNotOffered(t *testing.T) {
 	if !Free(e.custody(device.Name), device) {
 		t.Fatal("the fixture's custody does not read free")
 	}
+	e.until("the capacity says an allocation still names the server", func() bool {
+		available := apiMeta.FindStatusCondition(e.capacity(device.Name).Status.Conditions, custody.ConditionAvailable)
+		return available != nil && available.Status == metav1.ConditionFalse && available.Reason == "StillAllocated"
+	})
 	if other, err := e.allocator.Allocate(e.ctx, e.request(2)); !errors.Is(err, ErrInsufficientCapacity) {
 		t.Fatalf("the server was offered again: %+v, %v", other, err)
 	}
@@ -165,6 +170,30 @@ func TestAServerAnAllocationStillNamesIsNotOffered(t *testing.T) {
 	if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
 		t.Fatalf("the allocation that names the server could not take it back: %v", err)
 	}
+	// With custody free again the release stops and says so, and it goes on
+	// once custody names the allocation.
+	state = e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); released || !errors.Is(err, ErrCustodyLost) {
+			t.Fatalf("release = %v, %v, want %v", released, err, ErrCustodyLost)
+		}
+		e.requireStopped(allocation, custody.ReasonCustodyLost, "custody no longer names the allocation")
+	}
+	if allocation.Status.Phase != fleetv1.AllocationActive {
+		t.Fatalf("allocation is %s", allocation.Status.Phase)
+	}
+	if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); released || err != nil {
+		t.Fatalf("release = %v, %v", released, err)
+	}
+	e.requireStopped(allocation, "", "")
+	e.release(allocation, machine(1))
 }
 
 // TestAFailingWipeGetsNewStepsThenStops gives a wipe that ends Failed, which
@@ -186,6 +215,14 @@ func TestAFailingWipeGetsNewStepsThenStops(t *testing.T) {
 		t.Fatal("a wipe step past the bound was created")
 	}
 	e.requireReleaseStillOpen(device, held)
+	e.requireStopped(held, custody.ReasonWipeFailed, custody.ReasonTargetDisks)
+	before := held.ResourceVersion
+	if _, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); !errors.Is(err, ErrWipeFailed) {
+		t.Fatalf("release = %v", err)
+	}
+	if e.requireStopped(held, custody.ReasonWipeFailed, custody.ReasonTargetDisks); held.ResourceVersion != before {
+		t.Fatal("each retry writes the same condition again")
+	}
 }
 
 // oneDriveWipe wipes every planned drive, as the simulator does, but its

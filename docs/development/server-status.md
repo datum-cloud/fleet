@@ -155,6 +155,41 @@ Where the summary differs from what the Servers page showed before it read the s
 - It does not yet check that an active offering selects the server's pool;
   Offered means allocatable now, as the Servers page's Available does.
 
+## Servers that stay out of use
+
+A server can be held, or free, and still be of no use to anyone until staff
+act. Each such server has one of these reasons, `NeedsAction` health and a next
+step. The gauge `fleet_stranded_servers{state}` counts them. It names no
+server, and a server in two states counts in both.
+
+| Reason | `state` | What it means |
+| --- | --- | --- |
+| `WipeFailed` | `wipe_failed` | The release made its last wipe and it failed. The summary has the last wipe's reason |
+| `NoWipeMethod` | `no_wipe_method` | The site offers no network boot, so the release cannot wipe the server |
+| `DriveMissing`, `DriveUncovered`, `NoDriveToWipe` | `drive_missing`, `drive_uncovered`, `no_drive_to_wipe` | A drive the release must wipe is not there, or no method covers it |
+| `CustodyLost` | `custody_lost` | An allocation says it has the server, and custody does not |
+| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. An undo of a late claim failed |
+| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This is the second reason, after how the server is used |
+| `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
+| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it |
+
+The first six come from the allocation's `Cleaning` condition and from custody.
+See [Allocation, installation and
+release](device-custody.md#allocation-installation-and-release). The last two
+are reasons of the capacity's `Available` condition.
+
+`NotACustomer` uses the customer set that the manager already keeps from the
+provider project's ServiceConsumers. It cannot tell a deleted project from one
+that stopped being a customer, and it says neither while the set is not known.
+A manager in `single` mode never says it.
+
+A server whose reading is taken while its allocation is created can read
+`HolderEnded` for one pass, so an alert should wait some minutes:
+
+```promql
+max by (state) (fleet_stranded_servers) > 0
+```
+
 ## Reservations and MachineAssignment
 
 `reservedFor` is read through the `serverstatus.Reservations` interface. Today
@@ -176,7 +211,8 @@ which needs one more field read in that implementation.
   'Qualified' && reasons[0].reason == 'AllocationDisabled'` for 7 days since
   `stageSince`). No InsightPolicy ships in this change.
 - **Telemetry**: applies, later. `fleet_servers{stage,facility}` is a count over
-  summaries; Fleet defines no Prometheus metrics yet.
+  summaries. `fleet_stranded_servers{state}` counts the
+  [servers that stay out of use](#servers-that-stay-out-of-use).
 - **Activity**: the summary itself is derived state and needs no
   ActivityPolicy. Stage changes are visible through `stage` and `stageSince`;
   the actions behind them are audited on the records that changed (slice 10).

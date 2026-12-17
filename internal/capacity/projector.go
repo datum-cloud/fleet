@@ -103,7 +103,12 @@ type Projector struct {
 	// DiscoveryMaxAge bounds how old discovery may be. It defaults to the
 	// coordinator's default.
 	DiscoveryMaxAge time.Duration
-	Now             func() time.Time
+	// PhysicalHTTPS is the allocator's setting of that name: capacity with an
+	// install target is given only to customers who install on it, and a used
+	// server only after a verified wipe. Set it on the projector that writes
+	// status. The allocator checks the wipe itself and says why it refuses.
+	PhysicalHTTPS bool
+	Now           func() time.Time
 }
 
 func (p *Projector) now() time.Time {
@@ -211,6 +216,12 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	} else if err != nil {
 		return in, err
 	}
+	if !in.AllocationsUnreadable {
+		if in.Occupant, err = custody.Occupant(ctx, p.Reader, device); err != nil {
+			return in, err
+		}
+	}
+	in.InstallsNeedWipe = p.PhysicalHTTPS && capacity.Spec.HTTPSInstall != nil
 	return in, nil
 }
 
