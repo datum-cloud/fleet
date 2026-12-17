@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,7 @@ type bmc struct {
 	stuck      bool
 	rekeyAfter string
 	rekeyed    bool
+	requests   int
 	resets     []string
 	server     *httptest.Server
 }
@@ -103,6 +105,7 @@ func (b *bmc) count() int {
 func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.requests++
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	if r.Method != http.MethodGet {
 		if path != manager+"/Actions/Manager.Reset" {
@@ -397,6 +400,83 @@ func TestIPMITakesOverOnlyWhereRedfishCannotReset(t *testing.T) {
 			if evidence := decoded(t, result); evidence.Method != want {
 				t.Fatalf("evidence = %s", result.Evidence)
 			}
+		})
+	}
+}
+
+type countedCredentials struct {
+	credentials
+	reads *int
+}
+
+func (c countedCredentials) Lookup(ctx context.Context, device string) (bmcdiscovery.Credential, bool, error) {
+	*c.reads++
+	return c.credentials.Lookup(ctx, device)
+}
+
+func TestAResetReachesOnlyABMCInsideTheSitesNetworks(t *testing.T) {
+	outside, inside := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	for name, c := range map[string]struct {
+		networks []netip.Prefix
+		method   ops.BMCResetMethod
+		says     string
+	}{
+		"outside, any method": {networks: outside, says: "outside this site's management networks"},
+		"outside, Redfish":    {networks: outside, method: ops.BMCResetRedfish, says: "outside this site's management networks"},
+		"outside, IPMI":       {networks: outside, method: ops.BMCResetIPMI, says: "outside this site's management networks"},
+		"unset, any method":   {says: "no BMC management networks configured"},
+		"unset, IPMI":         {method: ops.BMCResetIPMI, says: "no BMC management networks configured"},
+		"inside, Redfish":     {networks: inside, method: ops.BMCResetRedfish},
+		"inside, IPMI":        {networks: inside, method: ops.BMCResetIPMI},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t)
+			b.hung = true
+			r := runner(b)
+			reads, sends := 0, 0
+			access := r.Access.(site.RedfishAccess)
+			access.Credentials = countedCredentials{credentials{pin: b.pin()}, &reads}
+			access.Networks, access.RequireNetworks = c.networks, true
+			access.ColdReset = func(context.Context, string, string, string) error {
+				sends++
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				b.hung, b.down = false, b.outage
+				return nil
+			}
+			r.Access = access
+			work := assignment(b)
+			var spec ops.DeviceBMCResetSpec
+			if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+				t.Fatal(err)
+			}
+			spec.Method = c.method
+			work.Inputs, _ = json.Marshal(spec)
+			sum := sha256.Sum256(work.Inputs)
+			work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.says == "" {
+				overIPMI, overRedfish := 0, 1
+				if c.method == ops.BMCResetIPMI {
+					overIPMI, overRedfish = 1, 0
+				}
+				if result.Phase != ops.PhaseSucceeded || sends != overIPMI || b.count() != overRedfish {
+					t.Fatalf("result = %+v, %d over IPMI, %d over Redfish", result, sends, b.count())
+				}
+				return
+			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonNotEnrolled || !strings.Contains(result.Message, c.says) {
+				t.Errorf("result = %+v", result)
+			}
+			if reads != 0 || b.requests != 0 || sends != 0 {
+				t.Errorf("%d credential reads, %d Redfish requests and %d IPMI sends", reads, b.requests, sends)
+			}
+			requireDeclared(t, result.Reason)
 		})
 	}
 }

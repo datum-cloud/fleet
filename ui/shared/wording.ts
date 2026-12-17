@@ -286,6 +286,7 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   NetworkAttachmentUnsupported: { staff: { label: 'Network not supported', sentence: "The server's site cannot attach the requested network." } },
   NetworkUseNotAuthorized: { staff: { label: 'Network not permitted', sentence: 'The project may not use the requested network.' } },
   NetworkNotReady: { staff: { label: 'Network not ready', sentence: 'The requested network is not ready.' } },
+  InterfaceNameTooLong: { staff: { label: 'Interface name too long', sentence: 'A requested network interface has a name longer than 15 characters.' } },
   AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
   NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
   // Installation (internal/standalone/runner.go writes Installing on Ready)
@@ -295,3 +296,761 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   ServerHandedOver: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },
 };
+
+// ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----
+
+/** Who holds a server now (DeviceCustody holder, staff words). */
+export type HeldByKey = 'none' | 'customer' | 'release' | 'service' | 'retired';
+
+export const HELD_BY_WORDS: Record<HeldByKey, { staff: string; customer: null }> = {
+  none: { staff: 'No one', customer: null },
+  customer: { staff: 'Customer', customer: null },
+  release: { staff: 'Release', customer: null },
+  service: { staff: 'Service', customer: null },
+  retired: { staff: 'Retired', customer: null },
+};
+
+export const HELD_BY_ORDER: readonly HeldByKey[] = ['customer', 'none', 'release', 'service', 'retired'];
+
+/**
+ * Why a server needs action or reads Unknown, short enough for a facet. Keys
+ * are the reason codes Fleet writes (the capacity conditions today; the server
+ * summary's `reasons[].reason` later), plus a few the list derives itself.
+ */
+export const HEALTH_REASON_WORDS: Record<string, string> = {
+  // Written by Fleet's server summary (internal/serverstatus/verdict.go).
+  Available: 'Available',
+  Reserved: 'Reserved',
+  NotRegistered: 'Not for sale yet',
+  AllocationDisabled: 'Not for sale',
+  NoLocation: 'No location',
+  BMCUnreachable: 'BMC unreachable',
+  BMCKeyNotApproved: 'BMC key not approved',
+  BMCKeyChanged: 'BMC key changed',
+  BMCAuthFailed: 'BMC sign-in failed',
+  BMCNotRead: 'Hardware not read',
+  BMCNotRecorded: 'No BMC recorded',
+  BMCKeyShared: 'BMC key shared',
+  IdentityMismatch: 'Identity mismatch',
+  CheckPending: 'Health check behind',
+  DiscoveryPending: 'Waiting for discovery',
+  NotChecked: 'Not checked yet',
+  CheckIncomplete: 'Check incomplete',
+  NotHealthy: 'Unhealthy',
+  NotPrepared: 'Not prepared',
+  NotAllocatable: 'Not allocatable',
+  AvailabilityUnknown: 'Availability unknown',
+  AllocationPhaseUnknown: 'Allocation unclear',
+  AllocationsAmbiguous: 'Several allocations',
+  CapacityAmbiguous: 'Several sale records',
+  NoInventoryRecord: 'No inventory record',
+  NoRecords: 'No records',
+  ReclaimRefused: 'Take back refused',
+  // Capacity conditions the summary passes through.
+  DeviceUnidentified: 'No serial recorded',
+  DeviceReplaced: 'Device replaced',
+  NotCommissioned: 'Not qualified',
+  CommissioningFailed: 'Qualification failed',
+  NoCurrentPlan: 'No qualification plan',
+  PlanAmbiguous: 'Several qualification plans',
+  PlanChanged: 'Qualification plan changed',
+  DiscoveryNotCurrent: 'Discovery stale',
+  IdentityChanged: 'Identity changed',
+  CustodyMissing: 'No custody record',
+  IdentityConflict: 'Duplicate device',
+  CleaningPolicyUnresolved: 'Cleaning policy missing',
+  CleaningPolicyUnknown: 'Cleaning policy unchecked',
+  // The list's own, when no current summary was read.
+  IdentityNotChecked: 'Identity not checked',
+  DiscoveryStale: 'Discovery stale',
+  SummaryMissing: 'No summary',
+  SummaryStale: 'Summary out of date',
+};
+
+/** A running operation, as the Operation column says it. */
+export const OPERATION_WORDS = {
+  allocating: 'Allocating',
+  wiping: 'Wiping',
+  reclaiming: 'Taking back',
+  service: 'Staff work',
+  power: 'Power',
+  running: 'Operation running',
+  none: '—',
+} as const;
+export type OperationKey = keyof typeof OPERATION_WORDS;
+
+/** The facets in the sidebar, in order, with their headings. */
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
+
+export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
+  stage: 'Stage',
+  health: 'Health',
+  reason: 'Reason',
+  facility: 'Site › Facility',
+  rack: 'Rack',
+  model: 'Hardware model',
+  offering: 'Offering',
+  held: 'Held by',
+  customer: 'Customer',
+  capacity: 'Capacity',
+  operation: 'Running now',
+};
+
+/**
+ * What a server adds to capacity (proposal §3a): Free and Reserved are
+ * Offered; Not ready is Received through Qualified, plus Releasing, so staff
+ * see what is coming.
+ */
+export type CapacityKey = 'free' | 'reserved' | 'in-use' | 'not-ready' | 'retired';
+export const CAPACITY_WORDS: Record<CapacityKey, string> = {
+  free: 'Free',
+  reserved: 'Reserved',
+  'in-use': 'In use',
+  'not-ready': 'Not ready',
+  retired: 'Retired',
+};
+export const CAPACITY_ORDER: readonly CapacityKey[] = ['free', 'reserved', 'in-use', 'not-ready', 'retired'];
+
+/** What a facet value reads when the server has none. */
+export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
+  capacity: 'No sale stage',
+  stage: 'No summary',
+  facility: 'No placement',
+  rack: 'No rack',
+  model: 'No model',
+  offering: 'No offering',
+  customer: 'No customer',
+};
+
+/** Servers › Overview (proposal §3a, slice P2). */
+export const FLEET_OVERVIEW_WORDS = {
+  tabs: { label: 'Servers', overview: 'Overview', all: 'All servers' },
+  totals: 'Fleet totals',
+  servers: 'Servers',
+  inUse: 'In use',
+  free: 'Free',
+  needsAction: 'Needs action',
+  unknown: 'Unknown',
+  running: 'Running',
+  retired: 'Retired',
+  health: 'Health',
+  capacity: 'Capacity by site',
+  view: 'View',
+  cards: 'Cards',
+  table: 'Table',
+  by: 'Rows',
+  sort: 'Sort',
+  sortBy: { code: 'Site code', servers: 'Most servers', 'needs-action': 'Most needing action', free: 'Most free' },
+  status: 'Status',
+  statusIs: { all: 'All', 'needs-action': 'Needs action', ok: 'OK', unknown: 'Unknown' },
+  searchSites: 'Search sites',
+  noSiteMatches: 'No site matches these choices.',
+  bySite: 'Site',
+  byModel: 'Hardware model',
+  byOffering: 'Offering',
+  total: 'Total',
+  sold: 'Sold',
+  rated: 'Rated power',
+  capacityNote: 'Not ready = Received through Qualified, plus Releasing: what is coming. Rated = recorded feed supply at the 80% continuous limit. Each number opens All servers with that filter.',
+  runningNow: 'Running now',
+  runningHint: 'Operations Fleet records as holding a server',
+  // A facility card (proposal §3a, "Facility cards").
+  card: {
+    healthPill: (count: number) => `${count.toLocaleString('en-US')} need action`,
+    ok: 'OK',
+    unknown: 'Unknown',
+    power: 'Power',
+    rated: (kw: string) => `Rated ${kw} cont.`,
+    feeds: (count: number) => `${count} ${count === 1 ? 'feed' : 'feeds'}`,
+    ratingMissing: 'Rating not recorded',
+    noFeeds: 'No power feeds recorded',
+    status: 'Status',
+    servers: 'Servers',
+    sale: 'Sale',
+    health: 'Health',
+    models: 'Models',
+    offerings: 'Offerings',
+    racks: 'Racks',
+    withServers: 'with servers',
+    noServers: 'no servers',
+    noRacks: 'No racks recorded',
+    running: 'Running',
+    /** How each server's facility was found: reported, or inferred from something else. */
+    placedBy: 'Placed by',
+    via: { reported: 'Reported', plan: 'Install plan', location: 'Location', pool: 'Pool name', device: 'Device name' } as Record<string, string>,
+    more: (count: number) => `+${count.toLocaleString('en-US')} more`,
+    allServers: 'All servers »',
+    elevations: 'Elevations',
+    feedsLink: 'Power feeds',
+    unplaced: 'Unplaced',
+    noServersHere: 'No servers placed here',
+    unknownFromRecords: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server has' : 'servers have'} no current Fleet summary, so the stage comes from records and health reads Unknown.`,
+    unplacedHint: 'No rack, facility, Location, pool or name points at a facility. Record a placement to put them on a card.',
+  },
+  noPlacement: 'Unplaced',
+} as const;
+
+/** Group by: the choices above the table. */
+export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';
+
+export const SERVER_GROUP_WORDS: Record<ServerGroupKey, string> = {
+  none: 'No grouping',
+  facility: 'Facility',
+  rack: 'Rack',
+  stage: 'Stage',
+  offering: 'Offering',
+  customer: 'Customer',
+};
+
+/** Built-in views: tabs above the table. Each is a preset of facet values in the address. */
+export type ServerViewKey = 'all' | 'needs-attention' | 'for-sale' | 'in-use' | 'retiring';
+
+export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
+  all: 'All',
+  'needs-attention': 'Needs attention',
+  'for-sale': 'For sale',
+  'in-use': 'In use',
+  retiring: 'Retiring',
+};
+
+/** The Servers table's column headings and the list's own lines. */
+export const SERVER_LIST_WORDS = {
+  server: 'Server',
+  where: 'Where',
+  stage: 'Stage',
+  /** The mark after a stage the records imply, and its footnote under the table. */
+  fromRecordsMark: '*',
+  fromRecordsNote: '* Stage from records: Fleet has no current summary for these servers, so their health reads Unknown.',
+  health: 'Health',
+  operation: 'Operation',
+  customer: 'Customer',
+  machine: 'Machine',
+  offering: 'Offering',
+  model: 'Model',
+  next: 'Next step',
+  groupBy: 'Group by',
+  filters: 'Filters',
+  copyLink: 'Copy link',
+  copied: 'Link copied',
+  copyFailed: "Couldn't copy the link",
+  servers: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+  showMore: (count: number) => `Show ${count.toLocaleString('en-US')} more`,
+  clear: 'Clear',
+  stageTotals: 'Servers by stage',
+  /** When the summaries were last read: "Updated 40 s ago". */
+  updated: (age: string) => `Updated ${age} ago`,
+  /** The Stage facet's value for a server Device with no sale record. */
+  noSaleRecord: 'No sale record',
+  placementUnread: 'Some sites, facilities, racks or hardware models could not be read, so those facets and groups are incomplete.',
+} as const;
+
+// ---- Who holds a server (DeviceCustody.holder, through the summary) ----
+
+export type HolderKey = 'None' | 'Customer' | 'Release' | 'Service' | 'Retired';
+
+/** "Held by" words (proposal §2). Staff only. */
+export const HOLDER_WORDS: Record<HolderKey, { staff: string; customer: null }> = {
+  None: { staff: 'No one', customer: null },
+  Customer: { staff: 'Customer', customer: null },
+  Release: { staff: 'Being released', customer: null },
+  Service: { staff: 'Service', customer: null },
+  Retired: { staff: 'Retired', customer: null },
+};
+
+// ---- The Server page (proposal §3 "The Server page", slice 6) ----
+
+/**
+ * Every word the staff Server page shows that is not a stage, health, holder
+ * or machine word. Actions whose API is not built yet stay listed, disabled,
+ * with the reason in `notBuilt`; the slice that builds each is named so the
+ * reason goes away with it.
+ */
+export const SERVER_PAGE = {
+  kind: 'Server',
+  ladder: { label: 'Lifecycle stage', current: 'current stage', since: (age: string) => `since ${age}` },
+  actions: {
+    label: 'Server actions',
+    power: 'Power',
+    qualify: 'Qualify',
+    edit: 'Edit record',
+    more: 'More',
+    moreLabel: 'More server actions',
+    copyCli: 'Copy CLI command',
+    copied: 'Command copied',
+    copyFailed: 'Could not copy; the command is in the menu item’s tooltip',
+    putUpForSale: 'Put up for sale',
+    takeOffSale: 'Take off sale',
+    reserve: 'Reserve',
+    retire: 'Retire',
+  },
+  notBuilt: {
+    qualify: 'Not available yet: Qualify needs the server-side qualification request (slice 13)',
+    edit: 'Edit is on the Inventory page for this Device',
+    reserve: 'Not available yet: reservations move to MachineAssignment (slice R3)',
+    retire: 'Not available yet: the ordered retire flow is slice 15',
+  },
+  ok: {
+    title: 'Is it OK?',
+    description: 'One verdict from Fleet’s server summary. Unknown is never shown as failed.',
+    health: 'Health',
+    stage: 'Stage',
+    reason: 'Why',
+    next: 'Next step',
+    nothing: 'Nothing to do',
+    nextUnknown: 'Not known without a current summary',
+    operation: 'Running now',
+    evidence: 'Evidence',
+    computed: (age: string) => `Summary computed ${age} ago`,
+    detail: 'Reasons as Fleet wrote them',
+  },
+  who: {
+    title: 'Who’s using it?',
+    description: 'From the server summary. Customer and project names are read from the host.',
+    holder: 'Held by',
+    customer: 'Customer',
+    project: 'Project',
+    machine: 'Machine',
+    allocation: 'Allocation',
+    reservedFor: 'Reserved for',
+    nobody: 'No one',
+    unknown: 'Unknown',
+    unknownReason: 'Fleet has no current summary for this server, so who holds it is not known.',
+  },
+  tabs: { overview: 'Overview', hardware: 'Hardware & cabling', operations: 'Operations', history: 'History' },
+  records: {
+    /** After a value the page read from records because no current summary exists. */
+    hint: 'from records',
+    /** The one line the page shows when the summary is missing, old or unreadable. */
+    summaryMissing: 'Health and the next step come from Fleet’s server summary, which is not current here. Everything else on this page reads the records.',
+    whoDescription: 'From the sale record and its allocation.',
+    saleDescription: 'From the sale record. Change the Location in the header.',
+    noSaleRecord: 'No sale record',
+  },
+  glance: {
+    label: 'At a glance',
+    seeOperations: 'See the Operations tab',
+    uplinks: 'Uplinks',
+    ports: (ports: number, cabled: number) => `${cabled} of ${ports} cabled`,
+    linkFuture: 'Switch link state · needs RF4',
+    power: 'Power',
+    psus: (psus: number, feeds: number) => `${psus} ${psus === 1 ? 'PSU' : 'PSUs'} · ${feeds} ${feeds === 1 ? 'feed' : 'feeds'}`,
+    draw: 'Draw',
+    drawFuture: 'needs RF1 (PDU collector)',
+    qualification: 'Qualification',
+    passed: 'Passed',
+    failed: 'Failed',
+    notQualified: 'Not qualified',
+    planFuture: 'Plan and date · slice 13',
+    running: 'Running now',
+    nothingRunning: 'Nothing running',
+    unknown: 'Unknown',
+  },
+  overview: {
+    sale: 'Sale',
+    saleDescription: 'From the server summary. Change the Location in the header.',
+    forSale: 'For sale',
+    on: 'On',
+    off: 'Off',
+    pool: 'Pool',
+    location: 'Location',
+    model: 'Model',
+    serial: 'Serial',
+    record: 'Records',
+    recordDescription: 'The API records behind this page.',
+    device: 'Device',
+    capacity: 'Sale record',
+    summary: 'Server summary',
+    none: 'None',
+  },
+  history: {
+    title: 'History',
+  },
+  hardware: {
+    uplinks: 'Network uplinks',
+    uplinksDescription: 'Peer from Cable records (lanes); link and speed as the server’s BMC last reported; traffic is the switch port’s counters.',
+    port: 'Port',
+    peer: 'Recorded peer (switch › port)',
+    speed: 'Speed',
+    link: 'Link (BMC)',
+    traffic: 'Switch traffic · 10 min',
+    noPorts: 'No network ports recorded.',
+    peersUnknown: 'Peers are unknown: Cable records cannot be read.',
+    uplinksNote: 'VLAN and bonding belong to networking. Switch-side state and LLDP come with slice RF4.',
+    power: 'Power',
+    powerDescription: 'Path from Cable records and PDU internal mappings. Draw is telemetry, shown with its age.',
+    psu: 'PSU',
+    feed: 'Feed',
+    outlet: 'PDU › outlet',
+    rated: 'Rated',
+    draw: 'Draw',
+    noPsus: 'No power inlets recorded.',
+    feedsUnknown: 'Feeds are unknown: Cable records cannot be read.',
+    powerNote: 'Draw needs the PDU collector (slice RF1). Outlet control is not offered.',
+    placement: 'Placement',
+    openRack: 'Open rack elevation',
+    components: 'Hardware',
+    componentsDescription: 'Recorded components and their cables.',
+    management: 'Hardware & management',
+    firmware: 'Firmware',
+    firmwareDescription: 'What Fleet records today: the BMC from discovery and each drive.',
+    bios: 'BIOS',
+    nic: 'NIC',
+    firmwareNote: 'BIOS, NIC and controller versions read Not recorded until slice RF3.',
+    bmcFirmware: 'BMC',
+    drive: (id: string) => `Drive ${id}`,
+    sensors: 'Sensors',
+    sensorsNote: 'No sensor collector yet (slice RF2). Never shown as OK.',
+    notRecorded: 'Not recorded',
+    notReported: 'Not reported',
+    readAgo: (age: string) => `read ${age} ago`,
+  },
+  noSummary: 'Fleet has not written a summary for this server yet.',
+} as const;
+
+// ---- Put up for sale / Take off sale (proposal §8 slice 7, journey J2) ----
+
+/**
+ * Every word of the sale dialog. One dialog sets a server's sale record
+ * (MachineCapacity): pool, Location, cleaning policy and For sale, so staff
+ * never need kubectl. Each write carries the staff reason and a request ID
+ * in the change-reason annotation the activity policies read.
+ */
+export const SALE_WORDS = {
+  putUp: 'Put up for sale',
+  takeOff: 'Take off sale',
+  title: (verb: string, server: string) => `${verb}: ${server}`,
+  putUpEffect: 'New machines can land on this server once an offering sells its pool. Nothing is written until you confirm.',
+  takeOffEffect: 'New machines can no longer land on this server. Nothing is written until you confirm.',
+  pool: 'Pool',
+  poolHint: 'The capacity pool an offering selects.',
+  poolNew: 'New pool…',
+  poolNewName: 'New pool name',
+  poolNewWarning: (pool: string) => `No server is in pool ${pool} yet, so no offering sells it. Create or edit an offering to sell it.`,
+  location: 'Location',
+  locationHint: 'Machines name it to land here.',
+  cleaning: 'Cleaning policy',
+  cleaningHint: 'How Fleet wipes the drives before the next customer.',
+  noCleaning: 'No cleaning policy exists in this namespace, so the server cannot go on sale. Create one first.',
+  noLocation: 'No Location is ready to place servers in.',
+  choose: (what: string) => `Choose a ${what.toLowerCase()}`,
+  reason: 'Reason',
+  reasonHint: 'Required. It goes to the server’s History with the request ID.',
+  reasonPlaceholder: 'For example: qualified, rack A01 ready for sale',
+  review: 'Check changes',
+  reviewing: 'Checking…',
+  reviewAgain: 'Check again',
+  reviewStale: 'The form changed after the check. Check again before you apply.',
+  preflight: 'Preflight · before any write',
+  willChange: 'Will change',
+  alreadyDone: 'Already done',
+  alreadyDoneText: (verb: string) => `Nothing to change: the server is already ${verb === 'putUp' ? 'for sale with these settings' : 'off sale'}.`,
+  field: 'Field',
+  before: 'Now',
+  after: 'After',
+  forSale: 'For sale',
+  on: 'On',
+  off: 'Off',
+  none: 'None',
+  dryRun: 'Impact, from a server-side dry run',
+  dryRunPassed: 'The API accepted this change in a dry run. Nothing was written.',
+  sells: (offerings: string) => `Offerings that will sell it: ${offerings}.`,
+  stopsSelling: (offerings: string) => `Offerings that stop selling it: ${offerings}.`,
+  noOffering: (pool: string) => `No offering sells pool ${pool}, so the server will read “For sale, but no offering sells pool ${pool}” until one does.`,
+  offeringsUnread: 'Offerings could not be read, so which offerings sell it is not known.',
+  reserved: (project: string) => `Reserved for ${project}. The reservation stays. ${project} cannot get this server for a new machine until it is put up for sale again.`,
+  inUse: (machine: string, project: string) => `In use by ${machine} (${project}). It keeps running: Fleet never evicts a machine. The server comes back only when the customer releases it, and it is not offered again while off sale.`,
+  releasing: 'Its machine is being released. Release finishes as usual; the server is then not offered again while off sale.',
+  holderUnknown: 'Whether a machine holds this server could not be read. Taking it off sale never evicts one.',
+  idle: 'No machine holds this server and no project has it reserved.',
+  confirm: (server: string) => `I understand this writes to the live sale record of ${server}.`,
+  applying: 'Writing…',
+  cancel: 'Cancel',
+  request: (id: string) => `Request ${id} goes to the server’s History with your reason.`,
+  reasonNotRecorded: 'This API does not accept the change reason yet, so History will not show your reason. The change itself passed the dry run.',
+  applyWithoutReason: 'Apply without recording the reason',
+  done: (server: string, verb: string, id: string) => `${server}: ${verb === 'putUp' ? 'put up for sale' : 'taken off sale'}. Request ${id}.`,
+  doneNoReason: (server: string, verb: string, id: string) => `${server}: ${verb === 'putUp' ? 'put up for sale' : 'taken off sale'}. Request ${id}; the reason is not in History.`,
+  unknown: (id: string) => `Not confirmed: the API did not answer. Reload the server to see whether it changed before trying again. Request ${id}.`,
+  changed: 'Someone changed this server’s sale record since you opened the dialog. It has been read again; check the changes again.',
+  reading: 'Reading…',
+  denied: 'You can’t change sale settings: your role does not allow updating this server’s sale record.',
+  permissionUnknown: 'Whether you may change sale settings could not be checked.',
+  permissionChecking: 'Checking whether you may change sale settings…',
+  noSaleRecord: 'No sale record: register the server first.',
+  deleting: 'The sale record is being deleted.',
+  enabledLocked: 'While a server is for sale, only its Location can change here. Take it off sale to change its pool or cleaning policy.',
+  refusal: {
+    noCleaning: 'Refused: the server needs a cleaning policy to go on sale.',
+    cleaningMissing: (policy: string) => `Refused: cleaning policy ${policy} does not exist.`,
+    cleaningOwner: 'Refused: Fleet could not read cleaning policies just now. Try again shortly.',
+    noPool: 'Refused: the server needs a pool to go on sale.',
+    deviceState: (detail: string) => `Refused: ${detail}.`,
+    duplicate: 'Refused: another Device shares this server’s hardware identity. Resolve the duplicate first.',
+    enabledLocked: 'Refused: while a server is for sale, its pool and cleaning policy cannot change. Take it off sale first.',
+    reasonAnnotation: 'Refused: this API does not accept the change reason yet.',
+    denied: 'Refused: your role does not allow this change.',
+    notFound: 'Refused: the sale record no longer exists.',
+    invalid: (detail: string) => `Refused: ${detail}`,
+    other: (detail: string) => `The API refused the change: ${detail}`,
+  },
+} as const;
+
+/** The Rack page's elevation (proposal slice N3). Blank units are never called free. */
+export const RACK_WORDS = {
+  notRecorded: 'not recorded',
+  notRecordedHint: 'No record places equipment here. Unknown, not free.',
+  planned: 'Planned slot',
+  /** Why a device named in a rack banner is placed where it is: plain words, never "planned-slot fallback". */
+  issue: {
+    /** Its installation plan names the rack but no unit, and it reports no placement. */
+    noUnit: 'no unit recorded',
+    /** Its place comes from its installation plan: nothing reports where it is. */
+    planOnly: 'planned, no placement reported',
+  },
+  fromRecordsMark: '*',
+  /** A server unit's stage and health, for its tooltip and accessible name. */
+  mark: (stage: string, fromRecords: boolean, health: string) => `stage ${stage}${fromRecords ? ' from records' : ''}, health ${health}`,
+  unread: '?',
+  units: {
+    title: 'Units',
+    server: 'Servers',
+    used: 'Used',
+    other: 'Other devices',
+    planned: 'Planned',
+    unrecorded: 'Not recorded',
+    unrecordedHint: 'unknown, never free',
+    noHeight: 'Rack height is not recorded, so its units are not counted.',
+    incomplete: 'Some records are unavailable; unit counts are incomplete.',
+    of: (height: number) => `${height}U`,
+    value: (units: number) => `${units}U`,
+  },
+  servers: {
+    title: 'Servers in this rack',
+    none: 'No servers recorded in this rack.',
+    unavailable: 'Device records are unavailable, so the servers in this rack are unknown.',
+    select: 'Select rack servers',
+    selectHint: 'Opens All servers filtered to this rack, with its servers selected for a bulk action.',
+    fromRecords: '* Stage from records: no current summary.',
+    noStage: 'No stage',
+  },
+  facility: {
+    totals: (racks: number) => `Units across ${racks.toLocaleString('en-US')} ${racks === 1 ? 'rack' : 'racks'}`,
+    unmeasured: (racks: number) => `${racks.toLocaleString('en-US')} without a recorded height, not counted`,
+  },
+} as const;
+
+/** Bulk actions on the Servers list (proposal slice P3, decision D15 A). */
+export const BULK_WORDS = {
+  selected: (count: number) => `${count.toLocaleString('en-US')} selected`,
+  facilities: (count: number) => `${count.toLocaleString('en-US')} facilities`,
+  clear: 'Clear',
+  selectRow: (name: string) => `Select ${name}`,
+  selectShown: 'Select every server shown',
+  selectGroup: 'Select group',
+  selectGroupItem: (title: string, count: number) => `${title} (${count.toLocaleString('en-US')})`,
+  actions: {
+    putUp: 'Put up for sale',
+    takeOff: 'Take off sale',
+    qualify: 'Qualify',
+    retryDiscovery: 'Retry discovery',
+    retire: 'Retire',
+  },
+  /** The bar's one Actions menu: its trigger, and its groups. */
+  menu: {
+    trigger: (count: number) => `Actions (${count.toLocaleString('en-US')})`,
+    groups: { sale: 'Sale', power: 'Power', lifecycle: 'Lifecycle' },
+    power: { On: 'On', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Cycle' },
+  },
+  /** Actions whose slices are not built yet: shown disabled with the reason. */
+  later: {
+    qualify: 'Bulk qualification comes with slice 13.',
+    retryDiscovery: 'Bulk discovery retries come with slice 14.',
+    retire: 'Bulk retirement comes with slice 15.',
+  },
+  title: (action: string, count: number) => `${action} · ${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+  intro: {
+    putUp: 'Each server goes on sale in the pool, Location and cleaning policy below. Servers that are not qualified are skipped.',
+    takeOff: 'New machines can no longer land on these servers. Machines already running keep running until their customers release them.',
+    power: 'Fleet sends one power operation per server through its BMC. Servers held by a customer or by another operation are skipped.',
+  },
+  preflight: {
+    title: 'Preflight · before any write',
+    change: 'Will change',
+    done: 'Already done',
+    skip: 'Skipped',
+    none: '—',
+    check: 'Check with the API',
+    checking: 'Checking…',
+    checked: 'Checked with a server-side dry run. Nothing was written.',
+    stale: 'The choices changed since the check. Check again.',
+    impact: 'Impact, from a server-side dry run',
+    noImpact: 'No offering gains or loses free servers.',
+    gains: (offering: string, count: number) => `Offering ${offering} gains ${count.toLocaleString('en-US')} free ${count === 1 ? 'server' : 'servers'}.`,
+    drops: (offering: string, count: number) => `Offering ${offering} loses ${count.toLocaleString('en-US')} free ${count === 1 ? 'server' : 'servers'}.`,
+    power: (count: number) => `${count.toLocaleString('en-US')} power ${count === 1 ? 'operation' : 'operations'} would be created.`,
+    keepRunning: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server is' : 'servers are'} in use. Their customers keep running:`,
+    customer: (label: string, count: number) => `${label} · ${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+    refusedInCheck: (text: string) => `Refused in the check: ${text}`,
+    unknownInCheck: 'The check got no answer for this server.',
+    reading: 'Reading custody and power state…',
+    reasonNotRecorded: 'This API does not accept the change-reason annotation yet (fleet#441 is not deployed here), so the check ran without it. Running writes the change without that annotation; the results panel keeps the reason and the request ID.',
+  },
+  skip: {
+    noSaleRecord: 'No sale record: register the server first.',
+    planned: 'Planned: no server is attached yet, so it cannot be put on sale.',
+    deleting: 'Its sale record is being deleted.',
+    otherNamespace: 'Its sale record is in another namespace; put it up for sale on its own.',
+    qualifyFirst: (stage: string) => `Stage ${stage}: qualify first.`,
+    retired: 'Retired.',
+    noDevice: 'No Device record, so no BMC to send it to.',
+    notOffered: (action: string) => `${action} is not offered by its BMC.`,
+    readFailed: 'Custody or power operations could not be read.',
+  },
+  done: {
+    forSale: 'Already for sale.',
+    offSale: 'Already off sale.',
+    on: 'Already on.',
+    off: 'Already off.',
+  },
+  reason: 'Reason (required, goes to each server\'s History)',
+  reasonHint: 'Say why, for History: a ticket, a change number, a delivery.',
+  typeCount: (count: number) => `Type ${count.toLocaleString('en-US')} to confirm`,
+  request: (id: string, count: number) => `Request ${id} groups all ${count.toLocaleString('en-US')} writes in History.`,
+  cancel: 'Cancel',
+  run: (action: string, count: number) => `${action} · ${count.toLocaleString('en-US')}`,
+  runWithoutReason: (action: string, count: number) => `${action} without the reason · ${count.toLocaleString('en-US')}`,
+  nothingToDo: 'No selected server would change.',
+  results: {
+    title: (action: string, count: number) => `${action} · ${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+    running: 'Running',
+    finished: 'Finished',
+    meta: (id: string, reason: string) => `Request ${id} · reason: ${reason}`,
+    done: 'Done',
+    failed: 'Failed',
+    unknown: 'Unknown',
+    skipped: 'Skipped',
+    queued: 'Queued',
+    sent: 'Sent',
+    failedFirst: 'Failed first',
+    noRollback: 'Servers that succeeded keep the change; nothing is rolled back. Unknown is not counted as done or failed.',
+    lostReply: 'Sent; no answer. It may have applied: check again.',
+    notSeenYet: 'Checked again: not seen yet. It may still apply; check again later.',
+    retried: (id: string) => `Retried under request ${id}`,
+    runningBlock: 'A batch is running. Wait for it to finish.',
+    unknownBlock: 'Check or dismiss the last results first: some servers are still Unknown.',
+    leaveWarning: 'A bulk action is still running in this tab. Leaving stops the servers not yet sent.',
+    doneCount: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
+    retryFailed: (count: number) => `Retry failed (${count.toLocaleString('en-US')})`,
+    selectFailed: 'Select failed and unknown',
+    checkUnknown: 'Check unknown',
+    dismiss: 'Dismiss results',
+    openServer: 'Open server',
+    retryNote: 'Retry runs preflight again on the failed servers only.',
+    tabNote: 'Keep this tab open while it runs: the batch runs in your browser (D15 A).',
+  },
+  permission: {
+    sale: (reason: string) => `Sale settings: ${reason}`,
+    power: 'Power operator permission is not available.',
+    checking: 'Checking permission…',
+  },
+} as const;
+
+/** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
+export const OPERATIONS_WORDS = {
+  tab: 'Operations',
+  kinds: {
+    DevicePowerOperation: { running: 'Power', ended: 'Power' },
+    DeviceCommissioning: { running: 'Qualifying', ended: 'Qualification' },
+    DeviceWipe: { running: 'Wiping', ended: 'Wipe' },
+    DeviceInstallation: { running: 'Installing', ended: 'Install' },
+  },
+  kindFilter: {
+    DevicePowerOperation: 'Power',
+    DeviceCommissioning: 'Qualification',
+    DeviceWipe: 'Wipe',
+    DeviceInstallation: 'Install',
+  },
+  phases: {
+    Pending: 'Waiting to start',
+    Admitted: 'Admitted',
+    Dispatched: 'Sent to the site',
+    Verifying: 'Verifying',
+    Succeeded: 'Succeeded',
+    Failed: 'Failed',
+    Cancelled: 'Cancelled',
+    unknown: 'Phase not reported',
+  },
+  timing: {
+    slow: 'Taking longer than expected',
+    slowHint: (expected: string) => `Past its expected ${expected}.`,
+    overdue: 'Needs action',
+    overdueHint: (deadline: string) => `Past the deadline Fleet set when it admitted the operation (${deadline}). Fleet fails it shortly after; check the site.`,
+  },
+  columns: { server: 'Server', operation: 'Operation', started: 'Started', deadline: 'Deadline', request: 'Request', outcome: 'Outcome' },
+  filters: { kind: 'Kind', facility: 'Facility', request: 'Request', all: 'All' },
+  none: 'No operations running or ended in the last 24 hours.',
+  noneMatch: 'No operations match these filters.',
+  unreadable: (kinds: string) => `These could not be read, so they are not listed: ${kinds}.`,
+  blank: '—',
+  unknown: 'Not known: custody could not be read',
+  running: (count: number) => `${count.toLocaleString('en-US')} running`,
+  ended: (count: number) => `${count.toLocaleString('en-US')} ended in the last 24 h`,
+  bulk: {
+    title: 'Bulk requests',
+    line: (action: string, done: number, total: number, running: boolean) => `${action} · ${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} sent${running ? '' : ' · finished'}`,
+    open: 'Open results in All servers',
+    filter: 'Show its operations',
+    hint: 'A bulk request runs in this tab and is one group here; its power operations carry its request ID.',
+  },
+} as const;
+
+/** Server page › History (proposal slice P5): changes, operations and notes in one timeline, newest first. */
+export const HISTORY_WORDS = {
+  title: 'History',
+  filters: { all: 'All', change: 'Changes', operation: 'Operations', note: 'Notes' },
+  actors: { label: 'Actor', all: 'All', person: 'People', fleet: 'Fleet controllers' },
+  categories: { change: 'Change', operation: 'Operation', note: 'Note' },
+  fleet: 'Fleet',
+  today: 'Today',
+  yesterday: 'Yesterday',
+  noTime: '—',
+  time: (hhmm: string) => `${hhmm} UTC`,
+  dateTime: (date: string, hhmm: string) => `${date} ${hhmm} UTC`,
+  /** Dates read as "10 Dec 2026", in UTC, the same for staff in every office. */
+  date: (at: Date) => at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }),
+  reason: 'Reason',
+  bulk: (id: string) => `Part of request ${id}`,
+  bulkCount: (servers: number) => `${servers.toLocaleString('en-US')} ${servers === 1 ? 'server' : 'servers'}`,
+  bulkTitle: (id: string) => `Request ${id}`,
+  bulkDescription: 'The writes made under this request across servers, newest first, read from the 30 days that hold this entry and the 30 days before. Fleet’s outcomes of those writes are on each server’s History.',
+  bulkPartial: (shown: number) => `Showing the first ${shown.toLocaleString('en-US')} entries; the request wrote more.`,
+  bulkLoading: 'Reading the request’s entries…',
+  bulkClose: 'Close',
+  loadOlder: 'Load older entries',
+  loading: 'Reading the history…',
+  empty: 'No changes or operations recorded for this server in this window.',
+  emptyFiltered: 'Nothing matches these filters.',
+  window: (days: number) => `Last ${days} days`,
+  unreadable: (reason: string) => `History could not be read: ${reason}`,
+  count: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'entry' : 'entries'}`,
+  source: 'From Fleet’s activity policies, as Milo records them.',
+  notes: {
+    coming: 'Notes are coming: this API does not serve them yet.',
+    unreadable: (reason: string) => `Notes could not be read: ${reason}`,
+    title: 'Add a note',
+    types: { Note: 'Note', WipeRecord: 'Wipe record', Ticket: 'Ticket' } as Record<string, string>,
+    type: 'Type',
+    text: 'Note',
+    textHint: 'Notes cannot be changed or withdrawn; the API records you as the author. Do not paste passwords or secrets.',
+    link: 'Link (ticket, photo, doc), optional',
+    linkInvalid: 'A link must start with https:// and have no spaces.',
+    add: 'Add note',
+    adding: 'Adding…',
+    added: 'Note added.',
+    failed: (reason: string) => `The note was not added: ${reason}`,
+    noCaller: (reason: string) => `Your username could not be read, so the note was not sent: ${reason}`,
+    textCount: (used: number, max: number) => `${used.toLocaleString('en-US')} of ${max.toLocaleString('en-US')} characters`,
+    by: (author: string) => `Added by ${author}`,
+    openLink: 'Open link',
+  },
+} as const;

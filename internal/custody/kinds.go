@@ -268,6 +268,11 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
 				}
 			}
+			if allocationName(installation) != "" {
+				if refusal := checkPredecessor(ctx, admission); refusal != nil {
+					return refusal
+				}
+			}
 			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
 				return refusal
 			}

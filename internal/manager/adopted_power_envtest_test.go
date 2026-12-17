@@ -14,11 +14,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
 )
 
@@ -495,4 +497,92 @@ func earlierAdoptedFirstRead(t *testing.T, n int, reason string) {
 			t.Fatalf("operation = %+v", operation.Spec)
 		}
 	}
+}
+
+// TestThePowerRequestConditionReportsWhatCustodyDecides reads the condition
+// after each decision of the real coordinator and simulator site: a wait for
+// stale discovery behind a hung BMC, a success, and a server that ignores the
+// command.
+func TestThePowerRequestConditionReportsWhatCustodyDecides(t *testing.T) {
+	e := startEnv(t)
+	expiry := NewPowerExpiry()
+	e.loop.Power = expiry
+	p := e.allocateWithPower(67, "Off")
+	require := func(power string, status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		p.event()
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+			t.Fatal(err)
+		}
+		got := apimeta.FindStatusCondition(p.machine.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
+		if got == nil || got.Status != status || got.Reason != reason || got.ObservedGeneration != p.machine.Generation || p.machine.Status.Power.State != power {
+			t.Fatalf("power %+v, condition %+v, want %s, %s %s", p.machine.Status.Power, got, power, status, reason)
+		}
+		if strings.Contains(got.Message, p.device) || strings.Contains(got.Message, p.allocation.Name) {
+			t.Fatalf("the customer's message names the server or the operation: %s", got.Message)
+		}
+	}
+	only := func(count int) *ops.DevicePowerOperation {
+		t.Helper()
+		operations := p.operations()
+		if len(operations) != count {
+			t.Fatalf("power operations = %v, want %d", keys(operations), count)
+		}
+		return operations[custody.PowerName(p.allocation.Name, p.machine.Generation)]
+	}
+	require("Off", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "On" })
+	require("Off", metav1.ConditionFalse, fleetv1.ReasonPowerInProgress)
+	operation := only(1)
+
+	lapsed := fixture.Enrollment{namespace + "/" + p.device: e.enrollment[namespace+"/"+p.device]}
+	if err := fixture.DiscoverPower(e.ctx, e.admin, lapsed, time.Now().Add(-3*time.Hour), simwork.Observe(e.store)); err != nil {
+		t.Fatal(err)
+	}
+	device := &inventory.Device{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: p.device}, device); err != nil {
+		t.Fatal(err)
+	}
+	apimeta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: metav1.ConditionUnknown, Reason: custody.ReasonBMCSystemUnanswered, Message: "the System did not answer", ObservedGeneration: device.Generation})
+	device.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(time.Now().Add(-3 * time.Hour))
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	e.until("the request waits for discovery", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation.Status.Phase == ops.PhasePending && operation.Status.Reason == custody.ReasonDiscoveryNotCurrent
+	})
+	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
+	version := p.machine.ResourceVersion
+	p.settle()
+	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
+	if p.machine.ResourceVersion != version {
+		t.Fatal("waiting wrote the Machine again with nothing changed")
+	}
+	only(1)
+	if len(expiry.events) != 1 {
+		t.Fatalf("the loop announced the stale reading %d times, want once", len(expiry.events))
+	}
+
+	e.discover(p.device)
+	if phase := e.ended(operation); phase != ops.PhaseSucceeded {
+		t.Fatalf("power ended %s %s", phase, operation.Status.Reason)
+	}
+	require("On", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
+
+	p.setServer(func(s *simwork.Server) { s.Unresponsive = true })
+	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "Off" })
+	require("On", metav1.ConditionFalse, fleetv1.ReasonPowerInProgress)
+	if phase := e.ended(only(2)); phase != ops.PhaseFailed {
+		t.Fatalf("power ended %s, want Failed", phase)
+	}
+	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerResultUnknown)
+	p.settle()
+	only(2)
+	time.Sleep(1100 * time.Millisecond)
+	e.discover(p.device)
+	require("On", metav1.ConditionFalse, fleetv1.ReasonPowerFailed)
+	only(2)
 }

@@ -180,7 +180,9 @@ On this path the manager also serves a bound Machine's `spec.powerState`.
 After each power projection it asks the allocator for the power the Machine
 states, and the allocator creates a `DevicePowerOperation` only when one is
 due, as [customer power](../development/device-custody.md#device-power-operations)
-describes. An unset `powerState` leaves power unmanaged. A Machine that sets
+describes. An unset `powerState` leaves power unmanaged. The Machine's
+`PowerRequestFulfilled` condition says whether its request is met, and if not,
+[why](../development/device-custody.md#why-a-power-request-waits). A Machine that sets
 `spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
 create the Machine without it, then an Installation that names the Machine.
 The simulator overlay does not serve power and still refuses `powerState: On`.
@@ -279,6 +281,7 @@ Git. The Pod does not start until the two required objects exist.
 | | `dispatch` | `true` for the site to start delivered assignments; see [dispatch](#dispatch) |
 | Secret `fleet-site-bmc` | `<namespace>_<device>.username`, `<namespace>_<device>.password`, `<namespace>_<device>.tlsPublicKeySHA256` | Each Device's BMC credential and the key an operator approved; see [credential names](#credential-names) |
 | ConfigMap `fleet-site-bmc-proxy`, optional | `url` | One [proxy](#reaching-bmcs) for every BMC connection |
+| ConfigMap `fleet-site-bmc-networks` | `networks` | The [BMC management networks](#bmc-management-networks). The Pod starts without it, but refuses every BMC assignment |
 
 A new server needs one thing at the site, to be powered or installed: its
 three keys in `fleet-site-bmc`. Its BMC endpoint, Redfish System and system
@@ -399,6 +402,40 @@ that is cancelled or runs out of time while the proxy is still answering the
 
 The proxy and whatever network path it uses belong to the environment. This repository ships none. No proxy has run against a real
 BMC network.
+
+### BMC management networks
+
+A hardware site connects only to a BMC endpoint inside the management
+networks configured for it: key `networks` of the ConfigMap
+`fleet-site-bmc-networks`, which the Deployment passes as
+`FLEET_BMC_NETWORKS`. It is a comma-separated list of IPv4 networks in CIDR
+form with their host bits zero, such as `192.0.2.0/24,198.51.100.0/25`. A
+network that spans every address, `0.0.0.0/0`, or a value in any other form
+stops the site at start.
+
+The site checks the endpoint the admitted snapshot names before it reads the
+Device's credential or opens any connection, and checks it whether or not a
+[proxy](#reaching-bmcs) carries the connection. An endpoint outside the
+networks is refused with `NotEnrolled`: `the BMC endpoint is outside this
+site's management networks`. Without the ConfigMap the site still starts and
+runs no BMC work: it refuses every assignment with `NotEnrolled`, `this site
+has no BMC management networks configured, so it connects to no BMC`.
+
+The check covers every operation that reaches a BMC, management sessions and
+BMC resets included, and both protocols: Redfish and the
+[IPMI reset](#ipmi-resets). A refused reset sends nothing over either.
+
+The check keeps an inventory record from turning the site into a connection
+source towards any host it can reach. List only the networks that hold BMCs.
+Over Redfish, the site's credentials go only to the BMC whose key an operator
+approved. IPMI has no such key, so for an IPMI reset the networks are what
+limits which hosts the site logs in to.
+
+[BMC discovery](bmc-discovery.md) is a separate process and does not read this
+setting.
+
+A Redfish lab site reads the same variable and applies it when set. Unset,
+it reaches any endpoint, as the lab's emulated BMC needs no list.
 
 ### A management controller that stops answering
 
@@ -561,11 +598,15 @@ one or reports another system. It sends nothing, and the reset fails.
 Enable it only where the BMCs sit on a management network that nothing but the
 site and its operators can reach.
 
-**Network path.** IPMI uses UDP port 623. A site with no proxy sends it to the
-BMC directly, so no proxy's list of allowed addresses limits where it goes. A site with a `FLEET_BMC_PROXY` sends it through that proxy, which
-must be `http://host:port` and accept `CONNECT-UDP` ([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298))
-over HTTP/1.1. A site with a `socks5://` proxy, which Redfish
-accepts, stops at start if IPMI resets are enabled, so leave them off there.
+**Network path.** IPMI uses UDP port 623. A hardware site sends it only to an
+address inside its [BMC management networks](#bmc-management-networks), and
+checks that before it reads the credential. A site with no proxy sends it to the
+BMC directly, so there those networks are Fleet's only limit on where it goes. A
+site with a `FLEET_BMC_PROXY` sends it through that proxy, which must be
+`http://host:port` and accept `CONNECT-UDP`
+([RFC 9298](https://www.rfc-editor.org/rfc/rfc9298)) over HTTP/1.1. A site with
+a `socks5://` proxy, which Redfish accepts, stops at start if IPMI resets are
+enabled, so leave them off there.
 
 With Envoy as the proxy:
 

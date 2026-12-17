@@ -13,9 +13,20 @@ import { displayLabel } from '../lib/display-names';
 import { RackSlotDevice } from './rack-slot-device';
 import { EquipmentTable } from './equipment-table';
 import { CapacityBar, useTelemetry } from './power-telemetry';
+import { StatStrip, type Tone } from './fleet-ui';
+import { RACK_WORDS, type HealthKey } from '../../../shared/wording';
+import { rackUnitCounts, sumUnitCounts } from '../lib/rack-units';
 
 /** How the elevation links a device-in-slot: to its record, or to a selection on the rack page. */
 export interface RackSelection { href: (slot: EquipmentPlacement) => string; selectedKey?: string }
+
+/** A server's stage and health on the elevation (slice N3): the unit's colour, its stage word and its health dot. */
+export interface SlotMark {
+  stage?: string;
+  tone?: Tone;
+  health: HealthKey;
+  fromRecords?: boolean;
+}
 
 export function inventoryHref(kind: string, namespace?: string, name?: string) {
   const params = new URLSearchParams({ kind });
@@ -32,7 +43,7 @@ export function rackGeometry(slot: InventorySlot, rack: PhysicalRecord) {
  * unit + 1), so a placement's row never moves. Entries are in visual order,
  * top to bottom, so arrow keys follow the drawing.
  */
-function RackFace({ occupants, height, side, selection, inventory, unit }: { occupants: RackOccupant[]; height: number; side: RackFaceName; selection?: RackSelection; inventory: Inventory; unit: number }) {
+function RackFace({ occupants, height, side, selection, inventory, unit, marks }: { occupants: RackOccupant[]; height: number; side: RackFaceName; selection?: RackSelection; inventory: Inventory; unit: number; marks?: (slot: EquipmentPlacement) => SlotMark | undefined }) {
   const plans = faceOccupancy(occupants, side)
     .sort((first, second) => first.position - second.position || first.entry.key.localeCompare(second.entry.key));
   const laneEnds: number[] = [];
@@ -43,11 +54,20 @@ function RackFace({ occupants, height, side, selection, inventory, unit }: { occ
     return { ...plan, lane };
   });
   const entries: ReactNode[] = [];
+  const recordedAt = (value: number) => plans.some(plan => value >= plan.position && value < plan.position + plan.height);
   for (let value = height; value >= 1; value--) {
-    const recorded = plans.some(plan => value >= plan.position && value < plan.position + plan.height);
     entries.push(<li key={value} className="inventory-rack-unit" style={{ gridRow: height - value + 1, gridColumn: '1 / -1' }}>
-      <span>U{value}</span>{!recorded && <span className="inventory-muted" aria-label="Occupancy unverified">—</span>}
+      <span>U{value}</span>
     </li>);
+    // A run of units no record names reads "not recorded" once, across the run: unknown, never free.
+    if (!recordedAt(value) && (value === height || recordedAt(value + 1))) {
+      let bottom = value;
+      while (bottom > 1 && !recordedAt(bottom - 1)) bottom--;
+      const span = value - bottom + 1;
+      entries.push(<li key={`gap-${value}`} className="inventory-rack-gap" title={RACK_WORDS.notRecordedHint} data-testid="rack-unrecorded" data-units={span} style={{ gridRow: `${height - value + 1} / span ${span}`, gridColumn: '2 / -1' }}>
+        <span>{RACK_WORDS.notRecorded}</span>
+      </li>);
+    }
     for (const plan of placed) if (plan.position + plan.height - 1 === value) entries.push(planEntry(plan));
   }
 
@@ -62,8 +82,12 @@ function RackFace({ occupants, height, side, selection, inventory, unit }: { occ
         const range = plan.height === 1 ? `U${plan.position}` : `U${plan.position}–U${top}`;
         const label = [name, range, `${plan.height}U`, plan.entry.basis, plan.far ? `mounted ${plan.mounted}` : undefined, depthLabel(plan.depth), overlap ? 'records disagree: overlapping placements on this face' : undefined].filter(Boolean).join(' · ');
         const selected = selection?.selectedKey === plan.entry.key;
-        return <li key={plan.entry.key} className={`inventory-rack-plan${plan.far ? ' inventory-rack-plan-far' : ''}`} data-far={plan.far ? '' : undefined} data-depth={plan.depth.source === 'unknown' ? 'unknown' : plan.depth.full ? 'full' : 'half'} data-selected={selected ? '' : undefined} style={{ gridRow: `${height - top + 1} / span ${plan.height}`, gridColumn: plan.lane + 2 }}>
-          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={selection ? selection.href(plan.entry) : inventoryHref(plan.entry.kind, record.metadata.namespace, record.metadata.name)} selected={selected} inventory={inventory} />
+        // A planned slot with no device yet is drawn as a dashed outline; a server carries its stage colour and health dot.
+        // With Device records unreadable no plan is known to lack a device, so none is drawn as planned.
+        const planned = plan.entry.kind === 'DeviceClaim' && !plan.entry.devices.length && !inventory.issues?.Device;
+        const mark = planned ? undefined : marks?.(plan.entry);
+        return <li key={plan.entry.key} className={`inventory-rack-plan${plan.far ? ' inventory-rack-plan-far' : ''}`} data-far={plan.far ? '' : undefined} data-planned={planned ? '' : undefined} data-stage-tone={mark?.tone} data-health={mark?.health} data-depth={plan.depth.source === 'unknown' ? 'unknown' : plan.depth.full ? 'full' : 'half'} data-selected={selected ? '' : undefined} style={{ gridRow: `${height - top + 1} / span ${plan.height}`, gridColumn: plan.lane + 2 }}>
+          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={selection ? selection.href(plan.entry) : inventoryHref(plan.entry.kind, record.metadata.namespace, record.metadata.name)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
         </li>;
   }
 
@@ -87,7 +111,7 @@ export function rackPlacements(rack: PhysicalRecord, inventory: Inventory) {
 /** Pixels per rack unit: a device's name fits one unit. */
 export const UNIT_PX = 18;
 
-export function RackOverview({ rack, inventory, selection, toolbar }: { rack: PhysicalRecord; inventory: Inventory; selection?: RackSelection; toolbar?: ReactNode }) {
+export function RackOverview({ rack, inventory, selection, toolbar, marks }: { rack: PhysicalRecord; inventory: Inventory; selection?: RackSelection; toolbar?: ReactNode; marks?: (slot: EquipmentPlacement) => SlotMark | undefined }) {
   const [face, setFace] = useState<'both' | 'front' | 'rear'>('both');
   const slots = rackPlacements(rack, inventory);
   const positioned = slots.filter(slot => equipmentGeometry(slot, rack));
@@ -98,7 +122,7 @@ export function RackOverview({ rack, inventory, selection, toolbar }: { rack: Ph
     <aside className="inventory-elevation">
       <div className="inventory-list-heading"><Title as="h3" level={5}>Rack elevation</Title><span>{height ? `${height}U` : 'Height unknown'}</span></div>
       <div className="inventory-elevation-toolbar"><ButtonGroup className="inventory-face-switch" aria-label="Rack faces">{(['both', 'front', 'rear'] as const).map(value => <Button type={face === value ? 'primary' : 'secondary'} theme={face === value ? 'light' : 'outline'} size="small" key={value} htmlType="button" aria-pressed={face === value} onClick={() => setFace(value)}>{value === 'both' ? 'Front + rear' : value === 'front' ? 'Front' : 'Rear'}</Button>)}</ButtonGroup>{toolbar}</div>
-      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Devices remain listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} />)}</div>}
+      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Devices remain listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} marks={marks} />)}</div>}
     </aside>
   </section>;
 }
@@ -123,18 +147,34 @@ function RackPower({ rack, inventory }: { rack: PhysicalRecord; inventory: Inven
   return <span className="inventory-rack-power">{feeds.map(feed => <CapacityBar key={feed.metadata.name} feed={feed} reading={source.read({ kind: 'PowerFeed', namespace: feed.metadata.namespace, name: feed.metadata.name })} now={now} source={source} compact />)}</span>;
 }
 
-/** Racks in one dense table: Rack | Height | Equipment | Power. A rack whose placements need checking carries the elevation's colour edge. */
+/** A rack's used, planned and not-recorded units (slice N3); unknown while placements are unreadable. */
+function unitCounts(rack: PhysicalRecord, slots: EquipmentPlacement[], inventory: Inventory) {
+  // Used, planned and not recorded need no server test: servers and other devices both count as used.
+  return inventory.issues?.Device || inventory.issues?.DeviceClaim ? undefined : rackUnitCounts(rack, slots, () => false);
+}
+
+/**
+ * Racks in one dense table: Rack | Height | Equipment | Used | Planned | Not
+ * recorded | Power. A rack whose placements need checking carries the
+ * elevation's colour edge. Not recorded is never free.
+ */
 export function RacksTable({ racks, inventory, label = 'Racks' }: { racks: PhysicalRecord[]; inventory: Inventory; label?: string }) {
   const incomplete = !!inventory.issues?.DeviceClaim || !!inventory.issues?.Device;
+  const U = RACK_WORDS.units;
+  const units = (value: number | undefined) => value === undefined ? <span title={U.incomplete}>{RACK_WORDS.unread}</span> : U.value(value);
   return <div className="inventory-scroll"><Table aria-label={label} className="inventory-dense-table">
-    <TableHeader><TableRow><TableHead>Rack</TableHead><TableHead>Height</TableHead><TableHead>Devices</TableHead><TableHead>Power</TableHead></TableRow></TableHeader>
+    <TableHeader><TableRow><TableHead>Rack</TableHead><TableHead>Height</TableHead><TableHead>Devices</TableHead><TableHead>{U.used}</TableHead><TableHead>{U.planned}</TableHead><TableHead title={U.unrecordedHint}>{U.unrecorded}</TableHead><TableHead>Power</TableHead></TableRow></TableHeader>
     <TableBody>{racks.map(rack => {
       const slots = rackPlacements(rack, inventory);
+      const counts = unitCounts(rack, slots, inventory);
       const { attention, note } = rackAttention(rack, slots, inventory);
       return <TableRow key={slotKey(rack.metadata.namespace, rack.metadata.name)} data-attention={attention}>
         <TableCell title={note}><Link to={inventoryHref('Rack', rack.metadata.namespace, rack.metadata.name)}>{displayLabel(rack)}</Link>{note && <span className="inventory-visually-hidden"> · {note}</span>}</TableCell>
         <TableCell className="inventory-numeric">{rack.spec.heightUnits ? `${rack.spec.heightUnits}U` : '?'}</TableCell>
         <TableCell className="inventory-numeric">{inventory.issues?.DeviceClaim && !slots.length ? '?' : incomplete ? <span data-tone="warning" title="Some equipment records are unavailable">{slots.length}+</span> : slots.length}</TableCell>
+        <TableCell className="inventory-numeric" data-units="used">{units(counts?.used)}</TableCell>
+        <TableCell className="inventory-numeric" data-units="planned">{units(counts?.planned)}</TableCell>
+        <TableCell className="inventory-numeric" data-units="unrecorded" title={U.unrecordedHint}>{units(counts?.unrecorded)}</TableCell>
         <TableCell><RackPower rack={rack} inventory={inventory} /></TableCell>
       </TableRow>;
     })}</TableBody>
@@ -144,7 +184,24 @@ export function RacksTable({ racks, inventory, label = 'Racks' }: { racks: Physi
 /** A Facility's racks. An unreadable rack collection is unknown, never empty. */
 export function FacilityRacks({ facility, inventory }: { facility: PhysicalRecord; inventory: Inventory }) {
   const racks = facilityRacks(facility, inventory);
-  return inventory.issues?.Rack ? <p>Rack details unavailable.</p> : racks.length ? <RacksTable racks={racks} inventory={inventory} label="Facility racks" /> : <p className="inventory-muted">No racks recorded.</p>;
+  if (inventory.issues?.Rack) return <p>Rack details unavailable.</p>;
+  if (!racks.length) return <p className="inventory-muted">No racks recorded.</p>;
+  // The facility's units: the racks' sums, with racks of unknown height named apart, never counted as zero.
+  const counts = racks.map(rack => unitCounts(rack, rackPlacements(rack, inventory), inventory));
+  const unread = counts.some(count => count === undefined) && (inventory.issues?.Device || inventory.issues?.DeviceClaim);
+  const total = sumUnitCounts(counts);
+  const U = RACK_WORDS.units;
+  const F = RACK_WORDS.facility;
+  return <div className="flex flex-col gap-2">
+    {!unread && <StatStrip label={F.totals(racks.length)} testId="facility-unit-totals" items={[
+      { key: 'height', label: F.totals(racks.length), value: U.value(total.height) },
+      { key: 'used', label: U.used, value: U.value(total.used) },
+      { key: 'planned', label: U.planned, value: U.value(total.planned) },
+      { key: 'unrecorded', label: `${U.unrecorded} (${U.unrecordedHint})`, value: U.value(total.unrecorded) },
+    ]} />}
+    {!unread && total.unmeasured > 0 && <p className="inventory-muted">{F.unmeasured(total.unmeasured)}</p>}
+    <RacksTable racks={racks} inventory={inventory} label="Facility racks" />
+  </div>;
 }
 
 /** Facility rack count, for the tab label. */

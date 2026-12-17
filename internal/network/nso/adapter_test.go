@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -118,6 +119,20 @@ func (n networkUse) AuthorizeNetworkUse(_ context.Context, _ string, network fle
 		return errors.New("network use denied")
 	}
 	return nil
+}
+
+func TestCheckRefusesAnInterfaceNameNoClaimTakes(t *testing.T) {
+	ready := &networkingv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "customer-a", Namespace: "default", Generation: 1},
+		Status: networkingv1.NetworkStatus{Conditions: []metav1.Condition{{Type: networkingv1.NetworkReady, Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: "Ready", LastTransitionTime: metav1.Now()}}}}
+	adapter, _, _, machine, _ := fixture(t, ready)
+	adapter.Authorizer = networkUse{"default/customer-a": true}
+	for name, want := range map[string]error{strings.Repeat("a", 15): nil, strings.Repeat("a", 16): network.ErrInterfaceName} {
+		named := *machine
+		named.Spec.NetworkInterfaces = []fleetv1.NetworkInterfaceRequest{{Name: name, Network: fleetv1.NamespacedReference{Name: "customer-a"}}}
+		if err := adapter.Check(context.Background(), &named, "fixture"); !errors.Is(err, want) {
+			t.Errorf("a name of %d characters: %v, want %v", len(name), err, want)
+		}
+	}
 }
 
 // TestCheckRefusesAnotherTenantsNetworkAndFailsClosed refuses an interface on

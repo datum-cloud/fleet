@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-discovery-power-refresh-reader
+  annotations:
+    kubernetes.io/display-name: Fleet Discovery Power Refresh Reader
+    kubernetes.io/description: BMC discovery with refreshAfterPowerOperations. Reads DeviceCustodies, so a power operation that ended without proving the server's power state gets one BMC read. This is read access to every DeviceCustody in the project, so bind it only to BMC discovery's identity.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/devicecustodies.get
+    - fleet.datumapis.com/devicecustodies.list
+    - fleet.datumapis.com/devicecustodies.watch

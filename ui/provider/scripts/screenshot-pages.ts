@@ -32,8 +32,11 @@ export interface CapturePage {
   element?: string;
   /** Viewport names to capture; defaults to every viewport that is not opt-in. */
   viewports?: string[];
-  /** Selectors to click (tap, on touch viewports) in order after `ready`, such as a port tile and then its card's More. */
-  click?: string | string[];
+  /**
+   * Selectors to click (tap, on touch viewports) in order after `ready`, such as a port tile and then its card's More.
+   * A `{ fill, text }` step types text into a field instead, such as a dialog's reason.
+   */
+  click?: string | (string | { fill: string; text: string })[];
 }
 
 export const VIEWPORTS: Viewport[] = [
@@ -52,20 +55,30 @@ const record = (kind: string, name: string, extra = '') => `${INVENTORY}?kind=${
 export const PAGES: CapturePage[] = [
   { name: 'inventory-list', path: INVENTORY, ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'hardware-models', path: '/plugins/metal-datumapis-com/inventory?kind=Manufacturer', ready: '[data-testid="fleet-plugin-inventory-list"] table' },
-  { name: 'capacity-list', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  { name: 'capacity-list', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  // Servers › Overview (slice P2) over the 2,000-server fixture: facility cards, then the capacity table.
+  { name: 'servers-overview', path: '/plugins/metal-datumapis-com?fixture=fleet-scale', ready: '[data-testid="fleet-plugin-facility-card"]', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  { name: 'servers-overview-table', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&overview=table', ready: '[data-testid="fleet-plugin-overview-capacity"] table', viewports: ['desktop-light', 'desktop-dark'] },
+  { name: 'servers-overview-small', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-facility-card"]', viewports: ['desktop-light', 'phone'] },
+  // The Servers list at fleet scale: 2,000 synthetic servers over three sites (src/lib/fleet-scale-fixture.ts).
+  { name: 'servers-fleet-scale', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&tab=all', ready: '[data-testid="fleet-plugin-server-total"]', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
+  { name: 'servers-fleet-scale-grouped', path: '/plugins/metal-datumapis-com?fixture=fleet-scale&view=needs-attention&group=rack', ready: '[data-testid="fleet-plugin-server-group-title"]', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'capacity-pool', path: '/plugins/metal-datumapis-com?namespace=fleet-provider&pool=central-metal', ready: '[data-testid="fleet-plugin-capacity-filter"]', viewports: ['desktop-light'] },
   // The Reserve dialog: what a reservation does before a project is chosen, then in a pool no offering sells, where Reserve also adds the reserved-only offering.
-  { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
-  { name: 'capacity-set-location', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-13"]', 'role=menuitem[name=/^Set Location…/]'], viewports: ['desktop-light', 'phone'] },
-  { name: 'capacity-reserve-no-offering', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]', '[data-testid="fleet-plugin-reserve-capacity-form"] [role="combobox"]', 'role=option[name="Example Org / Alpha"]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-reserve', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone', 'phone-dark'] },
+  { name: 'capacity-set-location', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-13"]', 'role=menuitem[name=/^Set Location…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-reserve-no-offering', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]', '[data-testid="fleet-plugin-reserve-capacity-form"] [role="combobox"]', 'role=option[name="Example Org / Alpha"]'], viewports: ['desktop-light', 'phone'] },
   // A server no profile fits: Reserve is blocked, with the way to Profiles.
-  { name: 'capacity-reserve-no-fit', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-03"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-reserve-no-fit', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-03"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone'] },
   // Release: what the project loses.
-  { name: 'capacity-release', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light'] },
+  { name: 'sale-put-up', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'sale-put-up-preflight', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]', { fill: '[data-testid="fleet-plugin-sale-reason"]', text: 'Qualified; rack A01 ready for sale' }, '[data-testid="fleet-plugin-sale-check"]', '[data-testid="fleet-plugin-sale-confirm"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'sale-take-off-preflight', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Take off sale…/]', { fill: '[data-testid="fleet-plugin-sale-reason"]', text: 'PDU swap in rack A01, change CHG-77' }, '[data-testid="fleet-plugin-sale-check"]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-release', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-04"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light'] },
   // Machines across consumer projects: every state the tab derives, one project's view, a bound and a waiting Machine.
   // A reservation that takes the server back when it ends, with its Machine running: Release names the Machine and turns destructive; Edit pre-fills the choice.
-  { name: 'capacity-release-take-back', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light', 'phone'] },
-  { name: 'capacity-edit-reservation', path: '/plugins/metal-datumapis-com', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Edit reservation…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-release-take-back', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Release reservation…/]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'capacity-edit-reservation', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-09"]', 'role=menuitem[name=/^Edit reservation…/]'], viewports: ['desktop-light', 'phone'] },
   { name: 'machine-detail-reclaimed', path: '/plugins/metal-datumapis-com/machines?project=example-project-charlie&namespace=default&machine=reserved-04', ready: '[data-testid="fleet-plugin-machine-details"]', viewports: ['desktop-light', 'phone'] },
   { name: 'machine-list', path: '/plugins/metal-datumapis-com/machines', ready: '[data-testid="fleet-plugin-machine-table"] table' },
   { name: 'machine-project', path: '/plugins/metal-datumapis-com/machines?project=example-project-alpha', ready: '[data-testid="fleet-plugin-project-view"] [data-testid="fleet-plugin-machine-table"] table', viewports: ['desktop-light', 'desktop-dark', 'phone', 'phone-dark'] },
@@ -95,7 +108,13 @@ export const PAGES: CapturePage[] = [
   { name: 'rack-power-redundancy', path: record('Rack', 'example-rack-a01', '&tab=power'), ready: '.inventory-rack-tab[data-tab="power"]' },
   { name: 'rack-page-cables', path: record('Rack', 'example-rack-a01', '&tab=cables'), ready: '.inventory-rack-tab[data-tab="cables"] table' },
   { name: 'rack-page-phone-sheet', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-srv-a01-01'), ready: '.inventory-rack-panel[data-variant="sheet"] .inventory-faceplate', viewports: ['phone'] },
-  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-connections' },
+  // The Server page (slice 6): a server in use, a healthy free one, one needing action, one Fleet has no summary for, and its Hardware & cabling tab.
+  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-who"]' },
+  { name: 'server-page-healthy', path: record('Device', 'example-srv-a02-03'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-needs-action', path: record('Device', 'example-srv-a01-05'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-no-summary', path: record('Device', 'example-srv-a03-01'), ready: '[data-testid="fleet-plugin-server-ok"]' },
+  { name: 'server-page-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.server-hardware table' },
+  { name: 'server-page-more', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-more"]', click: '[data-testid="fleet-plugin-server-more"]', viewports: ['desktop-light', 'phone'] },
   // The secondary tab and the Record section that closes every record page.
   { name: 'device-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '[data-tab="hardware"] .inventory-fact-section', element: '.inventory-record-tabs', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   // BMC discovery in the Hardware & management tab: matched, identity mismatch, key not approved.
@@ -105,21 +124,21 @@ export const PAGES: CapturePage[] = [
   { name: 'device-discovery-none', path: record('Device', 'example-srv-a02-02', '&tab=hardware'), ready: '[data-tab="hardware"] .inventory-fact-section', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
   // Staff power: the header control and fact, the dialog and its destructive confirmation, the Operations tab, and a server with an operation running.
   { name: 'device-power-header', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button', element: '.inventory-record-header', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
-  { name: 'device-power-dialog', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button:not([disabled])', click: '.inventory-power-control button', viewports: ['desktop-light', 'phone'] },
+  { name: 'device-power-dialog', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-power-control button:not([disabled])', click: ['[data-testid="fleet-plugin-power-menu"]', 'role=menuitem[name="Force restart"]'], viewports: ['desktop-light', 'phone'] },
   { name: 'device-power-operations', path: record('Device', 'example-srv-a01-01', '&tab=operations'), ready: '[data-tab="operations"] table', element: '.inventory-record-tabs', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'device-power-running', path: record('Device', 'example-srv-a01-05', '&tab=operations'), ready: '[data-tab="operations"] table', viewports: ['desktop-light', 'phone'] },
-  { name: 'device-location', path: record('Device', 'example-srv-a01-01', '&tab=location'), ready: '[data-tab="location"] .inventory-fields', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
+  { name: 'device-location', path: record('Device', 'example-leaf-a01', '&tab=location'), ready: '[data-tab="location"] .inventory-fields', element: '.inventory-record-tabs', viewports: ['desktop-light', 'phone'] },
   { name: 'record-footer', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-record-footer', element: '.inventory-record-footer', viewports: ['desktop-light', 'phone'] },
   // Device detail for a model without a layout (grouped tiles), and the one component table.
   { name: 'device-detail-no-layout', path: record('Device', 'example-app-a01'), ready: '.inventory-connections' },
   // `view=table` is no longer a choice: it falls back to the default page, picture and table.
-  { name: 'device-table', path: record('Device', 'example-srv-a01-01', '&view=table'), ready: '.inventory-connection-table', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'device-table', path: record('Device', 'example-srv-a01-01', '&view=table&tab=hardware'), ready: '.inventory-connection-table', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'leaf-connections', path: record('Device', 'example-leaf-a01'), ready: '.inventory-connections', element: '.inventory-connections' },
   // Both rack faces: full depth on both (muted far side), reversed leaf,
   // half-depth rear equipment and unknown depth.
   { name: 'rack-depth-faces', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-faces', element: '.inventory-elevation' },
   // Ports grouped by chassis face, with derived rack faces.
-  { name: 'server-connections-by-face', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-connections', element: '.inventory-connections' },
+  { name: 'server-connections-by-face', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-connections', element: '.inventory-connections' },
   // A Cable whose ends land on opposite rack faces carries a check note, shown in the port's card.
   { name: 'opposite-face-check', path: record('Device', 'example-app-a01'), ready: '.inventory-port-grid', click: tile('net0') },
   // Detail and list pages for each kind, for page-design review.
@@ -153,13 +172,13 @@ export const PAGES: CapturePage[] = [
   { name: 'device-usage-unregistrable', path: record('Device', 'example-srv-a03-04'), ready: '[data-testid="fleet-plugin-device-usage"] li', element: '.inventory-record-header', viewports: ['desktop-light', 'phone'] },
   { name: 'cables-list', path: `${INVENTORY}?kind=Cable`, ready: '[data-testid="fleet-plugin-inventory-table"]' },
   { name: 'racks-list', path: `${INVENTORY}?kind=Rack`, ready: '[data-testid="fleet-plugin-inventory-table"]' },
-  { name: 'denied-peer-connections', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied'), ready: '.inventory-connections', element: '.inventory-connections' },
+  { name: 'denied-peer-connections', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied&tab=hardware'), ready: '.inventory-connections', element: '.inventory-connections' },
   // Port tiles: the 1U server, the 48+8-port leaf, an open card, and a denied peer's card.
-  { name: 'ports-server', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-server', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'ports-leaf', path: record('Device', 'example-leaf-a01'), ready: '.inventory-port-grid', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'ports-leaf-card', path: record('Device', 'example-leaf-a01'), ready: '.inventory-port-grid', click: tile('swp49'), viewports: CONNECTION_VIEWPORTS },
-  { name: 'ports-server-conflict-card', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', click: tile('eth1'), viewports: CONNECTION_VIEWPORTS },
-  { name: 'ports-denied-peer-card', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied'), ready: '.inventory-port-grid', click: tile('psu-2'), viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-server-conflict-card', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', click: tile('eth1'), viewports: CONNECTION_VIEWPORTS },
+  { name: 'ports-denied-peer-card', path: record('Device', 'example-srv-a01-01', '&fixture=power-feeds-denied&tab=hardware'), ready: '.inventory-port-grid', click: tile('psu-2'), viewports: CONNECTION_VIEWPORTS },
   // The same shared faceplate in the rack side panel: the leaf's unlabelled tiles, and an open card.
   { name: 'rack-leaf-faceplate', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-leaf-a01'), ready: '.inventory-faceplate .inventory-port-grid', element: '.inventory-faceplate', viewports: CONNECTION_VIEWPORTS },
   { name: 'rack-leaf-card', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-leaf-a01'), ready: '.inventory-faceplate .inventory-port-grid', click: `.inventory-faceplate ${tile('swp37')}`, viewports: CONNECTION_VIEWPORTS },
@@ -171,13 +190,13 @@ export const PAGES: CapturePage[] = [
   { name: 'power-feed-mismatch', path: record('PowerFeed', 'example-feed-a', '&telemetry=mismatch'), ready: '.inventory-power-path' },
   { name: 'power-feed-no-telemetry', path: record('PowerFeed', 'example-feed-a', '&telemetry=none'), ready: '.inventory-power-path' },
   { name: 'power-feed-outlet-card', path: record('PowerFeed', 'example-feed-a'), ready: '.inventory-power-path', click: `.inventory-power-strip[aria-label="PDU a01 (rear left) outlets"] ${tile('outlet-1')}` },
-  { name: 'device-psu-card', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-port-grid', click: tile('psu-1') },
+  { name: 'device-psu-card', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-port-grid', click: tile('psu-1') },
   // A server whose PSUs both reach Feed A through one PDU: "Single feed (recorded)".
-  { name: 'device-single-feed', path: record('Device', 'example-srv-a01-05'), ready: '.inventory-connections' },
+  { name: 'device-single-feed', path: record('Device', 'example-srv-a01-05', '&tab=hardware'), ready: '.inventory-connections' },
   // Faceplates drawn from DeviceType layouts: the 1U server and the 48+8 leaf,
   // an open card on a dense face, the no-layout fallback, mini faceplates in
   // the elevation at each level of detail, and the drawing in the rack panel.
-  { name: 'faceplate-server', path: record('Device', 'example-srv-a01-01'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
+  { name: 'faceplate-server', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'faceplate-storage', path: record('Device', 'example-sto-a01-03'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: ['desktop-light'] },
   { name: 'faceplate-switch', path: record('Device', 'example-leaf-a01'), ready: '.inventory-drawing', element: '.inventory-connections', viewports: CONNECTION_VIEWPORTS },
   { name: 'faceplate-switch-card', path: record('Device', 'example-leaf-a01'), ready: '.inventory-drawing', click: `.inventory-drawing ${tile('swp49')}`, viewports: CONNECTION_VIEWPORTS },

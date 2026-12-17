@@ -38,3 +38,6 @@ spec:
     - fleet.datumapis.com/powerfeeds.get
     - fleet.datumapis.com/powerfeeds.list
     - fleet.datumapis.com/powerfeeds.watch
+    - fleet.datumapis.com/devicehostreports.get
+    - fleet.datumapis.com/devicehostreports.list
+    - fleet.datumapis.com/devicehostreports.watch

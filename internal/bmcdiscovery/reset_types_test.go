@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,12 @@ type resetBMC struct {
 	actions  string // the System's Actions JSON; empty for none
 	info     func(w http.ResponseWriter, r *http.Request)
 	requests []string
+}
+
+func (b *resetBMC) seen() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.requests)
 }
 
 func (b *resetBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +172,7 @@ func TestResetTypesStatus(t *testing.T) {
 			if c := condition(t, got.Status, inventory.ConditionDiscovered); c.Status != metav1.ConditionTrue || c.Reason != ReasonInventoryRead {
 				t.Fatalf("Discovered = %+v", c)
 			}
-			for _, r := range bmc.requests {
+			for _, r := range bmc.seen() {
 				if !strings.HasPrefix(r, "GET ") || strings.Contains(r, "/Actions") {
 					t.Fatalf("discovery issued %s", r)
 				}

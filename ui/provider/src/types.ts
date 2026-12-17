@@ -77,6 +77,8 @@ export interface MachineCapacity {
   /** `spec.locationRef.name`: the Location the server is in. Unset, no new Machine is given it. */
   location?: string;
   allocationPolicy: string;
+  /** `spec.cleaningPolicyRef.name`: how Fleet wipes the server between customers. Empty until set. */
+  cleaningPolicy?: string;
   /** The Device incarnation the capacity was registered for. */
   deviceUID?: string;
   /** The project the capacity is reserved for, when the reservation names a Project. */
@@ -96,6 +98,8 @@ export interface MachineCapacity {
   machinePhase?: BindingPhase;
   /** The allocation was made through a reserved-only offering, so the release policy applies to it. */
   machineReservedOnly?: boolean;
+  /** The offering the bound Machine's allocation was made through. */
+  machineOffering?: string;
   /** The bound allocation is allocation-only: like reserved-only, it needs the server reserved for its project until it holds it. */
   machineAllocationOnly?: boolean;
   /** The allocation's Reclaimed condition: True while Fleet takes the server back, False when the release was refused. */
@@ -153,6 +157,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     labels: raw.metadata.labels ?? {},
     ...(raw.spec.locationRef?.name && { location: raw.spec.locationRef.name }),
     allocationPolicy: raw.spec.allocationPolicy ?? 'Disabled',
+    ...(raw.spec.cleaningPolicyRef?.name && { cleaningPolicy: raw.spec.cleaningPolicyRef.name }),
     deviceUID: raw.metadata.annotations?.['fleet.datumapis.com/registration-device-uid'],
     ...(raw.spec.reservedFor && {
       reservedForRef: raw.spec.reservedFor,

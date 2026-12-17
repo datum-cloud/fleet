@@ -92,7 +92,7 @@ function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/plugins/metal-datumapis-com']}>
+      <MemoryRouter initialEntries={['/plugins/metal-datumapis-com?tab=all']}>
         <Routes>
           <Route path="/plugins/:slug" element={<CapacityList />} />
         </Routes>

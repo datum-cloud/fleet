@@ -653,9 +653,9 @@ permission on it.
 Bind the provider's people to `metal.datumapis.com-provider` (full access) or
 `metal.datumapis.com-provider-viewer` (read only) in the provider project. The
 manager's identity needs `metal.datumapis.com-controller` in the provider
-project too: the publisher reads offerings, assignments, profiles and capacity
-reservations there and writes assignment and offering status, and it writes
-MachineClasses in consumer projects.
+project too: the publisher reads offerings, assignments, profiles, capacity
+reservations and MachineAllocations there and writes assignment and offering
+status, and it writes MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or
@@ -800,7 +800,10 @@ other kinds. It looks for the missing kind every 10 seconds and serves it once
 it is installed, with no restart. Until then
 `fleet_manager_unsynced_watch_projects` counts the projects that lack it.
 A project that serves a kind but denies the manager access keeps `/readyz`
-failing. v0.0.17 and earlier exit or never become
+failing. A kind that is installed but lacks a field this manager needs is
+served with limits: while the Installation definition is an older one, new
+installations wait with reason `MachineNotRecorded`, and those already running
+finish. v0.0.17 and earlier exit or never become
 ready in that order (#701).
 
 ## Current readiness boundary

@@ -13,7 +13,7 @@ take ownership of it.
 
 This package implements a minimal subset of the
 [inventory lifecycle and trust proposal (#63)](https://github.com/datum-cloud/fleet/pull/63).
-It has ten kinds in `fleet.datumapis.com/v1alpha1`, including the
+It has eleven kinds in `fleet.datumapis.com/v1alpha1`, including the
 observational operational `Site` kind; the
 [API boundaries](../architecture/README.md#api-boundaries) table lists them. See the implemented
 [Site–Facility relationship](../development/site-facility-relationship.md) for
@@ -38,11 +38,38 @@ where facts came from on its own labels and annotations.
 | Aspect | State |
 | --- | --- |
 | CRDs and Go types | Implemented in `config/components/inventory` and `internal/api/inventory/v1alpha1`. |
-| Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
-| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
+| Home | Milo. `config/milo` registers eleven CRDs, eleven ProtectedResources and six IAM roles (viewer, editor, manager, importer, discoverer and host reporter). Management and synthetic-staging overlays install none of them. |
+| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel and DeviceHostReport) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
 | Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
 | Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. The optional [UUID completer](../development/imported-device-uuid.md#complete-automatically), off by default, adds a missing `spec.identity.systemUUID` once. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
+
+## Host hardware reports
+
+A BMC often lists a server's network ports with a MAC address and link state
+and nothing else. A `DeviceHostReport` holds what the server's own operating
+system sees: for each physical port, the card's model, PCI address, PCI vendor
+and device ID, driver, firmware version, speed and link. It names its source,
+`RunningOS` or `BootImage`, and when the host was read.
+
+- **One per Device.** The report has the Device's name and UID. A new reading
+  replaces the old one, and an older reading cannot replace a newer one.
+- **The writer's clock.** `observedAt` comes from the writer, never from the
+  server. A time in the future blocks every later report until that time passes
+  or someone deletes the report.
+- **A recreated Device.** A report stays with one Device UID. When a Device was
+  deleted and created again under the same name, the writer deletes the old
+  report before it creates the new one.
+- **Separate from Device status.** Fleet trusts Device status to prove which
+  server it has, so only BMC discovery writes it. A host report has its own
+  role, and a BMC read never changes it.
+- **Evidence, not proof.** The report carries the SMBIOS UUID the host read.
+  A reader compares that with the Device's UUID before it treats the report as
+  that server's. Nothing uses a report to admit an operation.
+- **Absent means unknown.** A value the host did not report is left out. A
+  report without `networkPorts` did not read them.
+
+Nothing writes these reports yet, and the staff portal does not show them.
 
 ## What registration does and does not do
 
@@ -69,16 +96,17 @@ Milo is the single home. All ten kinds are namespaced objects in the
 MachineCapacities they will back. No copy exists on the Fleet management
 cluster, and no controller syncs them anywhere.
 
-All ten CRDs carry `discovery.miloapis.com/parent-contexts: Project`, so every
+All eleven CRDs carry `discovery.miloapis.com/parent-contexts: Project`, so every
 project control plane serves the kinds. Access is what keeps consumers out:
 
 | Role | Grants |
 | --- | --- |
-| `fleet.datumapis.com-inventory-viewer` | `get`, `list`, `watch` on all ten inventory kinds |
-| `fleet.datumapis.com-inventory-editor` | The viewer role plus `create`, `update`, `patch`, `delete` |
+| `fleet.datumapis.com-inventory-viewer` | `get`, `list`, `watch` on all eleven inventory kinds |
+| `fleet.datumapis.com-inventory-editor` | The viewer role plus `create`, `update`, `patch`, `delete` on every kind except DeviceHostReport |
 | `fleet.datumapis.com-inventory-manager` | The viewer role plus `create`, `update`, `patch`; no deletion or status writes |
 | `fleet.datumapis.com-inventory-importer` | The viewer role plus `create` and `patch`, for server-side apply; no `update`, deletion or status writes |
 | `fleet.datumapis.com-inventory-discoverer` | `get`, `list`, `watch` on Devices and Device status writes only; no spec write and no other kind. For [BMC discovery](bmc-discovery.md). |
+| `fleet.datumapis.com-inventory-host-reporter` | `get`, `list`, `watch` on Devices, and every verb on DeviceHostReports; no Device write. For [host hardware reports](#host-hardware-reports). |
 
 No `metal.datumapis.com` role includes or inherits any inventory role. The consumer,
 claimant, and viewer roles that reach customer projects therefore grant no
@@ -89,7 +117,7 @@ writer.
 
 The manager is a separate least-privilege role for explicitly authorized inventory
 staff; it does not change the existing editor or give staff viewers write access.
-It grants only the ten inventory kinds, never hardware operations, allocation,
+It grants only the ten operator-written inventory kinds, never hardware operations, allocation,
 installation, Metal, networking, billing, or IAM administration. Fleet owns this
 role and its tests; environment-specific groups and project bindings belong in
 the infrastructure repository. The role ships through `config/milo`; shipping a
@@ -426,6 +454,13 @@ such as a BMC endpoint. `IsServer(device, deviceType)` is the test the
 registration picker must use, and it excludes such a Device, so an
 unclassified deployment is never offered as capacity. Give the model a class,
 or the box a function, to make it offerable.
+
+The staff portal's Servers pages keep a fallback until every model is
+classified: a Device with no function whose model has no class is listed as a
+server when it records a BMC endpoint or a MachineCapacity names it. A model
+classed as anything but server is never listed. The fallback does not make a
+Device offerable. A Device listed for its BMC endpoint alone gets no
+`ServerStatus`, so its health reads Unknown.
 
 Both fields are optional and mutable. Unset means nobody has said; a writer
 that cannot tell leaves them unset rather than guessing. Admission rejects any

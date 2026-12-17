@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -101,7 +103,8 @@ func (c *RedfishConnection) EjectMedia(ctx context.Context, media redfish.Media)
 
 // RedfishAccess reaches a server through its BMC. It takes the target from
 // the site's enrollment, checked against the admitted snapshot, or from the
-// snapshot alone at a site with none, reads the per-Device credential,
+// snapshot alone at a site with none, refuses one outside the site's
+// management networks, reads the per-Device credential,
 // requires the operator-approved pin to equal the key discovery recorded at
 // admission, and reads the BMC only over a connection pinned to that key.
 type RedfishAccess struct {
@@ -118,6 +121,14 @@ type RedfishAccess struct {
 	// endpoint, System and BMC key inventory and discovery recorded. Nil,
 	// every assignment needs the enrollment.
 	Snapshot func(Assignment) bool
+	// Networks are the management networks the site's BMCs live in. A
+	// target whose endpoint is outside them is refused before any credential
+	// is read or connection opened, whatever route Dial takes.
+	Networks []netip.Prefix
+	// RequireNetworks refuses every assignment while Networks is empty. A
+	// site of real servers sets it, so an unconfigured site reaches no BMC.
+	// Without it, empty Networks admits any endpoint.
+	RequireNetworks bool
 	// Dial opens a client pinned to the approved key. Tests replace it.
 	Dial func(endpoint, username, password, pin string) (*redfish.Client, error)
 }
@@ -146,6 +157,9 @@ func (a RedfishAccess) open(ctx context.Context, assignment Assignment) (redfish
 	}
 	if !strings.EqualFold(target.SystemUUID, snapshot.SystemUUID) || target.Endpoint != snapshot.BMCEndpoint {
 		return none, nil, noCredential, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the site's enrollment does not match the admitted snapshot"}
+	}
+	if refusal := a.inNetworks(target.Endpoint); refusal != nil {
+		return none, nil, noCredential, refusal
 	}
 	credential, found, err := a.Credentials.Lookup(ctx, assignment.Device)
 	switch {
@@ -250,6 +264,53 @@ func unidentified(err error) *custody.Refusal {
 // target.
 func SnapshotKinds(kinds ...string) func(Assignment) bool {
 	return func(assignment Assignment) bool { return slices.Contains(kinds, assignment.Operation.Kind) }
+}
+
+// inNetworks refuses an endpoint outside the site's management networks.
+func (a RedfishAccess) inNetworks(endpoint string) *custody.Refusal {
+	if len(a.Networks) == 0 {
+		if a.RequireNetworks {
+			return &custody.Refusal{Reason: ReasonNotEnrolled, Message: "this site has no BMC management networks configured, so it connects to no BMC"}
+		}
+		return nil
+	}
+	address, ok := endpointAddress(endpoint)
+	if ok && slices.ContainsFunc(a.Networks, func(network netip.Prefix) bool { return network.Contains(address) }) {
+		return nil
+	}
+	return &custody.Refusal{Reason: ReasonNotEnrolled, Message: "the BMC endpoint is outside this site's management networks"}
+}
+
+func endpointAddress(endpoint string) (netip.Addr, bool) {
+	canonical, err := redfish.ParseEndpoint(endpoint)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	u, err := url.Parse(canonical)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	address, err := netip.ParseAddr(u.Hostname())
+	return address, err == nil
+}
+
+// ParseNetworks reads a comma-separated list of management networks in CIDR
+// form, such as "192.0.2.0/24,198.51.100.0/25". Each must be an IPv4 network
+// written with its host bits zero, and none may span every address.
+func ParseNetworks(value string) ([]netip.Prefix, error) {
+	var networks []netip.Prefix
+	for _, field := range strings.Split(value, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		network, err := netip.ParsePrefix(field)
+		if err != nil || !network.Addr().Is4() || network != network.Masked() || network.Bits() == 0 {
+			return nil, fmt.Errorf("%q is not an IPv4 network in CIDR form, such as 192.0.2.0/24", field)
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
 }
 
 // snapshotTarget refuses a target the admitted snapshot does not fully name,

@@ -127,9 +127,13 @@ There is no unverified TLS option and no environment proxy inheritance.
 
 Configuration is immutable until restart. Stop/restart the old instance when
 removing targets or rotating credentials/pins; no reload silently retains old
-targets. An HTTP 401 or 403 permanently blocks that target in this process,
-until operator remediation and restart. There are no automatic authentication
-retries, session creation, password logs, target URL logs or raw-body logs.
+targets. An HTTP 401 or 403 blocks that target for 10 minutes, and so does a
+request that timed out, lost its connection or was cancelled after it was sent.
+The next scrape then sends one request, and its outcome decides again. The
+[admission store](../../docs/enhancements/hardware-telemetry/sole-executor.md)
+keeps the block, so it survives a restart and covers discovery too. A block an
+operator enrolled never ends by itself. There is no session creation and no
+password, target URL or raw-body logging.
 
 The configured system and chassis paths are explicit physical selection inputs;
 both must occur in their current advertised Redfish collections. No first-member

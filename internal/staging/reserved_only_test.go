@@ -4,9 +4,11 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/allocation"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
 
@@ -130,6 +132,140 @@ func TestAnAssignmentOfAReservedOnlyOfferingNeverWidensItsServers(t *testing.T) 
 	assertCondition(t, got, "Bound", metav1.ConditionFalse, "InsufficientCapacity")
 
 	s.reserve(device.Name, consumerProject.RouteName)
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+}
+
+// TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale takes the
+// only server reserved for a project off sale while its Machine runs on it.
+// The Machine stays bound and ready with the same status, its class, which
+// the customer portal reads for power control, stays published. Once the Machine is released the class is
+// withdrawn.
+func TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.reserve(device.Name, consumerProject.RouteName)
+	s.publish(s.public, consumerProject)
+	handler := s.handler()
+	claim := dedicatedClaim("dedicated")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	before := s.get(claim)
+	assertCondition(t, before, "Ready", metav1.ConditionTrue, "PoweredOffHandoff")
+
+	capacity := s.capacity(device.Name)
+	capacity.Spec.AllocationPolicy = "Disabled"
+	if err := s.admin.Update(s.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; !listed {
+		t.Fatal("the class of a running Machine was withdrawn")
+	}
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	if after := s.get(claim); !sameStatus(before.Status, after.Status) {
+		t.Fatalf("the Machine's status changed from %+v to %+v", before.Status, after.Status)
+	}
+
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the Machine is released", func() bool {
+		if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); out.RetryError != nil {
+			t.Logf("release: %v", out.RetryError)
+		}
+		return apierrors.IsNotFound(s.public.Get(s.ctx, client.ObjectKeyFromObject(claim), &fleetv1.Machine{}))
+	})
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
+		t.Fatal("a server that is off sale still publishes the class")
+	}
+}
+
+// TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale takes the only
+// reserved server off sale while an accepted Machine waits for it. The
+// Machine stays accepted and says its server is not available, with the same
+// status before and after its class is withdrawn, while a new Machine is
+// refused. Moving the reservation refuses the waiting Machine too, and so
+// does clearing it once the server is back on sale with the class not yet
+// published. The Machine binds once the class is.
+func TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.reserve(device.Name, consumerProject.RouteName)
+	s.publish(s.public, consumerProject)
+	change := func(policy, location string) {
+		t.Helper()
+		capacity := s.capacity(device.Name)
+		capacity.Spec.AllocationPolicy, capacity.Spec.LocationRef = policy, &fleetv1.LocalReference{Name: location}
+		if err := s.admin.Update(s.ctx, capacity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("Enabled", "us-east-1")
+	handler := s.handler()
+	claim := dedicatedClaim("waiting")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+
+	change("Disabled", locationName)
+	waiting := func() string {
+		t.Helper()
+		drive(t, s.ctx, handler, consumerProject, claim, 1)
+		got := s.get(claim)
+		assertCondition(t, got, "Accepted", metav1.ConditionTrue, admissionReason)
+		assertCondition(t, got, "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+		if bound := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound"); bound.Message != "The server reserved for this project is not available now." {
+			t.Fatalf("Bound message = %q", bound.Message)
+		}
+		return got.ResourceVersion
+	}
+	refused := func(claim *fleetv1.Machine) {
+		t.Helper()
+		drive(t, s.ctx, handler, consumerProject, claim, 2)
+		assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+	}
+	settled := waiting()
+	late := dedicatedClaim("late")
+	late.Finalizers = []string{allocation.MachineFinalizer}
+	s.createIn(s.public, late)
+	refused(late)
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
+		t.Fatal("a server off sale still publishes the class")
+	}
+	if waiting() != settled || waiting() != settled {
+		t.Fatal("the waiting Machine was written again while nothing changed for it")
+	}
+	if err := s.public.Delete(s.ctx, s.get(late)); err != nil {
+		t.Fatal(err)
+	}
+
+	s.reserve(device.Name, otherConsumer.RouteName)
+	refused(claim)
+	s.reserve(device.Name, consumerProject.RouteName)
+	waiting()
+
+	// Back on sale, the class is not published again yet. Going off sale or
+	// clearing the reservation in that window is still reported.
+	unpublished := func() {
+		t.Helper()
+		change("Enabled", locationName)
+		drive(t, s.ctx, handler, consumerProject, claim, 1)
+		assertCondition(t, s.get(claim), "Bound", metav1.ConditionFalse, "MachineClassPending")
+	}
+	unpublished()
+	change("Disabled", locationName)
+	waiting()
+	unpublished()
+	s.unreserve(device.Name)
+	refused(claim)
+	s.reserve(device.Name, consumerProject.RouteName)
+	unpublished()
+	s.publish(s.public, consumerProject)
 	drive(t, s.ctx, handler, consumerProject, claim, 1)
 	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
 }

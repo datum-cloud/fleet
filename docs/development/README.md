@@ -641,18 +641,57 @@ and the Installation UID. The Installation's predecessor must be the Machine's
 current installation, and bootstrap data goes through the sealed store. An
 Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
 conditions, for a condition that clears by itself: its MachineImage does not exist
-yet (`ImageNotFound`), the image's publication record is not written yet
-(`ImageNotEntitled`), the image-use check could not complete
+yet or is being deleted (`ImageNotFound`), the image's publication record is not
+written yet (`ImageNotEntitled`), the image-use check could not complete
 (`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
 an Installation of the same Machine that has not finished (`PredecessorInstalling`).
-A MachineImage event or the predecessor's status change wakes it. It fails for an
-outcome that cannot change: a withdrawn or incompatible image, a denial, or a
+A MachineImage event, a Machine event, the predecessor's status change or the
+result of another installation on the server wakes it. It fails for an
+outcome that cannot change: a withdrawn or incompatible image, a provider image
+or publication record that is being deleted, a denial, or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
 and only then returns the Device to `None`. The allocation, installations and
 wipes remain as the fence history. See [Cutover](device-custody.md#cutover-increment-c)
 for the gates, wipe steps and recovery.
+
+One Installation runs on a Machine at a time. While another has not ended, a
+new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
+follows that one). One asked for while its Machine is being deleted waits for
+the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
+
+- `machineUID`: the Machine it found under the name in `machineRef`. An
+  Installation may be created before its Machine. If the recorded Machine is
+  deleted and another takes its name, the Installation is refused
+  `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
+  Installation cannot be told apart from one the Installation was waiting for.
+- `predecessorUID`: the Installation that `expectedPredecessor` named, or
+  `None`. Another one created later under that name is not the predecessor,
+  and neither is one that failed under the name of the current installation.
+- `lastRunUID`: the last Installation that may have changed the server, or
+  `None`.
+
+Once another Installation may have changed the server since, a waiting one is
+refused, unless that other one is its predecessor. The reason is
+`PredecessorMismatch` if the other succeeded, and `PredecessorUnknown` if it
+failed without proof that it changed nothing. Only three failures are such
+proof: custody never admitted the operation, custody withdrew it before
+delivery, or no site process began it. A deadline, rejected evidence or any
+refusal by the site is not. After an unknown result the customer creates a new
+Installation, which may overwrite the server.
+
+Two Installations created at the same moment can both get a
+`DeviceInstallation`. Each records the last one that had run, and custody,
+which admits one at a time, refuses the one whose record is no longer true.
+`currentInstallationRef` names the last one that succeeded, in the order
+custody ran them. One made by an earlier Fleet whose Installation is gone has
+no name to show there. A request created more than the clock-skew margin after
+it finished may replace it.
+
+The Installation CRD must be updated before the manager: Fleet creates no
+operation until the API stores these fields, and the Installation waits
+(`MachineNotRecorded`).
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
@@ -807,8 +846,8 @@ Each DeviceClaim is an observational installation claim with typed, immutable
 placement, and Cable records are the only topology authority; no move or
 replacement handover is automated. Records live in the provider project in
 Milo. `config/components/inventory` holds their CRDs, ProtectedResources, and
-the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`
-and `-discoverer` roles. `config/milo` and `config/milo-synthetic` include it;
+the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`,
+`-discoverer` and `-host-reporter` roles. `config/milo` and `config/milo-synthetic` include it;
 `config/inventory` and `config/standalone` install the CRDs only.
 
 Records carry no attribution fields: resource audit logs record who changed a
