@@ -33,7 +33,7 @@ import { effectiveFunction } from '../lib/hardware-catalog';
 import { equipmentPlacements } from '../lib/device-placement';
 import { toInventory } from '../inventory';
 import { serverDevice } from '../lib/device-capacity';
-import { SiteEquipment, SiteHeader, SiteRacks, SiteSection, siteSectionId, SiteSummary } from '../components/site-page';
+import { SiteEquipment, SiteHeader, SiteRacks, SiteSection, siteSectionId } from '../components/site-page';
 import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
@@ -398,7 +398,7 @@ export default function CapacityList() {
   const siteElevationsHref = site && site.racks.length > 0 && (site.racks.length === 1
     ? `${pluginRoot}/inventory?kind=Rack&record=${encodeURIComponent(site.racks[0].name)}&namespace=${INVENTORY_NAMESPACE}`
     : `${pluginRoot}/inventory?kind=Rack`);
-  // The summary's counts link to a section by its anchor; the router does not scroll to one, so the page does.
+  // A link to a section names its anchor; the router does not scroll to one, so the page does.
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
@@ -436,11 +436,10 @@ export default function CapacityList() {
   const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   return (
-    <FleetPage testId="fleet-plugin-capacity-list">
+    <FleetPage testId="fleet-plugin-capacity-list" className={siteKey ? 'fleet-site-surface' : undefined}>
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
       {!siteKey && <h1 className="sr-only">Servers</h1>}
       {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} elevationsHref={siteElevationsHref || undefined} />}
-      {siteKey && site && ready && <SiteSummary racks={site.racks.length} servers={siteRows.length} equipment={equipment} />}
       {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
       {siteKey && !site && (placement.loaded || placement.failed) && (
         <p className="fleet-empty-line" data-testid="fleet-plugin-site-not-found">{SITE_PAGE_WORDS.notFound} <Link to={pluginRoot} className="fleet-link">{SITE_PAGE_WORDS.back}</Link></p>

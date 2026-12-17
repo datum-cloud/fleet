@@ -1,4 +1,4 @@
-// One site on the Sites page: its header, a line of counts by function, and
+// One site on the Sites page: its header, its racks, and
 // the equipment that is not a server. The servers are the All servers list
 // itself, scoped to the site's facilities (pages/capacity-list.tsx).
 
@@ -17,7 +17,7 @@ import { FUNCTION_LABEL } from '../lib/hardware-catalog';
 import { EQUIPMENT_FUNCTIONS, type EquipmentFunction, type SiteDevice, type SiteScope } from '../lib/site-scope';
 import { RACK_FUNCTIONS, rackTally, type FacilityRacks, type RackDevice, type RackFunction } from '../lib/site-racks';
 import { RACK_WORDS } from '../../../shared/wording';
-import { CountChipGroup, StatStrip, type Count, type Stat, type Tone } from './fleet-ui';
+import { CountChipGroup, type Count, type Tone } from './fleet-ui';
 import type { RackUnitCounts } from '../lib/rack-units';
 import './site-page.css';
 
@@ -56,7 +56,7 @@ function SiteGroup({ title, detail, count, aside, testId, id, fn, children }: { 
   );
 }
 
-/** Each section's anchor: the summary's counts scroll to it. */
+/** Each section's anchor, for a link to one section. */
 export const siteSectionId = (key: 'racks' | 'servers' | EquipmentFunction) => `fleet-site-${key}`;
 
 /**
@@ -103,25 +103,12 @@ export function SiteHeader({ scope, backHref, inventoryHref, elevationsHref }: {
           </div>
         </div>
         <div className="fleet-site-header-actions ml-auto flex flex-wrap items-center gap-2">
-          {elevationsHref && <LinkButton as={Link} href={elevationsHref} type="secondary" theme="outline" size="small" icon={<LayoutGrid size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-elevations">{W.elevations}</LinkButton>}
-          <LinkButton as={Link} href={inventoryHref} type="secondary" theme="outline" size="small" icon={<ArrowUpRight size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-inventory">{W.inInventory}</LinkButton>
+          {elevationsHref && <LinkButton as={Link} href={elevationsHref} type="secondary" theme="outline" size="xs" className="fleet-site-header-button" icon={<LayoutGrid size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-elevations">{W.elevations}</LinkButton>}
+          <LinkButton as={Link} href={inventoryHref} type="secondary" theme="outline" size="xs" className="fleet-site-header-button" icon={<ArrowUpRight size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-inventory">{W.inInventory}</LinkButton>
         </div>
       </div>
     </div>
   );
-}
-
-/** Servers, Network, Power, Passive and, when any, Unclassified: each count opens its section. Unknown counts read "?", never 0. */
-export function SiteSummary({ racks, servers, equipment }: { racks: number; servers?: number; equipment?: SiteDevice[] }) {
-  const count = (fn: EquipmentFunction) => equipment?.filter((item) => item.fn === fn).length;
-  const value = (n: number | undefined) => (n === undefined ? '?' : n.toLocaleString('en-US'));
-  const items: Stat[] = [
-    { key: 'racks', label: W.functions.racks, value: value(racks), count: racks, ...(racks > 0 && { to: `#${siteSectionId('racks')}` }) },
-    { key: 'servers', label: W.functions.servers, value: value(servers), count: servers, to: `#${siteSectionId('servers')}` },
-    ...EQUIPMENT_FUNCTIONS.filter((fn) => fn !== 'unclassified' || (count(fn) ?? 0) > 0)
-      .map((fn) => ({ key: fn, label: W.functions[fn], value: value(count(fn)), count: count(fn), ...((count(fn) ?? 0) > 0 && { to: `#${siteSectionId(fn)}` }) })),
-  ];
-  return <StatStrip label={W.byFunction} items={items} testId="fleet-plugin-site-summary" />;
 }
 
 /**

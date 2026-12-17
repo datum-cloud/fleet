@@ -14,16 +14,19 @@ export function FleetPage({
   testId,
   title,
   actions,
+  className,
   children,
 }: {
   testId: string;
+  /** Extra classes on the page's frame, such as a surface behind its cards. */
+  className?: string;
   /** The page's visible heading, named like its item in the host rail. */
   title?: string;
   actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <div data-testid={testId} className="flex min-w-0 flex-col gap-3 p-4">
+    <div data-testid={testId} className={['flex min-w-0 flex-col gap-3 p-4', className].filter(Boolean).join(' ')}>
       {(title || actions) && (
         <div className="fleet-page-head">
           {title && <h1>{title}</h1>}

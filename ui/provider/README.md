@@ -253,10 +253,10 @@ Machine reads **In use**; API phase names stay in popovers.
   its facilities (code, then name, each with its rack count when there are
   several) and its racks with their total height, and at the right
   **Elevations** (the rack's own when there is one, else Inventory's racks)
-  and **Open in Inventory**. Then one line counting Servers,
-  Network, Power, Passive and, when any, Unclassified, each a link to its
-  section. Racks, Servers and Other equipment are each a card with a
-  heading and count, so the sections stand apart. **Racks** comes next and reads Site > Facility > Rack > Device
+  and **Open in Inventory**. Racks, Servers and Other equipment are each a
+  card with a heading and count, on a muted page surface (the page
+  background in dark) so the cards stand apart; the cards carry the counts,
+  so there is no separate line of them. **Racks** comes next and reads Site > Facility > Rack > Device
   (`lib/site-racks.ts`): a group per facility, a row per rack with its name
   and height, a bar of its units used, planned and not recorded with the
   same counts in words (the Rack page's own counts, `lib/rack-units.ts`; a

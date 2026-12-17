@@ -20,3 +20,9 @@
 .fleet-site-facility-list { display:inline-flex; flex-wrap:wrap; column-gap:4px; margin:0; padding:0; list-style:none; }
 .fleet-site-facility-list > li:not(:last-child)::after { content:","; }
 @media (max-width:639px) { .fleet-site-section-aside { flex-basis:100%; margin-left:0; } .fleet-site-header-actions { margin-left:0; } }
+/* The header's two buttons at the design's size: 30px tall, 12px across, 13px text. */
+.fleet-site-header-button { height:30px; padding:0 12px; gap:6px; font-size:13px; }
+/* The site page sits on a muted surface so its cards stand out, as in the design. In dark, muted is the card's own colour, so the page background is used. */
+.fleet-site-surface { min-height:100%; background:var(--muted); }
+.dark .fleet-site-surface { background:var(--background); }
+@media (min-width:640px) { .fleet-site-surface { padding:20px 28px 40px; gap:20px; } }

@@ -509,7 +509,6 @@ export const SITE_PAGE_WORDS = {
   location: 'Location',
   racks: 'Racks',
   noRacks: 'No racks recorded',
-  byFunction: 'Equipment by function',
   functions: { racks: 'Racks', servers: 'Servers', network: 'Network', power: 'Power', passive: 'Passive', unclassified: 'Unclassified' },
   unclassifiedHint: 'No function recorded on the Device or its hardware model.',
   servers: 'Servers',

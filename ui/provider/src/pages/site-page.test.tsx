@@ -87,7 +87,12 @@ function renderAt(entry: string) {
 
 const BASE = '/plugins/metal-datumapis-com';
 const total = () => Number(screen.getByTestId('fleet-plugin-server-total').textContent!.replace(/[^0-9]/g, ''));
-const summary = () => Object.fromEntries([...screen.getByTestId('fleet-plugin-site-summary').querySelectorAll('[data-key]')].map((item) => [item.getAttribute('data-key'), item.querySelector('[data-count]')?.getAttribute('data-count')]));
+// The counts the cards carry: the Racks card's count, the servers listed, and each function group's rows (a group absent, absent).
+const summary = () => Object.fromEntries([
+  ['racks', screen.queryByTestId('fleet-plugin-site-racks-section')?.querySelector('[data-testid="fleet-plugin-site-section-count"]')?.textContent],
+  ['servers', String(total())],
+  ...['network', 'power', 'passive', 'unclassified'].flatMap((fn) => { const group = screen.queryByTestId(`fleet-plugin-site-${fn}`); return group ? [[fn, String(group.querySelectorAll('[data-testid="fleet-plugin-site-device"]').length)]] : []; }),
+].filter(([, value]) => value !== undefined));
 const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').map((row) => row.getAttribute('data-device'));
 
 describe('a site page', () => {
@@ -160,7 +165,9 @@ describe('a site page', () => {
 
   it('lists nothing for a Site none of whose facilities is recorded, never the whole fleet', async () => {
     renderAt(`${BASE}/sites/example-site-empty`);
-    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-summary')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-header')).toBeInTheDocument(), { timeout: 10_000 });
+    // No stat strip: the cards carry the counts.
+    expect(screen.queryByTestId('fleet-plugin-site-summary')).toBeNull();
     await waitFor(() => expect(total()).toBe(0), { timeout: 10_000 });
     expect(summary().servers).toBe('0');
     expect(screen.getByTestId('fleet-plugin-site-header').querySelector('h1')).toHaveTextContent('zz-empty-1');
