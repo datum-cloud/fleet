@@ -267,7 +267,7 @@ describe('Servers › Overview at fleet scale', () => {
     renderAt(BASE);
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(5), { timeout: 5000 });
     const page = screen.getByTestId('fleet-plugin-capacity-list');
-    // Sites is the totals card and the site cards: no tab line and no Register server; the rail opens All servers and Operations.
+    // Sites is the totals card and the site cards: no tab line and no Register server; in-page links open All servers.
     const totals = screen.getByTestId('fleet-plugin-overview-totals');
     expect(page.contains(totals)).toBe(true);
     expect(screen.queryByTestId('fleet-plugin-servers-head')).toBeNull();

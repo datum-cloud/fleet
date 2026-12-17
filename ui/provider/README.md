@@ -288,8 +288,10 @@ Machine reads **In use**; API phase names stay in popovers.
   its facility. Cabling, ports and power connections are left to the
   Device's Inventory record, which each row links to.
 - **Sites** (slice P2; decision D14) is the plugin's root and its first rail
-  item; **All servers** (`servers`) and **Operations** (`operations`) are rail
-  items of their own after it, each the same page component. Sites has no tab
+  item. **All servers** (`servers`) and **Operations** (`operations`) are pages
+  of the same component with no rail item: the rail is Sites, Inventory,
+  Offerings and Machines, and in-page links (a card's servers, a pool, a
+  server row, the totals) open All servers. Sites has no tab
   line and no Register server button. An old address at the root that names
   a list filter, a view or a grouping (or `tab=all`) is sent to All servers,
   and `tab=operations` to Operations, so links made before still open. The
@@ -383,8 +385,8 @@ Machine reads **In use**; API phase names stay in popovers.
   and create; until it does (and on a 404), the composer is hidden and the tab
   says notes are coming. `ServerHistory` in `components/server-history.tsx` is
   where the host's `<ActivityTimeline>` goes when slice 22 lands.
-- **Long-running operations** (slice P4). **Operations** is a rail item of its
-  own, after Sites and All servers:
+- **Long-running operations** (slice P4). **Operations** is a page of its own
+  (`operations`, no rail item):
   every power operation, qualification (`DeviceCommissioning`), wipe
   (`DeviceWipe`, from a release) and install (`DeviceInstallation`) that is
   running or ended in the last 24 h, newest first, filtered by kind, facility

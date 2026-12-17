@@ -24,8 +24,6 @@
         "path": "",
         "items": [
           { "id": "sites", "title": "Sites", "icon": "server", "path": "" },
-          { "id": "servers", "title": "All servers", "icon": "hard-drive", "path": "servers" },
-          { "id": "operations", "title": "Operations", "icon": "activity", "path": "operations" },
           { "id": "inventory", "title": "Inventory", "icon": "boxes", "path": "inventory" },
           { "id": "offerings", "title": "Offerings", "icon": "package", "path": "offerings" },
           { "id": "machines", "title": "Machines", "icon": "cpu", "path": "machines" }

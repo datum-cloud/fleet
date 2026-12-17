@@ -191,7 +191,7 @@ beforeEach(() => {
 });
 
 describe('CapacityList', () => {
-  it('draws no visible page heading and no tab line: the rail names and opens Sites, All servers and Operations', () => {
+  it('draws no visible page heading and no tab line on All servers', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     // The host's breadcrumb names the page; the heading stays for screen readers only.

@@ -313,8 +313,8 @@ export default function CapacityList() {
   const bulkGroups: BulkGroup[] | undefined = groups?.map((group) => ({ id: group.id, title: group.title, keys: group.rows.map(capacityRowKey) }));
   const pluginRoot = useLocation().pathname.match(/^\/plugins\/[^/]+/)?.[0] ?? '';
 
-  // Sites (the overview) is the plugin's root; All servers and Operations are pages of their own in the rail,
-  // at `servers` and `operations`. An old address at the root that names a list filter, a view or a grouping
+  // Sites (the overview) is the plugin's root; All servers and Operations are pages of their own, at `servers`
+  // and `operations`, with no rail item: in-page links open them. An old address at the root that names a list filter, a view or a grouping
   // (or `tab=all`) is sent to All servers, and `tab=operations` to Operations, so links made before still open.
   const { pathname } = useLocation();
   const route = pathname.slice(pluginRoot.length).replace(/^\/+|\/+$/g, '');
@@ -442,7 +442,7 @@ export default function CapacityList() {
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list" className={siteKey ? 'fleet-site-surface' : undefined}>
-      {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
+      {/* No visible heading: the host's breadcrumb names the page. Screen readers still get one. */}
       {!siteKey && <h1 className="sr-only">{FLEET_OVERVIEW_WORDS.pages[tab]}</h1>}
       {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} elevationsHref={siteElevationsHref || undefined} />}
       {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
