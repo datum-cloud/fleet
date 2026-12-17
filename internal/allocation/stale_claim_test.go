@@ -269,6 +269,73 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 		}
 		e.release(again, machine(n))
 	})
+	for name, stale := range map[string]bool{"allocated again on the same server while the claim is undone": false, "allocated again, and the earlier claim goes on, while another manager undoes it": true} {
+		run(name, func(t *testing.T) {
+			n, device := next(), unused()
+			allocation := pending(t, device, n)
+			var again *fleetv1.MachineAllocation
+			undoer, steps := e.manager()
+			if stale {
+				free := e.custody(device)
+				claim(t, allocation)
+				remove(t, allocation)
+				steps.read = func() {
+					pending(t, device, n)
+					claimed := *allocation
+					again = &claimed
+					if err := e.allocator.activate(e.ctx, again, free); err != nil {
+						t.Errorf("activate = %v", err)
+					}
+				}
+				if err := undoer.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+					t.Errorf("unclaim = %v", err)
+				}
+			} else {
+				// The undo reads custody, then finds no allocation. Only then
+				// is it made again.
+				steps.claiming = func() {
+					remove(t, allocation)
+					steps.read = func() {
+						steps.looked = func() {
+							steps.read = func() {
+								pending(t, device, n)
+								again = active(t, n)
+							}
+						}
+					}
+				}
+				refused(t, undoer, n)
+			}
+			if again == nil || again.UID == allocation.UID || again.Name != allocation.Name {
+				t.Fatalf("the fixture did not allocate again: %+v", again)
+			}
+			if heldBy(device) != again.Name || phase(t, again) != fleetv1.AllocationActive {
+				t.Fatalf("a live allocation lost its server: held by %q, %s", heldBy(device), phase(t, again))
+			}
+			e.release(again, machine(n))
+			requireFree(t, again, fleetv1.AllocationReleased)
+		})
+	}
+	run("allocated again on the same server, and over again", func(t *testing.T) {
+		n, device := next(), unused()
+		allocation := pending(t, device, n)
+		free := e.custody(device)
+		claim(t, allocation)
+		remove(t, allocation)
+		pending(t, device, n)
+		again := active(t, n)
+		if err := e.allocator.Custody.TakeOver(e.ctx, device, again.Name, again.UID); err != nil {
+			t.Fatal(err)
+		}
+		remove(t, again)
+		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+			t.Fatal(err)
+		}
+		requireFree(t, allocation, "deleted")
+		if err := e.allocator.Custody.TakeOver(e.ctx, device, again.Name, again.UID); !errors.Is(err, custody.ErrUnavailable) {
+			t.Fatalf("take over of a freed server = %v", err)
+		}
+	})
 	run("the claim completes before the delete", func(t *testing.T) {
 		n := next()
 		allocation := pending(t, unused(), n)

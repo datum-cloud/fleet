@@ -346,6 +346,13 @@ update). A retry finds the same allocation by its name.
   nobody used then counts as used, and under unverified handoff needs a verified
   wipe.
 
+  A withdrawn allocation can be made again, with the same name and the same
+  server, while its earlier claim is being undone. Custody names an allocation
+  by name, so the new one finds the server already claimed. Before it becomes
+  `Active`, it writes its own UID to custody's `fleet.datumapis.com/allocation-uid`
+  label. An undo that read custody earlier then fails to write, reads again, and
+  leaves the server to the new allocation.
+
   Three rare orders still leave the Device held, and never free it by mistake.
   A manager claims after the release ended, then stops or loses the API server
   before it reads the allocation again. A claim whose answer was lost is stored
@@ -1345,6 +1352,7 @@ guarded, and a test fails if its guard is removed:
 | Device, against free capacity | Custody for another Device incarnation is never free | `TestCustodyForAnotherDeviceIncarnationIsNotFree` |
 | Device, against a release wipe | The release controller plans a wipe only if the Device's UID is the allocation's `device-uid` label | `TestAWipeIsNeverPlannedForARecreatedDevice` |
 | Device, against a claim | `Claim` takes the Device incarnation the allocation names, and refuses unless both the live Device and custody's label match it | `TestCustodyForAnotherDeviceIncarnationIsNeverClaimed`, `TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel`, `TestARecreatedDeviceIsNeverClaimedForTheEarlierIncarnation` |
+| Allocation, against the undo of an earlier claim | An allocation that goes on with a claim it did not make writes its UID to custody's `allocation-uid` label before it becomes `Active` | `TestAClaimForAReleasedAllocationFreesTheServer` |
 | Device, against an operation | An operation's `device-uid` label must match the Device at admission | `TestAdmissionPreconditions` |
 | Device, against an existing operation | The Metal provider and release controller require an existing same-name operation to carry the same labels | `TestAnOperationForAnotherDeviceIncarnationIsAConflict` |
 | Installation | The `DeviceInstallation` name hashes the Installation UID, so a same-name Installation gets a new operation | `TestAllocateInstallReleaseReuse` |

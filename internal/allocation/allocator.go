@@ -469,7 +469,9 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 // because nothing else would free the server. One that is still Releasing is
 // left to its release, which looks at custody again when it ends. The name of
 // a deleted allocation can be in use again for another Device, and that
-// allocation is not the one claimed for.
+// allocation is not the one claimed for. In use again for the same Device, it
+// takes the claim over first, so an undo that is still running leaves the
+// Device to it.
 //
 // The quota of a Released allocation is returned here, because this pass may
 // have reserved it again after the release returned it. The quota of a deleted
@@ -505,6 +507,13 @@ func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAll
 		}
 		if current.Status.Phase == fleetv1.AllocationReleasing {
 			return ErrReleased
+		}
+		if current.Status.Phase != fleetv1.AllocationActive && (free == nil || current.UID != allocation.UID) {
+			if err = a.Custody.TakeOver(ctx, current.Spec.DeviceRef.Name, current.Name, current.UID); errors.Is(err, custody.ErrUnavailable) {
+				continue
+			} else if err != nil {
+				return err
+			}
 		}
 		if err = a.setPhase(ctx, current, fleetv1.AllocationActive); err == nil {
 			*allocation = *current
