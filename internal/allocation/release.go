@@ -92,7 +92,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				} else if err != nil && !apierrors.IsNotFound(err) {
 					return false, err
 				}
-				return true, nil
+				return a.released(ctx, state, allocation)
 			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
@@ -107,7 +107,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 			return false, err
 		}
-		return true, a.setPhase(ctx, allocation, fleetv1.AllocationReleased)
+		if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleased); err != nil {
+			return false, err
+		}
+		return a.released(ctx, state, allocation)
 	}
 	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
 		return false, err
@@ -158,6 +161,20 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateQuota)
 	}
 	return false, nil
+}
+
+// released ends a release whose allocation is now Released or deleted. state
+// is custody as the release read it. Another manager may have claimed the
+// Device for the allocation since, from before the allocation changed, so
+// custody is read again and such a claim is undone.
+func (a *Allocator) released(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if state.UID == "" || state.Spec.Holder.Type != ops.HolderNone {
+		return true, nil
+	}
+	if err := a.Custody.Unclaim(ctx, state, allocation.Name); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // releaseBootAddresses releases the boot addresses, then detaches the boot

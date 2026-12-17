@@ -328,6 +328,16 @@ update). A retry finds the same allocation by its name.
 
 - **A lost race.** An allocation whose Device another holder took, and which
   never held it, is deleted, and the allocator selects again.
+- **A claim that meets a release.** With two managers, or a reclaim, a release
+  can end between the allocator's read of an allocation and its claim. The
+  allocator therefore reads the allocation again after the claim, and a release
+  reads custody again after it ended. Whichever comes second undoes a claim
+  made for an allocation that is `Released` or deleted, and returns the Device
+  to `None`. It does so only while the fence shows that no operation was
+  admitted since the Device was free, so no wipe is skipped. Otherwise the
+  Device stays held and the manager reports an error. A manager that claims
+  after the release ended, and stops before it reads the allocation again,
+  still leaves the Device held.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`, and an operator resolves it.
@@ -2781,6 +2791,7 @@ Increment C's tests run with `task test:envtest`, and the smoke runs with
 | Allocation, a losing contender, a retried allocation, installation, reinstallation, release with a wipe, and reuse under a higher fence, against a real API server and a simulator site | `TestAllocateInstallReleaseReuse` |
 | Six allocators race for one Device; one allocation remains and custody names it | `TestConcurrentAllocatorsOneWinner` |
 | An allocation that never held its Device is deleted and the allocator selects again | `TestAnAllocationThatLostItsDeviceIsReplaced` |
+| A claim and a release of one allocation by two managers, in each order: the Device ends free once the allocation is over, stays held while it is live or once an operation ran, and no wipe is skipped | `TestAClaimForAReleasedAllocationFreesTheServer` |
 | The quota claim is named from the Machine and granted once; release is observed, not assumed | `TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce`, `TestReleaseIsObservedNotAssumed` |
 | A reserved server goes only to its project, before and after a release; a reservation made after selection withdraws the allocation; an allocation-only server is bound only through its reservation and refuses installation; deleting its Machine returns the server and the quota with no wipe and no admission; the release is refused once an operation was admitted | `TestReservedCapacityGoesOnlyToItsProject`, `TestAReservationMadeAfterSelectionWithdrawsTheAllocation`, `TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation`, `TestReleasingAnAllocationOnlyMachineReturnsTheServerAndQuota`, `TestAnAllocationOnlyReleaseIsRefusedOnceAnOperationWasAdmitted`, `TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork`, `TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy` |
 | Removing or moving a reservation: kept by default; reclaimed under `Reclaim` when cleared, with the policy set in the same update, or moved, after which the new project binds the server; an ordinary-offering allocation untouched; a reservation put back before the release starts keeps the server; a started release finishes after a restart; an allocation-only reclaim wipes nothing; a refused reclaim says why; the reclaimed Machine reports `ReclaimedByProvider` and never binds again | `TestKeepRunningIsTheDefaultWhenAReservationIsRemoved`, `TestReclaimingInTheUpdateThatClearsTheReservationReleasesTheServer`, `TestReclaimingOnAMoveGivesTheServerToTheNewProject`, `TestAnAllocationNotMadeThroughAReservedOnlyOfferingIsNotReclaimed`, `TestAReservationPutBackBeforeTheReleaseStartsKeepsTheServer`, `TestAReclaimThatStartedFinishesAfterTheReservationIsPutBack`, `TestReclaimingAnAllocationOnlyServerWipesNothing`, `TestARefusedReclaimLeavesTheServerHeldAndSaysWhy`, `TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine`, `TestARemovedReservationUnderRetainKeepsTheMachineBound` |
