@@ -2332,6 +2332,12 @@ manager marks the servers again from the records. It cannot restore a wipe's
 proof that was dropped, so it refuses new installations on a server that was
 claimed on that wipe until its next release.
 
+**Servers claimed before the upgrade.** The same refusal meets a server that an
+earlier manager claimed on a wipe, because that manager never recorded the
+proof. During a rolling upgrade an earlier manager that still leads also drops
+the proof from custody it writes. In both cases new installations on the server
+are refused until its next release.
+
 **Allocation-only customers are not covered.** An allocation-only customer
 reaches the server outside Fleet, and neither its bind nor its release wipes
 anything or looks for an earlier holder. So it can read what an earlier holder
@@ -2382,7 +2388,12 @@ then matches the wipe once more.
 - A claim on a wipe, and the admission and dispatch of an installation, read the
   record and make the same comparison with what is stored at that moment. An
   installation is also refused when custody does not record the wipe that the
-  allocation names, as after custody was lost and created again.
+  allocation names: after custody was lost and created again, after an earlier
+  manager wrote it, and on a server claimed on a wipe before the upgrade.
+- A refused operation's status says only that the server must be wiped, because
+  the customer reads it. What names another server, allocation, wipe or drive is
+  the refusal's `Detail`: the manager logs it, and custody keeps why a proof
+  ended.
 - A read from before the wipe changes nothing, so a drive that moved and was
   then wiped in its new place passes.
 - With a `DeviceCustody` definition that drops the record, no server is claimed
@@ -2399,6 +2410,10 @@ then matches the wipe once more.
   capacity reads `Available` `False` with reason `WipeProofEnded`, and the
   server status says the same. Do not edit custody to revive the proof. That
   would hand the next customer a server nothing shows to be clean.
+- **Different hardware under the same name.** Custody, and so the ended proof,
+  follows the Device's name. A server registered under the name of a retired
+  Device whose proof ended reads `WipeProofEnded` although it never had that
+  drive. Give different hardware a new Device name.
 
 **What it cannot see.** Discovery reads each server every hour and keeps only
 its last read. These are not detected:
@@ -2421,7 +2436,8 @@ into another one.
 `TestAnEndedProofOutlivesLaterOperations`,
 `TestTheNextReleaseReplacesAnEndedProof`,
 `TestAnOlderDefinitionThatDropsAWipesProofIsReported`,
-`TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere` and
+`TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere`,
+`TestARefusedInstallationNamesNoOtherCustomersServer` and
 `TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive` cover it.
 
 ### The release wipe worker

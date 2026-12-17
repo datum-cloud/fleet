@@ -711,6 +711,15 @@ on: power it off by hand once the window is closed.
 earlier definition drops the marks of used servers and the record of the wipe
 each was claimed on, and the manager of this build needs both.
 
+**What a manager rollback costs.** An earlier manager drops both from custody it
+writes. The next manager of this build makes the marks again from the other
+records, but it cannot restore the record of a wipe. So it refuses new
+installations on each server that was already claimed on a wipe, until that
+server's next release wipes it again. What is installed keeps running, and power
+still works. The same holds for a server an earlier manager claimed on a wipe
+before or during the upgrade. See
+[a used server is remembered](../development/device-custody.md#a-used-server-is-remembered).
+
 **Before you roll back the `BootWindow` CRD or the endpoint,** delete every
 erase window. The earlier CRD does not know the purpose `Erase`, so the API
 server refuses the next write to such a window, even one that only closes it.
@@ -750,15 +759,21 @@ server can be cleaned.
 **When a capacity says `WipeProofEnded`,** discovery read one of the server's
 drives in a server that a customer holds, after the last wipe began. Custody's
 last result then says `DriveMoved`, unless a later operation replaced it. The
-message names the drive and the other server. The wipe counts for nothing any
+capacity's message names the drive and the other server. The wipe counts for nothing any
 more, also once the drive is back.
 
 - If a customer holds the server whose proof ended, its capacity reads `Held`,
-  and its next installation is refused with the same message. Deleting the
-  Machine wipes it again.
+  and its next installation is refused. The customer reads only that a drive was
+  used elsewhere. Custody's `spec.wipeProof.ended` and the manager's log say
+  which drive and where, so do not pass those on. Deleting the Machine wipes the
+  server again.
 - If nobody holds it, there is no safe way back today. Fleet cannot wipe a server
   that no Machine holds, so keep it out of use. Do not edit custody to offer it
   again.
+- If other hardware was registered under the name of such a server, it reads
+  `WipeProofEnded` too, because the record follows the Device's name. Delete that
+  Device and register the hardware under a new name. Always give different
+  hardware a new name.
 
 See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
 
