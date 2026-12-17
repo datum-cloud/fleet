@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,81 @@ func TestAMachineWaitsForItsAdoptedServerAndSaysWhy(t *testing.T) {
 	if holder := s.custody(other.Name).Spec.Holder; holder.Type != ops.HolderNone {
 		t.Fatalf("the Machine bound the other server: %+v", holder)
 	}
+
+	// Custody is free again, but an allocation still names the server. Only
+	// the log names that allocation, and once.
+	const occupant = "allocation-of-another-customer"
+	state := s.custody(device.Name)
+	state.Spec.Holder, state.Spec.Fence = ops.Holder{Type: ops.HolderNone}, state.Spec.Fence+1
+	if err := s.admin.Update(s.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	record := fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: occupant, Namespace: providerNamespace, Labels: map[string]string{fleetv1.LabelDeviceUID: string(device.UID)}}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive}}
+	record.Spec.DeviceRef.Name = device.Name
+	s.allocator.Provider = withAllocation{s.admin, record}
+	logged := s.logs()
+	drive(t, s.ctx, handler, consumerProject, claim, 3)
+	got = s.get(claim)
+	assertCondition(t, got, "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+	for _, condition := range got.Status.Conditions {
+		if strings.Contains(condition.Message, occupant) {
+			t.Errorf("the customer reads another allocation's name in %q", condition.Message)
+		}
+	}
+	if message := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound").Message; !strings.Contains(message, "its last use has not been closed yet") {
+		t.Errorf("message = %q", message)
+	}
+	if said := strings.Count(logged.String(), occupant); said != 1 {
+		t.Errorf("the log names the allocation %d times, want once: %s", said, logged)
+	}
+
+	// The customer's sentence stays the same for another allocation and after
+	// a restart. The log says both.
+	const next = "allocation-of-a-third-customer"
+	before := got.ResourceVersion
+	record.Name = next
+	s.allocator.Provider = withAllocation{s.admin, record}
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 2)
+	if said := strings.Count(logged.String(), next); said != 2 {
+		t.Errorf("the log names the next allocation %d times, want once for each manager: %s", said, logged)
+	}
+	if after := s.get(claim).ResourceVersion; after != before {
+		t.Errorf("the Machine was written again: %s, then %s", before, after)
+	}
+
+	// What was logged is forgotten once the server is bound.
+	if _, kept := handler.waits.Load(claim.UID); !kept {
+		t.Error("the wait was not recorded")
+	}
+	s.allocator.Provider = s.admin
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+	if _, kept := handler.waits.Load(claim.UID); kept {
+		t.Error("the wait is still recorded after the bind")
+	}
+	handler.waits.Store(claim.UID, "seeded")
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+	if _, kept := handler.waits.Load(claim.UID); kept {
+		t.Error("the wait is still recorded after the Machine was deleted")
+	}
+}
+
+// withAllocation is a provider API that lists one more allocation.
+type withAllocation struct {
+	client.Client
+	allocation fleetv1.MachineAllocation
+}
+
+func (c withAllocation) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := c.Client.List(ctx, list, opts...)
+	if allocations, ok := list.(*fleetv1.MachineAllocationList); ok && err == nil {
+		allocations.Items = append(allocations.Items, c.allocation)
+	}
+	return err
 }
 
 // operationNames returns the kind and name of every operation that names
@@ -187,7 +263,7 @@ func TestAnAdoptedMachineIsNotReinstalledWithoutADeclaredTarget(t *testing.T) {
 	i.reconcile(installation)
 	got := i.current(installation)
 	assertInstallation(t, got, InstallationFailed, "UnsupportedInstallation", "UnsupportedInstallation", metav1.ConditionFalse)
-	if condition := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); !strings.Contains(condition.Message, "no install target is declared") {
+	if condition := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); !strings.Contains(condition.Message, "Ask the provider to choose the disk") || strings.Contains(condition.Message, "unsupported request") {
 		t.Fatalf("the refusal does not say why: %q", condition.Message)
 	}
 	if created := i.operations(); len(created) != 0 {

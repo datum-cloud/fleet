@@ -85,6 +85,8 @@ func FinishedBefore(status ops.OperationStatus, created time.Time, margin time.D
 	return status.FinishedAt != nil && status.FinishedAt.Add(margin).Before(created)
 }
 
+const uncheckedPredecessor = "waiting: the Machine's other installations could not be read"
+
 // checkPredecessor refuses an allocation's installation once another that may
 // have changed the server ended after this one was asked for. Two requesters
 // can each see no other installation and both create one. Admission runs one
@@ -98,7 +100,7 @@ func checkPredecessor(ctx context.Context, admission *Admission) *Refusal {
 	installation := admission.Operation.(*ops.DeviceInstallation)
 	var list ops.DeviceInstallationList
 	if err := admission.Reader.List(ctx, &list, client.InNamespace(installation.Namespace), client.MatchingLabels{ops.LabelDeviceUID: installation.Labels[ops.LabelDeviceUID]}); err != nil {
-		return undecided(ReasonPredecessorMismatch, "waiting: the Machine's other installations could not be read")
+		return undecided(ReasonPredecessorMismatch, uncheckedPredecessor)
 	}
 	last := LastRun(list.Items, allocationName(installation))
 	expected, recorded := installation.Annotations[ops.AnnotationPredecessor]

@@ -163,7 +163,12 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 		refusal.Retry = true
 		return refusal
 	} else if err != nil {
-		return refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		refusal := refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		// Only an allocation's installation shows its message to a customer.
+		if installation, ok := admission.Operation.(*ops.DeviceInstallation); ok && allocationName(installation) != "" {
+			refusal.Detail, refusal.Message = refusal.Message, "the network address set aside for this installation is no longer reserved for it, so nothing was installed"
+		}
+		return refusal
 	}
 	return nil
 }

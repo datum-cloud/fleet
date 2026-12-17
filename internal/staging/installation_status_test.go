@@ -220,6 +220,120 @@ func (i *installations) refusesFirstBootDataByName(t *testing.T, bound *fleetv1.
 	i.finish(i.ask(bound, imageName, ""), InstallationReady)
 }
 
+// failingCreates is a provider API that creates no DeviceInstallation.
+type failingCreates struct {
+	client.Client
+	err error
+}
+
+func (c failingCreates) Create(ctx context.Context, object client.Object, opts ...client.CreateOption) error {
+	if _, ok := object.(*ops.DeviceInstallation); ok {
+		return c.err
+	}
+	return c.Client.Create(ctx, object, opts...)
+}
+
+// noMethods is a site that offers no way to deliver an installation.
+type noMethods struct{ custody.Sites }
+
+func (noMethods) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {
+	return nil, true, nil
+}
+
+// refusesWithoutInternalNames refuses installations that Fleet cannot
+// perform. The customer reads what to do, and the log names the rest.
+func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleetv1.Machine) {
+	const capacity = "capacity-of-another-customer"
+	const image, server = "Create a new Installation with another image.", "Ask the provider to check the server, then create a new Installation."
+	ctx, sites := i.ctx, i.allocator.Sites
+	t.Cleanup(func() { i.ctx, i.allocator.Sites = ctx, sites })
+	i.publishHTTPSImage("example-https-image")
+	named := func(err error) func() {
+		return func() {
+			i.allocator.Provider = failingCreates{i.admin, fmt.Errorf("%w: capacity %s: %w", err, capacity, errInternal)}
+		}
+	}
+	for _, tt := range []struct {
+		name, image, want, logged string
+		fail                      func()
+	}{
+		{"the server has no HTTPS target", "example-https-image", server, "pins no HTTPS install target", func() {}},
+		{"the site offers no method", imageName, server, "no delivery method", func() { i.allocator.Sites = noMethods{sites} }},
+		{"the server's inputs are not proven", imageName, server, capacity, named(allocation.ErrPhysicalInputs)},
+		{"the request is unsupported", imageName, server, capacity, named(allocation.ErrUnsupported)},
+		{"the image is unusable", imageName, image, capacity, named(fmt.Errorf("%w: %w", allocation.ErrPhysicalInputs, allocation.ErrImageUnusable))},
+	} {
+		logged := i.logs()
+		tt.fail()
+		installation := i.ask(machine, tt.image, "")
+		i.refusedFor(installation, "UnsupportedInstallation")
+		i.allocator.Provider, i.allocator.Sites = i.admin, sites
+		for _, condition := range i.current(installation).Status.Conditions {
+			if !strings.HasSuffix(condition.Message, tt.want) {
+				t.Errorf("%s: message = %q, want it to end %q", tt.name, condition.Message, tt.want)
+			}
+			for _, internal := range []string{capacity, "192.0.2", "allocation:", "unsupported request", "not proven"} {
+				if strings.Contains(condition.Message, internal) {
+					t.Errorf("%s: the customer reads %q in %q", tt.name, internal, condition.Message)
+				}
+			}
+		}
+		if !strings.Contains(logged.String(), tt.logged) {
+			t.Errorf("%s: the log does not say why: %s", tt.name, logged)
+		}
+	}
+	if created := i.operationsFor(machine); len(created) != 0 {
+		t.Fatalf("created %d operations", len(created))
+	}
+}
+
+// waitsWithoutInternalNames gives a waiting operation a message that quotes a
+// failed read, and then reports an operation that names no allocation.
+func (i *installations) waitsWithoutInternalNames(t *testing.T, machine *fleetv1.Machine) {
+	installation := i.ask(machine, imageName, "")
+	i.reconcile(installation)
+	const general = "The installation is waiting for the server."
+	const unclean = "waiting: whether this server is clean of earlier data could not be checked"
+	const others = "waiting: the Machine's other installations could not be read"
+	raw := "waiting: claim-of-another-customer could not be read: " + errInternal.Error()
+	for _, tt := range []struct{ reason, message, want string }{
+		{custody.ReasonBootAddress, raw, general},
+		{custody.ReasonDiscoveryNotCurrent, raw, general},
+		{custody.ReasonOperationInProgress, raw, "The installation is waiting for other work on the server to finish."},
+		{custody.ReasonTargetDisks, unclean, unclean},
+		{custody.ReasonTargetDisks, unclean + ": " + raw, general},
+		{custody.ReasonTargetDisks, raw, general},
+		{custody.ReasonPredecessorMismatch, others, others},
+	} {
+		operation := i.operationFor(machine, installation)
+		operation.Status = ops.OperationStatus{Phase: ops.PhasePending, Reason: tt.reason, Message: tt.message}
+		if err := i.admin.Status().Update(i.ctx, operation); err != nil {
+			t.Fatal(err)
+		}
+		i.reconcile(installation)
+		pending := i.current(installation)
+		assertInstallation(t, pending, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+		if message := apiMeta.FindStatusCondition(pending.Status.Conditions, "Ready").Message; message != tt.want {
+			t.Errorf("%s: message = %q, want %q", tt.reason, message, tt.want)
+		}
+	}
+
+	malformed := i.operationFor(machine, installation)
+	malformed.Spec.Authority.AllocationRef, malformed.Status = nil, ops.OperationStatus{Phase: ops.PhaseSucceeded}
+	before := i.current(installation)
+	if out := i.handler.report(i.ctx, i.current(installation), malformed); out.RetryError == nil || !strings.Contains(out.RetryError.Error(), malformed.Name) {
+		t.Fatalf("retry = %v, want an error that names the operation", out.RetryError)
+	}
+	after := i.current(installation)
+	assertInstallation(t, after, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Fatalf("the Installation was written: %+v", after.Status)
+	}
+	if got := i.names(machine); got != "" {
+		t.Fatalf("the Machine names %q", got)
+	}
+}
+
 // secretless fails the test when a Secret is read.
 type secretless struct {
 	client.Client

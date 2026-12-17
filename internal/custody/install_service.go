@@ -171,7 +171,9 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonHolderMismatch, "the allocation's pinned HTTPS install inputs cannot be read")
 	}
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation); apierrors.IsNotFound(err) {
-		return refuse(ReasonHolderMismatch, "no allocation %s holds the pinned HTTPS install inputs", ref.Name)
+		refusal := refuse(ReasonHolderMismatch, "no allocation holds the pinned HTTPS install inputs")
+		refusal.Detail = "allocation " + ref.Name + " does not exist"
+		return refusal
 	} else if err != nil {
 		return undecided(ReasonHolderMismatch, "waiting: the allocation's pinned HTTPS install inputs could not be read: %v", err)
 	}

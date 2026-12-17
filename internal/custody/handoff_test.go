@@ -70,11 +70,14 @@ func erasedDrive(drive ops.PlannedDrive) ops.DriveWipeEvidence {
 }
 
 // unreadableWipes fails every list of wipes.
-type unreadableWipes struct{ client.Reader }
+type unreadableWipes struct {
+	client.Reader
+	cause string
+}
 
 func (r unreadableWipes) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
 	if _, ok := list.(*ops.DeviceWipeList); ok {
-		return errors.New("the API server is unavailable")
+		return errors.New("the API server is unavailable" + r.cause)
 	}
 	return r.Reader.List(ctx, list, options...)
 }
@@ -216,9 +219,54 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 			target.CleanHandoff = env.handoffWipe(device, target, "wipe-unread", fence, nil)
 		})
 		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
-		refusal := checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: unreadableWipes{env.admin}, Operation: operation})
+		refusal := checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: unreadableWipes{Reader: env.admin}, Operation: operation})
 		if refusal == nil || !refusal.Retry || refusal.Reason != ReasonTargetDisks {
 			t.Fatalf("refusal = %+v, want an undecided check", refusal)
+		}
+
+		// The same answer is logged once, and again when it changed or the
+		// check decided in between.
+		logged := env.logs()
+		kind := DeviceInstallationKind()
+		check := func(cause string, times, want int) {
+			t.Helper()
+			for range times {
+				admission := &Admission{Device: device, Reader: unreadableWipes{env.admin, cause}, Operation: operation, Custody: &ops.DeviceCustody{}, Registry: env.coord.Registry}
+				if d := env.coord.check(env.ctx, &kind, admission); !d.retry || d.reason != ReasonTargetDisks {
+					t.Fatalf("decision = %+v, want an undecided check", d)
+				}
+			}
+			if got := strings.Count(logged.String(), "the operation is not admitted"); got != want {
+				t.Fatalf("logged %d times, want %d: %s", got, want, logged)
+			}
+		}
+		check("", 3, 1)
+		check(": it is restarting", 3, 2)
+		check("", 1, 3)
+		env.coord.check(env.ctx, &kind, &Admission{Device: device, Reader: env.admin, Operation: operation, Custody: &ops.DeviceCustody{}, Registry: env.coord.Registry})
+		check("", 2, 4)
+
+		unnamed := operation.DeepCopyObject().(*ops.DeviceInstallation)
+		unnamed.Spec.Authority.AllocationRef.Name, unnamed.Name = "alloc-gone", InstallationName("alloc-gone", uid(n))
+		refusal = checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: env.admin, Operation: unnamed})
+		if refusal == nil || refusal.Reason != ReasonHolderMismatch || strings.Contains(refusal.Message, "alloc-gone") || !strings.Contains(refusal.Detail, "alloc-gone") {
+			t.Fatalf("refusal = %+v, want the allocation named only in the detail", refusal)
+		}
+
+		// A decision, and a Device that is gone, end the entry.
+		kept := func() bool { _, ok := env.coord.undecided.Load(device.Name); return ok }
+		if !kept() {
+			t.Fatal("the undecided check left no entry")
+		}
+		if d := env.coord.check(env.ctx, &kind, &Admission{Device: device, Reader: env.admin, Operation: unnamed, Custody: &ops.DeviceCustody{}, Registry: env.coord.Registry}); d.phase != ops.PhaseFailed || kept() {
+			t.Fatalf("decision = %+v, entry kept = %t, want a refusal that ends the entry", d, kept())
+		}
+		env.coord.undecided.Store("server-example-gone", "seeded")
+		if _, err := env.coord.Reconcile(env.ctx, "server-example-gone"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := env.coord.undecided.Load("server-example-gone"); ok {
+			t.Fatal("the entry of a Device that is gone was kept")
 		}
 	})
 }
