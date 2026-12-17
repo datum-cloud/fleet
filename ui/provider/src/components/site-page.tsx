@@ -6,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { Card } from '@datum-cloud/datum-ui/card';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowUpRight, Building2, ChevronLeft, ChevronRight, LayoutGrid, MapPin } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import type { ReactNode } from 'react';
@@ -34,7 +34,7 @@ export function SiteSection({ id, title, count, hint, aside, testId, children }:
         <Text as="h2" id={headingId} size="lg" weight="semibold">{title}</Text>
         {count !== undefined && <Text size="xs" textColor="muted" className="rounded-full bg-muted px-2 py-0.5 tabular-nums" data-testid="fleet-plugin-site-section-count">{count}</Text>}
         {hint && <Text size="xs" textColor="muted">{hint}</Text>}
-        {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}
+        {aside && <span className="fleet-site-section-aside ml-auto flex min-w-0 items-center gap-2">{aside}</span>}
       </div>
       {children}
     </Card>
@@ -59,56 +59,54 @@ function SiteGroup({ title, detail, count, aside, testId, id, fn, children }: { 
 /** Each section's anchor: the summary's counts scroll to it. */
 export const siteSectionId = (key: 'racks' | 'servers' | EquipmentFunction) => `fleet-site-${key}`;
 
-/** Racks the header names one by one; above this it counts them. */
-const RACKS_NAMED = 8;
-
-/** The site's name, then one line of facts: its facilities, Location and racks. */
-export function SiteHeader({ scope, backHref, inventoryHref }: { scope: SiteScope; backHref: string; inventoryHref: string }) {
+/**
+ * The site's one header, as in the design: its code large, then a muted line
+ * of where it is, its facilities and its racks, and the two ways out at the
+ * right. A site of several facilities lists each, with its rack count.
+ */
+export function SiteHeader({ scope, backHref, inventoryHref, elevationsHref }: { scope: SiteScope; backHref: string; inventoryHref: string; elevationsHref?: string }) {
   const several = scope.facilities.length > 1;
-  // A few racks by name; more, by count per facility. The elevations are in Inventory.
-  const codeOf = new Map(scope.facilities.map((facility) => [facility.name, facility.code]));
-  const named = (rack: SiteScope['racks'][number]) => `${several ? `${codeOf.get(rack.facility)} ` : ''}${rack.label}${rack.units ? ` (${rack.units}U)` : ''}`;
-  const rackDetail = scope.racks.length <= RACKS_NAMED ? scope.racks.map(named).join(', ')
-    : several ? scope.facilities.map((facility) => `${facility.code} ${scope.racks.filter((rack) => rack.facility === facility.name).length}`).join(', ')
-      : undefined;
+  const heights = scope.racks.map((rack) => rack.units);
+  const totalUnits = heights.length > 0 && heights.every((units) => units) ? heights.reduce((sum: number, units) => sum + units!, 0) : undefined;
+  const racksIn = (facility: string) => scope.racks.filter((rack) => rack.facility === facility).length;
   return (
     <div className="flex flex-col gap-2" data-testid="fleet-plugin-site-header">
       <Link to={backHref} className="fleet-link inline-flex w-fit items-center gap-1 text-sm"><ChevronLeft size={14} aria-hidden="true" />{W.back}</Link>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Text as="h1" size="xl" weight="semibold">{scope.title}</Text>
-        {scope.subtitle && <Text textColor="muted">{scope.subtitle}</Text>}
-        <LinkButton as={Link} href={inventoryHref} type="secondary" theme="outline" size="small" className="ml-auto" data-testid="fleet-plugin-site-inventory">{W.inInventory}</LinkButton>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <Text as="h1" className="text-3xl font-bold leading-tight tracking-tight">{scope.title}</Text>
+            {scope.subtitle && <Text textColor="muted">{scope.subtitle}</Text>}
+          </div>
+          <div className="fleet-site-facts">
+            {scope.locations.length > 0 && (
+              <span className="fleet-site-fact" data-testid="fleet-plugin-site-location">
+                <MapPin size={14} aria-hidden="true" /><span className="sr-only">{W.location}: </span>{scope.locations.join(', ')}
+              </span>
+            )}
+            <span className="fleet-site-fact" data-testid="fleet-plugin-site-facilities">
+              <Building2 size={14} aria-hidden="true" /><span className="sr-only">{W.facility(scope.facilities.length)}: </span>
+              <ul className="fleet-site-facility-list">
+                {scope.facilities.map((facility) => (
+                  <li key={facility.name} data-facility={facility.name}>
+                    <span className="text-foreground">{facility.code}</span>
+                    {facility.title && facility.title !== facility.code && <> {facility.title}</>}
+                    {several && <> ({W.rackCount(racksIn(facility.name))})</>}
+                  </li>
+                ))}
+              </ul>
+            </span>
+            <span className="fleet-site-fact" data-testid="fleet-plugin-site-racks">
+              <span className="sr-only">{W.racks}: </span>
+              {scope.racks.length ? `${W.rackCount(scope.racks.length)}${totalUnits ? `, ${totalUnits}U` : ''}` : W.noRacks}
+            </span>
+          </div>
+        </div>
+        <div className="fleet-site-header-actions ml-auto flex flex-wrap items-center gap-2">
+          {elevationsHref && <LinkButton as={Link} href={elevationsHref} type="secondary" theme="outline" size="small" icon={<LayoutGrid size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-elevations">{W.elevations}</LinkButton>}
+          <LinkButton as={Link} href={inventoryHref} type="secondary" theme="outline" size="small" icon={<ArrowUpRight size={14} aria-hidden="true" />} data-testid="fleet-plugin-site-inventory">{W.inInventory}</LinkButton>
+        </div>
       </div>
-      {/* One labelled row per fact, one line per facility: datum-ui has no description list, so a Card holds a two-column grid. */}
-      <Card className="gap-0 rounded-md px-3 py-2 shadow-none">
-        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
-          <Fact label={W.facility(scope.facilities.length)} testId="fleet-plugin-site-facilities">
-            <ul className="flex flex-col gap-1">
-              {scope.facilities.map((facility) => (
-                <li key={facility.name} className="flex flex-wrap items-baseline gap-x-2" data-facility={facility.name}>
-                  <span className="font-medium">{facility.code}</span>
-                  {facility.title && facility.title !== facility.code && <Text size="sm" textColor="muted">{facility.title}</Text>}
-                </li>
-              ))}
-            </ul>
-          </Fact>
-          {scope.locations.length > 0 && <Fact label={W.location} testId="fleet-plugin-site-location">{scope.locations.join(', ')}</Fact>}
-          <Fact label={W.racks} testId="fleet-plugin-site-racks">
-            {scope.racks.length
-              ? <span className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{W.rackCount(scope.racks.length)}</span>{rackDetail && <Text size="sm" textColor="muted">{rackDetail}</Text>}</span>
-              : <Text size="sm" textColor="muted">{W.noRacks}</Text>}
-          </Fact>
-        </dl>
-      </Card>
-    </div>
-  );
-}
-
-function Fact({ label, testId, children }: { label: string; testId: string; children: ReactNode }) {
-  return (
-    <div className="contents" data-testid={testId}>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
     </div>
   );
 }
@@ -133,7 +131,7 @@ export function SiteSummary({ racks, servers, equipment }: { racks: number; serv
  */
 export function SiteEquipment({ equipment, base, several }: { equipment: SiteDevice[]; base: string; several: boolean }) {
   return (
-    <SiteSection title={W.equipment} count={equipment.length.toLocaleString('en-US')} hint={W.equipmentHint} testId="fleet-plugin-site-equipment">
+    <SiteSection title={W.equipment} count={equipment.length.toLocaleString('en-US')} testId="fleet-plugin-site-equipment">
       {EQUIPMENT_FUNCTIONS.map((fn) => {
         const rows = equipment.filter((item) => item.fn === fn);
         if (fn === 'unclassified' && !rows.length) return null;

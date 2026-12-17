@@ -248,11 +248,12 @@ Machine reads **In use**; API phase names stay in popovers.
   (`Site.spec.facilityRefs`), while racks, planned slots and placements name a
   facility, so the page key is a Site's record name and the page covers all
   of its facilities; a facility no Site groups is keyed by its own name. A
-  facility card's title links here. The page shows the site's code and name
-  with an **Open in Inventory** button, then a card of labelled rows: each
-  facility on its own line (code, then its name), the Location each
-  facility names, and its racks (named up to eight, else counted per
-  facility). Then one line counting Servers,
+  facility card's title links here. The page opens with one header: the
+  site's code large, then a muted line of the Location each facility names,
+  its facilities (code, then name, each with its rack count when there are
+  several) and its racks with their total height, and at the right
+  **Elevations** (the rack's own when there is one, else Inventory's racks)
+  and **Open in Inventory**. Then one line counting Servers,
   Network, Power, Passive and, when any, Unclassified, each a link to its
   section. Racks, Servers and Other equipment are each a card with a
   heading and count, so the sections stand apart. **Racks** comes next and reads Site > Facility > Rack > Device
@@ -271,8 +272,9 @@ Machine reads **In use**; API phase names stay in popovers.
   and no grouping by facility, even on a site with several facilities, since
   the page and its Racks section already split by facility; search, the
   other filters and the other groupings work as on All servers. Its search,
-  Filter and Group by sit compact at the right of the card's heading, with no
-  stage strip, and its table leaves out the Operation column. A Site none of
+  Filter and Group by sit in one compact row at the right of the card's
+  heading (search on a line of its own on a phone), with no stage strip, and
+  its table leaves out the Operation, Model and Next step columns. A Site none of
   whose facilities is recorded pins a facility no server has, so its page
   lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot

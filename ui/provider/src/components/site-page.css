@@ -11,3 +11,12 @@
   .fleet-site-rack-row { grid-template-columns:1fr auto; }
   .fleet-site-rack-row > :nth-child(2),.fleet-site-rack-row > :nth-child(3) { grid-column:1 / -1; }
 }
+
+/* The header's secondary line: location, facilities, racks, dot-separated and wrapping as whole facts. */
+.fleet-site-facts { display:flex; flex-wrap:wrap; align-items:center; column-gap:8px; row-gap:2px; font-size:14px; color:var(--muted-foreground); }
+.fleet-site-fact { display:inline-flex; align-items:center; gap:6px; min-width:0; }
+.fleet-site-fact:not(:last-child)::after { content:"\00b7"; margin-left:2px; }
+.fleet-site-fact > svg { flex:none; }
+.fleet-site-facility-list { display:inline-flex; flex-wrap:wrap; column-gap:4px; margin:0; padding:0; list-style:none; }
+.fleet-site-facility-list > li:not(:last-child)::after { content:","; }
+@media (max-width:639px) { .fleet-site-section-aside { flex-basis:100%; margin-left:0; } .fleet-site-header-actions { margin-left:0; } }

@@ -96,12 +96,14 @@ describe('a site page', () => {
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(5), { timeout: 10_000 });
     const header = screen.getByTestId('fleet-plugin-site-header');
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facilities.*EXB1.*EXB2/);
-    // One line per facility.
+    // One header: the facts sit on the secondary line under the name, with no separate card of facts.
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facilities:.*EXB1.*\(\d+ racks?\).*EXB2.*\(\d+ racks?\)/);
     expect(screen.getByTestId('fleet-plugin-site-facilities').querySelectorAll('li[data-facility]')).toHaveLength(2);
+    expect(header.querySelector('dl')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-site-inventory')).toHaveAttribute('href', `${BASE}/inventory?kind=Site&record=example-site-central&namespace=default`);
-    // Too many racks to name: a count per facility.
-    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks\s*\d+ racks\s*EXB1 \d+, EXB2 \d+$/);
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks: \d+ racks(, \d+U)?$/);
+    // Several racks: Elevations opens Inventory's racks.
+    expect(screen.getByTestId('fleet-plugin-site-elevations')).toHaveAttribute('href', `${BASE}/inventory?kind=Rack`);
     // The servers are All servers pinned to both facilities; the pin is not a filter the panel can clear.
     await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
     expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
@@ -162,6 +164,9 @@ describe('a site page', () => {
     await waitFor(() => expect(total()).toBe(0), { timeout: 10_000 });
     expect(summary().servers).toBe('0');
     expect(screen.getByTestId('fleet-plugin-site-header').querySelector('h1')).toHaveTextContent('zz-empty-1');
+    // No racks: no Elevations to open, and the line says so.
+    expect(screen.queryByTestId('fleet-plugin-site-elevations')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent('No racks recorded');
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-equipment')).toBeInTheDocument());
     expect(shownDevices()).toEqual([]);
   }, 60_000);
@@ -173,7 +178,7 @@ describe('a site page', () => {
     expect(within(card).getByTestId('fleet-plugin-facility-site-link')).toHaveAttribute('href', `${BASE}/sites/example-site-east`);
     await act(() => view.router.navigate(`${BASE}/sites/example-exc1`));
     await waitFor(() => expect(total()).toBe(inFacility('example-exc1')), { timeout: 10_000 });
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility.*EXC1/);
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility:.*EXC1/);
     await waitFor(() => expect(shownDevices()).toEqual(['tor-exc1-a']));
   }, 60_000);
 
@@ -226,8 +231,10 @@ describe('a site page', () => {
     expect(heading.parentElement!.contains(within(cards[1]).getByRole('combobox', { name: 'Group by' }))).toBe(true);
     expect(screen.queryByTestId('fleet-plugin-server-stage-totals')).toBeNull();
     expect(cards[0]).not.toHaveTextContent('top of the rack first');
-    // No Operation column on a site's page.
-    expect(within(cards[1]).queryByRole('columnheader', { name: /^Operation$/i })).toBeNull();
+    // No Operation, Model or Next step column on a site's page.
+    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
+    // Other equipment carries no hint sentence.
+    expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
     expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
   }, 60_000);
 
@@ -239,7 +246,7 @@ describe('a site page', () => {
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
     expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-server-stage-totals')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: /^Operation$/i })).toBeInTheDocument();
+    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(screen.getByRole('columnheader', { name })).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
     expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);

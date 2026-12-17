@@ -58,7 +58,7 @@ import { useQueryClient } from '@tanstack/react-query';
 const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
 /** What a site's page leaves out of the servers list; stable arrays, so the table's columns are not rebuilt each render. */
 const SITE_GROUPS_OMITTED = ['facility'] as const;
-const SITE_COLUMNS_OMITTED = ['operation'] as const;
+const SITE_COLUMNS_OMITTED = ['operation', 'model', 'next'] as const;
 const NONE = [] as const;
 /** A facility key no server carries (record names cannot hold a NUL). */
 const NO_FACILITY = '\u0000no-facility';
@@ -394,6 +394,10 @@ export default function CapacityList() {
   const siteInventoryHref = site && (site.facilities.length === 1
     ? `${pluginRoot}/inventory?kind=Device&location=${encodeURIComponent(slotKey(INVENTORY_NAMESPACE, site.facilities[0].name))}`
     : `${pluginRoot}/inventory?kind=Site&record=${encodeURIComponent(site.key)}&namespace=${INVENTORY_NAMESPACE}`);
+  // One rack opens its elevation; several open Inventory's racks, where each has its own.
+  const siteElevationsHref = site && site.racks.length > 0 && (site.racks.length === 1
+    ? `${pluginRoot}/inventory?kind=Rack&record=${encodeURIComponent(site.racks[0].name)}&namespace=${INVENTORY_NAMESPACE}`
+    : `${pluginRoot}/inventory?kind=Rack`);
   // The summary's counts link to a section by its anchor; the router does not scroll to one, so the page does.
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
@@ -435,7 +439,7 @@ export default function CapacityList() {
     <FleetPage testId="fleet-plugin-capacity-list">
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
       {!siteKey && <h1 className="sr-only">Servers</h1>}
-      {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} />}
+      {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} elevationsHref={siteElevationsHref || undefined} />}
       {siteKey && site && ready && <SiteSummary racks={site.racks.length} servers={siteRows.length} equipment={equipment} />}
       {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
       {siteKey && !site && (placement.loaded || placement.failed) && (
