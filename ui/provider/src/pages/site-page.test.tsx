@@ -9,7 +9,7 @@ import { fleetScaleFixture, fleetScaleServerStatuses, FLEET_SCALE_PROJECT_LABELS
 import { toMachineCapacity, toMachineOffering } from '../types';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectOptions } from '../test/field-select';
@@ -87,18 +87,20 @@ function renderAt(entry: string) {
 
 const BASE = '/plugins/metal-datumapis-com';
 const total = () => Number(screen.getByTestId('fleet-plugin-server-total').textContent!.replace(/[^0-9]/g, ''));
-// The counts the cards carry: the Racks card's count, the servers listed, and each function group's rows (a group absent, absent).
+// The counts the cards carry: the Racks card's count, the servers listed, and each kind's tab in Other equipment (a kind with no tab, absent).
 const summary = () => Object.fromEntries([
   ['racks', screen.queryByTestId('fleet-plugin-site-racks-section')?.querySelector('[data-testid="fleet-plugin-site-section-count"]')?.textContent],
   ['servers', String(total())],
-  ...['network', 'power', 'passive', 'unclassified'].flatMap((fn) => { const group = screen.queryByTestId(`fleet-plugin-site-${fn}`); return group ? [[fn, String(group.querySelectorAll('[data-testid="fleet-plugin-site-device"]').length)]] : []; }),
-].filter(([, value]) => value !== undefined));
+  ...['network', 'power', 'passive', 'unclassified'].flatMap((fn) => { const tab = screen.queryByTestId(`fleet-plugin-site-tab-${fn}`); return tab ? [[fn, tab.getAttribute('data-count')]] : []; }),
+].filter(([, value]) => value !== undefined && value !== null));
+// Radix tabs switch on mouse down.
+const openKind = (fn: string) => act(() => { fireEvent.mouseDown(screen.getByTestId(`fleet-plugin-site-tab-${fn}`), { button: 0 }); });
 const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').map((row) => row.getAttribute('data-device'));
 
 describe('a site page', () => {
   it('covers every facility of a Site: header, counts by function, its servers and its other equipment', async () => {
     renderAt(`${BASE}/sites/example-site-central`);
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(5), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-tab-unclassified')).toBeInTheDocument(), { timeout: 10_000 });
     const header = screen.getByTestId('fleet-plugin-site-header');
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
     // One header: the facts sit on the secondary line under the name, with no separate card of facts.
@@ -115,15 +117,23 @@ describe('a site page', () => {
     expect(document.querySelector('button[data-facet="facility"]')).toBeNull();
     // Each function's count, Unclassified only because one Device has none; the switch elsewhere and the one placed by its name alone are left out.
     expect(summary()).toEqual({ racks: String(fixture.physical.filter((r) => r.kind === 'Rack' && ['example-exb1', 'example-exb2'].includes(r.spec.facilityRef?.name ?? '')).length), servers: String(total()), network: '2', power: '1', passive: '1', unclassified: '1' });
-    expect(shownDevices().sort()).toEqual(['box-exb1-a', 'kvm-exb1-a', 'panel-exb1-a', 'pdu-exb2-a', 'tor-exb1-a']);
+    // One table at a time: the first kind with devices opens, and each tab shows only its own.
+    expect(screen.getByTestId('fleet-plugin-site-tab-network')).toHaveAttribute('aria-selected', 'true');
+    expect(shownDevices().sort()).toEqual(['kvm-exb1-a', 'tor-exb1-a']);
     // Rack, unit and face where a placement records them; a unit that is not recorded says so.
     const tor = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'tor-exb1-a')!;
     expect(tor).toHaveTextContent(/U41.*rear/);
+    expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
+    const byKind: Record<string, (string | null)[]> = {};
+    for (const fn of ['network', 'power', 'passive', 'unclassified']) { openKind(fn); byKind[fn] = shownDevices().sort(); }
+    expect(byKind).toEqual({ network: ['kvm-exb1-a', 'tor-exb1-a'], power: ['pdu-exb2-a'], passive: ['panel-exb1-a'], unclassified: ['box-exb1-a'] });
+    // Unclassified says why it is.
+    expect(screen.getByTestId('fleet-plugin-site-unclassified')).toHaveTextContent('No function recorded');
+    openKind('power');
     const pdu = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'pdu-exb2-a')!;
     expect(pdu).toHaveTextContent('Not recorded');
     // With two facilities, each row names its facility.
     expect(pdu).toHaveTextContent('EXB2');
-    expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
   }, 60_000);
 
   it('reads Site > Facility > Rack > Device: racks per facility, units, devices by function, top first, and Unracked', async () => {
@@ -176,6 +186,9 @@ describe('a site page', () => {
     expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent('No racks recorded');
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-equipment')).toBeInTheDocument());
     expect(shownDevices()).toEqual([]);
+    // No devices: every kind's tab is there at 0 and cannot be chosen; Unclassified has none.
+    for (const fn of ['network', 'power', 'passive']) expect(screen.getByTestId(`fleet-plugin-site-tab-${fn}`)).toBeDisabled();
+    expect(screen.queryByTestId('fleet-plugin-site-tab-unclassified')).toBeNull();
   }, 60_000);
 
   it('opens from a facility card, and a facility the address names reads as its Site', async () => {

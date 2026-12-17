@@ -279,7 +279,10 @@ Machine reads **In use**; API phase names stay in popovers.
   lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot
   (never by the name guesses the Servers list uses for a server's facility),
-  one panel per effective function (`lib/site-scope.ts`), with model, rack,
+  one table at a time: a switch at the right of the card's heading picks an
+  effective function (`lib/site-scope.ts`), Network, Power and Passive always
+  (disabled at none) and Unclassified when any is, each with its count, and
+  opens on the first with devices. Each row has its model, rack,
   unit and face where recorded; with several facilities each row also names
   its facility. Cabling, ports and power connections are left to the
   Device's Inventory record, which each row links to.

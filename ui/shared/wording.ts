@@ -514,6 +514,7 @@ export const SITE_PAGE_WORDS = {
   servers: 'Servers',
   of: 'of',
   equipment: 'Other equipment',
+  equipmentKinds: 'Equipment by kind',
   none: 'None recorded here',
   inInventory: 'Open in Inventory',
   elevations: 'Elevations',

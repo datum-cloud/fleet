@@ -6,6 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { Card } from '@datum-cloud/datum-ui/card';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@datum-cloud/datum-ui/tabs';
 import { ArrowUpRight, Building2, ChevronLeft, ChevronRight, LayoutGrid, MapPin } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
@@ -112,25 +113,47 @@ export function SiteHeader({ scope, backHref, inventoryHref, elevationsHref }: {
 }
 
 /**
- * Every Device at the site that is not a server, one panel per function,
- * each row its rack and unit where a placement records them. Nothing is
+ * Every Device at the site that is not a server: a switch in the card's
+ * heading picks one kind (Network, Power, Passive, and Unclassified when any
+ * is), each with its count, and the card shows that kind's table, each row
+ * its rack and unit where a placement records them. Nothing is
  * shown for what Fleet does not record (cabling here, for one).
  */
 export function SiteEquipment({ equipment, base, several }: { equipment: SiteDevice[]; base: string; several: boolean }) {
+  const byKind = new Map(EQUIPMENT_FUNCTIONS.map((fn) => [fn, equipment.filter((item) => item.fn === fn)]));
+  // Network, Power and Passive always show, disabled at none; Unclassified only when a Device is.
+  const kinds = EQUIPMENT_FUNCTIONS.filter((fn) => fn !== 'unclassified' || byKind.get(fn)!.length > 0);
+  const firstWithDevices = kinds.find((fn) => byKind.get(fn)!.length > 0) ?? kinds[0];
+  const [chosen, choose] = useState<EquipmentFunction>();
+  const selected = chosen && byKind.get(chosen)!.length > 0 ? chosen : firstWithDevices;
+  const rows = byKind.get(selected)!;
   return (
-    <SiteSection title={W.equipment} count={equipment.length.toLocaleString('en-US')} testId="fleet-plugin-site-equipment">
-      {EQUIPMENT_FUNCTIONS.map((fn) => {
-        const rows = equipment.filter((item) => item.fn === fn);
-        if (fn === 'unclassified' && !rows.length) return null;
-        return (
-          <SiteGroup key={fn} id={siteSectionId(fn)} fn={fn} title={W.functions[fn]} count={rows.length.toLocaleString('en-US')} aside={fn === 'unclassified' ? <Text size="xs" textColor="muted">{W.unclassifiedHint}</Text> : undefined} testId={`fleet-plugin-site-${fn}`}>
-            {rows.length === 0
-              ? <Text as="p" size="sm" textColor="muted" className="px-4 py-2">{W.none}</Text>
-              : <EquipmentTable rows={rows} base={base} several={several} />}
-          </SiteGroup>
-        );
-      })}
-    </SiteSection>
+    <Tabs value={selected} onValueChange={(value) => choose(value as EquipmentFunction)} className="gap-0">
+      <SiteSection
+        title={W.equipment}
+        count={equipment.length.toLocaleString('en-US')}
+        testId="fleet-plugin-site-equipment"
+        aside={(
+          <TabsList className="fleet-site-kind-tabs" aria-label={W.equipmentKinds}>
+            {kinds.map((fn) => {
+              const count = byKind.get(fn)!.length;
+              return (
+                <TabsTrigger key={fn} value={fn} disabled={count === 0} data-testid={`fleet-plugin-site-tab-${fn}`} data-count={count}>
+                  {W.functions[fn]}<span className="fleet-site-kind-count">{count.toLocaleString('en-US')}</span>
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        )}
+      >
+        <TabsContent value={selected} className="min-w-0 overflow-x-auto" data-testid={`fleet-plugin-site-${selected}`} data-function={selected}>
+          {selected === 'unclassified' && <Text as="p" size="xs" textColor="muted" className="border-b px-4 py-1.5">{W.unclassifiedHint}</Text>}
+          {rows.length === 0
+            ? <Text as="p" size="sm" textColor="muted" className="px-4 py-2">{W.none}</Text>
+            : <EquipmentTable rows={rows} base={base} several={several} />}
+        </TabsContent>
+      </SiteSection>
+    </Tabs>
   );
 }
 
