@@ -23,7 +23,7 @@ import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
 import { siteKeyOf } from '../lib/site-scope';
 import { useSearchDraft } from '../lib/use-search-draft';
 import './fleet-overview.css';
-import { CountChipGroup, Panel, Pill, StatStrip, stageKeyTone, type Count, type Tone } from './fleet-ui';
+import { CountChipGroup, Panel, Pill, StatStrip, type Count, type Tone } from './fleet-ui';
 
 type Facets = ServerQuery['facets'];
 /** The count a facet filter returns and the list it opens. */
@@ -95,8 +95,13 @@ export function FleetTotals({ items, listHref, updated }: { items: OverviewItem[
     { key: 'running', label: W.running, ...(operations.length ? linked({ operation: operations }) : { count: 0, to: undefined }) },
     { key: 'retired', label: W.retired, ...linked({ stage: ['retired'] }) },
   ];
-  // Bold numbers between hairlines, at the page's top edge just under the host's breadcrumb.
-  return <StatStrip top label={W.totals} lead={updated} testId="fleet-plugin-overview-totals" valueTestId="fleet-plugin-overview-number" items={totals.map((t) => ({ key: t.key, label: t.label, value: fmt(t.count), count: t.count, to: t.to }))} />;
+  // On a card, so the totals stand off the page surface: the counts, then when they were read at the right.
+  return (
+    <Card className="fleet-totals-card min-w-0 gap-0 rounded-lg py-0 shadow-none">
+      <StatStrip label={W.totals} testId="fleet-plugin-overview-totals" valueTestId="fleet-plugin-overview-number" items={totals.map((t) => ({ key: t.key, label: t.label, value: fmt(t.count), count: t.count, to: t.to }))} />
+      {updated && <Text size="xs" textColor="muted" className="fleet-totals-updated">{updated}</Text>}
+    </Card>
+  );
 }
 
 export function FleetOverview({
@@ -238,11 +243,12 @@ function PowerWords({ facility }: { facility?: FacilitySummary }) {
 // ---- Facility cards ----
 
 /** A card's head: the site code and the facility's name, or its code when that is all it has. */
-function cardTitle(facility: FacilitySummary): string {
+/** A card's title: the code (a facility recorded with no code reads by its site's), then its name, muted. */
+function cardTitle(facility: FacilitySummary): { code: string; name?: string } {
   const coded = facility.code !== facility.title;
   const code = coded ? facility.code : facility.site?.label;
   const name = facility.title && facility.title !== code ? facility.title : undefined;
-  return [code, name].filter(Boolean).join(' · ') || facility.name;
+  return code ? { code, ...(name && { name }) } : { code: name ?? facility.name };
 }
 
 /**
@@ -340,7 +346,7 @@ function FacilityCards({ items, facilities, linked, choice }: { items: OverviewI
 /** One fact on a card: "Label: N", its chips, and a chevron to the list. */
 function CardRow({ label, value, children, to, site }: { label: string; value?: ReactNode; children?: ReactNode; to?: string; site: string }) {
   return (
-    <div className="flex min-h-6 items-center gap-2 border-b py-0.5 text-sm last:border-b-0" data-row={label}>
+    <div className="fleet-card-row flex min-h-6 items-center gap-2 text-sm" data-row={label}>
       <span className="w-28 shrink-0 truncate text-muted-foreground">{label}{value !== undefined && <>: {value}</>}</span>
       <span className="min-w-0 flex-1">{children}</span>
       {to ? <Link to={to} aria-label={`${label}, ${site}`} className="shrink-0 text-muted-foreground"><ChevronRight size={14} aria-hidden="true" /></Link> : <span className="w-3.5 shrink-0" />}
@@ -371,7 +377,7 @@ function facetChips(items: OverviewItem[], facet: 'model' | 'offering', scope: F
 function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; scope: Facets; linked: Linker; site: string }) {
   const all = linked(scope);
   const stages = [...STAGES.map((s) => ({ key: s.key as string, label: s.staff })), { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord }]
-    .map((stage) => chip(stage.key, stage.label, stageKeyTone(stage.key), linked({ ...scope, stage: [stage.key] })));
+    .map((stage) => chip(stage.key, stage.label, 'unknown', linked({ ...scope, stage: [stage.key] })));
   const models = facetChips(items, 'model', scope, linked);
   const offerings = facetChips(items, 'offering', scope, linked);
   const operations = operationsOf(items);
@@ -392,15 +398,18 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
 }
 
 /** A card's head. With no scope (no servers) there is no status to show. */
-function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: string; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
+function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: { code: string; name?: string }; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5 border-b px-3 py-1.5">
-      <div className="flex items-center gap-2">
-        {/* The title opens the site's page: every server and every other device there. */}
-        <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{href ? <Link to={href} className="fleet-link" data-testid="fleet-plugin-facility-site-link">{title}</Link> : title}</Text>
+    <div className="fleet-card-head flex flex-col gap-1">
+      <div className="flex items-start gap-2">
+        {/* The title opens the site's page: every server and every other device there. The code reads large, the name muted. */}
+        <Text as="h3" className="fleet-card-title min-w-0" title={tooltip}>
+          {href ? <Link to={href} className="fleet-link" data-testid="fleet-plugin-facility-site-link">{title.code}</Link> : title.code}
+          {title.name && <span className="fleet-card-name">{title.name}</span>}
+        </Text>
         {scope && linked && items && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-            <Text size="xs" textColor="muted">{W.card.status}:</Text>
+            <span className="sr-only">{W.card.status}:</span>
             <StatusPill linked={linked} scope={scope} items={items} />
           </span>
         )}
@@ -423,10 +432,10 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
     { key: 'no-servers', word: W.card.noServers, tone: 'unknown', count: racks - racksWithServers },
   ];
   return (
-    <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
+    <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "EXC1 · Example EXC": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
-      <div className="flex flex-col px-3">
+      <div className="fleet-card-body flex flex-col">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
         <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
           {racks ? <CountChipGroup items={rackChips} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
@@ -452,7 +461,7 @@ function PowerLine({ facility }: { facility: FacilitySummary }) {
 /** Footer links: the card's servers (when it has any), the rack elevations and the power feeds. */
 function CardFoot({ allTo, base }: { allTo?: string; base: string }) {
   return (
-    <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1 text-sm">
+    <div className="fleet-card-foot mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
       {allTo && <Link to={allTo} className="fleet-link">{W.card.allServers}</Link>}
       <Link to={`${base}/inventory?kind=Rack`} className="fleet-link">{W.card.elevations}</Link>
       <Link to={`${base}/inventory?kind=PowerFeed`} className="fleet-link">{W.card.feedsLink}</Link>
@@ -464,9 +473,9 @@ function CardFoot({ allTo, base }: { allTo?: string; base: string }) {
 function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; filler: boolean }) {
   const base = pluginBase(useLocation().pathname);
   return (
-    <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
+    <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`}><PowerLine facility={facility} /></CardHead>
-      <div className="flex flex-col px-3">
+      <div className="fleet-card-body flex flex-col">
         <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
         <CardRow site={facility.code} label={W.card.racks} value={fmt(facility.racks.length)}>
           {facility.racks.length > 0 ? <CountChipGroup items={[{ key: 'no-servers', word: W.card.noServers, tone: 'unknown', count: facility.racks.length }]} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
@@ -483,12 +492,12 @@ function UnplacedCard({ items, linked }: { items: OverviewItem[]; linked: Linker
   const all = linked(scope);
   const unplaced = items.filter((item) => !item.values.facility);
   return (
-    <Card className="min-w-0 gap-0 rounded-md border-dashed py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={NONE_KEY}>
-      <CardHead title={W.card.unplaced} scope={scope} linked={linked} items={unplaced}>
+    <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg border-dashed py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={NONE_KEY}>
+      <CardHead title={{ code: W.card.unplaced }} scope={scope} linked={linked} items={unplaced}>
         <Text size="xs" textColor="muted">{W.card.unplacedHint}</Text>
       </CardHead>
-      <div className="flex flex-col px-3"><ServerRows items={unplaced} scope={scope} linked={linked} site={W.card.unplaced} /></div>
-      <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1 text-sm">
+      <div className="fleet-card-body flex flex-col"><ServerRows items={unplaced} scope={scope} linked={linked} site={W.card.unplaced} /></div>
+      <div className="fleet-card-foot mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
         <Link to={all.to} className="fleet-link">{W.card.allServers}</Link>
       </div>
     </Card>

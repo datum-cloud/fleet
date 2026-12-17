@@ -452,7 +452,7 @@ export default function CapacityList() {
       {!siteKey && <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
         {!siteKey && !isLoading && !error && rows && rows.length > 0 && (
           <Tabs value={tab} activationMode="manual">
-            <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
+            <TabsList className="fleet-segmented" aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
               <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
               <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
               <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>

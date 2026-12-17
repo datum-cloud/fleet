@@ -254,9 +254,8 @@ Machine reads **In use**; API phase names stay in popovers.
   several) and its racks with their total height, and at the right
   **Elevations** (the rack's own when there is one, else Inventory's racks)
   and **Open in Inventory**. Racks, Servers and Other equipment are each a
-  card with a heading and count, on a muted page surface (the page
-  background in dark) so the cards stand apart; the cards carry the counts,
-  so there is no separate line of them. **Racks** comes next and reads Site > Facility > Rack > Device
+  card with a heading and count; the cards carry the counts, so there is no
+  separate line of them. **Racks** comes next and reads Site > Facility > Rack > Device
   (`lib/site-racks.ts`): a group per facility, a row per rack with its name
   and height, a bar of its units used, planned and not recorded with the
   same counts in words (the Rack page's own counts, `lib/rack-units.ts`; a
@@ -291,8 +290,10 @@ Machine reads **In use**; API phase names stay in popovers.
   grouping (or `tab=all`) opens All servers; a bare one opens Overview. The
   Servers page draws no visible heading (the host's breadcrumb names it; an
   `sr-only` h1 stays for screen readers), and **Register server** sits at the
-  end of the tab line. Overview puts the fleet totals first, as one line just
-  under the breadcrumb, then one control row: View, Sort and Status as compact
+  end of the tab line. The tabs are a segmented switch (`fleet-segmented`,
+  the same as Other equipment's on the site page), the open one on the card's
+  colour. Overview puts the fleet totals first, on a card of their own with
+  when they were read at its right, then one control row: View, Sort and Status as compact
   selects and a plain datum-ui search input, kept in the address as
   `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
   as a grid of compact cards (or, with `overview=table`, a table by site,
@@ -304,7 +305,10 @@ Machine reads **In use**; API phase names stay in popovers.
   content area is at least 1040 px wide, two from 600 px, else one; a long
   chip ends in an ellipsis inside its card. It follows the content width (a
   container query), not the window, so it reflows beside the host's
-  navigation. A card's head is the site code, name and status pill; the
+  navigation. The cards follow the site page's look: a rounded card with no
+  dividers, the site code large with the name muted under or beside it, quiet
+  label and value rows, and the stage counts as small muted chips. A card's
+  head is the site code, name and status pill; the
   pill's tooltip, also read to screen readers, gives each health count ("2 OK
   · 1 Needs action"), and a Needs action pill opens those servers. A power
   line follows; then one row per fact: servers by stage, hardware models,
@@ -448,7 +452,8 @@ Machine reads **In use**; API phase names stay in popovers.
   line (wide screens only). With a mouse the row menu trigger is 24 px;
   touch keeps 44 px. Panel heads are 32 px, fact rows tighter, the page
   frame's gaps 12 px, the Server page's Sale and Records panels side by side,
-  and a facility card's head one line ("EXC1 · Example EXC").
+  and a facility card's head the code large with its name muted
+  ("EXC1", then "Example EXC").
 - **Put up for sale / Take off sale** (slice 7, journey J2) is one dialog,
   from the Server page's action bar and the first entry of each row menu on
   All servers, that sets a server's sale record (MachineCapacity): For sale
@@ -983,6 +988,13 @@ Default-only UI scope is not a backend authorization boundary; namespaced APIs a
 existing IAM remain unchanged. Denied
 collections and detail links show access guidance, not empty inventory; readable sections remain available.
 See [hardware directory scope and design gaps](../../docs/development/staff-inventory-ui.md).
+
+Every provider page sits on a muted surface (`FleetPage`, `fleet-page.css`),
+so its cards and tables stand out: the theme's muted colour in light, the
+page background in dark, where muted is the card's own colour. staff-portal's
+`<main>` is white and a flex column, as is its plugin outlet, so the surface
+grows to the bottom of the window and no white shows under a short page. The
+harness draws the same full-height white `<main>` so this can be checked.
 
 The standalone harness imports `src/preview.css`, compiling the installed Datum UI
 theme with Tailwind. That stylesheet is not imported by federated pages; the host
