@@ -30,6 +30,12 @@ type installations struct {
 	servers int
 }
 
+func startInstallations(t *testing.T) *installations {
+	i := &installations{installer: startStack(t).installer()}
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	return i
+}
+
 func (i *installations) run(t *testing.T, name string, test func(t *testing.T, machine *fleetv1.Machine)) {
 	t.Run(name, func(t *testing.T) {
 		outer, provider, public, live := i.t, i.allocator.Provider, i.handler.Public, i.handler.Live
@@ -89,19 +95,29 @@ func (i *installer) operationFor(machine *fleetv1.Machine, installation *fleetv1
 	return nil
 }
 
-// end ends an operation 2 seconds ago. One that was admitted carries the
-// Device's fence.
+// end ends an operation 2 seconds ago. One that counts as admitted is admitted
+// first, so it has a fence of its own.
 func (i *installer) end(operation *ops.DeviceInstallation, phase ops.Phase, reason string, admitted bool) {
 	i.t.Helper()
 	finished := metav1.NewTime(time.Now().Add(-2 * time.Second).UTC().Truncate(time.Second))
-	operation.Status = ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &finished}
-	if admitted {
-		operation.Status.Fence = i.custody(operation.Spec.DeviceRef.Name).Spec.Fence
-		operation.Status.Admission = &ops.OperationAdmission{Fence: operation.Status.Fence}
-	}
-	if err := i.admin.Status().Update(i.ctx, operation); err != nil {
-		i.t.Fatal(err)
-	}
+	i.until(operation.Name+" ends "+string(phase), func() bool {
+		if err := i.admin.Get(i.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+			i.t.Fatal(err)
+		}
+		status := ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &finished}
+		if admitted {
+			if operation.Status.Admission == nil {
+				return false
+			}
+			status.Fence, status.Admission = operation.Status.Fence, operation.Status.Admission
+		}
+		operation.Status = status
+		err := i.admin.Status().Update(i.ctx, operation)
+		if err != nil && !apierrors.IsConflict(err) {
+			i.t.Fatal(err)
+		}
+		return err == nil
+	})
 }
 
 func (i *installer) finish(installation *fleetv1.Installation, phase string) {
@@ -191,10 +207,10 @@ func (c *providerHook) List(ctx context.Context, list client.ObjectList, opts ..
 }
 
 // TestInstallationsNeverEraseAnother covers requests that compete for one
-// server, and Machines and Installations whose names are used again.
+// server. It and the next two are separate tests so that CI runs them in
+// separate jobs.
 func TestInstallationsNeverEraseAnother(t *testing.T) {
-	i := &installations{installer: startStack(t).installer()}
-	i.publishImage(imageName, fleetv1.ImageAvailable)
+	i := startInstallations(t)
 
 	for _, tt := range []struct {
 		name, reason string
@@ -241,6 +257,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 				}
 			}
 			if tt.refused == "PredecessorUnknown" {
+				i.says(second, "before that one ended, or at about the same time")
 				// Asked for after the result was known to be unknown.
 				i.finish(i.ask(machine, imageName, ""), InstallationReady)
 			}
@@ -351,8 +368,12 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		}
 		i.finish(i.ask(machine, imageName, deleted.Name), InstallationReady)
 	})
+}
 
-	// The rest of these reuse an Installation's name.
+// TestAReusedInstallationNameNeverErasesAnother covers Installations whose
+// names are used again, and those an earlier Fleet made.
+func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "a-name-used-again-while-another-waits", func(t *testing.T, machine *fleetv1.Machine) {
 		original := i.ask(machine, imageName, "")
 		i.finish(original, InstallationReady)
@@ -385,6 +406,61 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			i.t.Fatal(err)
 		}
 	}
+	for _, tt := range []struct {
+		name, reason string
+		admitted     bool
+		refused      string
+	}{
+		{"a-failed-one-has-the-name", "HolderMismatch", false, "PredecessorMismatch"},
+		{"one-with-the-name-ended-unknown", custody.ReasonDeadlineExceeded, true, "PredecessorUnknown"},
+	} {
+		i.run(t, tt.name, func(t *testing.T, machine *fleetv1.Machine) {
+			original := i.ask(machine, imageName, "")
+			i.finish(original, InstallationReady)
+			i.remove(i.current(original))
+			again := i.make(original.Name, machine, imageName, original.Name, -time.Minute)
+			i.reconcile(again)
+			waiting := i.ask(machine, imageName, original.Name)
+			i.waitsFor(waiting, "PredecessorInstalling")
+			i.end(i.operationFor(machine, again), ops.PhaseFailed, tt.reason, tt.admitted)
+			i.reconcile(again)
+			i.refusedFor(waiting, tt.refused)
+			// The advice leads to an Installation that runs.
+			i.says(waiting, "expectedPredecessor names "+original.Name+".")
+			i.finish(i.ask(machine, imageName, original.Name), InstallationReady)
+		})
+	}
+
+	i.run(t, "a-name-used-again-across-an-upgrade", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		unnamed(machine, original)
+		i.remove(i.current(original))
+		before := i.make("asked-before", machine, imageName, original.Name, -time.Hour)
+		after := i.make("asked-after", machine, lateImage+"-upgrade", original.Name, custody.DefaultSkewMargin+time.Minute)
+		i.waitsFor(after, "ImageNotFound")
+		again := i.make(original.Name, machine, imageName, original.Name, custody.DefaultSkewMargin+2*time.Minute)
+		i.refusedFor(before, "PredecessorMismatch")
+		i.finish(again, InstallationReady)
+		i.publishImage(lateImage+"-upgrade", fleetv1.ImageAvailable)
+		i.refusedFor(after, "PredecessorMismatch")
+	})
+	i.run(t, "the-machine-names-one-that-ran-before", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		second := i.ask(machine, imageName, original.Name)
+		i.reconcile(second)
+		i.until("the operation is admitted", func() bool { return i.operationFor(machine, second).Status.Admission != nil })
+		unnamed(machine, second)
+		i.remove(i.current(second))
+		i.until("the operation succeeds", func() bool { return i.operationFor(machine, second).Status.Phase == ops.PhaseSucceeded })
+		i.remove(i.current(original))
+		if got := i.names(machine); got != original.Name {
+			t.Fatalf("the Machine names %q, want %q", got, original.Name)
+		}
+		i.refusedFor(i.make("asked-for-the-first", machine, imageName, original.Name, -time.Hour), "PredecessorMismatch")
+	})
+
 	i.run(t, "made-by-an-earlier-fleet", func(t *testing.T, machine *fleetv1.Machine) {
 		first := i.ask(machine, imageName, "")
 		i.reconcile(first)
@@ -428,7 +504,12 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			i.finish(i.make(name, machine, imageName, predecessor, custody.DefaultSkewMargin+time.Minute), InstallationReady)
 		})
 	}
+}
 
+// TestAnInstallationKeepsToItsMachine covers Machines whose names are used
+// again, and what Fleet needs to record the one an Installation is for.
+func TestAnInstallationKeepsToItsMachine(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "a-machine-used-again", func(t *testing.T, machine *fleetv1.Machine) {
 		pending, earlier := i.make("pending", machine, "example-absent-image", "", 0), i.make("earlier", machine, imageName, "", 0)
 		i.waitsFor(pending, "ImageNotFound")

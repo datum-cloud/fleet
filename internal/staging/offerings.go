@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -82,8 +83,9 @@ func reservedOnlyRequests(ctx context.Context, reader client.Reader) []OfferingR
 
 // setupOfferingStatus wires the offering status reconciler, the only writer
 // of MachineOffering status. It runs on events alone: the offering itself,
-// reservation changes on provider MachineCapacities, provider profiles, and
-// the consumer catalog objects and Namespaces whose delivery it reports.
+// reservation changes on provider MachineCapacities, MachineAllocations made
+// through a reserved-only offering, provider profiles, and the consumer
+// catalog objects and Namespaces whose delivery it reports.
 func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
 	providerProject := options.ProviderProject
 	reader := provider.GetClient()
@@ -99,6 +101,9 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		if offered, ok := object.(*providerv1.MachineOffering); ok {
 			return []OfferingRequest{{Name: offered.Name}}
 		}
+		if held, ok := object.(*fleetv1.MachineAllocation); ok {
+			return []OfferingRequest{{Name: held.Spec.Accepted.MachineOfferingRef.Name}}
+		}
 		return reservedOnlyRequests(ctx, reader)
 	})
 	engage := []mcbuilder.WatchesOption{mcbuilder.WithEngageWithLocalCluster(false), mcbuilder.WithEngageWithProviderClusters(true)}
@@ -110,6 +115,7 @@ func setupOfferingStatus(mgr mcmanager.Manager, projects *manager.Projects, prov
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), providerEvents, reservationChange)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), providerEvents, holdingChange)).
 		Complete(verifiedPublication(options, OfferingStatus{Projects: projects, Provider: reader, ProviderProject: providerProject}))
 }
 
@@ -185,7 +191,12 @@ func (r OfferingStatus) Reconcile(ctx context.Context, request OfferingRequest) 
 // request is retried.
 func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.MachineOffering) (*providerv1.MachineOfferingStatus, error) {
 	status := providerv1.MachineOfferingStatus{ObservedGeneration: offered.Generation}
-	projects, err := offering.Reservations(ctx, r.Provider, offered)
+	projects, err := offering.Reservations(ctx, r.Provider, offered, func(project string) types.UID {
+		if runtime := r.Projects.Get(multicluster.ClusterName(project)); runtime != nil {
+			return runtime.Binding.Project.UID
+		}
+		return ""
+	})
 	if err != nil {
 		return nil, err
 	}
