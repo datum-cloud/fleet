@@ -89,15 +89,15 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		if installation.Status.MachineUID != "" || installation.Status.ResolvedImage != nil {
 			message = "The Machine this Installation was for was deleted. This Installation cannot run on a new Machine of the same name. Create a new Installation for that one."
 		}
-		return h.waiting(ctx, &installation, "MachineNotFound", message)
+		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.waiting(ctx, &installation, "MachineNotFound", message) })
 	} else if err != nil {
-		return manager.Outcome{RetryError: err}
+		return h.retrying(ctx, &installation, err)
 	}
 	if recorded := installation.Status.MachineUID; recorded != string(machine.UID) {
 		// The cache may still show an earlier Machine of this name.
 		var live fleetv1.Machine
 		if err := h.consumerReader().Get(ctx, client.ObjectKeyFromObject(&machine), &live); client.IgnoreNotFound(err) != nil {
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, &installation, err)
 		} else if err != nil || live.UID != machine.UID {
 			return manager.Outcome{RetryError: manager.InProgressError{Reason: "the cache has not caught up with the Machine"}}
 		}
@@ -125,7 +125,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	// An Installation admitted before Fleet recorded its Machine has a
 	// resolved image. Its operation is for an earlier Machine.
 	if installation.Status.MachineUID == "" && operation == nil && installation.Status.ResolvedImage != nil {
-		return h.machineReplaced(ctx, &installation)
+		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.machineReplaced(ctx, &installation) })
 	}
 	var history *allocation.History
 	named := ""
@@ -218,7 +218,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 		if recorded.Status.PredecessorUID == "" {
 			var err error
 			if recorded.Status.PredecessorUID, later, err = h.predecessor(ctx, installation, history.Current); err != nil {
-				return true, manager.Outcome{RetryError: err}
+				return true, h.retrying(ctx, installation, err)
 			}
 		}
 		if recorded.Status.LastRunUID == "" {
@@ -226,7 +226,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 			if last := history.Last; last != nil && (later || last.Status.Phase != ops.PhaseSucceeded) && !custody.FinishedBefore(last.Status, installation.CreationTimestamp.Time, 0) {
 				pending, err := h.predecessorPending(ctx, installation, recorded.Status.PredecessorUID)
 				if err != nil {
-					return true, manager.Outcome{RetryError: err}
+					return true, h.retrying(ctx, installation, err)
 				}
 				if !pending {
 					return true, h.overtaken(ctx, installation, machine, last)
@@ -245,7 +245,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 	// clear it here, so what it stored is read back.
 	var stored fleetv1.Installation
 	if err := h.consumerReader().Get(ctx, client.ObjectKeyFromObject(installation), &stored); err != nil {
-		return true, manager.Outcome{RetryError: err}
+		return true, h.retrying(ctx, recorded, err)
 	}
 	if stored.UID != installation.UID {
 		return true, manager.Outcome{}
@@ -338,7 +338,7 @@ func (h InstallationHandler) precedence(ctx context.Context, installation *fleet
 	if !pending && current != predecessor {
 		var err error
 		if pending, err = h.predecessorPending(ctx, installation, predecessor); err != nil {
-			return true, manager.Outcome{RetryError: err}
+			return true, h.retrying(ctx, installation, err)
 		}
 	}
 	if pending {
@@ -381,6 +381,27 @@ func (h InstallationHandler) operation(ctx context.Context, held string, install
 		return nil, err
 	}
 	return operation, nil
+}
+
+// admittedEarlier reports the operation of an Installation that Fleet
+// admitted before it recorded machineUID, and whose Machine is gone. Without
+// the Machine only the Installation's UID finds it. One that has no such
+// operation gets the outcome of otherwise.
+func (h InstallationHandler) admittedEarlier(ctx context.Context, installation *fleetv1.Installation, otherwise func() manager.Outcome) manager.Outcome {
+	if installation.Status.MachineUID != "" || installation.Status.ResolvedImage == nil {
+		return otherwise()
+	}
+	var list ops.DeviceInstallationList
+	if err := h.Provider.List(ctx, &list, client.InNamespace(h.Allocator.Namespace), client.MatchingLabels{ops.LabelInstallationUID: string(installation.UID)}); err != nil {
+		return h.retrying(ctx, installation, err)
+	}
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && operation.Name == custody.InstallationName(reference.Name, string(installation.UID)) {
+			return h.report(ctx, installation, operation)
+		}
+	}
+	return otherwise()
 }
 
 func (h InstallationHandler) machineReplaced(ctx context.Context, installation *fleetv1.Installation) manager.Outcome {
@@ -460,7 +481,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		var machine fleetv1.Machine
 		if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); client.IgnoreNotFound(err) != nil {
 			return manager.Outcome{RetryError: err}
-		} else if recorded := installation.Status.MachineUID; err == nil && (recorded == "" || recorded == string(machine.UID)) {
+		} else if err == nil && operation.Spec.Authority.AllocationRef.Name == allocation.Name(h.machine(&machine)) {
 			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: operation.Spec.Authority.AllocationRef.Name, Labels: map[string]string{fleetv1.LabelDeviceUID: operation.Labels[ops.LabelDeviceUID]}}}
 			history, err := h.Allocator.History(ctx, held, "")
 			if err != nil {
@@ -486,7 +507,7 @@ func (h InstallationHandler) predecessorMismatch(ctx context.Context, installati
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: expected.Name}, &predecessor); apierrors.IsNotFound(err) {
 		return mismatch()
 	} else if err != nil {
-		return manager.Outcome{RetryError: err}
+		return h.retrying(ctx, installation, err)
 	}
 	if predecessor.Spec.MachineRef.Name != installation.Spec.MachineRef.Name || predecessor.DeletionTimestamp != nil || predecessor.Status.Phase == InstallationFailed {
 		return mismatch()
@@ -498,7 +519,7 @@ func (h InstallationHandler) predecessorMismatch(ctx context.Context, installati
 		}
 		var live fleetv1.Machine
 		if err := reader.Get(ctx, client.ObjectKeyFromObject(machine), &live); err != nil {
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, installation, err)
 		}
 		if ref := live.Status.CurrentInstallationRef; ref == nil || ref.Name != predecessor.Name {
 			return mismatch()
