@@ -366,7 +366,7 @@ func (p *Publisher) plan(ctx context.Context) (map[string]grantPlan, map[string]
 	sources := map[string]*fleetv1.MachineProfile{}
 	for index := range offerings.Items {
 		offered := &offerings.Items[index]
-		reserved, err := offering.Reserved(ctx, p.Provider, offered, p.Project.RouteName)
+		reserved, err := offering.Reserved(ctx, p.Provider, offered, p.Project.RouteName, p.Project.UID)
 		if err != nil {
 			return nil, nil, err
 		}

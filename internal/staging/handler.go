@@ -326,7 +326,7 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 	if err := h.Provider.List(ctx, &assignments); err != nil {
 		return nil, manager.Outcome{RetryError: err}
 	}
-	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName)
+	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName, h.Project.UID)
 	if err != nil {
 		return nil, manager.Outcome{RetryError: err}
 	}
@@ -399,7 +399,7 @@ func (h Handler) withdrawn(ctx context.Context, name string) (bool, error) {
 	if err := h.Provider.List(ctx, &assignments); err != nil {
 		return false, err
 	}
-	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName)
+	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName, h.Project.UID)
 	if err != nil {
 		return false, err
 	}

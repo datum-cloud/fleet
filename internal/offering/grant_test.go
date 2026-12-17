@@ -7,8 +7,10 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -141,9 +143,12 @@ func reader(t *testing.T, objects ...client.Object) client.Reader {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }
 
+// uidOf is a project's current UID in these tests.
+func uidOf(project string) types.UID { return types.UID(project + "-uid") }
+
 func reservedFor(t *testing.T, r client.Reader, o *providerv1.MachineOffering, project string) bool {
 	t.Helper()
-	reserved, err := Reserved(context.Background(), r, o, project)
+	reserved, err := Reserved(context.Background(), r, o, project, uidOf(project))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +171,7 @@ func TestAReservationImpliesTheReservedOnlyOffering(t *testing.T) {
 	if got := For(dedicated, nil, "consumer-b", false); !got.Empty() || got.Reserved {
 		t.Fatalf("a project without a reservation is granted %+v", got)
 	}
-	if projects, err := Reservations(context.Background(), r, dedicated); err != nil || !reflect.DeepEqual(projects, []string{"consumer-a"}) {
+	if projects, err := Reservations(context.Background(), r, dedicated, uidOf); err != nil || !reflect.DeepEqual(projects, []string{"consumer-a"}) {
 		t.Fatalf("reservations = %v, %v", projects, err)
 	}
 }
@@ -317,20 +322,72 @@ func TestAMachineKeepsTheOfferingItHoldsADisabledServerThrough(t *testing.T) {
 		{"another project's Machine", func(a *fleetv1.MachineAllocation) { a.Spec.ConsumerRef = tenancy.Project("consumer-b") }, &project, false},
 		{"another server", func(a *fleetv1.MachineAllocation) { a.Spec.MachineCapacityRef.Name = "capacity-2" }, &project, false},
 		{"another offering", func(a *fleetv1.MachineAllocation) { a.Spec.Accepted.MachineOfferingRef.Name = "other" }, &project, false},
+		{"an earlier project of the same name", func(a *fleetv1.MachineAllocation) { a.Labels[fleetv1.LabelConsumerUID] = "deleted-uid" }, &project, false},
+		{"no recorded project", func(a *fleetv1.MachineAllocation) { a.Labels = nil }, &project, false},
 		{"an ordinary offering", func(a *fleetv1.MachineAllocation) { a.Spec.ReservedOnly = false }, &project, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: "allocation-1"}, Spec: fleetv1.MachineAllocationSpec{
+			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: "allocation-1", Labels: map[string]string{fleetv1.LabelConsumerUID: string(uidOf("consumer-a"))}}, Spec: fleetv1.MachineAllocationSpec{
 				ConsumerRef: project, MachineCapacityRef: fleetv1.NamespacedReference{Namespace: "fleet-provider", Name: "capacity-1"}, ReservedOnly: true,
 				Accepted: fleetv1.AcceptedContract{MachineOfferingRef: fleetv1.ContentReference{Name: "dedicated"}},
 			}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive}}
 			tc.edit(held)
+			deleting := attached("capacity-1", "Disabled", tc.reserved)
+			deleting.Finalizers, deleting.DeletionTimestamp = []string{"example.com/hold"}, ptr(metav1.Now())
+			if got := reservedFor(t, reader(t, deleting, held), dedicated, "consumer-a"); got != tc.want {
+				t.Fatalf("granted while the capacity is being deleted = %v, want %v", got, tc.want)
+			}
 			r := reader(t, attached("capacity-1", "Disabled", tc.reserved), held)
 			if got := reservedFor(t, r, dedicated, "consumer-a"); got != tc.want {
 				t.Fatalf("granted = %v, want %v", got, tc.want)
 			}
 			if reservedFor(t, r, dedicated, "consumer-b") {
 				t.Fatal("the offering was granted to a project that holds nothing")
+			}
+			var want []string
+			if tc.want {
+				want = []string{"consumer-a"}
+			}
+			if listed, err := Reservations(context.Background(), r, dedicated, uidOf); err != nil || len(listed) != len(want) || (tc.want && listed[0] != want[0]) {
+				t.Fatalf("reservations = %v, %v; want %v", listed, err, want)
+			}
+			if listed, err := Reservations(context.Background(), r, dedicated, func(string) types.UID { return "" }); err != nil || len(listed) != 0 {
+				t.Fatalf("reservations of projects whose UID is unknown = %v, %v", listed, err)
+			}
+		})
+	}
+}
+
+// The allocations are read only for a project that nothing else grants the
+// offering to and that has a withheld server, and only that project's.
+func TestAllocationsAreReadOnlyForAWithheldServer(t *testing.T) {
+	dedicated := reservedOffer("dedicated", true, "small")
+	a, b := ptr(tenancy.Project("consumer-a")), ptr(tenancy.Project("consumer-b"))
+	for _, tc := range []struct {
+		name       string
+		capacities []client.Object
+		want       int
+	}{
+		{"enabled", []client.Object{attached("capacity-1", "Enabled", a)}, 0},
+		{"another server is enabled", []client.Object{attached("capacity-1", "Disabled", a), attached("capacity-2", "Enabled", a)}, 0},
+		{"another project's server is withheld", []client.Object{attached("capacity-1", "Disabled", b)}, 0},
+		{"withheld", []client.Object{attached("capacity-1", "Disabled", a), attached("capacity-2", "Disabled", b)}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			counted := interceptor.NewClient(reader(t, tc.capacities...).(client.WithWatch), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*fleetv1.MachineAllocationList); ok {
+					reads++
+					options := (&client.ListOptions{}).ApplyOptions(opts)
+					if options.Namespace != "fleet-provider" || options.LabelSelector == nil || options.LabelSelector.String() != fleetv1.LabelConsumerUID+"=consumer-a-uid" {
+						t.Errorf("listed allocations with %+v", options)
+					}
+				}
+				return c.List(ctx, list, opts...)
+			}})
+			reservedFor(t, counted, dedicated, "consumer-a")
+			if reads != tc.want {
+				t.Fatalf("read the allocations %d times, want %d", reads, tc.want)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
@@ -126,62 +127,106 @@ func For(offering *providerv1.MachineOffering, assignments []providerv1.MachineO
 // Reservations returns, sorted and without duplicates, the projects a
 // reserved-only offering is granted to through reservations: those named by
 // the reservedFor of some MachineCapacity within the offering's selector.
-// Only a Project reservation counts, and only on capacity that can serve the
-// project (GrantsReservation) or that a Machine the project made through the
+// Only a Project reservation counts, and only on capacity for which
+// GrantsReservation holds or that a Machine the project made through the
 // offering still holds. An ordinary offering, or one whose selector does not
-// parse, has none.
-func Reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering) ([]string, error) {
+// parse, has none. uid returns a project's current UID, or empty when it is
+// unknown, and then none of its Machines is counted.
+func Reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, uid func(project string) types.UID) ([]string, error) {
+	granted, withheld, err := reservations(ctx, reader, offering)
+	if err != nil {
+		return nil, err
+	}
+	for project := range withheld {
+		if granted[project] {
+			continue
+		}
+		held, err := holds(ctx, reader, offering, project, uid(project), withheld[project])
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			granted[project] = true
+		}
+	}
+	return sortedNames(granted), nil
+}
+
+// Reserved reports whether project, with its current uid, is granted a
+// reserved-only offering through a reservation, as Reservations lists it.
+func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string, uid types.UID) (bool, error) {
+	granted, withheld, err := reservations(ctx, reader, offering)
+	if err != nil || granted[project] {
+		return granted[project], err
+	}
+	return holds(ctx, reader, offering, project, uid, withheld[project])
+}
+
+// reservations returns the projects some reservation within the offering's
+// selector grants it to, and, by project, the names of the reserved
+// capacities that grant nothing by themselves.
+func reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering) (map[string]bool, map[string]map[string]bool, error) {
+	granted, withheld := map[string]bool{}, map[string]map[string]bool{}
 	if offering == nil || !offering.Spec.Capacity.ReservedOnly {
-		return nil, nil
+		return granted, withheld, nil
 	}
 	pool := offering.Spec.Capacity.MachineCapacities
 	selector, err := metav1.LabelSelectorAsSelector(&pool.Selector)
 	if err != nil || pool.Namespace == "" {
-		return nil, nil
+		return granted, withheld, nil
 	}
 	var capacities fleetv1.MachineCapacityList
 	if err := reader.List(ctx, &capacities, client.InNamespace(pool.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := map[string]bool{}
-	withheld := map[string]string{}
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
 		project := ReservedProject(capacity)
-		if project == "" || !selector.Matches(labels.Set(capacity.Labels)) {
-			continue
-		}
-		if GrantsReservation(capacity) {
-			seen[project] = true
-		} else {
-			withheld[capacity.Name] = project
+		switch {
+		case project == "" || !selector.Matches(labels.Set(capacity.Labels)):
+		case GrantsReservation(capacity):
+			granted[project] = true
+		default:
+			if withheld[project] == nil {
+				withheld[project] = map[string]bool{}
+			}
+			withheld[project][capacity.Name] = true
 		}
 	}
-	if len(withheld) == 0 {
-		return sortedNames(seen), nil
+	return granted, withheld, nil
+}
+
+// holds reports whether a Machine of exactly this project incarnation, made
+// through the offering, holds one of the named capacities. It reads only
+// that project's allocations, and none when no capacity is named.
+func holds(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string, uid types.UID, capacities map[string]bool) (bool, error) {
+	if len(capacities) == 0 || uid == "" {
+		return false, nil
 	}
 	var allocations fleetv1.MachineAllocationList
-	if err := reader.List(ctx, &allocations, client.InNamespace(pool.Namespace)); err != nil {
-		return nil, err
+	if err := reader.List(ctx, &allocations, client.InNamespace(offering.Spec.Capacity.MachineCapacities.Namespace), client.MatchingLabels{fleetv1.LabelConsumerUID: string(uid)}); err != nil {
+		return false, err
 	}
 	for index := range allocations.Items {
 		held := &allocations.Items[index]
-		project := withheld[held.Spec.MachineCapacityRef.Name]
-		if project != "" && HoldsThrough(held) == offering.Name && held.Spec.ConsumerRef == tenancy.Project(project) {
-			seen[project] = true
+		if capacities[held.Spec.MachineCapacityRef.Name] && HoldsThrough(held) == offering.Name && held.Spec.ConsumerRef == tenancy.Project(project) {
+			return true, nil
 		}
 	}
-	return sortedNames(seen), nil
+	return false, nil
 }
 
-// GrantsReservation reports whether a reservation on the capacity counts
-// toward what its project sees: the capacity is not being deleted, and it is
-// Enabled or is one the allocator keeps for the project while Disabled.
-// Those are adopted capacity, which a reserved-only Machine binds and which
-// always stays Disabled, and planned capacity, which a Machine waits for
-// from before its Device is attached until it goes on sale. Capacity
-// registered with its Device names no expected profile and counts only while
-// it is Enabled.
+// GrantsReservation reports whether a reservation on the capacity counts by
+// itself toward what its project sees: the capacity is not being deleted,
+// and it is Enabled, adopted, or planned. Adopted capacity always stays
+// Disabled, and a reserved-only Machine binds it. Capacity counts as planned
+// from before its Device is attached and for as long as it names an expected
+// profile, also when it is taken off sale later, because a Machine waits for
+// it. The rule reads only the spec: Enabled capacity on a Retired or
+// unhealthy Device counts, though the allocator does not offer it. Disabled
+// capacity registered with its Device does not count, though
+// allocation.AwaitingDelivery lets an accepted Machine wait for it when its
+// inspected hardware matches.
 func GrantsReservation(capacity *fleetv1.MachineCapacity) bool {
 	if !capacity.DeletionTimestamp.IsZero() {
 		return false
@@ -200,17 +245,6 @@ func HoldsThrough(allocation *fleetv1.MachineAllocation) string {
 		return ""
 	}
 	return allocation.Spec.Accepted.MachineOfferingRef.Name
-}
-
-// Reserved reports whether project is granted a reserved-only offering
-// through a reservation, as Reservations lists them.
-func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string) (bool, error) {
-	projects, err := Reservations(ctx, reader, offering)
-	if err != nil {
-		return false, err
-	}
-	index := sort.SearchStrings(projects, project)
-	return index < len(projects) && projects[index] == project, nil
 }
 
 // ReservedProject is the project a capacity is reserved for, or empty when

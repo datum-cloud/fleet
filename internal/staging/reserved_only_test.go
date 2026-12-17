@@ -180,3 +180,45 @@ func TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale(t *testing.T)
 		t.Fatal("a server that is off sale still publishes the class")
 	}
 }
+
+// TestAWaitingMachineIsToldAndServedAgainWhenItsServerReturnsToSale takes
+// the only reserved server off sale while an accepted Machine waits for it.
+// The Machine is told access is not granted, before and after its class is
+// withdrawn, and is never stranded: it binds once the server is for sale.
+func TestAWaitingMachineIsToldAndServedAgainWhenItsServerReturnsToSale(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.reserve(device.Name, consumerProject.RouteName)
+	s.publish(s.public, consumerProject)
+	change := func(policy, location string) {
+		t.Helper()
+		capacity := s.capacity(device.Name)
+		capacity.Spec.AllocationPolicy, capacity.Spec.LocationRef = policy, &fleetv1.LocalReference{Name: location}
+		if err := s.admin.Update(s.ctx, capacity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("Enabled", "us-east-1")
+	handler := s.handler()
+	claim := dedicatedClaim("waiting")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+
+	change("Disabled", locationName)
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+	s.publish(s.public, consumerProject)
+	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
+		t.Fatal("a server off sale still publishes the class")
+	}
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+
+	change("Enabled", locationName)
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	s.publish(s.public, consumerProject)
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+}

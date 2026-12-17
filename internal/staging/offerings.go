@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -190,7 +191,12 @@ func (r OfferingStatus) Reconcile(ctx context.Context, request OfferingRequest) 
 // request is retried.
 func (r OfferingStatus) evaluate(ctx context.Context, offered *providerv1.MachineOffering) (*providerv1.MachineOfferingStatus, error) {
 	status := providerv1.MachineOfferingStatus{ObservedGeneration: offered.Generation}
-	projects, err := offering.Reservations(ctx, r.Provider, offered)
+	projects, err := offering.Reservations(ctx, r.Provider, offered, func(project string) types.UID {
+		if runtime := r.Projects.Get(multicluster.ClusterName(project)); runtime != nil {
+			return runtime.Binding.Project.UID
+		}
+		return ""
+	})
 	if err != nil {
 		return nil, err
 	}

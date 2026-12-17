@@ -16,6 +16,7 @@ import (
 
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -158,7 +159,7 @@ func TestAServerTakenOffSaleWithdrawsTheClassUnlessAMachineHoldsIt(t *testing.T)
 	sell("Enabled")
 	expect("on sale again", true)
 
-	held := dedicatedHold("allocation-1", consumerA.RouteName)
+	held := dedicatedHold("allocation-1", consumerA)
 	if err := provider.Create(ctx, held); err != nil {
 		t.Fatal(err)
 	}
@@ -173,9 +174,9 @@ func TestAServerTakenOffSaleWithdrawsTheClassUnlessAMachineHoldsIt(t *testing.T)
 
 // dedicatedHold is project's Active allocation of capacity-1 made through
 // the reserved-only offering.
-func dedicatedHold(name, project string) *fleetv1.MachineAllocation {
-	return &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: name}, Spec: fleetv1.MachineAllocationSpec{
-		ConsumerRef: tenancy.Project(project), MachineCapacityRef: fleetv1.NamespacedReference{Namespace: "fleet-provider", Name: "capacity-1"}, ReservedOnly: true,
+func dedicatedHold(name string, project controller.ProjectIdentity) *fleetv1.MachineAllocation {
+	return &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-provider", Name: name, Labels: map[string]string{fleetv1.LabelConsumerUID: string(project.UID)}}, Spec: fleetv1.MachineAllocationSpec{
+		ConsumerRef: tenancy.Project(project.RouteName), MachineCapacityRef: fleetv1.NamespacedReference{Namespace: "fleet-provider", Name: "capacity-1"}, ReservedOnly: true,
 		Accepted: fleetv1.AcceptedContract{MachineOfferingRef: fleetv1.ContentReference{Name: "dedicated"}},
 	}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive}}
 }
@@ -187,7 +188,7 @@ func TestHoldingChangesRequestTheProjectThatHoldsTheServer(t *testing.T) {
 	a, _ := engaged(t, consumerA)
 	p, _ := engaged(t, catalogProvider)
 	projects := lookup{"consumer-a": a, multicluster.ClusterName(catalogProvider.RouteName): p}
-	active := dedicatedHold("allocation-1", consumerA.RouteName)
+	active := dedicatedHold("allocation-1", consumerA)
 	edited := func(edit func(*fleetv1.MachineAllocation)) *fleetv1.MachineAllocation {
 		next := active.DeepCopyObject().(*fleetv1.MachineAllocation)
 		edit(next)
@@ -211,9 +212,9 @@ func TestHoldingChangesRequestTheProjectThatHoldsTheServer(t *testing.T) {
 	if got := clusters(holdingPublicationRequests(projects, catalogProvider, released)); !equalStrings(got, []string{"consumer-a"}) {
 		t.Fatalf("requests = %v", got)
 	}
-	for _, project := range []string{"consumer-c", catalogProvider.RouteName} {
+	for _, project := range []controller.ProjectIdentity{{RouteName: "consumer-c", UID: "consumer-c-uid"}, catalogProvider} {
 		if got := holdingPublicationRequests(projects, catalogProvider, dedicatedHold("allocation-1", project)); len(got) != 0 {
-			t.Fatalf("an allocation of %s requested %v", project, clusters(got))
+			t.Fatalf("an allocation of %s requested %v", project.RouteName, clusters(got))
 		}
 	}
 }

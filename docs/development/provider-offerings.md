@@ -48,7 +48,7 @@ project:
   custom profile, so it cannot bypass a Selected grant.
 - A suspended assignment, or one whose offering is missing, grants nothing.
 - A reservation grants a reserved-only offering, as `AllSupported` would, to
-  the project it names, while the reserved capacity can serve it. See below.
+  the project it names, while that reservation counts. See below.
 
 The provider project is never a consumer: it is not published into, not served
 by the staging handler, and not woken by provider events, even when it is an
@@ -114,23 +114,37 @@ project is then all the project needs to create a Machine on it.
   allowed and publishes the class before any reservation exists, but it never
   widens which servers can be taken. A suspended assignment does not remove
   what a reservation grants. Only a reservation for a Project counts.
-- **Which reservations count.** A reservation counts while its capacity is not
-  being deleted and is one of:
+- **Which reservations count.** A server is *reserved* when
+  `MachineCapacity.spec.reservedFor` names a project, and then only that
+  project's Machines are given it. It is *off sale* while its
+  `allocationPolicy` is `Disabled`. A reservation counts by itself while its
+  capacity is not being deleted and is one of:
 
-  | Capacity | Why |
+  | Capacity | Why it counts |
   | --- | --- |
-  | `Enabled` | The allocator can give it to the project. |
-  | Adopted | It always stays `Disabled`, and the project's reserved-only Machine binds it. |
-  | Planned, also once its Device is attached and it is not yet on sale | The project's Machine is accepted and waits for it. |
+  | `Enabled` | It is on sale. This reads only the spec, so a server that is `Enabled` but Retired, unhealthy or in use also counts, though the allocator does not offer it. |
+  | Adopted | It is always off sale, and the project's reserved-only Machine binds it. |
+  | Planned: it names an expected profile, with or without a Device attached | The project's Machine is accepted and waits for it, with reason `AwaitingDelivery`. This includes a planned server taken off sale after delivery, because nothing on the capacity tells it from one not yet put on sale. |
 
-  Capacity registered with its Device counts only while it is `Enabled`. A
-  planned server taken off sale after its delivery still counts, because
-  nothing on the capacity tells it from one not yet put on sale; a Machine
-  that asks for it reports that the server is not yet available.
+  Capacity registered with its Device and off sale does not count, even when
+  its inspected hardware matches a profile.
+- **A waiting Machine whose server goes off sale.** When the project's last
+  reservation stops counting, an accepted Machine that has no server reports
+  `Accepted` false with reason `AccessNotGranted`, as it does when the
+  reservation is cleared. It is not deleted, and it is accepted again and
+  binds once the server is back on sale.
 - **A server taken off sale under a Machine.** A project keeps the offering
-  while an allocation made through it, not yet `Released`, holds capacity
-  reserved for that project, so the Machine keeps its server, its status and
-  its power control. The class is pruned once the Machine is released.
+  while an allocation of one of its Machines, made through that offering and
+  not yet `Released`, holds capacity within the selector that is still
+  reserved for the project. The allocation must carry the project's current
+  UID, so a project recreated under the same name inherits nothing. Taking
+  the server off sale, or starting to delete its capacity, therefore leaves the class, and the power control the
+  customer portal reads from it, in place until the Machine is released. It
+  does not cover a server that is relabelled out of the selector, whose
+  reservation is cleared or moved, or whose capacity no longer exists: the
+  class is pruned then. The Machine keeps its server and its status, unless
+  the release policy reclaims the server, but the customer portal stops
+  showing its power buttons.
 - **Publication.** The class and profiles are published into the project
   when its first reservation in the pool counts, and pruned when its last
   one is cleared, moved or no longer counts, unless an assignment still
