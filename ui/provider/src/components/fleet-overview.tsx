@@ -242,7 +242,6 @@ function PowerWords({ facility }: { facility?: FacilitySummary }) {
 
 // ---- Facility cards ----
 
-/** A card's head: the site code and the facility's name, or its code when that is all it has. */
 /** A card's title: the code (a facility recorded with no code reads by its site's), then its name, muted. */
 function cardTitle(facility: FacilitySummary): { code: string; name?: string } {
   const coded = facility.code !== facility.title;
@@ -433,7 +432,7 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   ];
   return (
     <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
-      {/* "EXC1 · Example EXC": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
+      {/* "EXC1" large with "Example EXC" muted beside or under it; a facility recorded with no code reads by its site's code, and the tooltip carries all three. */}
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
       <div className="fleet-card-body flex flex-col">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
