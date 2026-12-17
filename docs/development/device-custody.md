@@ -394,9 +394,9 @@ simulator site. No run at a site exercises it yet.
   `Accepted` false with reason `AccessNotGranted`, before and after the
   publisher removes the class from its project: a missing class whose
   offering still exists and gives the project nothing is reported that way,
-  not as `MachineClassPending`. The Machine is not deleted. A reservation
-  that stops counting, as when its server is taken off sale, does the same;
-  see [Reserved-only offerings](provider-offerings.md#reserved-only-offerings).
+  not as `MachineClassPending`. The Machine is not deleted. A Machine whose
+  server is only taken off sale stays accepted and waits for it; see
+  [Reserved-only offerings](provider-offerings.md#reserved-only-offerings).
 - **Allocation-only binding.** The allocator can be told which Devices have
   no boot or install inputs. It binds such a Device only through a
   reservation, never as shared capacity, and marks the allocation

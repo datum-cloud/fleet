@@ -285,17 +285,17 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		if apierrors.IsNotFound(err) && acceptedBefore(claim) {
 			// The publisher prunes the class once the project's last grant
 			// is withdrawn, as when its last reservation is cleared. A
-			// Machine already accepted under the class then says access is
-			// not granted, as it does before the prune, rather than that
-			// the class is pending. A Machine never accepted under it keeps
+			// Machine already accepted under the class then says what
+			// notGranted says before the prune, rather than that the class
+			// is pending. A Machine never accepted under it keeps
 			// MachineClassPending, so naming a class the project does not
 			// have reveals nothing about the provider's offerings.
 			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
 			if readErr != nil {
 				return nil, manager.Outcome{RetryError: readErr}
 			}
-			if withdrawn {
-				return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
+			if withdrawn != nil {
+				return nil, h.notGranted(ctx, claim, withdrawn, fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
 			}
 		}
 		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
@@ -350,12 +350,12 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 			return nil, h.rejected(ctx, claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
 		}
 		if !grant.Profiles[profile.Name] {
-			return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("No Active assignment or reservation gives this project profile %q of offering %q.", profile.Name, offered.Name))
+			return nil, h.notGranted(ctx, claim, offered, fmt.Sprintf("No Active assignment or reservation gives this project profile %q of offering %q.", profile.Name, offered.Name))
 		}
 	} else if !grant.Custom {
 		// A copy of a published profile under a custom name is a custom
 		// profile, so it cannot bypass a Selected assignment.
-		return nil, h.rejected(ctx, claim, "AccessNotGranted", fmt.Sprintf("Custom profiles need an Active AllSupported assignment of offering %q, or a reservation when it is reserved-only, and an offering that permits them.", offered.Name))
+		return nil, h.notGranted(ctx, claim, offered, fmt.Sprintf("Custom profiles need an Active AllSupported assignment of offering %q, or a reservation when it is reserved-only, and an offering that permits them.", offered.Name))
 	}
 	// The local catalog must show the pair published for the current
 	// offering before it can be allocated.
@@ -385,25 +385,58 @@ func acceptedBefore(claim *fleetv1.Machine) bool {
 	return false
 }
 
-// withdrawn reports whether the provider still offers the offering a
-// published class of this name would come from, and gives this project
-// nothing through it now. The publisher names each class for its offering.
-func (h Handler) withdrawn(ctx context.Context, name string) (bool, error) {
+// notGranted reports a Machine whose offering or profile the project is not
+// granted now. One accepted before, whose project still has a server off
+// sale reserved for it that would grant them, stays accepted and waits for
+// that server. Any other is refused with message.
+func (h Handler) notGranted(ctx context.Context, claim *fleetv1.Machine, offered *providerv1.MachineOffering, message string) manager.Outcome {
+	if acceptedBefore(claim) {
+		local := &fleetv1.MachineProfile{}
+		err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineProfileRef.Name}, local)
+		if client.IgnoreNotFound(err) != nil {
+			return manager.Outcome{RetryError: err}
+		}
+		// The publisher prunes its profile copies with the class, so a
+		// missing profile was a published one.
+		implied := offering.Implied(offered)
+		grants := implied.Profiles[claim.Spec.MachineProfileRef.Name]
+		if err == nil && !claimsPublication(local) {
+			grants = implied.Custom
+		}
+		withheld, err := offering.Withheld(ctx, h.Provider, offered, h.Project.RouteName)
+		if err != nil {
+			return manager.Outcome{RetryError: err}
+		}
+		if grants && withheld {
+			return h.pending(ctx, claim, "InsufficientCapacity", "The server reserved for this project is not available now.", nil)
+		}
+	}
+	return h.rejected(ctx, claim, "AccessNotGranted", message)
+}
+
+// withdrawn returns the offering a published class of this name would come
+// from, when the provider still offers it and gives this project nothing
+// through it now, and otherwise nil. The publisher names each class for its
+// offering.
+func (h Handler) withdrawn(ctx context.Context, name string) (*providerv1.MachineOffering, error) {
 	offered := &providerv1.MachineOffering{}
 	if err := h.Provider.Get(ctx, client.ObjectKey{Name: name}, offered); apierrors.IsNotFound(err) {
-		return false, nil
+		return nil, nil
 	} else if err != nil {
-		return false, err
+		return nil, err
 	}
 	var assignments providerv1.MachineOfferingAssignmentList
 	if err := h.Provider.List(ctx, &assignments); err != nil {
-		return false, err
+		return nil, err
 	}
 	reserved, err := offering.Reserved(ctx, h.Provider, offered, h.Project.RouteName, h.Project.UID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return offering.For(offered, assignments.Items, h.Project.RouteName, reserved).Empty(), nil
+	if !offering.For(offered, assignments.Items, h.Project.RouteName, reserved).Empty() {
+		return nil, nil
+	}
+	return offered, nil
 }
 
 // publishedPair reports whether the class status is the publisher's summary

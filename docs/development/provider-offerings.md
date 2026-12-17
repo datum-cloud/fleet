@@ -128,11 +128,17 @@ project is then all the project needs to create a Machine on it.
 
   Capacity registered with its Device and off sale does not count, even when
   its inspected hardware matches a profile.
-- **A waiting Machine whose server goes off sale.** When the project's last
-  reservation stops counting, an accepted Machine that has no server reports
-  `Accepted` false with reason `AccessNotGranted`, as it does when the
-  reservation is cleared. It is not deleted, and it is accepted again and
-  binds once the server is back on sale.
+- **A waiting Machine whose server goes off sale.** A Machine that Fleet
+  accepted and that has no server stays accepted while a server within the
+  selector is reserved for its project, off sale and not being deleted. It
+  reports `Bound` false with reason `InsufficientCapacity` and the message
+  "The server reserved for this project is not available now.", before and
+  after the class is pruned, and binds once the server is back on sale.
+  Fleet reads "accepted" from the finalizer it adds on acceptance and the
+  `Bound` reason it last reported. A new Machine is refused, and a waiting
+  one reports `Accepted` false with reason `AccessNotGranted` once the
+  reservation is cleared or moved, or the capacity's deletion starts. It is
+  not deleted.
 - **A server taken off sale under a Machine.** A project keeps the offering
   while an allocation of one of its Machines, made through that offering and
   not yet `Released`, holds capacity within the selector that is still

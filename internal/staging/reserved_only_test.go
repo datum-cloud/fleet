@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -181,11 +182,13 @@ func TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale(t *testing.T)
 	}
 }
 
-// TestAWaitingMachineIsToldAndServedAgainWhenItsServerReturnsToSale takes
-// the only reserved server off sale while an accepted Machine waits for it.
-// The Machine is told access is not granted, before and after its class is
-// withdrawn, and is never stranded: it binds once the server is for sale.
-func TestAWaitingMachineIsToldAndServedAgainWhenItsServerReturnsToSale(t *testing.T) {
+// TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale takes the only
+// reserved server off sale while an accepted Machine waits for it. The
+// Machine stays accepted and says its server is not available, with the same
+// status before and after its class is withdrawn, while a new Machine is
+// refused. Moving the reservation refuses the waiting Machine too; moving it
+// back and putting the server on sale binds it.
+func TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
 	device := s.server(1)
@@ -207,14 +210,41 @@ func TestAWaitingMachineIsToldAndServedAgainWhenItsServerReturnsToSale(t *testin
 	assertCondition(t, s.get(claim), "Bound", metav1.ConditionFalse, "InsufficientCapacity")
 
 	change("Disabled", locationName)
-	drive(t, s.ctx, handler, consumerProject, claim, 1)
-	assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+	waiting := func() string {
+		t.Helper()
+		drive(t, s.ctx, handler, consumerProject, claim, 1)
+		got := s.get(claim)
+		assertCondition(t, got, "Accepted", metav1.ConditionTrue, admissionReason)
+		assertCondition(t, got, "Bound", metav1.ConditionFalse, "InsufficientCapacity")
+		if bound := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound"); bound.Message != "The server reserved for this project is not available now." {
+			t.Fatalf("Bound message = %q", bound.Message)
+		}
+		return got.ResourceVersion
+	}
+	refused := func(claim *fleetv1.Machine) {
+		t.Helper()
+		drive(t, s.ctx, handler, consumerProject, claim, 2)
+		assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+	}
+	settled := waiting()
+	late := dedicatedClaim("late")
+	s.createIn(s.public, late)
+	refused(late)
 	s.publish(s.public, consumerProject)
 	if _, listed := catalogOf(t, s.public).classes[dedicatedClass]; listed {
 		t.Fatal("a server off sale still publishes the class")
 	}
-	drive(t, s.ctx, handler, consumerProject, claim, 2)
-	assertCondition(t, s.get(claim), "Accepted", metav1.ConditionFalse, "AccessNotGranted")
+	if waiting() != settled || waiting() != settled {
+		t.Fatal("the waiting Machine was written again while nothing changed for it")
+	}
+	if err := s.public.Delete(s.ctx, s.get(late)); err != nil {
+		t.Fatal(err)
+	}
+
+	s.reserve(device.Name, otherConsumer.RouteName)
+	refused(claim)
+	s.reserve(device.Name, consumerProject.RouteName)
+	waiting()
 
 	change("Enabled", locationName)
 	drive(t, s.ctx, handler, consumerProject, claim, 1)

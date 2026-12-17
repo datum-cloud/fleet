@@ -287,6 +287,16 @@ func TestAReservationCountsOnlyOnCapacityThatCanServeItsProject(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			capacity := attached("capacity-1", tc.policy, ptr(tenancy.Project("consumer-a")))
 			tc.edit(capacity)
+			waits := func(project string, capacities ...client.Object) bool {
+				got, err := Withheld(t.Context(), reader(t, capacities...), dedicated, project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if waits("consumer-a", capacity) == tc.want || waits("consumer-b", capacity) {
+				t.Fatal("a reservation that does not count, and only that, leaves its own project a server to wait for")
+			}
 			if got := reservedFor(t, reader(t, capacity), dedicated, "consumer-a"); got != tc.want {
 				t.Fatalf("granted = %v, want %v", got, tc.want)
 			}
@@ -294,6 +304,9 @@ func TestAReservationCountsOnlyOnCapacityThatCanServeItsProject(t *testing.T) {
 			deleting.Finalizers, deleting.DeletionTimestamp = []string{"example.com/hold"}, ptr(metav1.Now())
 			if reservedFor(t, reader(t, deleting), dedicated, "consumer-a") {
 				t.Fatal("capacity being deleted granted the offering")
+			}
+			if waits("consumer-a", deleting) {
+				t.Fatal("capacity being deleted left its project a server to wait for")
 			}
 			if !reservedFor(t, reader(t, deleting, attached("capacity-2", "Enabled", ptr(tenancy.Project("consumer-a")))), dedicated, "consumer-a") {
 				t.Fatal("another enabled reservation did not grant the offering")

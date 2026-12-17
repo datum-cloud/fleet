@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -95,6 +96,26 @@ func TestPrimaryPredicateIgnoresStatusProjection(t *testing.T) {
 		if !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: previous, ObjectNew: moved}) || !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: moved, ObjectNew: previous}) {
 			t.Fatalf("a capacity Location change from %v was filtered", location)
 		}
+	}
+	// A Machine waiting for a reserved server that is off sale is woken when
+	// the server returns to sale, its reservation is cleared or moved, its
+	// deletion starts, or it is gone.
+	waited := oldMachine.DeepCopyObject().(*fleetv1.MachineCapacity)
+	waited.Spec.AllocationPolicy, waited.Spec.ReservedFor = "Disabled", &fleetv1.TypedReference{Name: "consumer-a"}
+	for name, edit := range map[string]func(*fleetv1.MachineCapacity){
+		"sale":                func(c *fleetv1.MachineCapacity) { c.Spec.AllocationPolicy = "Enabled" },
+		"cleared reservation": func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = nil },
+		"moved reservation":   func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = &fleetv1.TypedReference{Name: "consumer-b"} },
+		"deletion":            func(c *fleetv1.MachineCapacity) { c.DeletionTimestamp = ptr.To(metav1.Unix(1, 0)) },
+	} {
+		changed := waited.DeepCopyObject().(*fleetv1.MachineCapacity)
+		edit(changed)
+		if !DependencyPredicate().Update(event.UpdateEvent{ObjectOld: waited, ObjectNew: changed}) {
+			t.Fatalf("a capacity %s change was filtered", name)
+		}
+	}
+	if !DependencyPredicate().Delete(event.DeleteEvent{Object: waited}) {
+		t.Fatal("a capacity delete was filtered")
 	}
 }
 

@@ -162,11 +162,24 @@ func Reserved(ctx context.Context, reader client.Reader, offering *providerv1.Ma
 	return holds(ctx, reader, offering, project, uid, withheld[project])
 }
 
+// Withheld reports whether some capacity within a reserved-only offering's
+// selector is reserved for project and only off sale: its reservation grants
+// nothing by itself, and it is not being deleted.
+func Withheld(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string) (bool, error) {
+	_, withheld, err := reservations(ctx, reader, offering)
+	for _, capacity := range withheld[project] {
+		if capacity.DeletionTimestamp.IsZero() {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
 // reservations returns the projects some reservation within the offering's
-// selector grants it to, and, by project, the names of the reserved
-// capacities that grant nothing by themselves.
-func reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering) (map[string]bool, map[string]map[string]bool, error) {
-	granted, withheld := map[string]bool{}, map[string]map[string]bool{}
+// selector grants it to, and, by project and name, the reserved capacities
+// that grant nothing by themselves.
+func reservations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering) (map[string]bool, map[string]map[string]*fleetv1.MachineCapacity, error) {
+	granted, withheld := map[string]bool{}, map[string]map[string]*fleetv1.MachineCapacity{}
 	if offering == nil || !offering.Spec.Capacity.ReservedOnly {
 		return granted, withheld, nil
 	}
@@ -188,9 +201,9 @@ func reservations(ctx context.Context, reader client.Reader, offering *providerv
 			granted[project] = true
 		default:
 			if withheld[project] == nil {
-				withheld[project] = map[string]bool{}
+				withheld[project] = map[string]*fleetv1.MachineCapacity{}
 			}
-			withheld[project][capacity.Name] = true
+			withheld[project][capacity.Name] = capacity
 		}
 	}
 	return granted, withheld, nil
@@ -199,7 +212,7 @@ func reservations(ctx context.Context, reader client.Reader, offering *providerv
 // holds reports whether a Machine of exactly this project incarnation, made
 // through the offering, holds one of the named capacities. It reads only
 // that project's allocations, and none when no capacity is named.
-func holds(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string, uid types.UID, capacities map[string]bool) (bool, error) {
+func holds(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string, uid types.UID, capacities map[string]*fleetv1.MachineCapacity) (bool, error) {
 	if len(capacities) == 0 || uid == "" {
 		return false, nil
 	}
@@ -209,7 +222,7 @@ func holds(ctx context.Context, reader client.Reader, offering *providerv1.Machi
 	}
 	for index := range allocations.Items {
 		held := &allocations.Items[index]
-		if capacities[held.Spec.MachineCapacityRef.Name] && HoldsThrough(held) == offering.Name && held.Spec.ConsumerRef == tenancy.Project(project) {
+		if capacities[held.Spec.MachineCapacityRef.Name] != nil && HoldsThrough(held) == offering.Name && held.Spec.ConsumerRef == tenancy.Project(project) {
 			return true, nil
 		}
 	}
