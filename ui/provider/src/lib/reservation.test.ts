@@ -94,6 +94,9 @@ describe('capacity reservation view', () => {
     expect(withBinding(capacity, [reclaimed('False', 'ReleaseUnproven')])).toMatchObject({ machineReclaim: 'refused' });
     expect(withBinding(capacity, [allocation])).not.toHaveProperty('machineReclaim');
     expect(withBinding(capacity, [allocation])).not.toHaveProperty('machineReservedOnly');
+    const through = { ...allocation, spec: { ...allocation.spec, reservedOnly: true, accepted: { machineOfferingRef: { name: 'dedicated' } } } };
+    expect(withBinding(capacity, [through])).toMatchObject({ machineReservedOnly: true, machineOffering: 'dedicated' });
+    expect(withBinding(capacity, [{ ...through, status: { phase: 'Released' } }])).not.toHaveProperty('machineOffering');
   });
 
   it('refuses a fixture write made against an older version with 409', () => {

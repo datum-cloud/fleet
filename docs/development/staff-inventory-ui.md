@@ -2117,7 +2117,7 @@ leaves out audiences that already hold the offering. The offering and audience
 are immutable and have no edit control. Assigning a reserved-only offering is
 allowed; the dialog notes that it is not needed. Every check of whether a
 project holds an offering, on the Machines views as well, counts the grant a
-reservation implies. See [provider offerings](provider-offerings.md).
+reservation implies, by the rule Fleet uses for which reservations count. See [provider offerings](provider-offerings.md#reserved-only-offerings).
 
 Assignments are listed whenever any exist, including ones whose offering is
 gone (named by its resource name) and when offerings cannot be read. Deleting

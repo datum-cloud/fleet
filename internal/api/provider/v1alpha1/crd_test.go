@@ -319,12 +319,15 @@ func TestProviderGroupPermissions(t *testing.T) {
 	if !slices.Contains(all["metal.datumapis.com-controller"], group+"machineofferings.updateStatus") {
 		t.Error("Fleet cannot write offering status")
 	}
-	// Publication follows reservations, so whoever publishes must read and
-	// watch the provider's capacity.
+	// Publication follows reservations and the Machines that hold reserved
+	// servers, so whoever publishes must read and watch the provider's
+	// capacity and allocations.
 	for _, name := range []string{"metal.datumapis.com-controller", "metal.datumapis.com-publisher"} {
 		for _, verb := range []string{"list", "get", "watch"} {
-			if !slices.Contains(all[name], "metal.datumapis.com/machinecapacities."+verb) {
-				t.Errorf("%s cannot %s machinecapacities", name, verb)
+			for _, resource := range []string{"machinecapacities", "machineallocations"} {
+				if !slices.Contains(all[name], "metal.datumapis.com/"+resource+"."+verb) {
+					t.Errorf("%s cannot %s %s", name, verb, resource)
+				}
 			}
 		}
 	}
