@@ -855,6 +855,25 @@ The first rollout of a site build that writes the begun record has a
 one-time requirement: see
 [rolling out the begun record](site-execution.md#rolling-out-the-begun-record).
 
+### From a customer's Installation to its operation
+
+A customer's failed Installation says what happened in a fixed sentence. The full
+message is in the status of its `DeviceInstallation`, in the provider project.
+The operation carries the Installation's UID as a label:
+
+```sh
+uid=$(kubectl --kubeconfig <consumer> -n <namespace> get installation <name> -o jsonpath='{.metadata.uid}')
+kubectl --kubeconfig <provider> -n <provider namespace> get deviceinstallations \
+  -l fleet.datumapis.com/installation-uid="$uid" \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.reason}{"\t"}{.status.message}{"\n"}{end}'
+```
+
+The device-operations viewer role may read it. When custody refused the operation,
+the manager's log can say more: look for `the operation is not admitted` with the
+operation's name. An Installation that Fleet refused before it made an operation
+has none. For the reason `UnsupportedInstallation`, look for `installation
+refused` with the Installation's name in the manager's log.
+
 ### Installer failure codes
 
 The installer posts one code with `failed`, and the `Failed` message reads
