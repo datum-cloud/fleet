@@ -22,10 +22,14 @@ The API server refuses a new Machine outside these limits:
 | Network name | 253 characters | The Kubernetes limit |
 | Address class name | 63 characters | The limit of the `NetworkInterfaceClaim` |
 
+The `NetworkInterfaceClaim` accepts an interface name of at most 15 characters.
+The API server takes a Machine with a longer name, but its claim is then
+refused and the Machine does not get its interface.
+
 A Machine stored before these limits that exceeds one can still be read and
 deleted, and it accepts every update that leaves its interfaces unchanged,
-through CRD validation ratcheting. Its interfaces are immutable, so no update
-is refused that was allowed before.
+through CRD validation ratcheting, which needs Kubernetes 1.33 or later. Its
+interfaces are immutable, so no update is refused that was allowed before.
 
 ## Before allocation
 
