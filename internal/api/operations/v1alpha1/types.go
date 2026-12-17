@@ -88,6 +88,17 @@ const LabelDeviceUID = "fleet.datumapis.com/device-uid"
 // fulfills. The operation's name hashes it, and admission checks the name.
 const LabelInstallationUID = "fleet.datumapis.com/installation-uid"
 
+// AnnotationPredecessor records, on an allocation's DeviceInstallation, the
+// installation the server ran when this one was asked for: a
+// DeviceInstallation's name, or None. Admission refuses the installation once
+// the server runs another. One created before Fleet recorded it has none.
+const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
+
+// AnnotationInstallationName records the name of the Installation a
+// DeviceInstallation fulfills, so a Machine can name what its server runs
+// after that Installation is deleted.
+const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
+
 type LocalReference struct {
 	Name string `json:"name"`
 }

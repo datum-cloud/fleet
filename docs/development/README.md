@@ -654,6 +654,22 @@ and only then returns the Device to `None`. The allocation, installations and
 wipes remain as the fence history. See [Cutover](device-custody.md#cutover-increment-c)
 for the gates, wipe steps and recovery.
 
+One Installation runs on a Machine at a time. While another has not finished,
+a new one waits (`InstallationInProgress`). It runs if the other fails, and is
+refused `PredecessorMismatch` if the other succeeds. Two created at the same
+moment can both get a `DeviceInstallation`. Each records the installation it
+was asked to replace, and custody, which admits one at a time, refuses the one
+whose record is no longer true, so the second never erases the first.
+`currentInstallationRef` names the last one custody ran, not the last one
+reported.
+
+An Installation belongs to the first Machine Fleet finds under the name in
+`machineRef`, and records it in `status.machineUID`. It may be created before
+that Machine exists. If the Machine is deleted and another takes its name, the
+Installation is refused `MachineReplaced`. Fleet creates no operation until the
+Installation API stores that field, so the Installation CRD must be updated
+before the manager. Until then the Installation waits (`MachineNotRecorded`).
+
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
 coordinator is the only writer of custody and operation status. Provider health,

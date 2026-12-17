@@ -55,6 +55,9 @@ var (
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
+	// ErrInstalling means another installation for the same allocation has
+	// not ended, so no new one is created yet.
+	ErrInstalling = errors.New("another installation for the allocation has not finished")
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
@@ -898,6 +901,22 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	current, unended, err := a.installed(ctx, allocation, name)
+	if err != nil {
+		return nil, err
+	}
+	if unended != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInstalling, unended.Name)
+	}
+	// Current is what the caller read on the Machine, which can be behind
+	// what the server runs. An installation made before its Installation's
+	// name was recorded is not compared here.
+	if current != nil {
+		if name := current.Annotations[ops.AnnotationInstallationName]; name != "" && name != request.Current {
+			return nil, ErrPredecessor
+		}
+	}
+	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(current)}
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
@@ -948,6 +967,33 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return nil, err
 	}
 	return operation, nil
+}
+
+// installed returns the installation the allocation's server runs and one
+// that has not ended, either of them nil. It leaves out the one named except,
+// which a concurrent request for the same Installation may have made since
+// the caller looked it up. A list cannot keep two callers from both creating
+// an installation; custody admission, which checks the predecessor each
+// records, decides between them.
+func (a *Allocator) installed(ctx context.Context, allocation *fleetv1.MachineAllocation, except string) (current, unended *ops.DeviceInstallation, err error) {
+	var list ops.DeviceInstallationList
+	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {
+			unended = operation
+		}
+	}
+	return custody.CurrentInstallation(list.Items, allocation.Name), unended, nil
+}
+
+// Installed returns the installation the allocation's server runs, or nil.
+func (a *Allocator) Installed(ctx context.Context, allocation *fleetv1.MachineAllocation) (*ops.DeviceInstallation, error) {
+	current, _, err := a.installed(ctx, allocation, "")
+	return current, err
 }
 
 // sameInstallation returns an existing installation only if it is the one

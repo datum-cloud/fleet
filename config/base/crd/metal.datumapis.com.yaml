@@ -893,6 +893,9 @@ spec:
             type: object
             properties:
               phase: {type: string}
+              machineUID:
+                type: string
+                description: The Machine this Installation is for. Fleet never installs on another Machine created under the same name.
               resolvedImage:
                 type: object
                 required: [name, digest]

@@ -236,6 +236,11 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "only a staff installation names a bootstrap Secret")
 				}
 			}
+			if allocationName(installation) != "" {
+				if refusal := checkPredecessor(ctx, admission); refusal != nil {
+					return refusal
+				}
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal

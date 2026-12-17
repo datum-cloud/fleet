@@ -559,6 +559,11 @@ type InstallationSpec struct {
 }
 type InstallationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// MachineUID is the Machine this Installation is for, recorded the first
+	// time Fleet finds one of the name spec.machineRef gives. A Machine
+	// recreated under that name is another one, and Fleet does not install on
+	// it for this Installation.
+	MachineUID string `json:"machineUID,omitempty"`
 	// ResolvedImage is the provider image and digest Fleet admitted.
 	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
 	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`
