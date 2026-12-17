@@ -366,14 +366,16 @@ export function reservationHolders(
 }
 
 /**
- * Whether a reservation on the server grants its project a reserved-only
+ * Whether a reservation on the server grants its project the reserved-only
  * offering, as Fleet decides it (internal/offering/grant.go,
  * GrantsReservation and HoldsThrough): the server is not being deleted and is
- * for sale, adopted, or planned and not yet on sale; or a Machine the project
- * made through a reserved-only offering runs on it.
+ * for sale, adopted, or planned; or a Machine the project made through this
+ * offering holds it. Fleet also checks that the Machine's project was not
+ * recreated since; that cannot be read here. Pass capacities joined to their
+ * allocations (withBinding), which leaves Released ones out.
  */
-export function reservationCounts(capacity: MachineCapacity): boolean {
-  if (capacity.machineReservedOnly && capacity.machineProject && isReservedFor(capacity, capacity.machineProject)) return true;
+export function reservationCounts(capacity: MachineCapacity, offering: string): boolean {
+  if (capacity.machineReservedOnly && capacity.machineOffering === offering && capacity.machineProject && isReservedFor(capacity, capacity.machineProject)) return true;
   return !capacity.deleting && (capacity.allocationPolicy === 'Enabled' || !!capacity.adopted || !!capacity.planned || !!capacity.expectedProfile);
 }
 
@@ -384,13 +386,13 @@ export function reservationCounts(capacity: MachineCapacity): boolean {
  * ordinary offering.
  */
 export function holdsByReservation(
-  offering: Pick<MachineOffering, 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
+  offering: Pick<MachineOffering, 'name' | 'capacityNamespace' | 'capacityPool' | 'selector' | 'reservedOnly'>,
   project: string,
   capacities: MachineCapacity[] | undefined
 ): boolean | undefined {
   if (!offering.reservedOnly) return false;
   if (!capacities) return undefined;
-  return capacities.some((capacity) => isReservedFor(capacity, project) && reservationCounts(capacity) && inOfferingPool(capacity, offering));
+  return capacities.some((capacity) => isReservedFor(capacity, project) && reservationCounts(capacity, offering.name) && inOfferingPool(capacity, offering));
 }
 
 /**

@@ -313,7 +313,7 @@ describe('reserved-only grants and counts', () => {
   it('counts a reservation only on a server the project can use, as Fleet does', () => {
     const PROJECT = 'example-project-bravo';
     const mine = capacities.find((c) => c.reservedFor === PROJECT && c.allocationPolicy === 'Enabled' && inOfferingPool(c, reserved))!;
-    const { machine: _machine, machineProject: _project, machineReservedOnly: _through, ...idle } = mine;
+    const { machine: _machine, machineProject: _project, machineReservedOnly: _reservedOnly, machineOffering: _through, ...idle } = mine;
     const holds = (change: Partial<typeof mine>) => holdsByReservation(reserved, PROJECT, [{ ...idle, ...change }]);
     const off = { allocationPolicy: 'Disabled' };
     expect(holds({})).toBe(true);
@@ -322,9 +322,10 @@ describe('reserved-only grants and counts', () => {
     expect(holds({ ...off, adopted: true })).toBe(true);
     expect(holds({ ...off, planned: true })).toBe(true);
     expect(holds({ ...off, expectedProfile: 'general-purpose-24c-128g' })).toBe(true);
-    const bound = (name: string) => ({ ...off, machine: 'web-01', machineReservedOnly: true, machineProject: name });
+    const bound = (name: string, through = reserved.name) => ({ ...off, machine: 'web-01', machineReservedOnly: true, machineProject: name, machineOffering: through });
     expect(holds(bound(PROJECT))).toBe(true);
     expect(holds(bound('example-project-alpha'))).toBe(false);
+    expect(holds(bound(PROJECT, 'another-offering'))).toBe(false);
   });
 
   it("counts only the project's reserved servers as its pool, and none free without a project", () => {

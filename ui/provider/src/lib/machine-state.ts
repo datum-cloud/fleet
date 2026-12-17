@@ -261,7 +261,7 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
   const applicable = applicableAssignments(assignments, offering.name, project).filter((a) => !a.grantsNothing);
   if (applicable.length === 0 && !reserved) {
     if (offering.reservedOnly) {
-      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and no server for sale in ${offering.capacityPool ?? 'its pool'} is reserved for this project.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
+      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and this project has no reserved server in ${offering.capacityPool ?? 'its pool'} that it can use.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
     }
     return { kind: 'NoGrant', label: 'No access grant for this project', attention: 'conflict', reason: `No access grant opens ${offering.label} to this project or to all consumer projects.`, next: { text: `Grant ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
