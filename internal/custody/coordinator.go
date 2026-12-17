@@ -128,6 +128,8 @@ type Coordinator struct {
 	Now func() time.Time
 
 	unheld sync.Map
+	// undecided is, by Device name, what the last undecided check logged.
+	undecided sync.Map
 }
 
 func (c *Coordinator) now() time.Time {
@@ -161,6 +163,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	custody := &ops.DeviceCustody{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: name}, custody); apierrors.IsNotFound(err) {
 		if device == nil {
+			c.undecided.Delete(name)
 			return Outcome{}, nil
 		}
 		return c.create(ctx, device)
@@ -939,8 +942,12 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 	// key checks, so a kind's more specific reason, such as a system UUID
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
-		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission)); refusal != nil {
-			if refusal.Detail != "" {
+		refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission))
+		if refusal == nil || !refusal.Retry || refusal.Detail == "" {
+			c.undecided.Delete(device.Name)
+		}
+		if refusal != nil {
+			if refusal.Detail != "" && c.unlogged(device, operation, refusal) {
 				log.FromContext(ctx).Info("the operation is not admitted", "device", device.Name, "kind", kind.GVK.Kind, "operation", operation.GetName(),
 					"reason", refusal.Reason, "detail", refusal.Detail, "undecided", refusal.Retry)
 			}
@@ -979,6 +986,17 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 		}
 	}
 	return decision{row: row, extra: extra}
+}
+
+// unlogged reports whether the refusal is not the one last logged for the
+// Device. An undecided check runs every few seconds and mostly finds the same.
+func (c *Coordinator) unlogged(device *inventory.Device, operation ops.Operation, refusal *Refusal) bool {
+	if !refusal.Retry {
+		return true
+	}
+	found := string(operation.GetUID()) + "/" + refusal.Reason + "/" + refusal.Detail
+	last, _ := c.undecided.Swap(device.Name, found)
+	return last != found
 }
 
 // fail is a decision that ends the operation Failed.

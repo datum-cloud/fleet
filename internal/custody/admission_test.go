@@ -450,9 +450,16 @@ func TestAdmissionPreconditions(t *testing.T) {
 			// Another operation's bound claim is not this operation's.
 			withAddress("foreign", good),
 		}
+		logged := e.logs()
 		e.settle(device.Name)
 		for _, operation := range refused {
-			e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressMismatch)
+			input := operation.Spec.BootNetwork
+			if status := e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressMismatch); strings.Contains(status.Message, input.AddressClaim.Name) || strings.Contains(status.Message, input.Address) {
+				t.Errorf("the customer reads the claim in %q", status.Message)
+			}
+			if !strings.Contains(logged.String(), input.AddressClaim.Name) {
+				t.Errorf("the log does not name claim %s: %s", input.AddressClaim.Name, logged)
+			}
 		}
 		e.requireUntouched(device.Name, fence)
 		admitted := withAddress("bound", good)

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -210,6 +212,29 @@ func (e *env) sub(t *testing.T) *env {
 	copied.clock = &clock{now: time.Now().UTC().Truncate(time.Second)}
 	copied.coord = copied.coordinator(copied.admin)
 	return &copied
+}
+
+// logLines is what the code under test logged.
+type logLines struct {
+	mu    sync.Mutex
+	lines strings.Builder
+}
+
+func (l *logLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lines.String()
+}
+
+// logs collects what is logged under the env's context from now on.
+func (e *env) logs() *logLines {
+	logged := &logLines{}
+	e.ctx = ctrllog.IntoContext(e.ctx, funcr.New(func(_, args string) {
+		logged.mu.Lock()
+		defer logged.mu.Unlock()
+		logged.lines.WriteString(args + "\n")
+	}, funcr.Options{}))
+	return logged
 }
 
 func (e *env) coordinator(api client.Client) *Coordinator {

@@ -163,7 +163,9 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 		refusal.Retry = true
 		return refusal
 	} else if err != nil {
-		return refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		refusal := refuse(ReasonBootAddressMismatch, "the operation's boot address claim does not hold its address")
+		refusal.Detail = fmt.Sprintf("claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		return refusal
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -183,7 +184,11 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if reasons := allocation.AdoptionWaits(err); len(reasons) > 0 {
 			// The project's adopted server is not ready to bind. The
 			// Machine waits for it, not for another server.
-			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; ")), nil)
+			message := fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; "))
+			if bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound"); bound == nil || bound.Message != message {
+				log.FromContext(ctx).Info("the adopted server cannot be bound yet", "namespace", claim.Namespace, "machine", claim.Name, "error", err.Error())
+			}
+			return h.pending(ctx, &claim, "InsufficientCapacity", message, nil)
 		}
 		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
 		if waitErr != nil {
@@ -311,11 +316,11 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 				return nil, h.notGranted(ctx, claim, withdrawn, fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
 			}
 		}
-		return nil, h.dependency(ctx, claim, "MachineClassPending", err)
+		return nil, h.dependency(ctx, claim, "MachineClassPending", fmt.Sprintf("MachineClass %q does not exist in this project. Fleet waits for it.", claim.Spec.MachineClassRef.Name), err)
 	}
 	local := &fleetv1.MachineProfile{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineProfileRef.Name}, local); err != nil {
-		return nil, h.dependency(ctx, claim, "MachineProfilePending", err)
+		return nil, h.dependency(ctx, claim, "MachineProfilePending", fmt.Sprintf("MachineProfile %q does not exist in this project. Fleet waits for it.", claim.Spec.MachineProfileRef.Name), err)
 	}
 	if !publishedBy(class, h.ProviderProject) {
 		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "The MachineClass is not one the provider published with a current resolved source.")
@@ -357,7 +362,7 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		}
 		profile = &fleetv1.MachineProfile{}
 		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: local.Annotations[publicationSourceNameAnnotation]}, profile); err != nil {
-			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", err)
+			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", fmt.Sprintf("The provider does not offer MachineProfile %q now. Fleet waits for it.", claim.Spec.MachineProfileRef.Name), err)
 		}
 		if !ownedCopy(local, h.ProviderProject, profile) || !reflect.DeepEqual(local.Spec, profile.Spec) {
 			return nil, h.rejected(ctx, claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
@@ -608,9 +613,9 @@ func (h Handler) machine(claim *fleetv1.Machine) allocation.Machine {
 	return allocation.MachineOf(manager.ProjectConsumer(h.Project, h.Public), claim)
 }
 
-func (h Handler) dependency(ctx context.Context, claim *fleetv1.Machine, reason string, err error) manager.Outcome {
+func (h Handler) dependency(ctx context.Context, claim *fleetv1.Machine, reason, missing string, err error) manager.Outcome {
 	if apierrors.IsNotFound(err) {
-		return h.pending(ctx, claim, reason, err.Error(), nil)
+		return h.pending(ctx, claim, reason, missing, nil)
 	}
 	return manager.Outcome{RetryError: err}
 }

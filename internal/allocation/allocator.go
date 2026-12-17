@@ -877,7 +877,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	image := request.Image
 	if image.Name == "" || image.Definition.Digest == "" {
-		return nil, fmt.Errorf("%w: the image is not resolved", ErrUnsupported)
+		return nil, fmt.Errorf("%w: %w: the image is not resolved", ErrUnsupported, ErrImageUnusable)
 	}
 	hardware := allocation.Spec.Hardware
 	if allocation.Spec.HTTPSInstall != nil && hardware.Firmware == nil {

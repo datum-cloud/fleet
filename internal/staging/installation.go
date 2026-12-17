@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -192,12 +193,25 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		case errors.Is(err, allocation.ErrAllocationOnly):
 			return h.refused(ctx, &installation, "AllocationOnly", "Fleet does not install on this Machine's server.")
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
-			return h.refused(ctx, &installation, "UnsupportedInstallation", err.Error())
+			log.FromContext(ctx).Error(err, "installation refused", "namespace", installation.Namespace, "installation", installation.Name, "machine", machine.Name)
+			return h.refused(ctx, &installation, "UnsupportedInstallation", unsupported(err))
 		case err != nil:
 			return h.retrying(ctx, &installation, err)
 		}
 	}
 	return h.report(ctx, &installation, operation)
+}
+
+// unsupported is what the customer reads of an installation Fleet cannot
+// perform. The error can name internal objects, so it is only logged.
+func unsupported(err error) string {
+	switch {
+	case errors.Is(err, allocation.ErrImageUnusable):
+		return "The image cannot be installed on this Machine's server, so nothing was installed. Create a new Installation with another image."
+	case errors.Is(err, allocation.ErrAdoptedNoTarget):
+		return "This Machine's server already ran a workload, and the provider has not said which disk Fleet may overwrite, so nothing was installed. Ask the provider to choose the disk, then create a new Installation."
+	}
+	return "Fleet cannot install on this Machine's server now, so nothing was installed. Ask the provider to check the server, then create a new Installation."
 }
 
 // errMachineNotRecorded is retried: the Installation schema the consumer
@@ -458,7 +472,8 @@ func (h InstallationHandler) consumerReader() client.Reader {
 
 // report writes the operation's state on the Installation and, once it
 // succeeded, names the Machine's current installation. A Machine that is gone,
-// or recreated since, has none to name.
+// or recreated since, has none to name. While the operation waits, its message
+// can quote a failed read of the server, so the customer reads a fixed one.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
 	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, "InstallationAdmitted", "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
@@ -477,19 +492,23 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, orDefault(operation.Status.Reason, "InstallationFailed"), orDefault(operation.Status.Message, "The installation ended "+string(phase)+"."))
 	case phase == ops.PhasePending || phase == "":
 		// The coordinator may still refuse it; a refusal ends the operation.
-		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "AwaitingAdmission", orDefault(operation.Status.Message, "The installation is waiting for the server."))
+		message := "The installation is waiting for the server."
+		if operation.Status.Reason == custody.ReasonOperationInProgress {
+			message = "The installation is waiting for other work on the server to finish."
+		}
+		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "AwaitingAdmission", message)
 	default:
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "Installing", "The server is installing the image.")
 	}
 	status.Conditions = []metav1.Condition{accepted, ready}
 	// The Machine names its current installation before the Installation
 	// reports Ready, so a retry after either write failed repeats both.
-	if status.Phase == InstallationReady {
+	if reference := operation.Spec.Authority.AllocationRef; status.Phase == InstallationReady && reference != nil {
 		var machine fleetv1.Machine
 		if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); client.IgnoreNotFound(err) != nil {
 			return manager.Outcome{RetryError: err}
-		} else if err == nil && operation.Spec.Authority.AllocationRef.Name == allocation.Name(h.machine(&machine)) {
-			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: operation.Spec.Authority.AllocationRef.Name, Labels: map[string]string{fleetv1.LabelDeviceUID: operation.Labels[ops.LabelDeviceUID]}}}
+		} else if err == nil && reference.Name == allocation.Name(h.machine(&machine)) {
+			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: reference.Name, Labels: map[string]string{fleetv1.LabelDeviceUID: operation.Labels[ops.LabelDeviceUID]}}}
 			history, err := h.Allocator.History(ctx, held, "")
 			if err != nil {
 				return manager.Outcome{RetryError: err}

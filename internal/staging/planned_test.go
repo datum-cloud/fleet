@@ -253,6 +253,9 @@ func TestNamingAnUngrantedOfferingRevealsNothing(t *testing.T) {
 		got := s.getIn(other, probe)
 		assertCondition(t, got, "Bound", metav1.ConditionFalse, "MachineClassPending")
 		assertCondition(t, got, "Ready", metav1.ConditionFalse, "MachineClassPending")
+		if message := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound").Message; message != "MachineClass \""+class+"\" does not exist in this project. Fleet waits for it." {
+			t.Errorf("message = %q", message)
+		}
 		if accepted := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); accepted == nil || accepted.Status != metav1.ConditionTrue {
 			t.Fatalf("Machine naming %q: Accepted = %+v", class, accepted)
 		}

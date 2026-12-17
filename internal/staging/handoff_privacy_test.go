@@ -65,13 +65,7 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := startStack(t)
-			var mu sync.Mutex
-			var logged strings.Builder
-			s.ctx = ctrllog.IntoContext(s.ctx, funcr.New(func(prefix, args string) {
-				mu.Lock()
-				defer mu.Unlock()
-				logged.WriteString(args + "\n")
-			}, funcr.Options{}))
+			logged := s.logs()
 			s.kinds["DeviceWipe"] = provenWipe{}
 			device := s.server(1)
 			other := s.record(2, "claim-another")
@@ -86,7 +80,7 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			i := s.installer()
-			i.publishHTTPSImage()
+			i.publishHTTPSImage(imageName)
 			coordinator := s.loop.Coordinator
 			private := []string{otherAllocation, other.Name}
 			if test.wiped {
@@ -173,8 +167,6 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 			}
 			said := func(want string) {
 				t.Helper()
-				mu.Lock()
-				defer mu.Unlock()
 				if said := strings.ToLower(logged.String()); !strings.Contains(said, otherAllocation) || test.wiped && !strings.Contains(said, strings.ToLower(drive)) {
 					t.Errorf("%s does not say why: %s", want, said)
 				}
@@ -201,7 +193,7 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 				if err == nil {
 					t.Fatal("the installation was sent to the site")
 				}
-				logged.WriteString(err.Error())
+				logged.add(err.Error())
 				said("the refused dispatch")
 				if err := s.loop.Settle(s.ctx, device.Name); err != nil {
 					t.Fatal(err)
@@ -236,14 +228,39 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 	}
 }
 
-func (i *installer) publishHTTPSImage() {
+// logLines is what the code under test logged.
+type logLines struct {
+	mu    sync.Mutex
+	lines strings.Builder
+}
+
+func (l *logLines) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines.WriteString(line + "\n")
+}
+
+func (l *logLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lines.String()
+}
+
+// logs collects what is logged under the stack's context from now on.
+func (s *stack) logs() *logLines {
+	logged := &logLines{}
+	s.ctx = ctrllog.IntoContext(s.ctx, funcr.New(func(_, args string) { logged.add(args) }, funcr.Options{}))
+	return logged
+}
+
+func (i *installer) publishHTTPSImage(name string) {
 	i.t.Helper()
-	i.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
+	i.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
 		Availability: fleetv1.ImageAvailable,
 		Definition: &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
 			HTTPSInstall: &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}},
 	}})
-	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", imageName); err != nil {
+	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", name); err != nil {
 		i.t.Fatal(err)
 	}
 }
