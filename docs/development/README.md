@@ -641,13 +641,14 @@ and the Installation UID. The Installation's predecessor must be the Machine's
 current installation, and bootstrap data goes through the sealed store. An
 Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
 conditions, for a condition that clears by itself: its MachineImage does not exist
-yet (`ImageNotFound`), the image's publication record is not written yet
-(`ImageNotEntitled`), the image-use check could not complete
+yet or is being deleted (`ImageNotFound`), the image's publication record is not
+written yet (`ImageNotEntitled`), the image-use check could not complete
 (`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
 an Installation of the same Machine that has not finished (`PredecessorInstalling`).
 A MachineImage event, a Machine event, the predecessor's status change or the
 result of another installation on the server wakes it. It fails for an
-outcome that cannot change: a withdrawn or incompatible image, a denial, or a
+outcome that cannot change: a withdrawn or incompatible image, a provider image
+or publication record that is being deleted, a denial, or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,

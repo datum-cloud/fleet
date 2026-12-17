@@ -367,12 +367,14 @@ type MachineCapacityList struct {
 }
 
 type MachineSpec struct {
-	MachineClassRef        LocalReference            `json:"machineClassRef"`
-	MachineProfileRef      LocalReference            `json:"machineProfileRef"`
-	LocationRef            LocalReference            `json:"locationRef"`
-	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
-	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
-	PowerState             string                    `json:"powerState,omitempty"`
+	MachineClassRef        LocalReference  `json:"machineClassRef"`
+	MachineProfileRef      LocalReference  `json:"machineProfileRef"`
+	LocationRef            LocalReference  `json:"locationRef"`
+	InitialInstallationRef *LocalReference `json:"initialInstallationRef,omitempty"`
+	// NetworkInterfaces asks for at most 16 interfaces, as many as the
+	// MachineAllocation records in status.network.
+	NetworkInterfaces []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
+	PowerState        string                    `json:"powerState,omitempty"`
 	// RestartRequest asks for one restart of the Machine's server. Each new
 	// value asks for one restart; setting the same value again, or clearing
 	// it, asks for nothing. A value the Machine already carried when Fleet
@@ -393,8 +395,15 @@ type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
 }
+
+// NetworkInterfaceRequest asks for one interface on a customer Network.
 type NetworkInterfaceRequest struct {
-	Name          string              `json:"name"`
+	// Name is the profile slot and the Device inventory interface it names,
+	// at most 63 characters, the limit of that interface and of the
+	// MachineAllocation's record. A network owner may take fewer.
+	Name string `json:"name"`
+	// Network is at most 63 characters of namespace and 253 of name, as
+	// Kubernetes allows.
 	Network       NamespacedReference `json:"network"`
 	IPFamilies    []string            `json:"ipFamilies,omitempty"`
 	Addresses     []AddressRequest    `json:"addresses,omitempty"`
