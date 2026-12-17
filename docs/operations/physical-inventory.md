@@ -69,7 +69,9 @@ and device ID, driver, firmware version, speed and link. It names its source,
 - **Absent means unknown.** A value the host did not report is left out. A
   report without `networkPorts` did not read them.
 
-Nothing writes these reports yet, and the staff portal does not show them.
+The staff portal shows a server's reported ports under its BMC-observed host
+NICs. It hides the ports of a report whose UUID is not the recorded one.
+Nothing writes these reports yet.
 
 ## What registration does and does not do
 
