@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/allocation"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
 
@@ -186,8 +187,9 @@ func TestAMachineKeepsItsServerAndItsClassWhenTheServerGoesOffSale(t *testing.T)
 // reserved server off sale while an accepted Machine waits for it. The
 // Machine stays accepted and says its server is not available, with the same
 // status before and after its class is withdrawn, while a new Machine is
-// refused. Moving the reservation refuses the waiting Machine too; moving it
-// back and putting the server on sale binds it.
+// refused. Moving the reservation refuses the waiting Machine too, and so
+// does clearing it once the server is back on sale with the class not yet
+// published. The Machine binds once the class is.
 func TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
@@ -228,6 +230,7 @@ func TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale(t *testing.T) {
 	}
 	settled := waiting()
 	late := dedicatedClaim("late")
+	late.Finalizers = []string{allocation.MachineFinalizer}
 	s.createIn(s.public, late)
 	refused(late)
 	s.publish(s.public, consumerProject)
@@ -246,8 +249,22 @@ func TestAWaitingMachineKeepsWaitingWhileItsServerIsOffSale(t *testing.T) {
 	s.reserve(device.Name, consumerProject.RouteName)
 	waiting()
 
-	change("Enabled", locationName)
-	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	// Back on sale, the class is not published again yet. Going off sale or
+	// clearing the reservation in that window is still reported.
+	unpublished := func() {
+		t.Helper()
+		change("Enabled", locationName)
+		drive(t, s.ctx, handler, consumerProject, claim, 1)
+		assertCondition(t, s.get(claim), "Bound", metav1.ConditionFalse, "MachineClassPending")
+	}
+	unpublished()
+	change("Disabled", locationName)
+	waiting()
+	unpublished()
+	s.unreserve(device.Name)
+	refused(claim)
+	s.reserve(device.Name, consumerProject.RouteName)
+	unpublished()
 	s.publish(s.public, consumerProject)
 	drive(t, s.ctx, handler, consumerProject, claim, 1)
 	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")

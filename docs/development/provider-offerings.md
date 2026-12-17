@@ -134,9 +134,8 @@ project is then all the project needs to create a Machine on it.
   reports `Bound` false with reason `InsufficientCapacity` and the message
   "The server reserved for this project is not available now.", before and
   after the class is pruned, and binds once the server is back on sale.
-  Fleet reads "accepted" from the finalizer it adds on acceptance and the
-  `Bound` reason it last reported. A new Machine is refused, and a waiting
-  one reports `Accepted` false with reason `AccessNotGranted` once the
+  Fleet records acceptance in `status.acceptedProfileRef`. A new Machine is
+  refused, and a waiting one reports `Accepted` false with reason `AccessNotGranted` once the
   reservation is cleared or moved, or the capacity's deletion starts. It is
   not deleted.
 - **A server taken off sale under a Machine.** A project keeps the offering

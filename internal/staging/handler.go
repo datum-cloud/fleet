@@ -139,6 +139,13 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if pinned := claim.Status.RequestedHardware; pinned != nil && !controller.SameRequestedHardware(pinned, accepted.profile.Spec) {
 			return h.rejected(ctx, &claim, "RequestedHardwareConflict", "The current MachineProfile no longer requests the pinned CPU and memory.")
 		}
+		// Recorded once, before anything can withdraw the grant again.
+		if claim.Status.AcceptedProfileRef == nil {
+			claim.Status.AcceptedProfileRef = &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name}
+			if err := h.Public.Status().Update(ctx, &claim); err != nil {
+				return manager.Outcome{RetryError: err}
+			}
+		}
 		// Adopted capacity binds only through a reserved-only offering. Its
 		// allocation records the Installations that already name the
 		// Machine, and installs none of them.
@@ -280,14 +287,18 @@ type acceptedRequest struct {
 // custom profiles. It returns nil and the outcome to report when the
 // Machine is not accepted now.
 func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*acceptedRequest, manager.Outcome) {
+	if acceptedBefore(claim) {
+		claim.Status.AcceptedProfileRef = &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name}
+	}
 	class := &fleetv1.MachineClass{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineClassRef.Name}, class); err != nil {
-		if apierrors.IsNotFound(err) && acceptedBefore(claim) {
+		if apierrors.IsNotFound(err) && (acceptedBefore(claim) || unbound(claim) == "AccessNotGranted") {
 			// The publisher prunes the class once the project's last grant
 			// is withdrawn, as when its last reservation is cleared. A
 			// Machine already accepted under the class then says what
 			// notGranted says before the prune, rather than that the class
-			// is pending. A Machine never accepted under it keeps
+			// is pending, and one refused while the class was listed keeps
+			// its refusal. A Machine never accepted under it otherwise keeps
 			// MachineClassPending, so naming a class the project does not
 			// have reveals nothing about the provider's offerings.
 			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
@@ -365,24 +376,21 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
 }
 
-// acceptedBefore reports whether an earlier pass accepted the Machine under
-// its class: the allocation finalizer, which this handler adds only after
-// acquire passes, and a Bound reason written only after that, or the
-// AccessNotGranted this check itself reported. Without both, a missing class
-// is pending.
+// acceptedBefore reports whether an earlier pass accepted the Machine: it
+// recorded the accepted profile, or, under a release that did not record it
+// before binding, gave a Bound reason written only to an accepted Machine.
+// The finalizer is no evidence: admission adds it to every Machine.
 func acceptedBefore(claim *fleetv1.Machine) bool {
-	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
-		return false
+	reason := unbound(claim)
+	return claim.Status.AcceptedProfileRef != nil || reason == fleetv1.ReasonAwaitingDelivery || reason == "InsufficientCapacity"
+}
+
+// unbound is the reason the Machine was last reported not bound, or empty.
+func unbound(claim *fleetv1.Machine) string {
+	if bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound"); bound != nil && bound.Status == metav1.ConditionFalse {
+		return bound.Reason
 	}
-	bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound")
-	if bound == nil || bound.Status != metav1.ConditionFalse {
-		return false
-	}
-	switch bound.Reason {
-	case fleetv1.ReasonAwaitingDelivery, "InsufficientCapacity", "AccessNotGranted":
-		return true
-	}
-	return false
+	return ""
 }
 
 // notGranted reports a Machine whose offering or profile the project is not
@@ -603,7 +611,7 @@ func (h Handler) dependency(ctx context.Context, claim *fleetv1.Machine, reason 
 }
 
 func (h Handler) pending(ctx context.Context, claim *fleetv1.Machine, reason, message string, retryErr error) manager.Outcome {
-	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
+	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, AcceptedProfileRef: claim.Status.AcceptedProfileRef, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 		condition("Bound", metav1.ConditionFalse, claim.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message),
@@ -619,7 +627,7 @@ func (h Handler) pending(ctx context.Context, claim *fleetv1.Machine, reason, me
 }
 
 func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, message string) manager.Outcome {
-	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
+	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, AcceptedProfileRef: claim.Status.AcceptedProfileRef, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionFalse, claim.Generation, reason, message),
 		condition("Bound", metav1.ConditionFalse, claim.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message),
