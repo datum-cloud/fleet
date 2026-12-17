@@ -359,8 +359,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 // ErrUnavailable. It changes nothing while the allocation still holds the
 // Device, or once custody names another holder.
 //
-// The mark of the server's use stays, though nothing ran: custody does not
-// show which claim wrote it, and it may name an earlier customer.
+// The mark of the server's use stays: custody does not show which claim wrote
+// it, and it may name an earlier customer. So it can stay on a server nobody
+// used.
 func (c *Coordinator) Unclaim(ctx context.Context, free *ops.DeviceCustody, allocation string) error {
 	return client.IgnoreNotFound(ignoreNoChange(c.update(ctx, free.Name, func(custody *ops.DeviceCustody) error {
 		spec := &custody.Spec

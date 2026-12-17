@@ -344,9 +344,14 @@ update). A retry finds the same allocation by its name.
   Otherwise the Device stays held and the manager reports an error. The undo
   keeps the [mark of a used server](#a-used-server-is-remembered), so a server
   nobody used then counts as used, and under unverified handoff needs a verified
-  wipe. A manager that claims after the release ended, and stops or loses the
-  API server before it reads the allocation again, still leaves the Device
-  held.
+  wipe.
+
+  Three rare orders still leave the Device held, and never free it by mistake.
+  A manager claims after the release ended, then stops or loses the API server
+  before it reads the allocation again. A claim whose answer was lost is stored
+  only after the undo looked. Or the release's last read before it ends saw
+  another holder, which left before a late claim landed, and the claiming
+  manager did not undo that claim itself.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`, and an operator resolves it.

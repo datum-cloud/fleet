@@ -3,6 +3,7 @@ package allocation
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -336,6 +337,27 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			requireNoQuota(t, n)
 		})
 	}
+	run("claimed after the release looked and before it ends", func(t *testing.T) {
+		n := next()
+		allocation := pending(t, used, n)
+		releaser, steps := e.manager()
+		steps.looked = func() { claim(t, allocation) }
+		release(t, releaser, n, false)
+		if heldBy(used) != allocation.Name || phase(t, allocation) == fleetv1.AllocationReleased {
+			t.Fatalf("the release ended: held by %q, allocation %q", heldBy(used), phase(t, allocation))
+		}
+		release(t, releaser, n, false)
+		if holder := e.custody(used).Spec.Holder; holder.Type != ops.HolderRelease || !slices.Contains(holder.OpenGates, ops.GateCleaning) {
+			t.Fatalf("the release did not open its gates: %+v", holder)
+		}
+		e.release(allocation, machine(n))
+		wipe := &ops.DeviceWipe{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(allocation.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+			t.Fatalf("the server was freed with no wipe: %q, %v", wipe.Status.Phase, err)
+		}
+		requireFree(t, allocation, fleetv1.AllocationReleased)
+		requireNoQuota(t, n)
+	})
 	for name, late := range map[string]bool{"another allocation held the server as the release began": false, "another allocation held it, and the claim lands as the release ends": true} {
 		run(name, func(t *testing.T) {
 			n := next()
