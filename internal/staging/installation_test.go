@@ -48,6 +48,9 @@ func (s *stack) installer() *installer {
 			if object.GetGeneration() == 0 {
 				object.SetGeneration(1)
 			}
+			if _, ok := object.(*fleetv1.Installation); ok && object.GetCreationTimestamp().Time.IsZero() {
+				object.SetCreationTimestamp(metav1.Now())
+			}
 			if object.GetUID() == "" {
 				uids++
 				object.SetUID(types.UID(uid(2000 + uids)))
