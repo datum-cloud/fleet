@@ -1,0 +1,22 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-inventory-host-reporter
+  annotations:
+    kubernetes.io/display-name: Fleet Host Reporter
+    kubernetes.io/description: Read Devices and record what each server's own operating system reports about its hardware
+spec:
+  launchStage: Alpha
+  # Deliberately not the viewer role, and no Device write: Fleet trusts Device
+  # status for identity, and a host report must never reach it.
+  includedPermissions:
+    - fleet.datumapis.com/devices.get
+    - fleet.datumapis.com/devices.list
+    - fleet.datumapis.com/devices.watch
+    - fleet.datumapis.com/devicehostreports.get
+    - fleet.datumapis.com/devicehostreports.list
+    - fleet.datumapis.com/devicehostreports.watch
+    - fleet.datumapis.com/devicehostreports.create
+    - fleet.datumapis.com/devicehostreports.update
+    - fleet.datumapis.com/devicehostreports.patch
+    - fleet.datumapis.com/devicehostreports.delete
