@@ -1,0 +1,637 @@
+package staging
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/manager"
+)
+
+const lateImage = "example-late-image"
+
+// installations is an installer whose cases share one API server. Each case
+// has its own Machine, named for it, and adds a server for it.
+type installations struct {
+	*installer
+	servers int
+}
+
+func startInstallations(t *testing.T) *installations {
+	i := &installations{installer: startStack(t).installer()}
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	return i
+}
+
+func (i *installations) run(t *testing.T, name string, test func(t *testing.T, machine *fleetv1.Machine)) {
+	t.Run(name, func(t *testing.T) {
+		outer, provider, public := i.t, i.allocator.Provider, i.handler.Public
+		i.t = t
+		defer func() { i.t, i.allocator.Provider, i.handler.Public = outer, provider, public }()
+		i.servers++
+		i.server(i.servers)
+		test(t, i.bound(name))
+	})
+}
+
+func (i *installer) request(installation *fleetv1.Installation) manager.ProjectRequest {
+	return manager.ProjectRequest{AuthorityID: consumerProject.AuthorityID, ProjectUID: consumerProject.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID}
+}
+
+// make creates an Installation under a name, created after from now.
+func (i *installer) make(name string, machine *fleetv1.Machine, image, predecessor string, after time.Duration) *fleetv1.Installation {
+	i.t.Helper()
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, CreationTimestamp: metav1.NewTime(time.Now().Add(after))}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: machine.Name}, ImageRef: fleetv1.LocalReference{Name: image}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
+	if predecessor != "" {
+		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: predecessor}
+	}
+	if err := i.public.Create(i.ctx, installation); err != nil {
+		i.t.Fatal(err)
+	}
+	return installation
+}
+
+func (i *installer) remove(object client.Object) {
+	i.t.Helper()
+	if err := i.public.Delete(i.ctx, object); err != nil {
+		i.t.Fatal(err)
+	}
+}
+
+// operationsFor are the DeviceInstallations under the Machine's allocation.
+func (i *installer) operationsFor(machine *fleetv1.Machine) []ops.DeviceInstallation {
+	i.t.Helper()
+	var out []ops.DeviceInstallation
+	for _, operation := range i.operations() {
+		if operation.Spec.Authority.AllocationRef.Name == i.allocationOf(machine).Name {
+			out = append(out, operation)
+		}
+	}
+	return out
+}
+
+func (i *installer) operationFor(machine *fleetv1.Machine, installation *fleetv1.Installation) *ops.DeviceInstallation {
+	i.t.Helper()
+	for _, operation := range i.operationsFor(machine) {
+		if operation.Labels[ops.LabelInstallationUID] == string(installation.UID) {
+			return &operation
+		}
+	}
+	i.t.Fatalf("%s has no operation", installation.Name)
+	return nil
+}
+
+// end ends an operation 2 seconds ago. One that counts as admitted is admitted
+// first, so it has a fence of its own.
+func (i *installer) end(operation *ops.DeviceInstallation, phase ops.Phase, reason string, admitted bool) {
+	i.t.Helper()
+	finished := metav1.NewTime(time.Now().Add(-2 * time.Second).UTC().Truncate(time.Second))
+	i.until(operation.Name+" ends "+string(phase), func() bool {
+		if err := i.admin.Get(i.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+			i.t.Fatal(err)
+		}
+		status := ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &finished}
+		if admitted {
+			if operation.Status.Admission == nil {
+				return false
+			}
+			status.Fence, status.Admission = operation.Status.Fence, operation.Status.Admission
+		}
+		operation.Status = status
+		err := i.admin.Status().Update(i.ctx, operation)
+		if err != nil && !apierrors.IsConflict(err) {
+			i.t.Fatal(err)
+		}
+		return err == nil
+	})
+}
+
+func (i *installer) finish(installation *fleetv1.Installation, phase string) {
+	i.t.Helper()
+	i.until(installation.Name+" is "+phase, func() bool {
+		i.reconcile(installation)
+		got := i.current(installation).Status
+		if (got.Phase == InstallationReady || got.Phase == InstallationFailed) && got.Phase != phase {
+			i.t.Fatalf("%s: %+v", installation.Name, got)
+		}
+		return got.Phase == phase
+	})
+}
+
+func (i *installer) refusedFor(installation *fleetv1.Installation, reason string) {
+	i.t.Helper()
+	i.reconcile(installation)
+	assertInstallation(i.t, i.current(installation), InstallationFailed, reason, reason, metav1.ConditionFalse)
+}
+
+func (i *installer) waitsFor(installation *fleetv1.Installation, reason string) {
+	i.t.Helper()
+	i.reconcile(installation)
+	assertInstallation(i.t, i.current(installation), InstallationPending, reason, reason, metav1.ConditionUnknown)
+}
+
+// says requires the customer's message to contain text.
+func (i *installer) says(installation *fleetv1.Installation, text string) {
+	i.t.Helper()
+	if ready := apiMeta.FindStatusCondition(i.current(installation).Status.Conditions, "Ready"); ready == nil || !strings.Contains(ready.Message, text) {
+		i.t.Fatalf("Ready = %+v, want a message with %q", ready, text)
+	}
+}
+
+func (i *installer) names(machine *fleetv1.Machine) string {
+	i.t.Helper()
+	if ref := i.getIn(i.public, machine).Status.CurrentInstallationRef; ref != nil {
+		return ref.Name
+	}
+	return ""
+}
+
+// replaced releases a deleted Machine's server and binds another Machine of
+// the same name.
+func (i *installer) replaced(machine *fleetv1.Machine) *fleetv1.Machine {
+	i.t.Helper()
+	handler := i.handlerFor(i.public, consumerProject)
+	i.until("the Machine is gone", func() bool {
+		handler.ReconcileEvent(i.ctx, projectRequest(consumerProject, machine))
+		return apierrors.IsNotFound(i.public.Get(i.ctx, client.ObjectKeyFromObject(machine), &fleetv1.Machine{}))
+	})
+	return i.bound(machine.Name)
+}
+
+// providerHook is the allocator's provider client. during runs once, just
+// before a DeviceInstallation is created, as another manager replica would,
+// listing runs once, just before they are listed, and lists counts the lists of DeviceInstallations.
+type providerHook struct {
+	client.Client
+	during  func()
+	listing func()
+	lists   int
+}
+
+func (c *providerHook) Create(ctx context.Context, object client.Object, opts ...client.CreateOption) error {
+	if _, ok := object.(*ops.DeviceInstallation); ok && c.during != nil {
+		during := c.during
+		c.during = nil
+		during()
+	}
+	return c.Client.Create(ctx, object, opts...)
+}
+
+func (c *providerHook) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*ops.DeviceInstallationList); ok {
+		c.lists++
+		if listing := c.listing; listing != nil {
+			c.listing = nil
+			listing()
+		}
+		options := (&client.ListOptions{}).ApplyOptions(opts)
+		if options.LabelSelector == nil || options.LabelSelector.Empty() {
+			return errors.New("a list of every DeviceInstallation")
+		}
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+// TestInstallationsNeverEraseAnother covers requests that compete for one
+// server. It and the next two are separate tests so that CI runs them in
+// separate jobs.
+func TestInstallationsNeverEraseAnother(t *testing.T) {
+	i := startInstallations(t)
+
+	for _, tt := range []struct {
+		name, reason string
+		phase        ops.Phase
+		admitted     bool
+		refused      string
+	}{
+		{"waits-then-the-other-succeeds", "", ops.PhaseSucceeded, true, "PredecessorMismatch"},
+		{"waits-then-the-other-was-not-admitted", "HolderMismatch", ops.PhaseFailed, false, ""},
+		{"waits-then-the-other-was-withdrawn", custody.ReasonWithdrawn, ops.PhaseCancelled, true, ""},
+		{"waits-then-the-other-passed-its-deadline", custody.ReasonDeadlineExceeded, ops.PhaseFailed, true, "PredecessorUnknown"},
+		{"waits-then-the-evidence-was-rejected", custody.ReasonInvalidEvidence, ops.PhaseFailed, true, "PredecessorUnknown"},
+	} {
+		i.run(t, tt.name, func(t *testing.T, machine *fleetv1.Machine) {
+			first, second := i.ask(machine, imageName, ""), i.ask(machine, imageName, "")
+			i.reconcile(first)
+			i.waitsFor(second, "InstallationInProgress")
+			written := i.current(second).ResourceVersion
+			hook := &providerHook{Client: i.admin}
+			i.allocator.Provider = hook
+			i.reconcile(second)
+			if hook.lists != 1 || i.current(second).ResourceVersion != written {
+				t.Fatalf("a waiting Installation listed the installations %d times, resourceVersion %s", hook.lists, i.current(second).ResourceVersion)
+			}
+			if created := i.operationsFor(machine); len(created) != 1 {
+				t.Fatalf("operations = %d, want 1", len(created))
+			}
+			if tt.phase == ops.PhaseSucceeded {
+				i.finish(first, InstallationReady)
+			} else {
+				i.end(i.operationFor(machine, first), tt.phase, tt.reason, tt.admitted)
+				i.reconcile(first)
+			}
+			switch tt.refused {
+			case "":
+				i.finish(second, InstallationReady)
+				if got := i.names(machine); got != second.Name {
+					t.Fatalf("the Machine names %q, want %q", got, second.Name)
+				}
+			default:
+				i.refusedFor(second, tt.refused)
+				if created := i.operationsFor(machine); len(created) != 1 {
+					t.Fatalf("operations = %d, want 1", len(created))
+				}
+			}
+			if tt.refused == "PredecessorUnknown" {
+				i.says(second, "before that one ended, or at about the same time")
+				// Asked for after the result was known to be unknown.
+				i.finish(i.ask(machine, imageName, ""), InstallationReady)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
+		name      string
+		reinstall bool
+		unknown   bool
+	}{{name: "two-managers-create-both"}, {name: "two-managers-create-both-reinstalls", reinstall: true}, {name: "two-managers-and-an-unknown-result", unknown: true}} {
+		i.run(t, tt.name, func(t *testing.T, machine *fleetv1.Machine) {
+			predecessor, before := "", 0
+			if tt.reinstall {
+				installed := i.ask(machine, imageName, "")
+				i.finish(installed, InstallationReady)
+				predecessor, before = installed.Name, 1
+			}
+			one, two := i.ask(machine, imageName, predecessor), i.ask(machine, imageName, predecessor)
+			i.allocator.Provider = &providerHook{Client: i.admin, during: func() { i.reconcile(two) }}
+			i.reconcile(one)
+			if created := i.operationsFor(machine); len(created) != before+2 {
+				t.Fatalf("operations = %d, want both of the race", len(created))
+			}
+			if tt.unknown {
+				i.end(i.operationFor(machine, one), ops.PhaseFailed, custody.ReasonDeadlineExceeded, true)
+			}
+			i.until("both end", func() bool {
+				i.reconcile(one)
+				i.reconcile(two)
+				return i.current(one).Status.CompletedAt != nil && i.current(two).Status.CompletedAt != nil
+			})
+			won, lost := i.current(one), i.current(two)
+			if tt.unknown {
+				assertInstallation(t, lost, InstallationFailed, "InstallationAdmitted", "PredecessorUnknown", metav1.ConditionTrue)
+				return
+			}
+			if won.Status.Phase != InstallationReady {
+				won, lost = lost, won
+			}
+			if won.Status.Phase != InstallationReady {
+				t.Fatalf("neither ran: %+v %+v", won.Status, lost.Status)
+			}
+			assertInstallation(t, lost, InstallationFailed, "InstallationAdmitted", "PredecessorMismatch", metav1.ConditionTrue)
+			if i.operationFor(machine, lost).Status.Admission != nil {
+				t.Fatal("the refused installation was admitted")
+			}
+			if got := i.names(machine); got != won.Name {
+				t.Fatalf("the Machine names %q, but its server runs %q", got, won.Name)
+			}
+		})
+	}
+
+	i.run(t, "the-other-finishes-just-before-the-list", func(t *testing.T, machine *fleetv1.Machine) {
+		first, second := i.ask(machine, imageName, ""), i.ask(machine, imageName, "")
+		i.reconcile(first)
+		i.waitsFor(second, "InstallationInProgress")
+		i.allocator.Provider = &providerHook{Client: i.admin, listing: func() { i.finish(first, InstallationReady) }}
+		// The Machine this pass read is stale by now, so its write conflicts.
+		if out := i.handler.ReconcileEvent(i.ctx, i.request(second)); !apierrors.IsConflict(out.RetryError) {
+			t.Fatalf("retry = %v, want a conflict", out.RetryError)
+		}
+		i.refusedFor(second, "PredecessorMismatch")
+		i.says(second, "names "+first.Name+".")
+		if created := i.operationsFor(machine); len(created) != 1 {
+			t.Fatalf("operations = %d, want 1", len(created))
+		}
+	})
+
+	i.run(t, "a-chain-of-three", func(t *testing.T, machine *fleetv1.Machine) {
+		first := i.ask(machine, imageName, "")
+		second := i.ask(machine, imageName, first.Name)
+		third := i.ask(machine, imageName, second.Name)
+		i.waitsFor(third, "PredecessorInstalling")
+		i.waitsFor(second, "PredecessorInstalling")
+		i.finish(first, InstallationReady)
+		i.waitsFor(third, "PredecessorInstalling")
+		i.finish(second, InstallationReady)
+		i.finish(third, InstallationReady)
+	})
+
+	i.run(t, "the-first-is-reported-last", func(t *testing.T, machine *fleetv1.Machine) {
+		first := i.ask(machine, imageName, "")
+		i.finish(first, InstallationReady)
+		second := i.ask(machine, imageName, first.Name)
+		i.finish(second, InstallationReady)
+		unreported := i.current(first)
+		unreported.Status.Phase = InstallationInstalling
+		if err := i.public.Status().Update(i.ctx, unreported); err != nil {
+			t.Fatal(err)
+		}
+		i.reconcile(first)
+		if got := i.names(machine); got != second.Name {
+			t.Fatalf("the Machine names %q, want %q", got, second.Name)
+		}
+	})
+
+	i.run(t, "deleted-while-it-runs", func(t *testing.T, machine *fleetv1.Machine) {
+		deleted := i.ask(machine, imageName, "")
+		i.reconcile(deleted)
+		i.remove(i.current(deleted))
+		waiting := i.ask(machine, imageName, "")
+		i.waitsFor(waiting, "InstallationInProgress")
+		i.until("the operation ends", func() bool { return i.operationFor(machine, deleted).Status.Phase.Ended() })
+		i.refusedFor(waiting, "PredecessorMismatch")
+		if got := i.names(machine); got != deleted.Name {
+			t.Fatalf("the Machine names %q, want %q", got, deleted.Name)
+		}
+		i.finish(i.ask(machine, imageName, deleted.Name), InstallationReady)
+	})
+}
+
+// TestAReusedInstallationNameNeverErasesAnother covers Installations whose
+// names are used again, and those an earlier Fleet made.
+func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
+	i := startInstallations(t)
+	i.run(t, "a-name-used-again-while-another-waits", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		other := i.make("waits-for-its-image", machine, lateImage, original.Name, 0)
+		i.waitsFor(other, "ImageNotFound")
+		i.remove(i.current(original))
+		again := i.make(original.Name, machine, imageName, original.Name, 0)
+		i.finish(again, InstallationReady)
+		i.publishImage(lateImage, fleetv1.ImageAvailable)
+		i.refusedFor(other, "PredecessorMismatch")
+		i.finish(i.ask(machine, imageName, again.Name), InstallationReady)
+	})
+	i.run(t, "a-name-used-again-follows-in-turn", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		i.remove(i.current(original))
+		again := i.make(original.Name, machine, imageName, original.Name, 0)
+		i.reconcile(again)
+		next := i.make("follows-the-second", machine, imageName, original.Name, 2*time.Second)
+		i.waitsFor(next, "PredecessorInstalling")
+		i.finish(again, InstallationReady)
+		i.finish(next, InstallationReady)
+	})
+
+	// An earlier Fleet recorded neither a name nor a predecessor.
+	unnamed := func(machine *fleetv1.Machine, installation *fleetv1.Installation) {
+		operation := i.operationFor(machine, installation)
+		operation.Annotations = nil
+		if err := i.admin.Update(i.ctx, operation); err != nil {
+			i.t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name, reason string
+		admitted     bool
+		refused      string
+	}{
+		{"a-failed-one-has-the-name", "HolderMismatch", false, "PredecessorMismatch"},
+		{"one-with-the-name-ended-unknown", custody.ReasonDeadlineExceeded, true, "PredecessorUnknown"},
+	} {
+		i.run(t, tt.name, func(t *testing.T, machine *fleetv1.Machine) {
+			original := i.ask(machine, imageName, "")
+			i.finish(original, InstallationReady)
+			i.remove(i.current(original))
+			again := i.make(original.Name, machine, imageName, original.Name, -time.Minute)
+			i.reconcile(again)
+			waiting := i.ask(machine, imageName, original.Name)
+			i.waitsFor(waiting, "PredecessorInstalling")
+			i.end(i.operationFor(machine, again), ops.PhaseFailed, tt.reason, tt.admitted)
+			i.reconcile(again)
+			i.refusedFor(waiting, tt.refused)
+			// The advice leads to an Installation that runs.
+			i.says(waiting, "expectedPredecessor names "+original.Name+".")
+			i.finish(i.ask(machine, imageName, original.Name), InstallationReady)
+		})
+	}
+
+	i.run(t, "a-name-used-again-across-an-upgrade", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		unnamed(machine, original)
+		i.remove(i.current(original))
+		before := i.make("asked-before", machine, imageName, original.Name, -time.Hour)
+		after := i.make("asked-after", machine, lateImage+"-upgrade", original.Name, custody.DefaultSkewMargin+time.Minute)
+		i.waitsFor(after, "ImageNotFound")
+		again := i.make(original.Name, machine, imageName, original.Name, custody.DefaultSkewMargin+2*time.Minute)
+		i.refusedFor(before, "PredecessorMismatch")
+		i.finish(again, InstallationReady)
+		i.publishImage(lateImage+"-upgrade", fleetv1.ImageAvailable)
+		i.refusedFor(after, "PredecessorMismatch")
+	})
+	i.run(t, "the-machine-names-one-that-ran-before", func(t *testing.T, machine *fleetv1.Machine) {
+		original := i.ask(machine, imageName, "")
+		i.finish(original, InstallationReady)
+		second := i.ask(machine, imageName, original.Name)
+		i.reconcile(second)
+		i.until("the operation is admitted", func() bool { return i.operationFor(machine, second).Status.Admission != nil })
+		unnamed(machine, second)
+		i.remove(i.current(second))
+		i.until("the operation succeeds", func() bool { return i.operationFor(machine, second).Status.Phase == ops.PhaseSucceeded })
+		i.remove(i.current(original))
+		if got := i.names(machine); got != original.Name {
+			t.Fatalf("the Machine names %q, want %q", got, original.Name)
+		}
+		i.refusedFor(i.make("asked-for-the-first", machine, imageName, original.Name, -time.Hour), "PredecessorMismatch")
+	})
+
+	i.run(t, "made-by-an-earlier-fleet", func(t *testing.T, machine *fleetv1.Machine) {
+		first := i.ask(machine, imageName, "")
+		i.reconcile(first)
+		unnamed(machine, first)
+		status := i.current(first)
+		status.Status.MachineUID, status.Status.PredecessorUID, status.Status.LastRunUID = "", "", ""
+		if err := i.public.Status().Update(i.ctx, status); err != nil {
+			t.Fatal(err)
+		}
+		i.finish(first, InstallationReady)
+		if got := i.current(first); i.names(machine) != first.Name || got.Status.MachineUID != string(machine.UID) {
+			t.Fatalf("the Machine names %q, status %+v", i.names(machine), got.Status)
+		}
+		i.finish(i.ask(machine, imageName, first.Name), InstallationReady)
+	})
+	for _, reinstall := range []bool{false, true} {
+		name := "made-by-an-earlier-fleet-and-deleted"
+		if reinstall {
+			name += "-reinstall"
+		}
+		i.run(t, name, func(t *testing.T, machine *fleetv1.Machine) {
+			predecessor := ""
+			if reinstall {
+				base := i.ask(machine, imageName, "")
+				i.finish(base, InstallationReady)
+				predecessor = base.Name
+			}
+			first := i.ask(machine, imageName, predecessor)
+			i.reconcile(first)
+			i.until("the operation is admitted", func() bool { return i.operationFor(machine, first).Status.Admission != nil })
+			unnamed(machine, first)
+			i.remove(i.current(first))
+			i.until("the operation succeeds", func() bool { return i.operationFor(machine, first).Status.Phase == ops.PhaseSucceeded })
+			early := i.ask(machine, imageName, predecessor)
+			i.refusedFor(early, "PredecessorMismatch")
+			if reinstall {
+				i.says(early, "Z create a new Installation whose expectedPredecessor names "+predecessor+".")
+			} else {
+				i.says(early, "Z create a new Installation whose expectedPredecessor is None.")
+			}
+			i.finish(i.make(name, machine, imageName, predecessor, custody.DefaultSkewMargin+time.Minute), InstallationReady)
+		})
+	}
+}
+
+// TestAnInstallationKeepsToItsMachine covers Machines whose names are used
+// again, and what Fleet needs to record the one an Installation is for.
+func TestAnInstallationKeepsToItsMachine(t *testing.T) {
+	i := startInstallations(t)
+	i.run(t, "a-machine-used-again", func(t *testing.T, machine *fleetv1.Machine) {
+		pending, earlier := i.make("pending", machine, "example-absent-image", "", 0), i.make("earlier", machine, imageName, "", 0)
+		i.waitsFor(pending, "ImageNotFound")
+		// An earlier Fleet admitted this one and recorded no Machine.
+		status := i.current(earlier)
+		status.Status = fleetv1.InstallationStatus{Phase: InstallationInstalling, ResolvedImage: &fleetv1.ResolvedImage{Name: imageName, Digest: imageDigest}}
+		if err := i.public.Status().Update(i.ctx, status); err != nil {
+			t.Fatal(err)
+		}
+		i.remove(i.getIn(i.public, machine))
+		handler := i.handlerFor(i.public, consumerProject)
+		i.until("the Machine is gone", func() bool {
+			handler.ReconcileEvent(i.ctx, projectRequest(consumerProject, machine))
+			return apierrors.IsNotFound(i.public.Get(i.ctx, client.ObjectKeyFromObject(machine), &fleetv1.Machine{}))
+		})
+		i.waitsFor(pending, "MachineNotFound")
+		i.waitsFor(earlier, "MachineNotFound")
+		i.says(pending, "Create a new Installation")
+		i.says(earlier, "Create a new Installation")
+		replacement := i.bound(machine.Name)
+		i.refusedFor(pending, "MachineReplaced")
+		i.refusedFor(earlier, "MachineReplaced")
+		if created := i.operationsFor(replacement); len(created) != 0 {
+			t.Fatalf("created %d operations on the new Machine's server", len(created))
+		}
+		i.finish(i.ask(replacement, imageName, ""), InstallationReady)
+	})
+
+	i.run(t, "asked-for-ahead-of-its-machine", func(t *testing.T, machine *fleetv1.Machine) {
+		ahead := i.make("ahead", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "awaited"}}, imageName, "", 0)
+		i.waitsFor(ahead, "MachineNotFound")
+		i.servers++
+		i.server(i.servers)
+		i.bound("awaited")
+		i.finish(ahead, InstallationReady)
+
+		i.remove(i.getIn(i.public, machine))
+		next := i.make("for-the-next", machine, imageName, "", time.Minute)
+		i.waitsFor(next, "MachineDeleting")
+		i.replaced(machine)
+		i.finish(next, InstallationReady)
+	})
+
+	// Last, because it changes the API server's schema.
+	i.run(t, "the-api-does-not-store-the-record", func(t *testing.T, machine *fleetv1.Machine) {
+		installation := i.ask(machine, imageName, "")
+		mirror := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: installation.Name}, Spec: installation.Spec}
+		i.create(mirror)
+		i.dropRecordedFields(mirror)
+		// Status writes go to the real API server, and what it stored is
+		// copied back, as a consumer project with the older schema.
+		i.handler.Public = interceptor.NewClient(i.public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, _ string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+			written, ok := object.(*fleetv1.Installation)
+			if !ok {
+				return c.Status().Update(ctx, object, opts...)
+			}
+			meta := written.ObjectMeta
+			var stored fleetv1.Installation
+			if err := i.admin.Get(ctx, client.ObjectKeyFromObject(mirror), &stored); err != nil {
+				return err
+			}
+			written.ObjectMeta = stored.ObjectMeta
+			if err := i.admin.Status().Update(ctx, written); err != nil {
+				return err
+			}
+			stored = fleetv1.Installation{}
+			if err := i.admin.Get(ctx, client.ObjectKeyFromObject(mirror), &stored); err != nil {
+				return err
+			}
+			stored.ObjectMeta = meta
+			if err := c.Status().Update(ctx, &stored); err != nil {
+				return err
+			}
+			written.ObjectMeta = stored.ObjectMeta
+			return nil
+		}})
+		out := i.handler.ReconcileEvent(i.ctx, i.request(installation))
+		if !errors.Is(out.RetryError, errMachineNotRecorded) || len(i.operationsFor(machine)) != 0 {
+			t.Fatalf("retry = %v, operations = %d", out.RetryError, len(i.operationsFor(machine)))
+		}
+		assertInstallation(t, i.current(installation), InstallationPending, "MachineNotRecorded", "MachineNotRecorded", metav1.ConditionUnknown)
+		i.handler.Public = i.public
+		i.finish(installation, InstallationReady)
+	})
+}
+
+// dropRecordedFields serves the Installation schema of an earlier Fleet, and
+// waits until the API server drops the fields.
+func (i *installer) dropRecordedFields(probe *fleetv1.Installation) {
+	i.t.Helper()
+	scheme := runtime.NewScheme()
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		i.t.Fatal(err)
+	}
+	api, err := client.New(i.config, client.Options{Scheme: scheme})
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := api.Get(i.ctx, client.ObjectKey{Name: "installations.metal.datumapis.com"}, crd); err != nil {
+		i.t.Fatal(err)
+	}
+	for _, field := range []string{"machineUID", "predecessorUID", "lastRunUID"} {
+		status := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"]
+		if _, ok := status.Properties[field]; !ok {
+			i.t.Fatalf("the Installation CRD has no status.%s", field)
+		}
+		delete(status.Properties, field)
+	}
+	if err := api.Update(i.ctx, crd); err != nil {
+		i.t.Fatal(err)
+	}
+	i.until("the API server drops the fields", func() bool {
+		var stored fleetv1.Installation
+		if err := i.admin.Get(i.ctx, client.ObjectKeyFromObject(probe), &stored); err != nil {
+			return false
+		}
+		stored.Status.MachineUID = "probe"
+		if err := i.admin.Status().Update(i.ctx, &stored); err != nil {
+			return false
+		}
+		var after fleetv1.Installation
+		return i.admin.Get(i.ctx, client.ObjectKeyFromObject(probe), &after) == nil && after.Status.MachineUID == ""
+	})
+}

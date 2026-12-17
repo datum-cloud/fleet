@@ -568,6 +568,20 @@ type InstallationSpec struct {
 }
 type InstallationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// MachineUID is the Machine this Installation is for, recorded the first
+	// time Fleet finds one of the name spec.machineRef gives. A Machine
+	// recreated under that name is another one, and Fleet does not install on
+	// it for this Installation.
+	MachineUID string `json:"machineUID,omitempty"`
+	// PredecessorUID is the Installation that spec.expectedPredecessor named
+	// when Fleet first resolved it, or None. Another one created later under
+	// that name is not the predecessor.
+	PredecessorUID string `json:"predecessorUID,omitempty"`
+	// LastRunUID is the last Installation that had ended and may have changed
+	// the Machine's server when Fleet first saw this one, or None. Once
+	// another one may have, this one does not run, unless it is the
+	// predecessor.
+	LastRunUID string `json:"lastRunUID,omitempty"`
 	// ResolvedImage is the provider image and digest Fleet admitted.
 	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
 	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`

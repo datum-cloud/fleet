@@ -48,6 +48,9 @@ func (s *stack) installer() *installer {
 			if object.GetGeneration() == 0 {
 				object.SetGeneration(1)
 			}
+			if _, ok := object.(*fleetv1.Installation); ok && object.GetCreationTimestamp().Time.IsZero() {
+				object.SetCreationTimestamp(metav1.Now())
+			}
 			if object.GetUID() == "" {
 				uids++
 				object.SetUID(types.UID(uid(2000 + uids)))
@@ -212,6 +215,13 @@ func TestInstallationCreatesOneOperationAndReportsItsResult(t *testing.T) {
 	remote.Status = ready.Status
 	if err := s.admin.Status().Update(s.ctx, remote); err != nil {
 		t.Fatalf("installation status rejected by the schema: %v", err)
+	}
+	var kept fleetv1.Installation
+	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(remote), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := kept.Status, ready.Status; want.MachineUID == "" || got.MachineUID != want.MachineUID || want.PredecessorUID == "" || got.PredecessorUID != want.PredecessorUID || want.LastRunUID == "" || got.LastRunUID != want.LastRunUID {
+		t.Fatalf("the API server kept %+v of %+v", got, want)
 	}
 	stored := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: machine.Name}, Spec: machine.Spec}
 	s.create(stored)

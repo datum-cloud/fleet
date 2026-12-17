@@ -894,6 +894,15 @@ spec:
             type: object
             properties:
               phase: {type: string}
+              machineUID:
+                type: string
+                description: The first Machine Fleet found under the name in machineRef. Fleet never installs on another Machine of that name for this Installation.
+              predecessorUID:
+                type: string
+                description: The Installation expectedPredecessor named when Fleet first resolved it, or None. Another one created later under that name is not the predecessor.
+              lastRunUID:
+                type: string
+                description: The last Installation that may have changed the Machine's server when Fleet first saw this one, or None.
               resolvedImage:
                 type: object
                 required: [name, digest]

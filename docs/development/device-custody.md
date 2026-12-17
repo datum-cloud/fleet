@@ -323,7 +323,15 @@ update). A retry finds the same allocation by its name.
   `Pending` with reason `CustodyLost`, and an operator resolves it.
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
   Installation UID, which its `fleet.datumapis.com/installation-uid` label
-  records. Its predecessor must be the Machine's current installation.
+  records. Its predecessor must be the Machine's current installation, and no
+  other installation of the allocation may be unended. Its
+  `fleet.datumapis.com/predecessor` annotation records the last installation
+  of the allocation, by fence, that may have changed the server when it was
+  created, or `None`. Admission refuses it once that is another one, with
+  `PredecessorMismatch` if the other succeeded and `PredecessorUnknown` if its
+  result is unknown. One created before the annotation existed is refused
+  unless the other finished more than the clock-skew margin before it was
+  created.
   Bootstrap data goes through the [sealed store](machine-images.md).
 - **Release.** The allocation's holder moves to `Release` with all six gates
   open. Then:
