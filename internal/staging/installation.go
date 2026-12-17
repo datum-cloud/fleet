@@ -79,6 +79,10 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			return h.report(ctx, &installation, operation)
 		}
 	}
+	// The request is immutable, so waiting for a Machine would not help.
+	if installation.Spec.BootstrapConfigRef != nil {
+		return h.refused(ctx, &installation, custody.ReasonBootstrapUnsupported, custody.CustomerBootstrapUnsupported)
+	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
 		message := "The Machine this Installation names does not exist."

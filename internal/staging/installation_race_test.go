@@ -555,6 +555,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 
 	i.run(t, "says-why-fleet-tries-again", i.saysWhyFleetTriesAgain)
 	i.run(t, "keeps-its-status-without-its-machine", i.keepsItsStatusWithoutItsMachine)
+	i.run(t, "refuses-first-boot-data-by-name", i.refusesFirstBootDataByName)
 	i.run(t, "keeps-its-earlier-status-without-its-machine", i.keepsItsEarlierStatusWithoutItsMachine)
 
 	// Last, because it changes the API server's schema.
