@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,9 +42,9 @@ func (c failingLists) List(ctx context.Context, list client.ObjectList, opts ...
 	return c.Client.List(ctx, list, opts...)
 }
 
-// saysWhyFleetTriesAgain fails each step before the
-// operation exists. The Installation says so once, without the error's text,
-// and installs when the failure clears.
+// saysWhyFleetTriesAgain fails each step before the operation exists. The
+// Installation says so once, without the error's text, and installs when the
+// failure clears.
 func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Machine) {
 	sites := i.allocator.Sites
 	failing := func(err error) func() {
@@ -52,10 +53,14 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 		}
 	}
 	var installation *fleetv1.Installation
+	predecessor := ""
 	for _, tt := range []struct {
 		name, reason string
 		fail         func()
 	}{
+		{"the Machine cannot be read", "InstallationDelayed", func() { i.handler.Public = failingPublic{i.public, machine.Name} }},
+		{"the Machine cannot be read live", "InstallationDelayed", func() { i.handler.Live = failingPublic{i.public, machine.Name} }},
+		{"its predecessor cannot be read", "InstallationDelayed", func() { predecessor, i.handler.Live = "unread", failingPublic{i.public, "unread"} }},
 		{"the site cannot be reached", "SiteUnavailable", func() { i.allocator.Sites = unreachableSites{sites} }},
 		{"the site reports no methods", "SiteUnavailable", failing(allocation.ErrDeliveryUnknown)},
 		{"no source for the report address", "AddressUnavailable", failing(allocation.ErrNoReportAddress)},
@@ -64,7 +69,7 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 		{"anything else", "InstallationDelayed", failing(errInternal)},
 	} {
 		tt.fail()
-		installation = i.ask(machine, imageName, "")
+		installation = i.ask(machine, imageName, predecessor)
 		if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) {
 			t.Fatalf("%s: retry = %v", tt.name, out.RetryError)
 		}
@@ -80,18 +85,55 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 			t.Fatalf("%s: a repeated failure was written again", tt.name)
 		}
 		i.allocator.Provider, i.allocator.Sites = i.admin, sites
+		predecessor, i.handler.Public, i.handler.Live = "", i.public, i.public
 	}
+	// Its predecessor waits first, so only the check that follows the record
+	// reads it.
+	waited := i.make("waited-for", machine, imageName, "", 0)
+	follower := i.ask(machine, imageName, waited.Name)
+	i.waitsFor(follower, "PredecessorInstalling")
+	i.handler.Public = failingPublic{i.public, waited.Name}
+	if out := i.handler.ReconcileEvent(i.ctx, i.request(follower)); !errors.Is(out.RetryError, errInternal) {
+		t.Fatalf("retry = %v", out.RetryError)
+	}
+	assertInstallation(t, i.current(follower), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
+	i.handler.Public = i.public
+	// What was recorded cannot be read back.
+	installation = i.ask(machine, imageName, "")
+	i.handler.Live = failingPublic{i.public, installation.Name}
+	if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) || apierrors.IsConflict(out.RetryError) {
+		t.Fatalf("retry = %v", out.RetryError)
+	}
+	assertInstallation(t, i.current(installation), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
+	i.handler.Live = i.public
 	if created := i.operationsFor(machine); len(created) != 0 {
 		t.Fatalf("created %d operations", len(created))
 	}
 	i.finish(installation, InstallationReady)
 }
 
-// keepsItsStatusWithoutItsMachine deletes the Machine
-// while its Installation runs, recreates it, and then fails a provider read.
+// keepsItsStatusWithoutItsMachine deletes the Machine while its Installation
+// runs, recreates it, and then fails a provider read.
 func (i *installations) keepsItsStatusWithoutItsMachine(t *testing.T, machine *fleetv1.Machine) {
+	i.keepsItsStatus(t, machine, false)
+}
+
+// keepsItsEarlierStatusWithoutItsMachine does the same for an Installation
+// that Fleet admitted before it recorded machineUID.
+func (i *installations) keepsItsEarlierStatusWithoutItsMachine(t *testing.T, machine *fleetv1.Machine) {
+	i.keepsItsStatus(t, machine, true)
+}
+
+func (i *installations) keepsItsStatus(t *testing.T, machine *fleetv1.Machine, earlier bool) {
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
+	if earlier {
+		status := i.current(installation)
+		status.Status.MachineUID, status.Status.PredecessorUID, status.Status.LastRunUID = "", "", ""
+		if err := i.public.Status().Update(i.ctx, status); err != nil {
+			t.Fatal(err)
+		}
+	}
 	before := i.current(installation)
 	assertInstallation(t, before, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
 	unchanged := func(when string) {
@@ -117,7 +159,7 @@ func (i *installations) keepsItsStatusWithoutItsMachine(t *testing.T, machine *f
 	unchanged("another Machine has its name")
 
 	provider := i.handler.Provider
-	i.handler.Provider = failingGets{provider}
+	i.handler.Provider = failingReads{provider}
 	if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) {
 		t.Fatalf("retry = %v", out.RetryError)
 	}
@@ -133,10 +175,27 @@ func (i *installations) keepsItsStatusWithoutItsMachine(t *testing.T, machine *f
 	}
 }
 
-// failingGets is a provider API whose DeviceInstallation reads fail.
-type failingGets struct{ client.Client }
+// failingPublic is a consumer project whose reads of one object fail.
+type failingPublic struct {
+	client.Client
+	name string
+}
 
-func (c failingGets) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+func (c failingPublic) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if key.Name == c.name {
+		return errInternal
+	}
+	return c.Client.Get(ctx, key, object, opts...)
+}
+
+// failingReads is a provider API whose DeviceInstallation reads fail.
+type failingReads struct{ client.Client }
+
+func (c failingReads) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return failingLists{c.Client, errInternal}.List(ctx, list, opts...)
+}
+
+func (c failingReads) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
 	if _, ok := object.(*ops.DeviceInstallation); ok {
 		return errInternal
 	}

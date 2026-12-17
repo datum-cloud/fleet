@@ -32,9 +32,9 @@ type installations struct {
 
 func (i *installations) run(t *testing.T, name string, test func(t *testing.T, machine *fleetv1.Machine)) {
 	t.Run(name, func(t *testing.T) {
-		outer, provider, public := i.t, i.allocator.Provider, i.handler.Public
+		outer, provider, public, live := i.t, i.allocator.Provider, i.handler.Public, i.handler.Live
 		i.t = t
-		defer func() { i.t, i.allocator.Provider, i.handler.Public = outer, provider, public }()
+		defer func() { i.t, i.allocator.Provider, i.handler.Public, i.handler.Live = outer, provider, public, live }()
 		i.servers++
 		i.server(i.servers)
 		test(t, i.bound(name))
@@ -474,6 +474,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 
 	i.run(t, "says-why-fleet-tries-again", i.saysWhyFleetTriesAgain)
 	i.run(t, "keeps-its-status-without-its-machine", i.keepsItsStatusWithoutItsMachine)
+	i.run(t, "keeps-its-earlier-status-without-its-machine", i.keepsItsEarlierStatusWithoutItsMachine)
 
 	// Last, because it changes the API server's schema.
 	i.run(t, "the-api-does-not-store-the-record", func(t *testing.T, machine *fleetv1.Machine) {
