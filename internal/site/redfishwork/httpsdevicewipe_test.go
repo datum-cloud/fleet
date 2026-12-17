@@ -1,9 +1,12 @@
 package redfishwork
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -642,4 +645,107 @@ func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *releaseTest) journaled(step string) bool {
+	entries, _ := r.runner.Store.Journal(device)
+	return slices.ContainsFunc(entries, func(entry site.Entry) bool { return entry.Step == step && entry.State == site.StepDone })
+}
+
+func (r *releaseTest) reportsSystem(change func(page []byte) []byte) {
+	config := r.bmc.lab.server.Config
+	server := config.Handler
+	config.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || strings.TrimSuffix(request.URL.Path, "/") != systemPath {
+			server.ServeHTTP(w, request)
+			return
+		}
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+		for name, values := range recorder.Header() {
+			w.Header()[name] = values
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(change(recorder.Body.Bytes()))
+	})
+}
+
+func TestAReleaseWipePowersOffAServerThatStaysOnAfterTheErase(t *testing.T) {
+	r := newReleaseTest(t)
+	r.eraser.stays = true
+	r.requireProven(t, r.finish(t))
+	if _, resets := r.bmc.counts(); !slices.Equal(resets, []string{"On", "ForceOff"}) {
+		t.Fatalf("resets %v", resets)
+	}
+
+	r = newReleaseTest(t)
+	r.eraser.stays = true
+	r.bmc.resetStatus = map[string]int{"ForceOff": http.StatusInternalServerError}
+	r.requireHeld(t, r.finish(t), "every drive was erased, but the server could not be shown powered off")
+}
+
+func TestAReleaseWipeRechecksTheServerAfterTheErase(t *testing.T) {
+	for name, change := range map[string]func(page []byte) []byte{
+		"another serial number": func(page []byte) []byte {
+			return bytes.ReplaceAll(page, []byte(`"SERIAL-001"`), []byte(`"SN-ANOTHER"`))
+		},
+		"another system UUID": func(page []byte) []byte {
+			return bytes.ReplaceAll(page, []byte(uuid), []byte("00000000-0000-4000-8000-0000000000ff"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			var reads atomic.Int64
+			r.reportsSystem(func(page []byte) []byte {
+				if !r.journaled(stepReleaseFinalOff) || reads.Add(1) > 1 {
+					return page
+				}
+				return change(page)
+			})
+			r.requireHeld(t, r.finish(t), "another serial number or system UUID after the erase")
+		})
+	}
+}
+
+func TestAReleaseWipeReadsTheServersIdentityAgainAfterTheErase(t *testing.T) {
+	r := newReleaseTest(t)
+	var asked atomic.Int64
+	r.bmc.unrendered = func() bool { return r.journaled(stepReleaseFinalOff) && asked.Add(1) <= 3 }
+	r.requireProven(t, r.finish(t))
+	if asked.Load() <= 3 {
+		t.Fatalf("the BMC was asked %d times after the erase", asked.Load())
+	}
+}
+
+func TestAReleaseWipeProvesAnArmTheBMCOnlyAcknowledged(t *testing.T) {
+	r := newReleaseTest(t)
+	var down atomic.Bool
+	r.bmc.afterPatch = func(_ *diagBMC, enabled string) {
+		if enabled == "Once" {
+			down.Store(true)
+		}
+	}
+	r.bmc.unrendered = down.Load
+	r.worker.Boot.Now = stepClock(time.Second)
+	r.bmc.installer = func(l *installLab) {
+		for !r.journaled(releaseFlow.powerOn) {
+			time.Sleep(time.Millisecond)
+		}
+		down.Store(false)
+		r.eraser.boot(l)
+	}
+	result := r.finish(t)
+	r.requireProven(t, result)
+	if !r.journaled(releaseFlow.arm+armAcknowledged) || !strings.Contains(string(result.Evidence), `"`+releaseFlow.arm+`"`) {
+		t.Fatalf("the evidence does not say the boot was armed: %s", result.Evidence)
+	}
+}
+
+func TestAReleaseWipeAcceptsASerialNumberTheBMCReportsAsTheSKU(t *testing.T) {
+	r := newReleaseTest(t)
+	r.reportsSystem(func(page []byte) []byte {
+		return bytes.ReplaceAll(page, []byte(`"SerialNumber":"SERIAL-001"`), []byte(`"SerialNumber":"BOARD-9","SKU":"serial-001"`))
+	})
+	r.requireProven(t, r.finish(t))
 }

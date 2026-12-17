@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ const (
 	wipeReads         = 78
 	burnInReads       = 117
 	releaseWipeReads  = 48
+	unidentifiedReads = 78
 )
 
 const (
@@ -155,6 +157,15 @@ func timedReleaseWipe(t *testing.T) timedOperation {
 	return timedOperation{r.bmc, r.runner, &r.work}
 }
 
+func timedUnidentifiedReleaseWipe(t *testing.T) timedOperation {
+	operation := timedReleaseWipe(t)
+	operation.lab.unrendered = func() bool {
+		entries, _ := operation.runner.Store.Journal(device)
+		return slices.ContainsFunc(entries, func(entry site.Entry) bool { return entry.Step == stepReleaseFinalOff && entry.State == site.StepDone })
+	}
+	return operation
+}
+
 func timedBurnIn(t *testing.T) timedOperation {
 	r := newBurnInTest(t)
 	productionIntervals(r.worker.Boot)
@@ -222,7 +233,8 @@ func TestSystemReadsOfAWholeOperation(t *testing.T) {
 		"first install whose System page always fails":      {unreadableReads, timedUnreadable(systemPath), ops.PhaseFailed},
 		"wipe":                   {wipeReads, timedWipe, ops.PhaseSucceeded},
 		"release wipe of 16 TiB": {releaseWipeReads, timedReleaseWipe, ops.PhaseSucceeded},
-		"burn-in":                {burnInReads, timedBurnIn, ops.PhaseSucceeded},
+		"release wipe whose System page fails after the erase": {unidentifiedReads, timedUnidentifiedReleaseWipe, ops.PhaseFailed},
+		"burn-in": {burnInReads, timedBurnIn, ops.PhaseSucceeded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

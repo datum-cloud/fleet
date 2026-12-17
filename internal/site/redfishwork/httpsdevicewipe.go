@@ -49,6 +49,8 @@ const (
 	stepReleaseFinalOff  = "devicewipe-final-off"
 
 	releaseResume = httpsboot.EraseSilence
+
+	releaseIdentityWait = 10 * time.Minute
 )
 
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
@@ -327,7 +329,7 @@ func (k HTTPSDeviceWipe) erase(ctx context.Context, work *site.Work, core HTTPSI
 }
 
 func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) error {
-	if err := k.sameServer(ctx, work, "before the erase"); err != nil {
+	if err := k.sameServer(ctx, work, core, "before the erase", 0); err != nil {
 		return err
 	}
 	power, err := conn(work).Observe(ctx)
@@ -354,16 +356,31 @@ func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HT
 	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
 }
 
-func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, when string) error {
-	hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
-	if err != nil {
-		return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}
+func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core HTTPSInstall, when string, within time.Duration) error {
+	until := core.now().Add(within)
+	for {
+		hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
+		if err == nil {
+			serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
+			if !strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID) || (serial != "" && !strings.EqualFold(hardware.SerialNumber, serial) && !strings.EqualFold(hardware.SKU, serial)) {
+				return &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
+			}
+			return nil
+		}
+		if !core.now().Before(until) {
+			return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}
+		}
+		waiting := time.NewTimer(core.powerPoll())
+		select {
+		case <-work.Leaving():
+			waiting.Stop()
+			return site.ErrLeft
+		case <-ctx.Done():
+			waiting.Stop()
+			return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}
+		case <-waiting.C:
+		}
 	}
-	serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
-	if !strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID) || (serial != "" && !strings.EqualFold(strings.TrimSpace(hardware.SerialNumber), serial)) {
-		return &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
-	}
-	return nil
 }
 
 func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
@@ -594,7 +611,7 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 		Send: func(ctx context.Context) error { return core.forceOff(ctx, work, k.offObserve(), k.offObserve()) }}); err != nil {
 		return nil, &site.Cause{Message: "every drive was erased, but the server could not be shown powered off, so the wipe is not recorded", Err: err}
 	}
-	if err := k.sameServer(ctx, work, "after the erase"); err != nil {
+	if err := k.sameServer(ctx, work, core, "after the erase", releaseIdentityWait); err != nil {
 		return nil, err
 	}
 	evidence := k.evidence(work, plan, status)
