@@ -329,15 +329,24 @@ update). A retry finds the same allocation by its name.
 - **A lost race.** An allocation whose Device another holder took, and which
   never held it, is deleted, and the allocator selects again.
 - **A claim that meets a release.** With two managers, or a reclaim, a release
-  can end between the allocator's read of an allocation and its claim. The
-  allocator therefore reads the allocation again after the claim, and a release
-  reads custody again after it ended. Whichever comes second undoes a claim
-  made for an allocation that is `Released` or deleted, and returns the Device
-  to `None`. It does so only while the fence shows that no operation was
-  admitted since the Device was free, so no wipe is skipped. Otherwise the
-  Device stays held and the manager reports an error. A manager that claims
-  after the release ended, and stops before it reads the allocation again,
-  still leaves the Device held.
+  can end between the allocator's read of an allocation and its claim. These
+  reads find such a claim:
+  - The allocator reads the allocation after every claim that took the Device,
+    or whose answer was lost. If the allocation is `Released` or deleted, it
+    undoes the claim.
+  - A release of an allocation that custody does not name reads custody just
+    before it ends. If custody names the allocation by then, the release goes
+    on with its gates. After the allocation is `Released` or deleted, the
+    release reads custody once more, and undoes a claim that landed in between.
+
+  An undo returns the Device to `None`, and only while the fence shows that no
+  operation was admitted since the Device was free, so no wipe is skipped.
+  Otherwise the Device stays held and the manager reports an error. The undo
+  keeps the [mark of a used server](#a-used-server-is-remembered), so a server
+  nobody used then counts as used, and under unverified handoff needs a verified
+  wipe. A manager that claims after the release ended, and stops or loses the
+  API server before it reads the allocation again, still leaves the Device
+  held.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`, and an operator resolves it.

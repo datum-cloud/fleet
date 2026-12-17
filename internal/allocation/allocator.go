@@ -397,6 +397,10 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 // claim claims custody for an existing allocation. It returns true when the
 // allocation holds its Device. An allocation that never held it is deleted
 // when another holder took the Device, so the caller selects again.
+//
+// A claim that returns an error may still have been stored, with only its
+// answer lost. It is undone at once if the allocation is over, because a retry
+// finds the Device already held and cannot tell that nothing ran.
 func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	switch allocation.Status.Phase {
 	case fleetv1.AllocationReleasing, fleetv1.AllocationReleased:
@@ -442,6 +446,9 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		err := a.activate(ctx, allocation, free)
 		return err == nil, err
 	case !errors.Is(err, custody.ErrUnavailable):
+		if free != nil {
+			err = errors.Join(err, a.Custody.Unclaim(ctx, free, allocation.Name))
+		}
 		return false, err
 	case allocation.Status.Phase == fleetv1.AllocationActive:
 		return false, ErrCustodyLost
@@ -456,7 +463,14 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 // have released it since. So the allocation is read again after the claim: a
 // claim made for an allocation that is already Released or deleted is undone,
 // because nothing else would free the server. One that is still Releasing is
-// left to its release, which looks at custody again when it ends.
+// left to its release, which looks at custody again when it ends. The name of
+// a deleted allocation can be in use again for another Device, and that
+// allocation is not the one claimed for.
+//
+// The quota of a Released allocation is returned here, because this pass may
+// have reserved it again after the release returned it. The quota of a deleted
+// allocation stays: a withdrawn allocation is deleted too, while its Machine is
+// live. ReleaseMachine returns it once the Machine is not.
 //
 // free is custody as the claim found it, or nil when the allocation already
 // held the Device.
@@ -471,16 +485,14 @@ func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAll
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		over := err != nil || current.Status.Phase == fleetv1.AllocationReleased
-		if over || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
+		released := current.Status.Phase == fleetv1.AllocationReleased
+		if err != nil || released || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
 			if free != nil {
 				if err := a.Custody.Unclaim(ctx, free, allocation.Name); err != nil {
 					return err
 				}
 			}
-			if over {
-				// The quota may have been reserved again after the release
-				// returned it.
+			if released {
 				if err := a.releaseQuota(ctx, allocation, Owner(allocation)); err != nil {
 					return err
 				}

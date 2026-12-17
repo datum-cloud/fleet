@@ -241,9 +241,10 @@ func progressRank(phase ops.Phase) int {
 // incarnation, so a Device recreated after selection is never claimed for an
 // allocation made against the earlier one.
 //
-// Each took is called with custody as it was while the Device was free, which
-// Unclaim needs, once the claim took the Device. None is called when the
-// allocation already held it.
+// Each took is called with custody as the claim read it while the Device was
+// free, which Unclaim needs, just before each write that takes the Device. The
+// write may still fail, or succeed and lose its answer. None is called when
+// the allocation already held the Device.
 func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func(free *ops.DeviceCustody)) error {
 	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, false, took)
 }
@@ -272,9 +273,8 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
-	var free *ops.DeviceCustody
-	err := c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
-		free = custody.DeepCopy()
+	return ignoreNoChange(c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
+		free := custody.DeepCopy()
 		device, err := c.device(ctx, deviceName)
 		if err != nil {
 			return err
@@ -338,17 +338,15 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		}
 		spec.Holder = holder
 		if neverHeld || wipe != "" {
-			return c.keepsMark(ctx, custody)
+			if err := c.keepsMark(ctx, custody); err != nil {
+				return err
+			}
+		}
+		for _, report := range took {
+			report(free)
 		}
 		return nil
-	})
-	if err != nil {
-		return ignoreNoChange(err)
-	}
-	for _, report := range took {
-		report(free)
-	}
-	return nil
+	}))
 }
 
 // Unclaim gives back a Device that a claim took for an allocation that was
@@ -360,6 +358,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 // When custody cannot show that, the Device stays held and Unclaim returns
 // ErrUnavailable. It changes nothing while the allocation still holds the
 // Device, or once custody names another holder.
+//
+// The mark of the server's use stays, though nothing ran: custody does not
+// show which claim wrote it, and it may name an earlier customer.
 func (c *Coordinator) Unclaim(ctx context.Context, free *ops.DeviceCustody, allocation string) error {
 	return client.IgnoreNotFound(ignoreNoChange(c.update(ctx, free.Name, func(custody *ops.DeviceCustody) error {
 		spec := &custody.Spec
@@ -374,10 +375,6 @@ func (c *Coordinator) Unclaim(ctx context.Context, free *ops.DeviceCustody, allo
 		}
 		if custody.UID != free.UID || free.Spec.Holder.Type != ops.HolderNone || free.Spec.ActiveOperation != nil || spec.ActiveOperation != nil || spec.Fence != free.Spec.Fence {
 			return fmt.Errorf("%w: custody does not show that nothing ran since the Device was free, so it stays held for allocation %s", ErrUnavailable, allocation)
-		}
-		// A server nobody held before the claim still counts as one.
-		if free.Spec.Held == nil {
-			spec.Held = nil
 		}
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 		return nil

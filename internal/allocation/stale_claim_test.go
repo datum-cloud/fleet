@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -15,11 +17,15 @@ import (
 
 // interleaved runs a step of another manager at an exact point of this one's
 // work, once each: just before it claims custody, just after it reads an
-// allocation, or just before it deletes one or writes its status.
+// allocation or custody, or just before it deletes one or writes its status. With lost
+// set, the answer of one claim is lost after the API server stored it.
 type interleaved struct {
 	client.Client
-	claiming, read, ending func()
+	claiming, read, looked, ending func()
+	lost                           bool
 }
+
+var errLost = errors.New("the answer was lost")
 
 func once(step *func()) {
 	if run := *step; run != nil {
@@ -33,12 +39,19 @@ func (c *interleaved) Get(ctx context.Context, key client.ObjectKey, object clie
 	if _, ok := object.(*fleetv1.MachineAllocation); ok {
 		once(&c.read)
 	}
+	if _, ok := object.(*ops.DeviceCustody); ok {
+		once(&c.looked)
+	}
 	return err
 }
 
 func (c *interleaved) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
 	if state, ok := object.(*ops.DeviceCustody); ok && state.Spec.Holder.Type == ops.HolderAllocation {
 		once(&c.claiming)
+		if c.lost {
+			c.lost = false
+			return errors.Join(errLost, c.Client.Update(ctx, object, options...))
+		}
 	}
 	return c.Client.Update(ctx, object, options...)
 }
@@ -83,12 +96,16 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 	e := startEnv(t)
 	q := &quota{}
 	e.allocator.Quota = q
-	device := e.server(1)
-	number := 0
+	// The first server has been used, so a release keeps the record of an
+	// allocation that never claimed it as Released. A case that needs the
+	// record deleted uses the other one, or adds a server of its own.
+	used, other := e.server(1).Name, e.server(2).Name
+	number, servers := 0, 2
 	next := func() int { number++; return number }
-	pending := func(t *testing.T, n int) *fleetv1.MachineAllocation {
+	unused := func() string { servers++; return e.server(servers).Name }
+	pending := func(t *testing.T, device string, n int) *fleetv1.MachineAllocation {
 		t.Helper()
-		allocation, err := e.allocator.newAllocation(e.ctx, e.request(n), e.capacity(device.Name), e.device(device.Name), fleetv1.Hardware{}, "")
+		allocation, err := e.allocator.newAllocation(e.ctx, e.request(n), e.capacity(device), e.device(device), fleetv1.Hardware{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,10 +120,29 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 		}
 		return allocation
 	}
+	claim := func(t *testing.T, allocation *fleetv1.MachineAllocation) {
+		t.Helper()
+		device := e.device(allocation.Spec.DeviceRef.Name)
+		if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(t *testing.T, object client.Object) {
+		t.Helper()
+		if err := e.admin.Delete(e.ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
 	release := func(t *testing.T, allocator *Allocator, n int, want bool) {
 		t.Helper()
 		if released, err := allocator.ReleaseMachine(e.ctx, machine(n)); err != nil || released != want {
 			t.Fatalf("release = %v, %v, want %v", released, err, want)
+		}
+	}
+	refused := func(t *testing.T, claimer *Allocator, n int) {
+		t.Helper()
+		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, ErrReleased) {
+			t.Errorf("allocate = %v", err)
 		}
 	}
 	phase := func(t *testing.T, allocation *fleetv1.MachineAllocation) string {
@@ -119,30 +155,41 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 		}
 		return current.Status.Phase
 	}
-	heldBy := func() string {
-		if holder := e.custody(device.Name).Spec.Holder; holder.AllocationRef != nil {
+	heldBy := func(device string) string {
+		if holder := e.custody(device).Spec.Holder; holder.AllocationRef != nil {
 			return holder.AllocationRef.Name
 		}
 		return ""
 	}
-	requireFree := func(t *testing.T, n int, allocation *fleetv1.MachineAllocation, ended string) {
+	requireFree := func(t *testing.T, allocation *fleetv1.MachineAllocation, ended string) {
 		t.Helper()
 		if got := phase(t, allocation); got != ended {
 			t.Fatalf("allocation is %q, want %q", got, ended)
 		}
-		if state := e.custody(device.Name); !Free(state, e.device(device.Name)) {
+		device := allocation.Spec.DeviceRef.Name
+		if state := e.custody(device); !Free(state, e.device(device)) {
 			t.Fatalf("the server is stranded: holder %+v of an allocation that is %s", state.Spec.Holder, ended)
 		}
+	}
+	available := func(t *testing.T, device string, status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		e.until("the capacity says "+reason, func() bool {
+			condition := apiMeta.FindStatusCondition(e.capacity(device).Status.Conditions, custody.ConditionAvailable)
+			return condition != nil && condition.Status == status && condition.Reason == reason
+		})
+	}
+	requireNoQuota := func(t *testing.T, n int) {
+		t.Helper()
 		if q.holds(machine(n)) {
 			t.Fatal("the quota is still held")
 		}
 	}
-
-	// A case that strands the server frees it by hand, so the next one can run.
+	// A case that strands the used server frees it by hand, so the next one
+	// can run.
 	run := func(name string, test func(*testing.T)) {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
-				if state := e.custody(device.Name); t.Failed() {
+				if state := e.custody(used); t.Failed() {
 					state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
 					if err := e.admin.Update(e.ctx, state); err != nil {
 						t.Error(err)
@@ -152,132 +199,246 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			test(t)
 		})
 	}
+	first := next()
+	e.release(active(t, first), machine(first))
 
 	run("deleted before the claim", func(t *testing.T) {
 		n := next()
-		allocation := pending(t, n)
+		allocation := pending(t, other, n)
 		claimer, steps := e.manager()
-		steps.claiming = func() { release(t, e.allocator, n, true) }
-		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, ErrReleased) {
-			t.Errorf("allocate = %v", err)
-		}
-		requireFree(t, n, allocation, "deleted")
-		if earlier, err := custody.EarlierHolder(e.ctx, e.admin, e.device(device.Name), ""); err != nil || earlier != "" {
-			t.Fatalf("a server nobody held now has an earlier holder: %q, %v", earlier, err)
-		}
-	})
-	run("deleted just after a claim whose manager stopped", func(t *testing.T) {
-		n := next()
-		allocation := pending(t, n)
-		releaser, steps := e.manager()
-		steps.ending = func() {
-			if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+		steps.claiming = func() {
+			release(t, e.allocator, n, true)
+			if _, err := q.Acquire(e.ctx, machine(n)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		refused(t, claimer, n)
+		requireFree(t, allocation, "deleted")
+		// The refused pass is retried, finds the Machine gone and releases it.
+		release(t, claimer, n, true)
+		requireNoQuota(t, n)
+	})
+	run("deleted just after a claim whose manager stopped", func(t *testing.T) {
+		n := next()
+		allocation := pending(t, unused(), n)
+		releaser, steps := e.manager()
+		steps.ending = func() { claim(t, allocation) }
 		release(t, releaser, n, true)
-		requireFree(t, n, allocation, "deleted")
+		requireFree(t, allocation, "deleted")
+		requireNoQuota(t, n)
+	})
+	run("Released before a claim whose answer is lost", func(t *testing.T) {
+		n := next()
+		allocation := pending(t, used, n)
+		claimer, steps := e.manager()
+		steps.claiming = func() { release(t, e.allocator, n, true) }
+		steps.lost = true
+		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, errLost) {
+			t.Errorf("allocate = %v", err)
+		}
+		requireFree(t, allocation, fleetv1.AllocationReleased)
+	})
+	run("withdrawn while its Machine is live", func(t *testing.T) {
+		n := next()
+		allocation := pending(t, used, n)
+		claimer, steps := e.manager()
+		steps.claiming = func() { remove(t, allocation) }
+		refused(t, claimer, n)
+		requireFree(t, allocation, "deleted")
+		if !q.holds(machine(n)) {
+			t.Fatal("a live Machine lost its quota")
+		}
+		e.release(active(t, n), machine(n))
+	})
+	run("withdrawn and allocated again on another server", func(t *testing.T) {
+		n, device := next(), other
+		allocation := pending(t, device, n)
+		claimer, steps := e.manager()
+		var again *fleetv1.MachineAllocation
+		steps.claiming = func() {
+			remove(t, allocation)
+			again = active(t, n)
+		}
+		refused(t, claimer, n)
+		if again.Name != allocation.Name || again.Spec.DeviceRef.Name != used {
+			t.Fatalf("the fixture allocated %s on %s", again.Name, again.Spec.DeviceRef.Name)
+		}
+		if heldBy(device) != "" || heldBy(used) != again.Name || phase(t, again) != fleetv1.AllocationActive || !q.holds(machine(n)) {
+			t.Fatalf("held by %q and %q, allocation %s, quota held %v", heldBy(device), heldBy(used), phase(t, again), q.holds(machine(n)))
+		}
+		e.release(again, machine(n))
 	})
 	run("the claim completes before the delete", func(t *testing.T) {
 		n := next()
-		allocation := pending(t, n)
+		allocation := pending(t, unused(), n)
+		device := allocation.Spec.DeviceRef.Name
 		releaser, steps := e.manager()
 		steps.ending = func() { active(t, n) }
 		release(t, releaser, n, false)
-		if heldBy() != allocation.Name || phase(t, allocation) != fleetv1.AllocationActive {
-			t.Fatalf("a live allocation lost its server: held by %q, %s", heldBy(), phase(t, allocation))
+		if heldBy(device) != allocation.Name || phase(t, allocation) != fleetv1.AllocationActive {
+			t.Fatalf("a live allocation lost its server: held by %q, %s", heldBy(device), phase(t, allocation))
 		}
 		e.release(allocation, machine(n))
 		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(allocation.Name, 1)}, &ops.DeviceWipe{}); err != nil {
 			t.Fatalf("the server was freed with no wipe: %v", err)
 		}
-		requireFree(t, n, allocation, fleetv1.AllocationReleased)
+		requireFree(t, allocation, fleetv1.AllocationReleased)
+		requireNoQuota(t, n)
 	})
-	// On a server an earlier allocation held, a release keeps the record of an
-	// allocation that never claimed it as Released.
 	run("Released before the claim", func(t *testing.T) {
-		earlier := next()
-		e.release(active(t, earlier), machine(earlier))
 		n := next()
-		allocation := pending(t, n)
+		allocation := pending(t, used, n)
 		claimer, steps := e.manager()
-		steps.claiming = func() { release(t, e.allocator, n, true) }
-		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, ErrReleased) {
-			t.Errorf("allocate = %v", err)
+		steps.claiming = func() {
+			release(t, e.allocator, n, true)
+			if _, err := q.Acquire(e.ctx, machine(n)); err != nil {
+				t.Fatal(err)
+			}
 		}
-		requireFree(t, n, allocation, fleetv1.AllocationReleased)
-		if e.custody(device.Name).Spec.Held == nil {
-			t.Fatal("the mark of the server's earlier holder was lost")
-		}
+		refused(t, claimer, n)
+		requireFree(t, allocation, fleetv1.AllocationReleased)
+		requireNoQuota(t, n)
 	})
 	run("Released after an Active allocation was read", func(t *testing.T) {
 		n := next()
 		allocation := active(t, n)
 		claimer, steps := e.manager()
 		steps.read = func() { e.release(allocation, machine(n)) }
-		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, ErrReleased) {
-			t.Errorf("allocate = %v", err)
-		}
-		requireFree(t, n, allocation, fleetv1.AllocationReleased)
+		refused(t, claimer, n)
+		requireFree(t, allocation, fleetv1.AllocationReleased)
+		requireNoQuota(t, n)
 	})
-	for name, stopped := range map[string]bool{"claimed as the release ends": false, "claimed before the release reads custody": true} {
+	for name, before := range map[string]bool{"claimed as the release ends": false, "claimed before the release reads custody": true} {
 		run(name, func(t *testing.T) {
 			n := next()
 			allocation := active(t, n)
 			stale := *allocation
 			e.until("custody returns the server", func() bool {
-				if heldBy() != "" {
+				if heldBy(used) != "" {
 					release(t, e.allocator, n, false)
 				}
-				return heldBy() == ""
+				return heldBy(used) == ""
 			})
-			claim := func() {
+			late := func() {
 				if done, err := e.allocator.claim(e.ctx, &stale); done || !errors.Is(err, ErrReleased) {
 					t.Errorf("claim = %v, %v", done, err)
 				}
 			}
-			if stopped {
-				claim()
+			if before {
+				late()
 				e.release(allocation, machine(n))
 			} else {
 				releaser, steps := e.manager()
-				steps.ending = claim
+				steps.ending = late
 				release(t, releaser, n, true)
 			}
-			requireFree(t, n, allocation, fleetv1.AllocationReleased)
+			requireFree(t, allocation, fleetv1.AllocationReleased)
+			requireNoQuota(t, n)
+		})
+	}
+	for name, late := range map[string]bool{"another allocation held the server as the release began": false, "another allocation held it, and the claim lands as the release ends": true} {
+		run(name, func(t *testing.T) {
+			n := next()
+			allocation := pending(t, used, n)
+			state := e.custody(used)
+			state.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "another-allocation"}}
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				t.Fatal(err)
+			}
+			releaser, steps := e.manager()
+			steps.looked = func() {
+				state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+				state.Spec.Fence++
+				if err := e.admin.Update(e.ctx, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if late {
+				steps.ending = func() { claim(t, allocation) }
+			}
+			release(t, releaser, n, true)
+			requireFree(t, allocation, fleetv1.AllocationReleased)
+			requireNoQuota(t, n)
 		})
 	}
 	run("two managers claim for a live allocation", func(t *testing.T) {
 		n := next()
-		allocation := pending(t, n)
+		allocation := pending(t, used, n)
 		claimer, steps := e.manager()
 		steps.claiming = func() { active(t, n) }
 		held, err := claimer.Allocate(e.ctx, e.request(n))
-		if err != nil || held.UID != allocation.UID || held.Status.Phase != fleetv1.AllocationActive || heldBy() != allocation.Name {
-			t.Fatalf("allocate = %v, held by %q", err, heldBy())
+		if err != nil || held.UID != allocation.UID || held.Status.Phase != fleetv1.AllocationActive || heldBy(used) != allocation.Name {
+			t.Fatalf("allocate = %v, held by %q", err, heldBy(used))
 		}
 		e.release(allocation, machine(n))
 	})
-	run("an operation ran since the claim", func(t *testing.T) {
+	run("the mark of an earlier customer stays", func(t *testing.T) {
+		allocation := pending(t, unused(), next())
+		device := allocation.Spec.DeviceRef.Name
+		free := e.custody(device)
+		if free.Spec.Held != nil {
+			t.Fatalf("the fixture's server is marked: %+v", free.Spec.Held)
+		}
+		marked := e.custody(device)
+		marked.Spec.Held = &ops.HeldServer{Allocation: "allocation-of-another-customer", DriveSerials: []string{"drive-of-another-customer"}}
+		if err := e.admin.Update(e.ctx, marked); err != nil {
+			t.Fatal(err)
+		}
+		claim(t, allocation)
+		remove(t, allocation)
+		available(t, device, metav1.ConditionFalse, "Held")
+		// Custody read while another allocation held the server cannot show
+		// that it is clean.
+		seen := free.DeepCopy()
+		seen.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "another-allocation"}}
+		if err := e.allocator.Custody.Unclaim(e.ctx, seen, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy(device) != allocation.Name {
+			t.Fatalf("unclaim = %v, held by %q", err, heldBy(device))
+		}
+		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+			t.Fatal(err)
+		}
+		requireFree(t, allocation, "deleted")
+		available(t, device, metav1.ConditionTrue, "Available")
+		if held := e.custody(device).Spec.Held; held == nil || held.Allocation != marked.Spec.Held.Allocation {
+			t.Fatalf("a used server's mark is now %+v", held)
+		}
+	})
+	run("an operation was admitted since the claim", func(t *testing.T) {
 		n := next()
-		allocation := pending(t, n)
-		free := e.custody(device.Name)
-		if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+		free := e.custody(used)
+		allocation := active(t, n)
+		refuses := func(when string) {
+			t.Helper()
+			if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy(used) != allocation.Name {
+				t.Fatalf("unclaim %s = %v, held by %q", when, err, heldBy(used))
+			}
+		}
+		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil || heldBy(used) != allocation.Name {
+			t.Fatalf("unclaim of a live allocation = %v, held by %q", err, heldBy(used))
+		}
+		operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(n, "debian-12", ""), Image: image()})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil || heldBy() != allocation.Name {
-			t.Fatalf("unclaim of a live allocation = %v, held by %q", err, heldBy())
+		admitted := func(want bool) {
+			t.Helper()
+			for range 50 {
+				if (e.custody(used).Spec.ActiveOperation != nil) == want {
+					return
+				}
+				if _, err := e.loop.Coordinator.Reconcile(e.ctx, used); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Fatalf("custody = %+v, want an admitted operation %v", e.custody(used).Spec, want)
 		}
-		if err := e.admin.Delete(e.ctx, allocation); err != nil {
-			t.Fatal(err)
-		}
-		state := e.custody(device.Name)
-		state.Spec.Fence++
-		if err := e.admin.Update(e.ctx, state); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy() != allocation.Name {
-			t.Fatalf("unclaim after an operation = %v, held by %q", err, heldBy())
-		}
+		admitted(true)
+		remove(t, allocation)
+		refuses("with an operation admitted")
+		// The coordinator withdraws an admission whose operation is gone, so
+		// only the fence still shows it.
+		remove(t, operation)
+		admitted(false)
+		refuses("after the admission was withdrawn")
 	})
 }

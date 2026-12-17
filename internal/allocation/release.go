@@ -86,13 +86,17 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 					return false, err
 				}
+				last, holds, err := a.beforeEnd(ctx, allocation)
+				if err != nil || holds {
+					return false, err
+				}
 				uid, version := allocation.UID, allocation.ResourceVersion
 				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); apierrors.IsConflict(err) {
 					return false, nil
 				} else if err != nil && !apierrors.IsNotFound(err) {
 					return false, err
 				}
-				return a.released(ctx, state, allocation)
+				return a.released(ctx, last, allocation)
 			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
@@ -107,10 +111,14 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 			return false, err
 		}
+		last, holds, err := a.beforeEnd(ctx, allocation)
+		if err != nil || holds {
+			return false, err
+		}
 		if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleased); err != nil {
 			return false, err
 		}
-		return a.released(ctx, state, allocation)
+		return a.released(ctx, last, allocation)
 	}
 	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
 		return false, err
@@ -163,15 +171,30 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	return false, nil
 }
 
-// released ends a release whose allocation is now Released or deleted. state
-// is custody as the release read it. Another manager may have claimed the
-// Device for the allocation since, from before the allocation changed, so
-// custody is read again and such a claim is undone.
-func (a *Allocator) released(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
-	if state.UID == "" || state.Spec.Holder.Type != ops.HolderNone {
-		return true, nil
+// beforeEnd reads custody just before a release ends and reports whether the
+// allocation holds the Device after all, because a claim made from an earlier
+// read of the allocation landed since the release began. The release then goes
+// on as one that holds the Device.
+func (a *Allocator) beforeEnd(ctx context.Context, allocation *fleetv1.MachineAllocation) (*ops.DeviceCustody, bool, error) {
+	device := allocation.Spec.DeviceRef.Name
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); client.IgnoreNotFound(err) != nil {
+		return nil, false, err
 	}
-	if err := a.Custody.Unclaim(ctx, state, allocation.Name); err != nil {
+	state.Name = device
+	holder := state.Spec.Holder.AllocationRef
+	return state, holder != nil && holder.Name == allocation.Name, nil
+}
+
+// released ends a release whose allocation is now Released or deleted, and
+// reports that it is done. last is custody as beforeEnd read it, before the
+// allocation changed. A claim can still have landed between that read and the
+// change, so custody is read once more, and a claim that holds the Device for
+// this allocation is undone. With no such claim there is nothing to undo. It
+// returns an error only for a claim that last cannot show to be safe to undo,
+// and the Device then stays held.
+func (a *Allocator) released(ctx context.Context, last *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if err := a.Custody.Unclaim(ctx, last, allocation.Name); err != nil {
 		return false, err
 	}
 	return true, nil
