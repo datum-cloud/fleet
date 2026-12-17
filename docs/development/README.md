@@ -1026,6 +1026,11 @@ go test -race ./...
 
 `task test:envtest` runs the same command.
 
+Without `KUBEBUILDER_ASSETS`, every test that needs an API server skips itself,
+and `go test` still prints `ok` for the package. Add `-v` and look for
+`--- SKIP` before you count such a run as a pass. A `-run` filter that matches
+no test also prints `ok`, followed by `[no tests to run]`.
+
 `hack/validate-activity-policies.sh` checks the ActivityPolicies match their
 generator; `task activity:test` also runs their sentence tests in the pinned
 activitytool image. See [changing the policies](activity-policies.md#changing-the-policies).

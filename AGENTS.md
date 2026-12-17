@@ -28,7 +28,7 @@ packaged kind and its CRD file. Keep it in step when a CRD is added or removed.
 Run from the repository root:
 
 ```sh
-go test -race ./...         # needs KUBEBUILDER_ASSETS for envtest; `task test:envtest` sets it
+task test:envtest           # every Go test; plain `go test` skips the API server tests and still prints ok
 go vet ./...
 ./hack/validate-doc-links.sh  # needs ripgrep
 git diff --check
