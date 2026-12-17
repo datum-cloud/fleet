@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -149,6 +150,48 @@ type failingGets struct{ client.Client }
 func (c failingGets) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
 	if _, ok := object.(*ops.DeviceInstallation); ok {
 		return errInternal
+	}
+	return c.Client.Get(ctx, key, object, opts...)
+}
+
+// TestAnInstallationWithFirstBootDataIsRefusedByName asks for first-boot data
+// on a Machine that could install, and on one that does not exist. The Secret
+// is never read.
+func TestAnInstallationWithFirstBootDataIsRefusedByName(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	i.handler.Public = secretless{i.public, t}
+	for _, machine := range []*fleetv1.Machine{i.bound("first-boot"), {ObjectMeta: metav1.ObjectMeta{Name: "absent"}}} {
+		plain := i.ask(machine, imageName, "")
+		installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: plain.Name + "-data"}, Spec: plain.Spec}
+		installation.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: "example-bootstrap"}
+		if err := i.public.Create(i.ctx, installation); err != nil {
+			t.Fatal(err)
+		}
+		i.reconcile(installation)
+		refused := i.current(installation)
+		assertInstallation(t, refused, InstallationFailed, "BootstrapUnsupported", "BootstrapUnsupported", metav1.ConditionFalse)
+		if message := apiMeta.FindStatusCondition(refused.Status.Conditions, "Ready").Message; !strings.Contains(message, "first-boot data") || !strings.Contains(message, "spec.bootstrapConfigRef") {
+			t.Fatalf("message = %q", message)
+		}
+		if created := i.operations(); len(created) != 0 {
+			t.Fatalf("created %d operations", len(created))
+		}
+	}
+	i.finish(i.ask(i.getIn(i.public, &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "first-boot"}}), imageName, ""), InstallationReady)
+}
+
+// secretless fails the test when a Secret is read.
+type secretless struct {
+	client.Client
+	t *testing.T
+}
+
+func (c secretless) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if _, ok := object.(*corev1.Secret); ok {
+		c.t.Errorf("read Secret %s", key)
 	}
 	return c.Client.Get(ctx, key, object, opts...)
 }

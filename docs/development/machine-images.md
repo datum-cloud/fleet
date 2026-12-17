@@ -212,6 +212,11 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
 
 ## Not implemented yet
 
+- Bootstrap data on a customer's Installation. The manager refuses an
+  Installation that sets `spec.bootstrapConfigRef` with
+  `BootstrapUnsupported` and never reads the Secret, whatever
+  `--bootstrap-payloads` is set to. That flag covers staff installations. The
+  sealed store above is reached only through the standalone smoke.
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.

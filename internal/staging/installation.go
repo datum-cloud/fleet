@@ -78,6 +78,10 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			return h.report(ctx, &installation, operation)
 		}
 	}
+	// The request is immutable, so waiting for a Machine would not help.
+	if installation.Spec.BootstrapConfigRef != nil {
+		return h.refused(ctx, &installation, custody.ReasonBootstrapUnsupported, "Fleet does not support first-boot data on Machines yet, so it did not read the Secret in spec.bootstrapConfigRef or install anything. Create a new Installation without spec.bootstrapConfigRef.")
+	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
 		return h.waiting(ctx, &installation, "MachineNotFound", "The Machine this Installation names does not exist.")
