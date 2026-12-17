@@ -23,8 +23,8 @@ jobs:
   # packages run their tests one after another, so their tests are dealt
   # round-robin across shards: three for custody, five for allocation, four for
   # staging and two for redfishwork.
-  # Allocation's and staging's tests take about 32 and 18 minutes as CI jobs,
-  # so each of their shards takes up to about seven, inside go test's
+  # Allocation's and staging's tests take about 30 and 18 minutes together, so
+  # each of their shards takes up to about six and a half, inside go test's
   # ten-minute package timeout. Add a shard before one comes near it.
   # -count=1 keeps a restored cache from replaying results, and a skipped test
   # fails the shard: every skip in this repository means a missing tool or
