@@ -10,15 +10,17 @@
 import { Card } from '@datum-cloud/datum-ui/card';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { ChevronRight } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { pluginBase } from './device-usage';
 import { FieldSelect } from './field-select';
-import { CAPACITY_ORDER, CAPACITY_WORDS, FACET_NONE_WORDS, FLEET_OVERVIEW_WORDS as W, HEALTH_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, STAGES, type CapacityKey, type OperationKey } from '../../../shared/wording';
+import { CAPACITY_ORDER, CAPACITY_WORDS, FACET_NONE_WORDS, FLEET_OVERVIEW_WORDS as W, HEALTH_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, STAGES, type OperationKey } from '../../../shared/wording';
 import { applyServerQuery, NO_SALE_RECORD, NONE_KEY, type Faceted, type ServerQuery } from '../lib/server-facets';
 import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
+import { siteKeyOf } from '../lib/site-scope';
 import { useSearchDraft } from '../lib/use-search-draft';
 import './fleet-overview.css';
 import { CountChipGroup, Panel, Pill, StatStrip, stageKeyTone, type Count, type Tone } from './fleet-ui';
@@ -54,8 +56,6 @@ export interface OverviewChoice {
   site: string;
 }
 
-const CAPACITY_TONE: Record<CapacityKey, Tone> = { free: 'ok', reserved: 'info', 'in-use': 'inUse', 'not-ready': 'unknown', retired: 'unknown' };
-const HEALTH_TONE = { ok: 'ok', 'needs-action': 'attention', unknown: 'unknown' } as const;
 const HEALTH_KEYS = ['ok', 'needs-action', 'unknown'] as const;
 
 const fmt = (value: number) => value.toLocaleString('en-US');
@@ -256,12 +256,29 @@ function siteStatus(linked: Linker, scope: Facets): Exclude<OverviewStatus, 'all
   return linked({ ...scope, health: ['ok'] }).count === all ? 'ok' : 'unknown';
 }
 
-function StatusPill({ linked, scope }: { linked: Linker; scope: Facets }) {
+/**
+ * The card's one health readout. The pill says the worst state; its tooltip,
+ * also read to screen readers, gives every count the old Health row showed
+ * ("2 OK · 1 Needs action") and why any Unknown came from records.
+ */
+function StatusPill({ linked, scope, items }: { linked: Linker; scope: Facets; items: OverviewItem[] }) {
   const status = siteStatus(linked, scope);
-  if (status === 'needs-action') return <Pill tone="attention" testId="fleet-plugin-facility-health">{W.card.healthPill(linked({ ...scope, health: ['needs-action'] }).count)}</Pill>;
-  if (status === 'ok') return <Pill tone="ok" testId="fleet-plugin-facility-health">{W.card.ok}</Pill>;
-  if (status === 'unknown') return <Pill tone="unknown" testId="fleet-plugin-facility-health">{W.card.unknown}</Pill>;
-  return null;
+  if (!status) return null;
+  const fromRecords = items.filter((item) => item.verdict.fromRecords && item.verdict.health === 'unknown').length;
+  const counts = HEALTH_KEYS.map((key) => ({ key, count: linked({ ...scope, health: [key] }).count })).filter((h) => h.count > 0);
+  const detail = [counts.map((h) => `${h.count.toLocaleString('en-US')} ${HEALTH_WORDS[h.key].staff}`).join(' · '), fromRecords > 0 && W.card.unknownFromRecords(fromRecords)].filter(Boolean).join('. ');
+  const needing = linked({ ...scope, health: ['needs-action'] });
+  const pill = status === 'needs-action'
+    ? <Pill tone="attention" testId="fleet-plugin-facility-health">{W.card.healthPill(needing.count)}</Pill>
+    : <Pill tone={status} testId="fleet-plugin-facility-health">{status === 'ok' ? W.card.ok : W.card.unknown}</Pill>;
+  return (
+    <Tooltip message={detail}>
+      {/* Needs action opens those servers; the pill is focusable either way, so the tooltip opens from the keyboard too. */}
+      {status === 'needs-action' && needing.to
+        ? <Link to={needing.to} className="no-underline" data-testid="fleet-plugin-facility-health-detail" aria-description={detail}>{pill}</Link>
+        : <span tabIndex={0} data-testid="fleet-plugin-facility-health-detail" aria-description={detail}>{pill}</span>}
+    </Tooltip>
+  );
 }
 
 /** A card in the grid: its facility, or the unplaced servers (key NONE_KEY). */
@@ -350,27 +367,19 @@ function facetChips(items: OverviewItem[], facet: 'model' | 'offering', scope: F
   return { chips: chips.slice(0, TOP), more: Math.max(chips.length - TOP, 0), distinct: chips.filter((c) => c.key !== NONE_KEY).length };
 }
 
-/** The rows every card has: servers by stage, sale state, health, models, offerings and running work. */
+/** The rows every card has: servers by stage, models, offerings and running work. Health is the head's pill. */
 function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; scope: Facets; linked: Linker; site: string }) {
   const all = linked(scope);
   const stages = [...STAGES.map((s) => ({ key: s.key as string, label: s.staff })), { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord }]
     .map((stage) => chip(stage.key, stage.label, stageKeyTone(stage.key), linked({ ...scope, stage: [stage.key] })));
-  // A server with no sale record or no stage has no sale state: it counts under the facet's own "No sale stage", so the row never reads empty.
-  const sale = [...CAPACITY_ORDER.filter((key) => key !== 'retired').map((key) => chip(key, CAPACITY_WORDS[key], CAPACITY_TONE[key], linked({ ...scope, capacity: [key] }))),
-    chip(NONE_KEY, FACET_NONE_WORDS.capacity ?? '—', 'unknown', linked({ ...scope, capacity: [NONE_KEY] }))];
   const models = facetChips(items, 'model', scope, linked);
   const offerings = facetChips(items, 'offering', scope, linked);
   const operations = operationsOf(items);
-  // Servers whose stage comes from records have no current summary, so their health is Unknown: the chip says why.
-  const fromRecords = items.filter((item) => item.verdict.fromRecords && item.verdict.health === 'unknown').length;
-  const health = HEALTH_KEYS.map((key) => ({ ...chip(key, HEALTH_WORDS[key].staff, HEALTH_TONE[key], linked({ ...scope, health: [key] })), ...(key === 'unknown' && fromRecords > 0 && { hint: W.card.unknownFromRecords(fromRecords) }) }));
   const moreWord = (more: number) => more > 0 && <Text size="xs" textColor="muted" className="ml-1">{W.card.more(more)}</Text>;
   return <>
     <CardRow site={site} label={W.card.servers} value={<Num value={all} />} to={all.to}><CountChipGroup items={stages} /></CardRow>
-    <CardRow site={site} label={W.card.sale} to={linked(scope, 'stage').to}><CountChipGroup items={sale} /></CardRow>
-    <CardRow site={site} label={W.card.health} to={all.to}><CountChipGroup items={health} keepZero={['needs-action']} /></CardRow>
     <CardRow site={site} label={W.card.models} value={fmt(models.distinct)} to={all.to}><CountChipGroup items={models.chips} />{moreWord(models.more)}</CardRow>
-    {/* Offerings only where a server has one: a row of "No offering" alone says nothing the Sale row does not. */}
+    {/* Offerings only where a server has one: a row of "No offering" alone says nothing. */}
     {offerings.chips.some((c) => c.key !== NONE_KEY) && (
       <CardRow site={site} label={W.card.offerings} to={linked(scope, 'offering').to}><CountChipGroup items={offerings.chips} />{moreWord(offerings.more)}</CardRow>
     )}
@@ -382,26 +391,17 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
   </>;
 }
 
-/** How the card's servers were placed at it: reported, or inferred, by what. No filter selects these, so the chips do not link. */
-function PlacedByRow({ items, site }: { items: OverviewItem[]; site: string }) {
-  const by = new Map<string, number>();
-  for (const item of items) if (item.placement?.via) by.set(item.placement.via, (by.get(item.placement.via) ?? 0) + 1);
-  // Shown only when some were inferred: all reported is the normal case.
-  if (![...by.keys()].some((via) => via !== 'reported')) return null;
-  const chips: Count[] = [...by.entries()].sort((a, b) => b[1] - a[1]).map(([via, count]) => ({ key: via, word: W.card.via[via] ?? via, tone: via === 'reported' ? 'ok' : 'unknown', count }));
-  return <CardRow site={site} label={W.card.placedBy}><CountChipGroup items={chips} /></CardRow>;
-}
-
 /** A card's head. With no scope (no servers) there is no status to show. */
-function CardHead({ title, tooltip, scope, linked, children }: { title: string; tooltip?: string; scope?: Facets; linked?: Linker; children: ReactNode }) {
+function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: string; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 border-b px-3 py-1.5">
       <div className="flex items-center gap-2">
-        <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{title}</Text>
-        {scope && linked && (
+        {/* The title opens the site's page: every server and every other device there. */}
+        <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{href ? <Link to={href} className="fleet-link" data-testid="fleet-plugin-facility-site-link">{title}</Link> : title}</Text>
+        {scope && linked && items && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
             <Text size="xs" textColor="muted">{W.card.status}:</Text>
-            <StatusPill linked={linked} scope={scope} />
+            <StatusPill linked={linked} scope={scope} items={items} />
           </span>
         )}
       </div>
@@ -425,13 +425,12 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "EXC1 · Example EXC": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
-      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} scope={scope} linked={linked}><PowerLine facility={facility} /></CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
         <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
           {racks ? <CountChipGroup items={rackChips} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
         </CardRow>
-        <PlacedByRow items={placed} site={facility.code} />
       </div>
       <CardFoot allTo={all.to} base={base} />
     </Card>
@@ -466,7 +465,7 @@ function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; fi
   const base = pluginBase(useLocation().pathname);
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
-      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)}><PowerLine facility={facility} /></CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
         <CardRow site={facility.code} label={W.card.racks} value={fmt(facility.racks.length)}>
@@ -482,12 +481,13 @@ function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; fi
 function UnplacedCard({ items, linked }: { items: OverviewItem[]; linked: Linker }) {
   const scope: Facets = { facility: [NONE_KEY] };
   const all = linked(scope);
+  const unplaced = items.filter((item) => !item.values.facility);
   return (
     <Card className="min-w-0 gap-0 rounded-md border-dashed py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={NONE_KEY}>
-      <CardHead title={W.card.unplaced} scope={scope} linked={linked}>
+      <CardHead title={W.card.unplaced} scope={scope} linked={linked} items={unplaced}>
         <Text size="xs" textColor="muted">{W.card.unplacedHint}</Text>
       </CardHead>
-      <div className="flex flex-col px-3"><ServerRows items={items.filter((item) => !item.values.facility)} scope={scope} linked={linked} site={W.card.unplaced} /></div>
+      <div className="flex flex-col px-3"><ServerRows items={unplaced} scope={scope} linked={linked} site={W.card.unplaced} /></div>
       <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1 text-sm">
         <Link to={all.to} className="fleet-link">{W.card.allServers}</Link>
       </div>

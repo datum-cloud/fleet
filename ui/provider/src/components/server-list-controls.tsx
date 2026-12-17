@@ -66,7 +66,8 @@ export function CopyLinkButton({ onResult }: { onResult: (message: string) => vo
   );
 }
 
-export function GroupBySelect({ value, onChange }: { value: ServerGroupKey; onChange: (group: ServerGroupKey) => void }) {
+/** `omit` leaves groupings out, such as Facility on a page already scoped to a site. */
+export function GroupBySelect({ value, onChange, omit = [] }: { value: ServerGroupKey; onChange: (group: ServerGroupKey) => void; omit?: ServerGroupKey[] }) {
   return (
     <label className="inline-flex items-center gap-2">
       <Text size="sm" textColor="muted">{SERVER_LIST_WORDS.groupBy}</Text>
@@ -75,7 +76,7 @@ export function GroupBySelect({ value, onChange }: { value: ServerGroupKey; onCh
         value={value === 'none' ? '' : value}
         none={SERVER_GROUP_WORDS.none}
         onValueChange={(next) => onChange((next || 'none') as ServerGroupKey)}
-        options={GROUP_KEYS.filter((key) => key !== 'none').map((key) => ({ value: key, label: SERVER_GROUP_WORDS[key] }))}
+        options={GROUP_KEYS.filter((key) => key !== 'none' && !omit.includes(key)).map((key) => ({ value: key, label: SERVER_GROUP_WORDS[key] }))}
       />
     </label>
   );

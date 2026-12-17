@@ -7,12 +7,14 @@ mounts its pages under `/plugins/<slug>/`, with one **Infrastructure** item unde
 Operations in the navigation. The plugin draws no navigation of its own. Its
 `portal.nav/platform` entry declares `items` for staff-portal to nest under
 **Infrastructure** in its Operations rail, which makes Infrastructure a
-collapsible parent with four children in lifecycle order: **Inventory**,
-**Servers** (the mount root), **Offerings** and **Machines**. Hardware models
-(Manufacturers and Device types) are a category group on Inventory, and
-Hardware profiles are a tab on Offerings. Each page keeps its own route, so
-links and deep links reach it directly; the old **Catalog** (`catalog`) and
-**Profiles** (`profiles`) paths stay mounted and redirect to
+collapsible parent with four children: **Sites** (the mount root, first so
+that a host opening the entry at its first child lands on the same page as the
+entry's own path), then in lifecycle order **Inventory**, **Offerings** and
+**Machines**. Hardware models (Manufacturers and Device types) are a
+category group on Inventory, and Hardware profiles are a tab on Offerings.
+Each page keeps its own route, so links and deep links reach it directly;
+the old **Catalog** (`catalog`) and **Profiles** (`profiles`) paths stay
+mounted and redirect to
 `inventory?kind=Manufacturer` (keeping a given `kind`, record and filters) and
 `offerings?tab=profiles`. Offerings and Machines show their name as a
 visible page heading with the page's action at the right end of the same row.
@@ -28,14 +30,15 @@ and Deliver a machine.
 > staff-portal to support `items` on `portal.nav/platform` (see
 > [Plugin sub-navigation](#plugin-sub-navigation-proposed-host-behaviour)).
 > A host without that support strips the field and shows only the single
-> **Infrastructure** entry, which opens Servers; the other pages are then
+> **Infrastructure** entry, which opens Sites; the other pages are then
 > reachable only by URL.
 
 In operator text a server is the physical capacity, a Machine is the
 customer's, a project reads "organization / project", and a server holding a
 Machine reads **In use**; API phase names stay in popovers.
 
-- **Servers** (the mount root, where the nav item points) lists each physical
+- **Sites** (the mount root, where the nav item points; its tabs and
+  breadcrumb still say Servers) lists each physical
   server once, the first column headed Server. A server is a `default` Device
   that is a server, joined to the MachineCapacity that names it (its sale
   settings), or a MachineCapacity no listed Device backs
@@ -240,6 +243,39 @@ Machine reads **In use**; API phase names stay in popovers.
   Reserved and running info blue, In use navy on grey, Unknown grey. Lime is
   datum-ui's `--card-tertiary` token, which no datum-ui class uses yet, so
   `fleet-ui.css` carries that one rule.
+- **One site** (`sites/:site`, the same page module) is everything recorded
+  at a site. Fleet records a Site with the facilities it groups
+  (`Site.spec.facilityRefs`), while racks, planned slots and placements name a
+  facility, so the page key is a Site's record name and the page covers all
+  of its facilities; a facility no Site groups is keyed by its own name. A
+  facility card's title links here. The page shows the site's code and name
+  with an **Open in Inventory** button, then a card of labelled rows: each
+  facility on its own line (code, then its name), the Location each
+  facility names, and its racks (named up to eight, else counted per
+  facility). Then one line counting Servers,
+  Network, Power, Passive and, when any, Unclassified, each a link to its
+  section. **Racks** comes next and reads Site > Facility > Rack > Device
+  (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
+  and its units used, planned and not recorded (the Rack page's own counts,
+  `lib/rack-units.ts`; a unit no record names is never called free), its
+  Devices by function, and a link to the Rack page in Inventory for the
+  elevation. A rack's row opens to its Devices, top of the rack first, with
+  unit and face; Devices placed at the facility in no rack listed are the
+  last row, **Unracked**. **Servers** is All servers pinned to the site's
+  facilities: the pin is not written into the address and the Filter panel
+  has no Facility field there. It has no view tabs (it always lists every
+  view), no row selection or bulk actions, no Register server or Copy link,
+  and no grouping by facility, even on a site with several facilities, since
+  the page and its Racks section already split by facility; search, the
+  other filters and the other groupings work as on All servers. A Site none of
+  whose facilities is recorded pins a facility no server has, so its page
+  lists no servers rather than the whole fleet. **Other equipment** lists every
+  other Device placed at the site by its reported placement or planned slot
+  (never by the name guesses the Servers list uses for a server's facility),
+  one panel per effective function (`lib/site-scope.ts`), with model, rack,
+  unit and face where recorded; with several facilities each row also names
+  its facility. Cabling, ports and power connections are left to the
+  Device's Inventory record, which each row links to.
 - **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
   beside **All servers**. An address that names a list filter, a view or a
   grouping (or `tab=all`) opens All servers; a bare one opens Overview. The
@@ -258,11 +294,12 @@ Machine reads **In use**; API phase names stay in popovers.
   content area is at least 1040 px wide, two from 600 px, else one; a long
   chip ends in an ellipsis inside its card. It follows the content width (a
   container query), not the window, so it reflows beside the host's
-  navigation. A card's head is the site code, name and status; a power line
-  follows; then one row per fact: servers by stage, sale state, health,
-  hardware models, offerings (where a server has one), racks with and without
-  servers, running work, and how its servers were placed when some were
-  inferred; then links to All servers, Elevations and Power feeds. Every
+  navigation. A card's head is the site code, name and status pill; the
+  pill's tooltip, also read to screen readers, gives each health count ("2 OK
+  · 1 Needs action"), and a Needs action pill opens those servers. A power
+  line follows; then one row per fact: servers by stage, hardware models,
+  offerings (where a server has one), racks with and without servers, and
+  running work; then links to All servers, Elevations and Power feeds. Every
   number that links is a link to All servers with a facet filter, and each
   count is worked out by that same filter (`applyServerQuery`), so the link
   always opens exactly that many rows; the fleet-scale page test follows every
@@ -277,10 +314,9 @@ Machine reads **In use**; API phase names stay in popovers.
   (address, PUE, measured draw, devices by role, PDU and switch state,
   bandwidth) is simply absent. A server's facility comes from the first of:
   its reported rack or facility, its installation plan, the sale record's
-  Location, its pool, then the Device's name or labels; a card's Placed by
-  row, shown only when some of its servers were inferred, counts each way,
-  servers nothing places get an **Unplaced** card, and a facility without
-  servers gets a card only to fill a spare slot in the last row of three. It
+  Location, its pool, then the Device's name or labels; servers nothing places
+  get an **Unplaced** card, and a facility without servers gets a card only
+  to fill a spare slot in the last row of three. It
   shows only while the grid has three columns (or, all of them, when a search
   finds nothing else), goes before Unplaced, comes first by code, never shows
   under a Status filter (it has no status), and has no status and no links
@@ -289,7 +325,7 @@ Machine reads **In use**; API phase names stay in popovers.
   Unknown otherwise; the Status control filters on the same test. Without a
   current server summary, stages and holders come from the same records the
   Server page falls back to (`recordView`), and health stays Unknown; the
-  card's Unknown health chip says so in its tooltip (and to screen readers),
+  card's status pill says so in its tooltip (and to screen readers),
   not as page text. The Overview draws no Needs attention or Lifecycle panel
   and no footnotes under the cards: the All servers tab's Needs attention
   view and the cards' rows carry the same facts.

@@ -48,10 +48,12 @@ describe('Infrastructure nav entry', () => {
     expect({ id: nav.id, title: nav.title, icon: nav.icon, path: nav.path }).toEqual({ id: 'infrastructure', title: 'Infrastructure', icon: 'server', path: '' });
   });
 
-  it('lists the four pages in lifecycle order, as flat leaves', () => {
+  // Sites, the mount root, comes first: a host that opens an entry at its first item opens the same page as the entry's own path.
+  it('lists Sites first, then the pages in lifecycle order, as flat leaves', () => {
+    expect(nav.items[0]).toEqual({ id: 'sites', title: 'Sites', icon: 'server', path: nav.path });
     expect(nav.items).toEqual([
+      { id: 'sites', title: 'Sites', icon: 'server', path: '' },
       { id: 'inventory', title: 'Inventory', icon: 'boxes', path: 'inventory' },
-      { id: 'servers', title: 'Servers', icon: 'server', path: '' },
       { id: 'offerings', title: 'Offerings', icon: 'package', path: 'offerings' },
       { id: 'machines', title: 'Machines', icon: 'cpu', path: 'machines' },
     ]);

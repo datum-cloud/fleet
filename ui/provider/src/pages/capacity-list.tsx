@@ -18,6 +18,7 @@ import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, plannedState } from '../lib/c
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
 import { capacityLabel, displayLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { slotKey } from '../inventory';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
 import { existingMachine, machineTarget, stepProfile, type MachineTarget } from '../lib/reserved-machine';
 import { reservationFix, stepOffering } from '../lib/reserved-offering';
@@ -26,12 +27,20 @@ import { joinServers } from '../lib/server-list';
 import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, withContestedSlot, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
 import { useServerPlacement } from '../lib/server-placement';
+import { siteEquipment, siteScope } from '../lib/site-scope';
+import { siteRacks, type RackFunction } from '../lib/site-racks';
+import { effectiveFunction } from '../lib/hardware-catalog';
+import { equipmentPlacements } from '../lib/device-placement';
+import { toInventory } from '../inventory';
+import { serverDevice } from '../lib/device-capacity';
+import { SiteEquipment, SiteHeader, SiteRacks, siteSectionId, SiteSummary } from '../components/site-page';
+import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
@@ -47,6 +56,8 @@ import { useQueryClient } from '@tanstack/react-query';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
 const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
+/** A facility key no server carries (record names cannot hold a NUL). */
+const NO_FACILITY = '\u0000no-facility';
 /** Every parameter that belongs to All servers: an address with one opens that tab. */
 const LIST_KEYS: string[] = [...FILTER_KEYS, 'namespace', 'view', 'group', 'select', ...FACET_KEYS];
 /** The tab and the overview's own controls: links to another tab leave them behind. */
@@ -163,31 +174,48 @@ export default function CapacityList() {
   const modelsUnread = !namespace && modelsRead.failed;
   const isEmpty = !isLoading && !error && !!rows && rows.length === 0 && (!!namespace || ((devicesRead.loaded || devicesRead.failed) && (!!slotsRead.records || slotsRead.failed) && !!modelsRead.types));
   // Search and links from other pages narrow the list first; the view and the facets count and filter what is left.
-  const query = useMemo(() => readServerQuery(params), [params]);
+  // A site's page (sites/:site) is All servers pinned to the site's facilities: the pin is never written into the address.
+  const siteKey = useParams().site;
+  const site = useMemo(() => (siteKey ? siteScope(siteKey, placement.facilities, placement.records) : undefined), [siteKey, placement.facilities, placement.records]);
+  // An empty facet list filters nothing, so a site with no readable facility pins one no server has: its page lists none, never the fleet.
+  const pinned = useMemo(() => {
+    if (!siteKey) return undefined;
+    const names = site?.facilities.map((facility) => facility.name) ?? [];
+    return names.length ? names : [NO_FACILITY];
+  }, [siteKey, site]);
+  // The site page has no view tabs, so it always lists every view: a view= in the address does not narrow it unseen.
+  // Nor does it group by facility: a group=facility in the address lists the servers ungrouped.
+  const pin = useCallback((q: ServerQuery): ServerQuery => (pinned ? { ...q, view: 'all', group: q.group === 'facility' ? 'none' : q.group, facets: { ...q.facets, facility: pinned } } : q), [pinned]);
+  const unpin = useCallback((q: ServerQuery): ServerQuery => { if (!pinned) return q; const { facility: _pinned, ...facets } = q.facets; return { ...q, facets }; }, [pinned]);
+  const query = useMemo(() => pin(readServerQuery(params)), [params, pin]);
   const searched = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.planned, filters.server]);
   const faceted = useMemo(() => searched?.filter((row): row is CapacityTableRow & Required<Pick<CapacityTableRow, 'verdict' | 'facets'>> => !!row.verdict && !!row.facets).map((row) => ({ ...row, values: row.facets })), [searched]);
   const shown = useMemo(() => faceted && applyServerQuery(faceted, query), [faceted, query]);
-  const facetLists = useMemo(() => faceted && FACET_KEYS.map((facet) => ({ facet, options: facetOptions(faceted, query, facet) })), [faceted, query]);
+  const facetLists = useMemo(() => faceted && FACET_KEYS.filter((facet) => !pinned || facet !== 'facility').map((facet) => ({ facet, options: facetOptions(faceted, query, facet) })), [faceted, query, pinned]);
   const counts = useMemo(() => faceted && viewCounts(faceted, query.facets), [faceted, query.facets]);
   const groups = useMemo(() => (shown && query.group !== 'none' ? groupServers(shown, query.group) : undefined), [shown, query.group]);
-  const setQuery = useCallback((next: Partial<ServerQuery>) => setParams((previous) => writeServerQuery(previous, { ...readServerQuery(previous), ...next }), { replace: true }), [setParams]);
+  const setQuery = useCallback((next: Partial<ServerQuery>) => setParams((previous) => writeServerQuery(previous, unpin({ ...readServerQuery(previous), ...next })), { replace: true }), [setParams, unpin]);
   // A facet's multi-select in the Filter panel: its options are the facet's values in the address, repeated.
   const chooseFacet = useCallback((facet: ServerFacetKey, keys: string[]) => setQuery({ facets: { ...query.facets, [facet]: keys } }), [query.facets, setQuery]);
   const plannedPresent = new Set<string>((rows ?? []).flatMap((row) => (row.plannedView ? [row.plannedView.key] : [])));
   const plannedOptions = [...PLANNED_STATE_ORDER, 'unknown' as const, 'retired' as const].filter((key) => plannedPresent.has(key) || key === filters.planned).map((value) => ({ value, label: PLANNED_STATE_LABEL[value] }));
-  const hrefFor = useCallback((view: ServerViewKey) => `?${writeServerQuery(params, { ...query, view })}`, [params, query]);
+  const hrefFor = useCallback((view: ServerViewKey) => `?${writeServerQuery(params, unpin({ ...query, view }))}`, [params, query, unpin]);
   // Every server by stage, before any filter: each total opens the list at that stage.
-  const stageTotals = useMemo(() => {
+  // On a site's page, the site's servers alone.
+  const siteRows = useMemo(() => {
     const all = rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets }] : [])) ?? [];
-    return facetOptions(all, { view: 'all', facets: {}, group: 'none' }, 'stage').map((option) => ({
+    return pinned ? applyServerQuery(all, pin({ view: 'all', facets: {}, group: 'none' })) : all;
+  }, [rows, pinned, pin]);
+  const stageTotals = useMemo(() => {
+    return facetOptions(siteRows, { view: 'all', facets: {}, group: 'none' }, 'stage').map((option) => ({
       key: option.key,
       label: option.label,
       value: option.count.toLocaleString('en-US'),
       to: `?${writeServerQuery(params, { view: 'all', facets: { stage: [option.key] }, group: query.group })}`,
     }));
-  }, [rows, params, query.group]);
+  }, [siteRows, params, query.group]);
   // One per facet that filters, however many of its options are chosen, as Inventory counts its fields.
-  const activeFacets = Object.values(query.facets).filter((values) => (values?.length ?? 0) > 0).length;
+  const activeFacets = Object.values(unpin(query).facets).filter((values) => (values?.length ?? 0) > 0).length;
   const deletion = useDeleteMachineCapacity();
   const [marking, setMarking] = useState<CapacityTableRow>();
   const [attaching, setAttaching] = useState<CapacityTableRow>();
@@ -253,11 +281,12 @@ export default function CapacityList() {
   useEffect(() => {
     // Wait for the placements and Devices: until they are read, a rack filter lists none of the rack's servers.
     const ready = (placement.loaded || placement.failed) && (devicesRead.loaded || devicesRead.failed || !!namespace);
-    if (params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
+    // A site's page has no selection to fill.
+    if (siteKey || params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
     selectApplied.current = true;
     setSelected(new Set(shown.map(capacityRowKey)));
     setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
-  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace]);
+  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace, siteKey]);
   const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
   const racksSelected = [...new Set(selectedRows.map((row) => row.placement?.rack?.label).filter(Boolean))];
   const scope = facilitiesSelected.length > 1 ? BULK_WORDS.facilities(facilitiesSelected.length) : facilitiesSelected.length === 1 ? [facilitiesSelected[0], racksSelected.length === 1 ? racksSelected[0] : undefined].filter(Boolean).join(' › ') : undefined;
@@ -284,7 +313,7 @@ export default function CapacityList() {
 
   // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
   const { pathname } = useLocation();
-  const tab: 'overview' | 'all' | 'operations' = params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
+  const tab: 'overview' | 'all' | 'operations' = siteKey ? 'all' : params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
   // The overview's controls, in the address so a copied link keeps them. Defaults are left out.
   const overviewChoice = useMemo(() => readOverviewChoice(params), [params]);
   // Other parameters (the preview's fixture choice, for one) ride along on every link.
@@ -335,18 +364,58 @@ export default function CapacityList() {
   }, { replace: true }), [setParams]);
   const overviewItems = useMemo(() => rows?.flatMap((row) => (row.verdict && row.facets ? [{ verdict: row.verdict, values: row.facets, placement: row.placement }] : [])) ?? [], [rows]);
   const updated = summaries.dataUpdatedAt > 0 ? SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt)) : undefined;
+  // ---- A site's page: the rest of its equipment, from the Devices, hardware models and placements already read. ----
+  const namedDevices = useMemo(() => new Set((capacities ?? []).flatMap((c) => (c.namespace === INVENTORY_NAMESPACE && c.device ? [c.device] : []))), [capacities]);
+  const equipment = useMemo(
+    () => (site && devicesRead.list && modelsRead.types && (placement.loaded || placement.failed)
+      ? siteEquipment(devicesRead.list.filter((device) => device.metadata.namespace === INVENTORY_NAMESPACE), site, modelsRead.types, placement.placementOf, (device) => !!serverDevice(device, modelsRead.types, namedDevices.has(device.metadata.name)))
+      : undefined),
+    [site, devicesRead.list, modelsRead.types, placement.loaded, placement.failed, placement.placementOf, namedDevices],
+  );
+  // Site > Facility > Rack > Device. Units come from Inventory's placements; without the planned slots or the Devices they stay unknown.
+  const racksByFacility = useMemo(() => {
+    if (!site || !devicesRead.list || !modelsRead.types || !placement.records) return undefined;
+    const isServer = (device: Device) => !!serverDevice(device, modelsRead.types, namedDevices.has(device.metadata.name));
+    const fnOf = (device: Device): RackFunction => {
+      if (isServer(device)) return 'server';
+      const fn = effectiveFunction(device, modelsRead.types);
+      return fn === 'network' || fn === 'power' || fn === 'passive' ? fn : 'unclassified';
+    };
+    const listed = devicesRead.list.filter((device) => device.metadata.namespace === INVENTORY_NAMESPACE);
+    // Every Device names its planned slot; one that does not is counted by its reported placement alone rather than breaking the page.
+    const bound = listed.map((device) => (device.spec.claimRef ? device : { ...device, spec: { ...device.spec, claimRef: { name: '' } } }));
+    const slots = slotsRead.records ? equipmentPlacements(toInventory(slotsRead.records.claims, bound, placement.records)) : undefined;
+    return siteRacks(site, placement.records, listed, slots, placement.placementOf, fnOf, isServer);
+  }, [site, devicesRead.list, modelsRead.types, placement.records, placement.placementOf, slotsRead.records, namedDevices]);
+  const siteInventoryHref = site && (site.facilities.length === 1
+    ? `${pluginRoot}/inventory?kind=Device&location=${encodeURIComponent(slotKey(INVENTORY_NAMESPACE, site.facilities[0].name))}`
+    : `${pluginRoot}/inventory?kind=Site&record=${encodeURIComponent(site.key)}&namespace=${INVENTORY_NAMESPACE}`);
+  // The summary's counts link to a section by its anchor; the router does not scroll to one, so the page does.
+  const { hash } = useLocation();
+  useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
+  const ready = !isLoading && !error && !!rows;
+  // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Register server,
+  // Copy link or grouping by facility; All servers keeps them all.
+  const listFeatures = { views: !siteKey, bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? (['facility'] as const) : [] };
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
-      <h1 className="sr-only">Servers</h1>
+      {!siteKey && <h1 className="sr-only">Servers</h1>}
+      {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} />}
+      {siteKey && site && ready && <SiteSummary racks={site.racks.length} servers={siteRows.length} equipment={equipment} />}
+      {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
+      {siteKey && !site && (placement.loaded || placement.failed) && (
+        <p className="fleet-empty-line" data-testid="fleet-plugin-site-not-found">{SITE_PAGE_WORDS.notFound} <Link to={pluginRoot} className="fleet-link">{SITE_PAGE_WORDS.back}</Link></p>
+      )}
       {/* The totals first, just under the breadcrumb, as the reference's totals line: the fleet's on Overview, servers by stage on All servers. */}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
-      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && !siteKey && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
       {/* The tabs, with Register server at the end of the same line. */}
       <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
-        {!isLoading && !error && rows && rows.length > 0 && (
+        {siteKey && site && <Text as="h2" id={siteSectionId('servers')} size="lg" weight="semibold" className="scroll-mt-4">{SITE_PAGE_WORDS.servers}</Text>}
+        {!siteKey && !isLoading && !error && rows && rows.length > 0 && (
           <Tabs value={tab} activationMode="manual">
             <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
               <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
@@ -355,7 +424,7 @@ export default function CapacityList() {
             </TabsList>
           </Tabs>
         )}
-        <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>
+        {listFeatures.register && <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>}
       </div>
 
       {isLoading && <LoadingState />}
@@ -401,8 +470,9 @@ export default function CapacityList() {
         <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} />
       )}
 
-      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
+      {(!siteKey || site) && !isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
         <div className="flex flex-col gap-4">
+          {siteKey && <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
           {/* Search, then the one Filter button with every facet and the planned-slot state in its panel, as on Inventory. */}
           <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
             <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
@@ -416,12 +486,12 @@ export default function CapacityList() {
               </Button>
             )}
             <span className="ml-auto inline-flex flex-wrap items-center gap-2">
-              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
-              <CopyLinkButton onResult={show} />
+              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />
+              {listFeatures.copyLink && <CopyLinkButton onResult={show} />}
             </span>
           </div>
           <div className="flex min-w-0 flex-col gap-2">
-            {bulk.batch && (
+            {listFeatures.bulk && bulk.batch && (
               <BulkResults
                 batch={bulk.batch}
                 checking={bulk.checking}
@@ -432,7 +502,7 @@ export default function CapacityList() {
                 onDismiss={bulk.dismiss}
               />
             )}
-            <BulkBar
+            {listFeatures.bulk && <BulkBar
               count={selectedRows.length}
               scope={scope}
               onClear={() => setSelected(new Set())}
@@ -440,21 +510,23 @@ export default function CapacityList() {
               blocks={blocks}
               groups={bulkGroups}
               onSelectGroup={(group) => select(group.keys, true)}
-            />
+            />}
             <Panel
               flush
-              title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
+              title={listFeatures.views ? <ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} /> : SITE_PAGE_WORDS.serversAt(site?.title ?? '')}
               aside={
                 <Text size="xs" textColor="muted">
                   <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
                   {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                 </Text>
               }>
-              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
+              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
             </Panel>
           </div>
         </div>
       )}
+
+      {siteKey && site && equipment && <SiteEquipment equipment={equipment} base={pluginRoot} several={site.facilities.length > 1} />}
 
       {server.dialogs}
       <MarkCapacityDialog row={marking} pools={pools} onClose={() => setMarking(undefined)} onDone={show} />

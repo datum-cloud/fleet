@@ -277,7 +277,10 @@ describe('Servers › Overview at fleet scale', () => {
     expect(within(controls).getByRole('searchbox', { name: 'Search sites' })).toBeInTheDocument();
     // A card: header with its status, a power line, rows of facts, footer links.
     const card = screen.getAllByTestId('fleet-plugin-facility-card')[0];
-    expect([...card.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(expect.arrayContaining(['Servers', 'Sale', 'Health', 'Models', 'Racks']));
+    const rows = [...card.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'));
+    expect(rows).toEqual(expect.arrayContaining(['Servers', 'Models', 'Racks']));
+    // Health is the head's pill alone, and the card has no Sale or Placed by row.
+    for (const gone of ['Sale', 'Health', 'Placed by']) expect(rows).not.toContain(gone);
     expect(within(card).getByText('Status:')).toBeInTheDocument();
     expect(within(card).getByText('Power:')).toBeInTheDocument();
     expect(within(card).getByRole('link', { name: 'Elevations' })).toBeInTheDocument();
@@ -301,6 +304,11 @@ describe('Servers › Overview at fleet scale', () => {
       const shown = screen.queryAllByTestId('fleet-plugin-facility-health').map((p) => p.textContent ?? '');
       for (const text of shown) expect(text).toMatch(pill);
       seen += shown.length;
+      // The pill's tooltip keeps the old Health row's counts; a Needs action pill opens exactly those servers.
+      for (const detail of screen.queryAllByTestId('fleet-plugin-facility-health-detail')) {
+        expect(detail.getAttribute('aria-description')).toMatch(status === 'needs-action' ? /\d+ Needs action/ : status === 'ok' ? /^\d+ OK$/ : /\d+ Unknown/);
+        if (status === 'needs-action') expect(detail.getAttribute('href')).toMatch(/health=needs-action/);
+      }
     }
     expect(seen).toBe(5);
     // The controls' parameters never open All servers.
@@ -342,7 +350,7 @@ describe('Servers › Overview at fleet scale', () => {
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((c) => c.dataset.facility)).toEqual(['example-zz9']));
   }, 60_000);
 
-  it('never reads as a wall of Unknown without summaries: stages come from records, and the Unknown chip says why', async () => {
+  it('never reads as a wall of Unknown without summaries: stages come from records, and the status pill says why', async () => {
     const base = fetcher.getMockImplementation()!;
     fetcher.mockImplementation(async (input, init) => (String(input).includes('/serverstatuses?') ? Response.json({ error: 'not found' }, { status: 404 }) : base(input, init)));
     renderAt(BASE);
@@ -351,11 +359,11 @@ describe('Servers › Overview at fleet scale', () => {
     const stageChips = () => [...screen.getByTestId('fleet-plugin-facility-cards').querySelectorAll('[data-row="Servers"] [data-testid="fleet-plugin-count-chip"]')].map((c) => c.getAttribute('data-key'));
     await waitFor(() => expect(stageChips()).toContain('in-use'), { timeout: 5000 });
     expect(stageChips()).toContain('offered');
-    // The caveat is on each card's Unknown health chip, not page text.
+    // The caveat is in each card's status pill tooltip, not page text.
     expect(screen.queryByTestId('fleet-plugin-overview-from-records')).toBeNull();
-    const unknown = [...screen.getByTestId('fleet-plugin-facility-cards').querySelectorAll('[data-row="Health"] [data-key="unknown"]')];
-    expect(unknown).toHaveLength(5);
-    for (const chip of unknown) expect(chip.getAttribute('title')).toMatch(/no current Fleet summary, so the stage comes from records/);
+    const details = screen.getAllByTestId('fleet-plugin-facility-health-detail');
+    expect(details).toHaveLength(5);
+    for (const detail of details) expect(detail.getAttribute('aria-description')).toMatch(/\d+ Unknown\. .*no current Fleet summary, so the stage comes from records/);
     // Health counted from servers whose health is unknown reads Unknown, never OK.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-health').map((pill) => pill.textContent)).toEqual(Array(5).fill('Unknown')), { timeout: 5000 });
   }, 60_000);
