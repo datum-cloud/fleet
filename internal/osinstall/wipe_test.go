@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -344,6 +346,57 @@ func TestAWipeOfAMirroredOldOSRecordsItsBootEntry(t *testing.T) {
 	}
 	if erased := f.erased(); !slices.Equal(erased, []string{"/dev/block/259:5", "/dev/block/259:4"}) {
 		t.Fatalf("erased %v", erased)
+	}
+}
+
+func TestAWipeReadsARealServersBootEntries(t *testing.T) {
+	captured, err := os.ReadFile("testdata/efibootmgr-supermicro.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const otherPartition = "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee"
+	for name, test := range map[string]struct {
+		replace []string
+		want    string
+	}{
+		"the first entry is on the wiped disk":                          {want: "0008"},
+		"the first two entries are stale and the third is on that disk": {replace: []string{oldOSESP, otherPartition, staleEntry, oldOSESP}, want: "0000"},
+		"CRLF line endings": {replace: []string{"\n", "\r\n"}, want: "0008"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.mirroredOldOS()
+			f.runner.efiCapture = strings.NewReplacer(test.replace...).Replace(string(captured))
+			f.wipeConfig(otherSerial)
+			if err := f.run(); err != nil {
+				t.Fatalf("wipe: %v\n%s", err, f.log.String())
+			}
+			if len(f.statuses) != 2 || len(f.statuses[1].Wiped) != 1 || f.statuses[1].Wiped[0].BootEntry != test.want {
+				t.Fatalf("statuses %+v; want boot entry %q", f.statuses, test.want)
+			}
+		})
+	}
+}
+
+func TestARealServersBootEntriesParse(t *testing.T) {
+	captured, err := os.ReadFile("testdata/efibootmgr-supermicro.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := parseEFI(captured)
+	if order := strings.Join(want.Order, ","); order != "0008,0005,0000,0004,0002,0003,0006,0007,0001" {
+		t.Fatalf("boot order %s", order)
+	}
+	if len(want.Entries) != 10 || want.Next != "" || slices.Contains(want.Order, "0009") {
+		t.Fatalf("parsed %+v; want ten entries, with Boot0009 outside the order and no BootNext", want)
+	}
+	for number := range want.Entries {
+		if !want.Active[number] {
+			t.Errorf("Boot%s reads as inactive", number)
+		}
+	}
+	if got := parseEFI([]byte(strings.ReplaceAll(string(captured), "\n", "\r\n"))); !reflect.DeepEqual(got, want) {
+		t.Fatalf("with CRLF line endings the entries parse as %+v; want %+v", got, want)
 	}
 }
 

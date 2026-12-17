@@ -294,6 +294,7 @@ type fakeRunner struct {
 	efiEntry    string
 	efiOrder    string
 	efiDisks    string
+	efiCapture  string
 	keepOnErase map[string]string
 }
 
@@ -412,6 +413,9 @@ func (r *fakeRunner) kernelName(node string) string {
 }
 
 func (r *fakeRunner) efiOutput() string {
+	if r.efiCapture != "" {
+		return r.efiCapture
+	}
 	var b strings.Builder
 	b.WriteString("BootCurrent: 0001\nTimeout: 1 seconds\n")
 	if r.efi.next {
