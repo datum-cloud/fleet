@@ -3,10 +3,10 @@
 
 import { findCondition, isConditionTrue, type Condition } from '../../shared/conditions';
 import type {
-  List,
   Machine as RawMachine,
   MachineClass as RawMachineClass,
   MachineProfile as RawMachineProfile,
+  NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
@@ -21,7 +21,6 @@ import {
 } from '../../shared/wording';
 
 export type { Condition, RawMachine };
-export type RawMachineList = List<RawMachine>;
 
 export type MachinePhase = 'Pending' | 'Bound' | 'Ready' | 'Releasing' | 'Rejected';
 
@@ -129,6 +128,12 @@ export function machinePhase(
   return { phase: 'Pending', reason: findCondition(conditions, 'Bound')?.reason };
 }
 
+const interfaceAddresses = (i: NetworkInterfaceStatus): string[] =>
+  (i.addresses ?? []).map((a) => a.address).filter(Boolean);
+
+// The CRD leaves interfaces and allocated hardware open, and a status can be
+// read while it is still being filled in, so a nested field the wire type
+// requires may be missing. One such Machine must not fail the whole list.
 export function toMachine(raw: RawMachine): Machine {
   const conditions = raw.status?.conditions ?? [];
   const deleting = !!raw.metadata.deletionTimestamp;
@@ -137,6 +142,7 @@ export function toMachine(raw: RawMachine): Machine {
   // Listings show what was requested, never a guess: an unresolved request
   // stays blank rather than falling back to the profile or allocation.
   const requested = raw.status?.requestedHardware;
+  const cpu = [requested?.cpu?.cores && `${requested.cpu.cores} cores`, requested?.cpu?.architecture];
   return {
     name: raw.metadata.name,
     phase,
@@ -146,9 +152,9 @@ export function toMachine(raw: RawMachine): Machine {
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
     powerObserved: raw.status?.power?.state,
-    cpu: requested ? `${requested.cpu.cores} cores · ${requested.cpu.architecture}` : undefined,
-    memory: requested?.memory.capacity,
-    addresses: (raw.status?.network?.interfaces ?? []).flatMap((i) => (i.addresses ?? []).map((a) => a.address)),
+    cpu: cpu.filter(Boolean).join(' · ') || undefined,
+    memory: requested?.memory?.capacity,
+    addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
     createdAt: raw.metadata.creationTimestamp,
     installation: raw.status?.currentInstallationRef?.name ?? raw.spec.initialInstallationRef?.name,
     word,
@@ -158,8 +164,6 @@ export function toMachine(raw: RawMachine): Machine {
 // ---- Catalog: what this project can deploy ----
 
 export type { RawMachineClass, RawMachineProfile };
-export type RawMachineClassList = List<RawMachineClass>;
-export type RawMachineProfileList = List<RawMachineProfile>;
 
 export interface CatalogProfile extends ProfileSummary {
   name: string;
@@ -227,9 +231,10 @@ export interface MachineCondition {
 }
 
 export interface MachineInterface {
-  name: string;
-  /** The network's name; its namespace is internal. */
-  network: string;
+  /** Absent until reported. */
+  name?: string;
+  /** The network's name; its namespace is internal. Absent until reported. */
+  network?: string;
   addresses: string[];
   ready?: 'True' | 'False' | 'Unknown';
 }
@@ -240,7 +245,9 @@ export interface MachineDetail extends Machine {
   /** The profile Fleet accepted; differs from the request only if Fleet says so. */
   acceptedProfile?: string;
   placement?: string;
-  /** Allocated hardware, one line per part; absent until a machine is bound. */
+  /** True once Fleet has given the Machine a server, even before its hardware is reported. */
+  assigned: boolean;
+  /** Allocated hardware, one line per part; absent until there is a part to show. */
   hardware?: { label: string; value: string }[];
   hardwareObservedAt?: string;
   interfaces: MachineInterface[];
@@ -248,29 +255,31 @@ export interface MachineDetail extends Machine {
   conditions: MachineCondition[];
 }
 
+const partLabel = (kind: string, name?: string) => (name ? `${kind} ${name}` : kind);
+
 function hardwareLines(hw: NonNullable<NonNullable<RawMachine['status']>['allocatedHardware']>['hardware']) {
   const lines: { label: string; value: string }[] = [];
   const cpu = hw.cpu;
   if (cpu) {
     const counts = [
-      cpu.sockets !== undefined && `${cpu.sockets} sockets`,
-      cpu.cores !== undefined && `${cpu.cores} cores`,
-      cpu.threads !== undefined && `${cpu.threads} threads`,
+      cpu.sockets != null && `${cpu.sockets} sockets`,
+      cpu.cores != null && `${cpu.cores} cores`,
+      cpu.threads != null && `${cpu.threads} threads`,
     ].filter(Boolean);
     const value = [cpu.model, counts.join(' / '), cpu.architecture].filter(Boolean).join(' · ');
     if (value) lines.push({ label: 'CPU', value });
   }
   if (hw.memory?.capacity) lines.push({ label: 'Memory', value: hw.memory.capacity });
   for (const gpu of hw.gpus ?? []) {
-    lines.push({ label: `GPU ${gpu.name}`, value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('GPU', gpu.name), value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
   }
   for (const disk of hw.disks ?? []) {
-    lines.push({ label: `Disk ${disk.name}`, value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('Disk', disk.name), value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
   }
   for (const nic of hw.interfaces ?? []) {
-    lines.push({ label: `NIC ${nic.name}`, value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('NIC', nic.name), value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
   }
-  return lines;
+  return lines.length > 0 ? lines : undefined;
 }
 
 export function toMachineDetail(raw: RawMachine): MachineDetail {
@@ -280,13 +289,14 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     ...toMachine(raw),
     deletingSince: raw.metadata.deletionTimestamp,
     acceptedProfile: status.acceptedProfileRef?.name,
-    placement: status.placement?.locationRef.name,
-    hardware: status.allocatedHardware && hardwareLines(status.allocatedHardware.hardware),
+    placement: status.placement?.locationRef?.name,
+    assigned: !!status.allocatedHardware,
+    hardware: hardwareLines(status.allocatedHardware?.hardware ?? {}),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({
-      name: i.name,
-      network: i.network.name,
-      addresses: (i.addresses ?? []).map((a) => a.address),
+      name: i.name || undefined,
+      network: i.network?.name,
+      addresses: interfaceAddresses(i),
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,
     })),
     // An absent condition is Unknown. The message is dropped here so no
