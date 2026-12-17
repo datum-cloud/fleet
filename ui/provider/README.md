@@ -261,8 +261,9 @@ Machine reads **In use**; API phase names stay in popovers.
   unit and face; Devices placed at the facility in no rack listed are the
   last row, **Unracked**. **Servers** is All servers pinned to the site's
   facilities: the pin is not written into the address and the Filter panel
-  has no Facility field there, so every other filter, the selection, bulk
-  actions, grouping and Copy link work as on All servers. A Site none of
+  has no Facility field there. It has no view tabs (it always lists every
+  view) and no row selection or bulk actions; search, the other filters,
+  grouping and Copy link work as on All servers. A Site none of
   whose facilities is recorded pins a facility no server has, so its page
   lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot

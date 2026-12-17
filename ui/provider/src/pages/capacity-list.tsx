@@ -183,7 +183,8 @@ export default function CapacityList() {
     const names = site?.facilities.map((facility) => facility.name) ?? [];
     return names.length ? names : [NO_FACILITY];
   }, [siteKey, site]);
-  const pin = useCallback((q: ServerQuery): ServerQuery => (pinned ? { ...q, facets: { ...q.facets, facility: pinned } } : q), [pinned]);
+  // The site page has no view tabs, so it always lists every view: a view= in the address does not narrow it unseen.
+  const pin = useCallback((q: ServerQuery): ServerQuery => (pinned ? { ...q, view: 'all', facets: { ...q.facets, facility: pinned } } : q), [pinned]);
   const unpin = useCallback((q: ServerQuery): ServerQuery => { if (!pinned) return q; const { facility: _pinned, ...facets } = q.facets; return { ...q, facets }; }, [pinned]);
   const query = useMemo(() => pin(readServerQuery(params)), [params, pin]);
   const searched = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.planned, filters.server]);
@@ -391,6 +392,8 @@ export default function CapacityList() {
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
+  // What the servers list offers. A site's page lists its servers without the view tabs or bulk actions; All servers keeps both.
+  const listFeatures = { views: !siteKey, bulk: !siteKey };
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
@@ -485,7 +488,7 @@ export default function CapacityList() {
             </span>
           </div>
           <div className="flex min-w-0 flex-col gap-2">
-            {bulk.batch && (
+            {listFeatures.bulk && bulk.batch && (
               <BulkResults
                 batch={bulk.batch}
                 checking={bulk.checking}
@@ -496,7 +499,7 @@ export default function CapacityList() {
                 onDismiss={bulk.dismiss}
               />
             )}
-            <BulkBar
+            {listFeatures.bulk && <BulkBar
               count={selectedRows.length}
               scope={scope}
               onClear={() => setSelected(new Set())}
@@ -504,17 +507,17 @@ export default function CapacityList() {
               blocks={blocks}
               groups={bulkGroups}
               onSelectGroup={(group) => select(group.keys, true)}
-            />
+            />}
             <Panel
               flush
-              title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
+              title={listFeatures.views ? <ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} /> : SITE_PAGE_WORDS.serversAt(site?.title ?? '')}
               aside={
                 <Text size="xs" textColor="muted">
                   <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
                   {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                 </Text>
               }>
-              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
+              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
             </Panel>
           </div>
         </div>

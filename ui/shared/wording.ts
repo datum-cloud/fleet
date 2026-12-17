@@ -513,6 +513,7 @@ export const SITE_PAGE_WORDS = {
   functions: { racks: 'Racks', servers: 'Servers', network: 'Network', power: 'Power', passive: 'Passive', unclassified: 'Unclassified' },
   unclassifiedHint: 'No function recorded on the Device or its hardware model.',
   servers: 'Servers',
+  serversAt: (site: string) => `Servers at ${site}`,
   equipment: 'Other equipment',
   equipmentHint: 'Devices that are not servers, placed here by a reported placement or a planned slot.',
   none: 'None recorded here',

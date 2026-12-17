@@ -164,6 +164,23 @@ describe('a site page', () => {
     await waitFor(() => expect(shownDevices()).toEqual(['tor-exc1-a']));
   }, 60_000);
 
+  it('lists the site\'s servers without view tabs or bulk actions, and ignores a view in the address', async () => {
+    renderAt(`${BASE}/sites/example-site-central?view=for-sale`);
+    await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
+    expect(screen.queryByTestId('fleet-plugin-server-views')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-bulk-bar')).toBeNull();
+    expect(screen.queryAllByTestId('fleet-plugin-select-row')).toHaveLength(0);
+    expect(screen.queryByTestId('fleet-plugin-select-all')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-capacity-table')).not.toHaveAttribute('data-select');
+  }, 60_000);
+
+  it('keeps view tabs and bulk actions on All servers', async () => {
+    renderAt(`${BASE}?tab=all`);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-views')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.getByTestId('fleet-plugin-bulk-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
+  }, 60_000);
+
   it('keeps a facet chosen on the site out of the pin, and says when the address names nothing', async () => {
     const view = renderAt(`${BASE}/sites/example-site-central?stage=offered`);
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-total')).toBeInTheDocument(), { timeout: 10_000 });
