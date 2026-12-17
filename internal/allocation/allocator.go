@@ -260,6 +260,10 @@ var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, t
 // delivery declaration, so no method is selected yet.
 var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
 
+// ErrSiteUnreachable means a serving site could not be asked for its delivery
+// declaration. It wraps the cause, which can name the site's address.
+var ErrSiteUnreachable = errors.New("allocation: a serving site could not be reached")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
@@ -270,7 +274,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	if err != nil {
-		return ops.DeliveryInput{}, err
+		return ops.DeliveryInput{}, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
 	}
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown
@@ -901,7 +905,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
-	current, unended, err := a.installed(ctx, allocation, name)
+	current, unended, err := a.installed(ctx, allocation.Name, name)
 	if err != nil {
 		return nil, err
 	}
@@ -975,7 +979,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 // the caller looked it up. A list cannot keep two callers from both creating
 // an installation; custody admission, which checks the predecessor each
 // records, decides between them.
-func (a *Allocator) installed(ctx context.Context, allocation *fleetv1.MachineAllocation, except string) (current, unended *ops.DeviceInstallation, err error) {
+func (a *Allocator) installed(ctx context.Context, allocation, except string) (current, unended *ops.DeviceInstallation, err error) {
 	var list ops.DeviceInstallationList
 	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
 		return nil, nil, err
@@ -983,15 +987,16 @@ func (a *Allocator) installed(ctx context.Context, allocation *fleetv1.MachineAl
 	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
 	for index := range list.Items {
 		operation := &list.Items[index]
-		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation && !operation.Status.Phase.Ended() {
 			unended = operation
 		}
 	}
-	return custody.CurrentInstallation(list.Items, allocation.Name), unended, nil
+	return custody.CurrentInstallation(list.Items, allocation), unended, nil
 }
 
-// Installed returns the installation the allocation's server runs, or nil.
-func (a *Allocator) Installed(ctx context.Context, allocation *fleetv1.MachineAllocation) (*ops.DeviceInstallation, error) {
+// Installed returns the installation the named allocation's server runs, or
+// nil.
+func (a *Allocator) Installed(ctx context.Context, allocation string) (*ops.DeviceInstallation, error) {
 	current, _, err := a.installed(ctx, allocation, "")
 	return current, err
 }
