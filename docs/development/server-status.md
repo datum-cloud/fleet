@@ -18,7 +18,7 @@ without it every server reads Unknown and Reserve is unavailable.
 kubectl get serverstatuses -n default
 kubectl get serverstatuses -n default -o wide              # adds Reserved For and Facility
 kubectl get serverstatuses -n default --field-selector status.stage=Offered
-kubectl get serverstatuses -n default --field-selector status.displayName=srv1.rk01.dfw3
+kubectl get serverstatuses -n default --field-selector status.displayName=node7-rack9-ex1
 datumctl get serverstatuses --project <provider-project> -n default
 ```
 

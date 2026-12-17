@@ -210,6 +210,8 @@ jobs:
     - run: ./hack/validate-doc-links.sh
     - run: ./hack/validate-ip-literals.sh
     - run: ./hack/test-validate-ip-literals.sh
+    - run: ./hack/validate-deployment-names.sh
+    - run: ./hack/test-validate-deployment-names.sh
     - run: ./hack/validate-activity-policies.sh
     - run: ./hack/multiplane/test-harness.sh
     - run: ./hack/redfish-lab/self-test.sh
