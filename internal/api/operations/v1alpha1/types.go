@@ -75,6 +75,23 @@ type DeviceCustodySpec struct {
 	// nothing Fleet does removes it, not even a verified wipe or the end of
 	// the Device.
 	Held *HeldServer `json:"held,omitempty"`
+	// WipeProof is the wipe the server was last claimed on, or the later one
+	// whose proof ended. No operation replaces it.
+	WipeProof *WipeProof `json:"wipeProof,omitempty"`
+}
+
+// WipeProof is a verified wipe that shows a server clean, until one of its
+// drives is used in another server.
+type WipeProof struct {
+	// Wipe and Fence name the DeviceWipe and the fence it was admitted at.
+	Wipe  string `json:"wipe"`
+	Fence int64  `json:"fence"`
+	// Began is when the wipe began, and DriveSerials is each drive it erased,
+	// in lowercase.
+	Began        metav1.Time `json:"began"`
+	DriveSerials []string    `json:"driveSerials,omitempty"`
+	// Ended says why the wipe proves nothing any more. It is never cleared.
+	Ended string `json:"ended,omitempty"`
 }
 
 // HeldServer names a server an allocation held by everything that identifies

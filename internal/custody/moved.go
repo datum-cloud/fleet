@@ -20,59 +20,99 @@ import (
 // server since.
 const ReasonDriveMoved = "DriveMoved"
 
-// wipedDrives returns the serial number of each drive a wipe's evidence
-// names, and when the wipe began.
-func wipedDrives(evidence *runtime.RawExtension, finished metav1.Time) ([]string, time.Time) {
+// wipeProof is what a wipe's evidence shows: each drive it erased, by serial
+// number, and when it began.
+func wipeProof(wipe string, fence int64, evidence *runtime.RawExtension, finished metav1.Time) *ops.WipeProof {
+	proof := &ops.WipeProof{Wipe: wipe, Fence: fence, Began: finished}
 	var recorded ops.WipeEvidence
 	if evidence == nil || json.Unmarshal(evidence.Raw, &recorded) != nil {
-		return nil, time.Time{}
+		return proof
 	}
-	var serials []string
 	for _, drive := range recorded.Drives {
-		serials = addIdentity(serials, drive.SerialNumber)
+		proof.DriveSerials = addIdentity(proof.DriveSerials, drive.SerialNumber)
 	}
-	began := finished.Time
 	for _, step := range recorded.Steps {
-		if step.CompletedAt.Time.Before(began) {
-			began = step.CompletedAt.Time
+		if step.CompletedAt.Time.Before(proof.Began.Time) {
+			proof.Began = step.CompletedAt
 		}
 	}
-	return serials, began
+	return proof
+}
+
+// driveReading is one read of a drive in a server that an allocation holds.
+type driveReading struct {
+	server, allocation string
+	at                 time.Time
+}
+
+// heldDrives returns, by serial number, where discovery last read each drive
+// of the servers that allocations hold. Discovery keeps only the last read of
+// a server, so a drive that came and went between two reads is not in it. A
+// server whose storage was not read, or whose discovered system UUID is not
+// its Device's, has no drives here.
+func heldDrives(devices []inventory.Device, custodies []ops.DeviceCustody) map[string][]driveReading {
+	byName := make(map[string]*inventory.Device, len(devices))
+	for index := range devices {
+		byName[devices[index].Name] = &devices[index]
+	}
+	drives := map[string][]driveReading{}
+	for index := range custodies {
+		holder := custodies[index].Spec.Holder.AllocationRef
+		if holder == nil {
+			continue
+		}
+		device := byName[custodies[index].Name]
+		storage := cleaning.StorageOf(device)
+		if storage == nil {
+			continue
+		}
+		reading := driveReading{server: device.Name, allocation: holder.Name, at: device.Status.Discovery.Inventory.ObservedAt.Time}
+		for _, drive := range storage.Drives {
+			if serial := identityKey(drive.SerialNumber); serial != "" {
+				drives[serial] = append(drives[serial], reading)
+			}
+		}
+	}
+	return drives
 }
 
 // movedDrive returns why a wipe of the named Device no longer shows its
 // drives clean, or "": discovery read one of them, after the wipe began, in
-// another server that an allocation holds. Discovery keeps only the last read
-// of a server, so a drive that came and went between two reads is not seen.
-func movedDrive(devices []inventory.Device, custodies []ops.DeviceCustody, name string, wiped []string, began time.Time) string {
-	if len(wiped) == 0 {
-		return ""
-	}
-	for index := range custodies {
-		custody := &custodies[index]
-		if custody.Name == name || custody.Spec.Holder.AllocationRef == nil {
-			continue
-		}
-		at := slices.IndexFunc(devices, func(device inventory.Device) bool { return device.Name == custody.Name })
-		if at < 0 {
-			continue
-		}
-		storage := cleaning.StorageOf(&devices[at])
-		if storage == nil || devices[at].Status.Discovery.Inventory.ObservedAt.Time.Before(began) {
-			continue
-		}
-		for _, drive := range storage.Drives {
-			if slices.Contains(wiped, identityKey(drive.SerialNumber)) {
-				return fmt.Sprintf("drive %s was read in server %s, which allocation %s holds, after the wipe began", drive.SerialNumber, custody.Name, custody.Spec.Holder.AllocationRef.Name)
+// another server that an allocation holds.
+func movedDrive(drives map[string][]driveReading, name string, proof *ops.WipeProof) string {
+	for _, serial := range proof.DriveSerials {
+		for _, reading := range drives[serial] {
+			if reading.server != name && !reading.at.Before(proof.Began.Time) {
+				return BoundMessage(fmt.Sprintf("drive %s was read in server %s, which allocation %s holds, after the wipe began", serial, reading.server, reading.allocation))
 			}
 		}
 	}
 	return ""
 }
 
-// movedSince is movedDrive for the wipe admitted at fence, from what is
-// stored now. It also returns why VoidMovedProofs ended that wipe's proof.
-func movedSince(ctx context.Context, reader client.Reader, device *inventory.Device, fence int64, evidence *runtime.RawExtension, finished metav1.Time) (string, error) {
+// proofEnded returns why no wipe admitted at fence or before shows the server
+// clean, or "".
+func proofEnded(spec *ops.DeviceCustodySpec, fence int64) string {
+	if spec.WipeProof == nil || spec.WipeProof.Fence < fence {
+		return ""
+	}
+	return spec.WipeProof.Ended
+}
+
+// unproven returns why the server's last recorded proof ended, or "" when a
+// later wipe succeeded and is still custody's last result.
+func unproven(spec *ops.DeviceCustodySpec) string {
+	if last := spec.LastResult; last != nil && last.Kind == "DeviceWipe" && last.Phase == ops.PhaseSucceeded {
+		return proofEnded(spec, last.Fence)
+	}
+	return proofEnded(spec, 0)
+}
+
+// movedSince returns why the proof no longer shows the Device's server clean,
+// from what is stored now, or "". An allocation that holds the server relies
+// on the proof custody recorded at its claim, so with held set a proof that
+// custody does not record is none.
+func movedSince(ctx context.Context, reader client.Reader, device *inventory.Device, proof *ops.WipeProof, held bool) (string, error) {
 	var devices inventory.DeviceList
 	if err := reader.List(ctx, &devices, client.InNamespace(device.Namespace)); err != nil {
 		return "", err
@@ -81,41 +121,97 @@ func movedSince(ctx context.Context, reader client.Reader, device *inventory.Dev
 	if err := reader.List(ctx, &custodies, client.InNamespace(device.Namespace)); err != nil {
 		return "", err
 	}
+	recorded := false
 	for index := range custodies.Items {
-		if last := custodies.Items[index].Spec.LastResult; custodies.Items[index].Name == device.Name && last != nil && last.Fence == fence && last.Reason == ReasonDriveMoved {
-			return last.Message, nil
+		if custodies.Items[index].Name != device.Name {
+			continue
 		}
+		spec := &custodies.Items[index].Spec
+		if ended := proofEnded(spec, proof.Fence); ended != "" {
+			return ended, nil
+		}
+		recorded = spec.WipeProof != nil && spec.WipeProof.Wipe == proof.Wipe && spec.WipeProof.Fence == proof.Fence
 	}
-	wiped, began := wipedDrives(evidence, finished)
-	return movedDrive(devices.Items, custodies.Items, device.Name, wiped, began), nil
+	if held && !recorded {
+		return "custody does not record that the server was claimed on it", nil
+	}
+	return movedDrive(heldDrives(devices.Items, custodies.Items), device.Name, proof), nil
 }
 
-// VoidMovedProofs ends the proof of every wipe whose drive discovery read
-// since in another server that an allocation holds. The proof stays ended
-// when the drive comes back, so the server needs a new wipe. A release that
-// still runs is left until it is done, because it reads its own wipe.
+// VoidMovedProofs ends every proof a server relies on, or could be claimed
+// on, once discovery read one of its drives since in another server that an
+// allocation holds. The proof stays ended when the drive comes back, and
+// whatever runs on the server later, so the server needs a new wipe. It
+// returns ErrHeldMarkDropped when the stored definition drops the record.
 func (c *Coordinator) VoidMovedProofs(ctx context.Context, devices []inventory.Device, custodies []ops.DeviceCustody) error {
+	drives := heldDrives(devices, custodies)
 	var failed error
 	for index := range custodies {
-		last := custodies[index].Spec.LastResult
-		if last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || custodies[index].Spec.Holder.Type == ops.HolderRelease {
+		name := custodies[index].Name
+		if spec := proofsOf(custodies[index].Spec); !endProofs(&spec, drives, name) {
 			continue
 		}
-		wiped, began := wipedDrives(last.Evidence, last.FinishedAt)
-		moved := movedDrive(devices, custodies, custodies[index].Name, wiped, began)
-		if moved == "" {
-			continue
-		}
-		failed = errors.Join(failed, ignoreNoChange(c.update(ctx, custodies[index].Name, func(custody *ops.DeviceCustody) error {
-			current := custody.Spec.LastResult
-			if current == nil || current.OperationReference != last.OperationReference || current.Fence != last.Fence || current.Phase != ops.PhaseSucceeded || custody.Spec.Holder.Type == ops.HolderRelease {
+		before, after := "", &ops.DeviceCustody{}
+		err := c.update(ctx, name, func(custody *ops.DeviceCustody) error {
+			if !endProofs(&custody.Spec, drives, name) {
 				return errNoChange
 			}
-			current.Phase, current.Reason, current.Message = ops.PhaseFailed, ReasonDriveMoved, BoundMessage("the wipe no longer proves the server clean: "+moved)
+			before = custody.ResourceVersion
 			return nil
-		})))
+		})
+		if err == nil {
+			err = c.Client.Get(ctx, client.ObjectKeyFromObject(&custodies[index]), after)
+		}
+		if err == nil && (after.ResourceVersion == before || after.Spec.WipeProof == nil) {
+			err = fmt.Errorf("%s: %w", name, ErrHeldMarkDropped)
+		}
+		failed = errors.Join(failed, client.IgnoreNotFound(ignoreNoChange(err)))
 	}
 	return failed
+}
+
+func proofsOf(spec ops.DeviceCustodySpec) ops.DeviceCustodySpec {
+	if spec.WipeProof != nil {
+		proof := *spec.WipeProof
+		spec.WipeProof = &proof
+	}
+	if spec.LastResult != nil {
+		last := *spec.LastResult
+		spec.LastResult = &last
+	}
+	return spec
+}
+
+// endProofs records on custody each proof that a moved drive ended, and
+// reports whether it changed anything. The wipe of a release that still runs
+// stays custody's last result until the release is done, because the release
+// reads it.
+func endProofs(spec *ops.DeviceCustodySpec, drives map[string][]driveReading, name string) bool {
+	changed := false
+	if proof := spec.WipeProof; proof != nil && proof.Ended == "" {
+		proof.Ended = movedDrive(drives, name, proof)
+		changed = proof.Ended != ""
+	}
+	last := spec.LastResult
+	if last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded {
+		return changed
+	}
+	ended := proofEnded(spec, last.Fence)
+	if ended == "" {
+		proof := wipeProof(last.Name, last.Fence, last.Evidence, last.FinishedAt)
+		if ended = movedDrive(drives, name, proof); ended == "" {
+			return changed
+		}
+		if spec.WipeProof == nil || spec.WipeProof.Fence < proof.Fence {
+			proof.Ended = ended
+			spec.WipeProof, changed = proof, true
+		}
+	}
+	if spec.Holder.Type != ops.HolderRelease {
+		last.Phase, last.Reason, last.Message = ops.PhaseFailed, ReasonDriveMoved, BoundMessage("the wipe no longer proves the server clean: "+ended)
+		changed = true
+	}
+	return changed
 }
 
 // Ending reports custody that is being deleted and will go. Custody of a

@@ -317,6 +317,35 @@ spec:
                     x-kubernetes-list-type: set
                 required:
                 - allocation
+              wipeProof:
+                type: object
+                properties:
+                  wipe:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  fence:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  began:
+                    type: string
+                    format: date-time
+                  driveSerials:
+                    type: array
+                    maxItems: 1024
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    x-kubernetes-list-type: set
+                  ended:
+                    type: string
+                    maxLength: 1024
+                required:
+                - wipe
+                - fence
+                - began
             required:
             - deviceRef
             - holder

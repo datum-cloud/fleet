@@ -18,6 +18,7 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/simwork"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -560,12 +561,88 @@ func TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere(t *testing.T) {
 				}
 			}
 			bound, err := env.allocator.Allocate(env.ctx, env.request(3))
-			if test.bound && (err != nil || bound.Spec.CleanHandoff == nil) || !test.bound && !errors.Is(err, ErrPhysicalInputs) {
+			if test.bound && (err != nil || bound.Spec.CleanHandoff == nil) || !test.bound && !errors.Is(err, ErrInsufficientCapacity) {
 				t.Fatalf("the next customer's request = %+v, %v", bound, err)
+			}
+			if !test.bound {
+				if available := apiMeta.FindStatusCondition(env.capacity(device.Name).Status.Conditions, custody.ConditionAvailable); available == nil || available.Status != metav1.ConditionFalse || available.Reason != "WipeProofEnded" || !strings.Contains(available.Message, other.Name) {
+					t.Fatalf("the capacity says %+v", available)
+				}
 			}
 			if wipe := (&ops.DeviceWipe{}); env.admin.Get(env.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(first.Name, 1)}, wipe) != nil || wipe.Status.Phase != ops.PhaseSucceeded {
 				t.Fatalf("the wipe's own record changed: %+v", wipe.Status)
 			}
 		})
+	}
+}
+
+// wiped returns a physical server that a release wiped and freed.
+func wiped(t *testing.T) (*env, *inventory.Device) {
+	t.Helper()
+	env := startEnv(t)
+	device := env.server(1)
+	storage := cleaning.StorageOf(device)
+	storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
+	first, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.release(first, machine(1))
+	env.allocator.PhysicalHTTPS = true
+	return env, device
+}
+
+// TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain deletes the
+// custody of a wiped server. Custody is kept for its mark and is still
+// Terminating when the next customer asks.
+func TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain(t *testing.T) {
+	env, device := wiped(t)
+	if err := env.admin.Delete(env.ctx, env.custody(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.loop.Pass(env.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state := env.custody(device.Name); state == nil || state.DeletionTimestamp.IsZero() {
+		t.Fatalf("custody = %+v, so nothing is tested", state)
+	}
+	if bound, err := env.allocator.Allocate(env.ctx, env.request(2)); err != nil || bound.Spec.CleanHandoff == nil {
+		t.Fatalf("the next customer's request = %+v, %v", bound, err)
+	}
+}
+
+// TestTheNextReleaseReplacesAnEndedProof ends the proof a customer's server
+// was claimed on. The release of that server wipes it again, and the next
+// customer is bound on the new wipe.
+func TestTheNextReleaseReplacesAnEndedProof(t *testing.T) {
+	env, device := wiped(t)
+	second, err := env.allocator.Allocate(env.ctx, env.request(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := env.custody(device.Name)
+	if proof := state.Spec.WipeProof; proof == nil || proof.Wipe != second.Spec.CleanHandoff.Wipe || proof.Fence != second.Spec.CleanHandoff.Fence || len(proof.DriveSerials) != 1 {
+		t.Fatalf("custody records %+v for %+v", state.Spec.WipeProof, second.Spec.CleanHandoff)
+	}
+	state.Spec.WipeProof.Ended = "a drive moved"
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	env.release(second, machine(2))
+	third, err := env.allocator.Allocate(env.ctx, env.request(3))
+	if err != nil || third.Spec.CleanHandoff.Wipe == second.Spec.CleanHandoff.Wipe {
+		t.Fatalf("the next customer's request = %+v, %v", third, err)
+	}
+	if proof := env.custody(device.Name).Spec.WipeProof; proof.Ended != "" || proof.Wipe != third.Spec.CleanHandoff.Wipe {
+		t.Fatalf("custody records %+v", proof)
 	}
 }

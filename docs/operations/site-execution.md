@@ -708,8 +708,8 @@ drive. Drives that were already overwritten stay so. The server is left powered
 on: power it off by hand once the window is closed.
 
 **Before you roll back the `DeviceCustody` CRD,** roll back the manager. The
-earlier definition drops the marks of used servers, and the manager of this
-build needs them.
+earlier definition drops the marks of used servers and the record of the wipe
+each was claimed on, and the manager of this build needs both.
 
 **Before you roll back the `BootWindow` CRD or the endpoint,** delete every
 erase window. The earlier CRD does not know the purpose `Erase`, so the API
@@ -739,12 +739,28 @@ most five minutes.
 **When a wipe fails,** the server stays held, and the `DeviceWipe` message names
 each drive that was not finished by serial number, or says that this is
 unknown. The site powers the server
-off, and the message says whether it could. It leaves the power alone in three
-cases: the setting was turned off, the BMC no longer passes the site's checks
-after a restart, or a newer operation has the server.
+off, and the message says whether it could. It leaves the power alone in four
+cases: the erase window was requested and never shown open, the setting was
+turned off, the BMC no longer passes the site's checks after a restart, or a
+newer operation has the server.
 The release tries three times in all. Then a person decides. A drive that is
 missing, was swapped, or does not read back needs a replacement before the
 server can be cleaned.
+
+**When a capacity says `WipeProofEnded`,** discovery read one of the server's
+drives in a server that a customer holds, after the last wipe began. Custody's
+last result then says `DriveMoved`, unless a later operation replaced it. The
+message names the drive and the other server. The wipe counts for nothing any
+more, also once the drive is back.
+
+- If a customer holds the server whose proof ended, its capacity reads `Held`,
+  and its next installation is refused with the same message. Deleting the
+  Machine wipes it again.
+- If nobody holds it, there is no safe way back today. Fleet cannot wipe a server
+  that no Machine holds, so keep it out of use. Do not edit custody to offer it
+  again.
+
+See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
 
 **What it does not do.** It erases NVMe drives only. A server with a SATA or SAS
 drive in its plan is refused before anything is sent, and stays held. It

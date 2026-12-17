@@ -20,8 +20,9 @@ import (
 
 // handoffWipe stores a wipe as the coordinator leaves one that succeeded at
 // the fence, under the allocation's pinned policy and drive manifest, and
-// returns the proof that names it. mutate changes the wipe before it is
-// stored, to make one that proves nothing.
+// returns the proof that names it. Custody records the wipe, as a claim on it
+// leaves it. mutate changes the wipe before it is stored, to make one that
+// proves nothing.
 func (e *env) handoffWipe(device *inventory.Device, target *metal.MachineAllocationSpec, name string, fence int64, mutate func(*ops.DeviceWipe)) *metal.CleanHandoff {
 	e.t.Helper()
 	plan, err := cleaning.Plan(target.CleaningPolicy.Spec, target.Drives, cleaning.StorageOf(device), nil)
@@ -53,6 +54,11 @@ func (e *env) handoffWipe(device *inventory.Device, target *metal.MachineAllocat
 	e.create(wipe)
 	wipe.Status = status
 	if err := e.admin.Status().Update(e.ctx, wipe); err != nil {
+		e.t.Fatal(err)
+	}
+	custody := e.custody(device.Name)
+	custody.Spec.WipeProof = wipeProof(name, fence, wipe.Status.Evidence, finished)
+	if err := e.admin.Update(e.ctx, custody); err != nil {
 		e.t.Fatal(err)
 	}
 	return &metal.CleanHandoff{Wipe: name, Fence: fence}
@@ -310,5 +316,195 @@ func TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive(t *testing.T) {
 				t.Errorf("claim on the proof = %v", err)
 			}
 		})
+	}
+}
+
+// TestAnEndedProofOutlivesLaterOperations claims a server on a wipe and then
+// moves its drive into another held server and back, with an operation that
+// replaces custody's last result before the move, while the drive is away, and
+// once it is back.
+func TestAnEndedProofOutlivesLaterOperations(t *testing.T) {
+	e := startEnv(t)
+	const fence = 4
+	for index, when := range []string{"never", "before the move", "while it is away", "once it is back"} {
+		t.Run("an operation "+when, func(t *testing.T) {
+			env, n := e.sub(t), 3800+2*index
+			device := env.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+			other := env.verified(fmt.Sprintf("server-example-%04d", n+1), uid(n+1), fmt.Sprintf("%064x", n+1))
+			if err := env.coord.Claim(env.ctx, other.Name, other.UID, fmt.Sprintf("alloc-other-%d", n)); err != nil {
+				t.Fatal(err)
+			}
+			name := fmt.Sprintf("alloc-ended-%d", n)
+			spec := serviceInstallSpec(device)
+			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
+			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			var proof *metal.CleanHandoff
+			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
+				target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
+				proof = env.handoffWipe(device, target, "wipe-"+name, fence, nil)
+				target.CleanHandoff = proof
+			})
+			wipe := &ops.DeviceWipe{}
+			if err := env.admin.Get(env.ctx, client.ObjectKey{Namespace: device.Namespace, Name: proof.Wipe}, wipe); err != nil {
+				t.Fatal(err)
+			}
+			change := func(apply func(*ops.DeviceCustodySpec)) {
+				t.Helper()
+				state := env.custody(device.Name)
+				apply(&state.Spec)
+				if err := env.admin.Update(env.ctx, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change(func(spec *ops.DeviceCustodySpec) {
+				spec.Fence, spec.WipeProof = fence, nil
+				spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: wipe.Name}, Fence: fence, Phase: ops.PhaseSucceeded, FinishedAt: *wipe.Status.FinishedAt, Evidence: wipe.Status.Evidence}
+			})
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
+			gates := func() map[string]*Refusal {
+				return map[string]*Refusal{
+					"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: env.admin, Operation: operation}),
+					"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, device, operation),
+				}
+			}
+			for gate, refusal := range gates() {
+				if refusal == nil || !strings.Contains(refusal.Message, "custody does not record") {
+					t.Fatalf("%s with no claim recorded = %+v", gate, refusal)
+				}
+			}
+			if err := env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, name, proof.Wipe, fence); err != nil {
+				t.Fatal(err)
+			}
+			for gate, refusal := range gates() {
+				if refusal != nil {
+					t.Fatalf("%s before the move = %v", gate, refusal)
+				}
+			}
+			operate := func(at string) {
+				if at == when {
+					change(func(spec *ops.DeviceCustodySpec) {
+						spec.Fence++
+						spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DevicePowerOperation", Name: "power-example"}, Fence: spec.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(env.clock.Now())}
+					})
+				}
+			}
+			read := func(serial string, at time.Time) {
+				t.Helper()
+				if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(other), other); err != nil {
+					t.Fatal(err)
+				}
+				other.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = serial
+				other.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(at)
+				if err := env.admin.Status().Update(env.ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.voidMovedProofs(env.coord); err != nil {
+					t.Fatal(err)
+				}
+			}
+			operate("before the move")
+			read(cleaning.StorageOf(device).Drives[0].SerialNumber, wipe.Status.FinishedAt.Add(time.Minute))
+			operate("while it is away")
+			read("EXAMPLE-ITS-OWN", wipe.Status.FinishedAt.Add(time.Hour))
+			operate("once it is back")
+			for gate, refusal := range gates() {
+				if refusal == nil || refusal.Retry || refusal.Reason != ReasonTargetDisks || !strings.Contains(refusal.Message, "was read in server "+other.Name) {
+					t.Errorf("%s = %+v", gate, refusal)
+				}
+			}
+		})
+	}
+}
+
+func (e *env) voidMovedProofs(coord *Coordinator) error {
+	e.t.Helper()
+	var devices inventory.DeviceList
+	var custodies ops.DeviceCustodyList
+	if err := errors.Join(e.admin.List(e.ctx, &devices, client.InNamespace("default")), e.admin.List(e.ctx, &custodies, client.InNamespace("default"))); err != nil {
+		e.t.Fatal(err)
+	}
+	return coord.VoidMovedProofs(e.ctx, devices.Items, custodies.Items)
+}
+
+// TestAnOlderDefinitionThatDropsAWipesProofIsReported claims a server on a
+// wipe, and ends a wipe's proof, while the API server drops the record.
+func TestAnOlderDefinitionThatDropsAWipesProofIsReported(t *testing.T) {
+	e := startEnv(t)
+	device, other := e.verified("server-example-3901", uid(3901), testKeyA), e.verified("server-example-3902", uid(3902), fmt.Sprintf("%064x", 3902))
+	evidence := &runtime.RawExtension{Raw: []byte(encode(t, ops.WipeEvidence{Drives: []ops.DriveWipeEvidence{{Name: "disk-0", SerialNumber: "EXAMPLE-MOVED"}}}))}
+	state := e.custody(device.Name)
+	state.Spec.Fence = 1
+	state.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe-example"}, Fence: 1, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(e.clock.Now().Add(-time.Hour)), Evidence: evidence}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	for name, older := range map[string]pruning{"neither field": {Client: e.admin}, "only the mark": {Client: e.admin, keepsHeld: true}} {
+		if err := e.coordinator(older).ClaimAfterWipe(e.ctx, device.Name, device.UID, "alloc-3901", "wipe-example", 1); !errors.Is(err, ErrHeldMarkDropped) {
+			t.Fatalf("a claim on a wipe while the definition knows %s = %v", name, err)
+		}
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("the refused claim took the server: %+v", holder)
+	}
+	if err := e.coord.Claim(e.ctx, other.Name, other.UID, "alloc-3902"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(other), other); err != nil {
+		t.Fatal(err)
+	}
+	other.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = "EXAMPLE-MOVED"
+	if err := e.admin.Status().Update(e.ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.voidMovedProofs(e.coordinator(pruning{Client: e.admin})); !errors.Is(err, ErrHeldMarkDropped) {
+		t.Fatalf("an ended proof that was dropped = %v", err)
+	}
+}
+
+// TestEndingProofsTakesOnePassOverTheServers would take more than 20 seconds
+// with a search over every server for every proof.
+func TestEndingProofsTakesOnePassOverTheServers(t *testing.T) {
+	const servers, within = 4000, 5 * time.Second
+	var devices []inventory.Device
+	var custodies []ops.DeviceCustody
+	for n := range servers {
+		device := inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("server-example-%04d", n)}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(n)}}}
+		storage := &inventory.ObservedStorage{}
+		var serials []string
+		for drive := range 4 {
+			serial := fmt.Sprintf("example-%04d-%d", n, drive)
+			storage.Drives, serials = append(storage.Drives, inventory.ObservedDrive{SerialNumber: serial, CapacityBytes: 1 << 40}), append(serials, serial)
+		}
+		device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.Now(), Systems: []inventory.ObservedSystem{{UUID: uid(n), Storage: storage}}}}
+		devices = append(devices, device)
+		custodies = append(custodies, ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name}, Spec: ops.DeviceCustodySpec{
+			Holder: ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "alloc-" + device.Name}}, WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 1, DriveSerials: serials}}})
+	}
+	began := time.Now()
+	if err := (&Coordinator{}).VoidMovedProofs(context.Background(), devices, custodies); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > within {
+		t.Fatalf("a pass over %d servers took %s", servers, took)
+	}
+}
+
+func TestAServerWhoseProofEndedIsNotOffered(t *testing.T) {
+	wiped := func(fence int64, phase ops.Phase) *ops.OperationResult {
+		return &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe"}, Fence: fence, Phase: phase}
+	}
+	for name, test := range map[string]struct {
+		ended string
+		last  *ops.OperationResult
+		want  string
+	}{
+		"ended":                      {"a drive moved", wiped(4, ops.PhaseFailed), "a drive moved"},
+		"ended, then a power action": {"a drive moved", &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DevicePowerOperation", Name: "power"}, Fence: 5, Phase: ops.PhaseSucceeded}, "a drive moved"},
+		"wiped again since":          {"a drive moved", wiped(5, ops.PhaseSucceeded), ""},
+		"not ended":                  {"", wiped(4, ops.PhaseSucceeded), ""},
+	} {
+		if got := unproven(&ops.DeviceCustodySpec{WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 4, Ended: test.ended}, LastResult: test.last}); got != test.want {
+			t.Errorf("%s = %q, want %q", name, got, test.want)
+		}
 	}
 }

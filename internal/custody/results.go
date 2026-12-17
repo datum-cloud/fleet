@@ -252,6 +252,10 @@ func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, dev
 	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true)
 }
 
+// ClaimAfterWipe claims a Device on the verified wipe admitted at fence, and
+// records that wipe, so its proof can still end while the allocation holds the
+// Device. It returns ErrHeldMarkDropped while the stored definition drops the
+// record.
 func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
 	if wipe == "" || fence < 1 {
 		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
@@ -285,11 +289,13 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence {
 				return fmt.Errorf("%w: the verified wipe is no longer current", ErrUnavailable)
 			}
-			if moved, err := movedSince(ctx, c.Client, device, fence, last.Evidence, last.FinishedAt); err != nil {
+			proof := wipeProof(wipe, fence, last.Evidence, last.FinishedAt)
+			if moved, err := movedSince(ctx, c.Client, device, proof, false); err != nil {
 				return err
 			} else if moved != "" {
 				return fmt.Errorf("%w: %s", ErrUnavailable, moved)
 			}
+			spec.WipeProof = proof
 		}
 		switch {
 		case inventory.LifecycleOf(device) != inventory.DeviceActive:
@@ -324,7 +330,7 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return err
 		}
 		spec.Holder = holder
-		if neverHeld {
+		if neverHeld || wipe != "" {
 			return c.keepsMark(ctx, custody)
 		}
 		return nil

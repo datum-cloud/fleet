@@ -2320,13 +2320,17 @@ whose records were all deleted before that cannot be recognized.
 With an older definition the API server drops the mark, and the coordinator
 reports an error on every pass over such a Device until the definition is
 there. It still delivers that Device's operations, so customers who have a
-server are served. No server is claimed without a wipe meanwhile: such a claim
-first asks the API server whether it would keep the mark.
+server are served. No physical server is claimed for an installation meanwhile,
+with a wipe or without: such a claim first asks the API server whether it would
+keep the mark and the [wipe's proof](#a-wipes-proof-follows-its-drives).
 
 **Rolling back.** Roll back the manager first, and the definition after it, so
-this manager never runs with a definition that drops marks. An earlier manager drops the mark from custody it writes, and deletes
-custody whose Device is gone. So delete no records or Devices while the manager
-is rolled back. The next manager marks the servers again from the records.
+this manager never runs with a definition that drops marks. An earlier manager
+drops the mark from custody it writes, and deletes custody whose Device is gone.
+So delete no records or Devices while the manager is rolled back. The next
+manager marks the servers again from the records. It cannot restore a wipe's
+proof that was dropped, so it refuses new installations on a server that was
+claimed on that wipe until its next release.
 
 **Allocation-only customers are not covered.** An allocation-only customer
 reaches the server outside Fleet, and neither its bind nor its release wipes
@@ -2354,6 +2358,7 @@ message names, and the old record if there is one.
 `TestAServerThatIsNotIdentifiedIsNeverTakenAsNew`,
 `TestAServerIsLookedUpAgainOnceItsDrivesAreRead`,
 `TestAMarkedServersNameStaysUsable`,
+`TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain`,
 `TestAnAllocationThatNeverHeldItsDeviceIsDeleted` and
 `TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord` cover it.
 
@@ -2363,18 +2368,37 @@ A wipe proves a server clean only while its drives stay put. A drive can be
 moved into a server that a customer holds and back again, and the drive list
 then matches the wipe once more.
 
-- On each pass the coordinator compares every wipe that is a server's last
-  result with what discovery last read in the servers that allocations hold.
-  When it finds a wiped drive there, in a read made after the wipe began, it
-  turns that last result into `Failed` with reason `DriveMoved`. The
-  `DeviceWipe` itself keeps its status.
-- This is final. The server needs a new wipe also when the drive is back, and
-  only a release makes one. So the server stays unsold until a person settles
-  it.
-- A claim on a wipe, and the admission and dispatch of an installation, make
-  the same comparison with what is stored at that moment.
+- A claim on a wipe records that wipe in custody, as `spec.wipeProof`: its name
+  and fence, when it began and the serial number of each drive. No operation
+  replaces the record.
+- On each pass the coordinator looks up the drives of every such record, and of
+  every wipe that is a server's last result, in what discovery last read in the
+  servers that allocations hold. When one was read there after the wipe began,
+  it writes why to `spec.wipeProof.ended`. A wipe that is the last result also
+  turns into `Failed` there with reason `DriveMoved`. The `DeviceWipe` itself
+  keeps its status.
+- This is final, also when the drive is back and whatever runs on the server
+  later. Only a later wipe proves the server clean again.
+- A claim on a wipe, and the admission and dispatch of an installation, read the
+  record and make the same comparison with what is stored at that moment. An
+  installation is also refused when custody does not record the wipe that the
+  allocation names, as after custody was lost and created again.
 - A read from before the wipe changes nothing, so a drive that moved and was
   then wiped in its new place passes.
+- With a `DeviceCustody` definition that drops the record, no server is claimed
+  on a wipe, no installation that rests on one is admitted, and the coordinator
+  reports an ended proof it could not keep.
+
+**The way back.**
+
+- **A server that a customer holds.** Its installations are refused, and its
+  power still works. Delete the Machine. Its release wipes the server again, and
+  that wipe replaces the ended proof.
+- **A free server.** There is no safe way back today. Only a release makes a
+  wipe that counts, and a server nobody holds has none. It stays out of use: its
+  capacity reads `Available` `False` with reason `WipeProofEnded`, and the
+  server status says the same. Do not edit custody to revive the proof. That
+  would hand the next customer a server nothing shows to be clean.
 
 **What it cannot see.** Discovery reads each server every hour and keeps only
 its last read. These are not detected:
@@ -2383,15 +2407,20 @@ its last read. These are not detected:
   server;
 - a read that showed the drive, and was replaced by a later one while no
   manager ran;
+- a drive in a held server whose storage discovery has not read, or whose
+  discovered system UUID differs from the one its Device records: the comparison
+  skips that server;
 - a drive that was used in a server Fleet does not know, or in another provider
   namespace;
 - a drive that a BMC does not report, or reports with no serial number or a
   placeholder.
 
 Whoever moves a drive out of a customer's server must wipe it before it goes
-into another one. A drive that moves between two servers after both were
-claimed and installed is not checked at all.
+into another one.
 
+`TestAnEndedProofOutlivesLaterOperations`,
+`TestTheNextReleaseReplacesAnEndedProof`,
+`TestAnOlderDefinitionThatDropsAWipesProofIsReported`,
 `TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere` and
 `TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive` cover it.
 
@@ -2447,10 +2476,13 @@ It gives up when the installer has posted nothing for 35 minutes.
 **The end.** On `erased` the worker shows the server off, reads its identity
 once more, closes the window and records each drive. While the BMC does not
 answer that identity read, the worker repeats it every 30 seconds for up to 10
-minutes, because a failure there throws away a finished erase. An identity
+minutes, because a failure there throws away a finished erase. It also repeats
+an answer with no system UUID or no serial number. An identity
 other than the admitted one fails the wipe at once. Any failure closes the
 window first, which stops an installer that is still writing, then clears the
-boot override and forces the server off. There are two exceptions. When a newer
+boot override and forces the server off. There are three exceptions. When the
+erase window was requested and never shown open, nothing was sent to the server,
+so its power is left as it is. When a newer
 operation holds the Device, the worker closes only its own window and sends the
 server nothing. When a site process that takes over a begun wipe refuses it,
 because the setting is off or the BMC's key differs, it also closes only the

@@ -86,8 +86,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 					return false, err
 				}
-				uid := allocation.UID
-				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+				uid, version := allocation.UID, allocation.ResourceVersion
+				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); apierrors.IsConflict(err) {
+					return false, nil
+				} else if err != nil && !apierrors.IsNotFound(err) {
 					return false, err
 				}
 				return true, nil

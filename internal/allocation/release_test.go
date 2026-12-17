@@ -341,3 +341,38 @@ func TestACurrentCustomerIsServedWhileMarksAreDropped(t *testing.T) {
 	}
 	t.Fatalf("dropped mark reported %v, custody %+v", reported, e.custody(device.Name).Spec)
 }
+
+type changedMeanwhile struct{ client.Client }
+
+func (c changedMeanwhile) Delete(ctx context.Context, object client.Object, options ...client.DeleteOption) error {
+	if allocation, ok := object.(*fleetv1.MachineAllocation); ok {
+		current := &fleetv1.MachineAllocation{}
+		if err := c.Client.Get(ctx, client.ObjectKeyFromObject(allocation), current); err != nil {
+			return err
+		}
+		current.Status.Phase = fleetv1.AllocationActive
+		if err := c.Client.Status().Update(ctx, current); err != nil {
+			return err
+		}
+	}
+	return c.Client.Delete(ctx, object, options...)
+}
+
+// TestAnAllocationThatChangedIsNotDeletedByItsRelease turns an allocation
+// Active between the release's check and its delete.
+func TestAnAllocationThatChangedIsNotDeletedByItsRelease(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	allocation, err := e.allocator.newAllocation(e.ctx, e.request(1), e.capacity(device.Name), e.device(device.Name), fleetv1.Hardware{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.create(allocation)
+	e.allocator.Provider = changedMeanwhile{e.admin}
+	if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); err != nil || released {
+		t.Fatalf("release = %v, %v", released, err)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil || allocation.Status.Phase != fleetv1.AllocationActive {
+		t.Fatalf("allocation = %+v, %v", allocation.Status, err)
+	}
+}

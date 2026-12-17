@@ -148,7 +148,7 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 	if named.Status.FinishedAt != nil {
 		finished = *named.Status.FinishedAt
 	}
-	moved, err := movedSince(ctx, admission.Reader, device, proof.Fence, named.Status.Evidence, finished)
+	moved, err := movedSince(ctx, admission.Reader, device, wipeProof(proof.Wipe, proof.Fence, named.Status.Evidence, finished), true)
 	if err != nil {
 		return undecided(ReasonTargetDisks, "waiting: the servers that customers hold could not be read: %v", err)
 	}

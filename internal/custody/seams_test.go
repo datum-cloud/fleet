@@ -261,9 +261,12 @@ func TestCapacityProjection(t *testing.T) {
 			again.UID = "plan-uid-2"
 			in.CurrentPlan = CurrentPlanInput{Plan: &again, Reference: ops.ApprovedPlanReference{PlanReference: pinned.PlanReference, Approval: ApprovalName(&again)}}
 		}, 0, "PlanChanged", metav1.ConditionFalse},
-		"discovery old":           {func(in *CapacityInputs) { in.Discovery.Current = false }, 1, "DiscoveryNotCurrent", metav1.ConditionFalse},
-		"key changed":             {func(in *CapacityInputs) { in.Discovery.KeyDigest = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
-		"serial changed":          {func(in *CapacityInputs) { in.DeviceSerial = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"discovery old":  {func(in *CapacityInputs) { in.Discovery.Current = false }, 1, "DiscoveryNotCurrent", metav1.ConditionFalse},
+		"key changed":    {func(in *CapacityInputs) { in.Discovery.KeyDigest = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"serial changed": {func(in *CapacityInputs) { in.DeviceSerial = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"wipe proof ended": {func(in *CapacityInputs) {
+			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 1, Ended: "a drive moved"}}
+		}, 2, "WipeProofEnded", metav1.ConditionFalse},
 		"custody missing":         {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
 		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
 		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},

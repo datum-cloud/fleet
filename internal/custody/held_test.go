@@ -253,18 +253,24 @@ func TestAnUpgradeMarksServersThatWereUsedBefore(t *testing.T) {
 	})
 }
 
-type pruning struct{ client.Client }
+type pruning struct {
+	client.Client
+	keepsHeld bool
+}
 
 func (p pruning) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
 	if asked, ok := object.(*unstructured.Unstructured); ok && asked.GetKind() == "DeviceCustody" {
-		unstructured.RemoveNestedField(asked.Object, "spec", "held")
+		unstructured.RemoveNestedField(asked.Object, "spec", "wipeProof")
+		if !p.keepsHeld {
+			unstructured.RemoveNestedField(asked.Object, "spec", "held")
+		}
 	}
 	custody, ok := object.(*ops.DeviceCustody)
 	if !ok {
 		return p.Client.Update(ctx, object, options...)
 	}
 	held := custody.Spec.Held
-	custody.Spec.Held = nil
+	custody.Spec.Held, custody.Spec.WipeProof = nil, nil
 	err := p.Client.Update(ctx, custody, options...)
 	custody.Spec.Held = held
 	return err
@@ -275,7 +281,7 @@ func (p pruning) Update(ctx context.Context, object client.Object, options ...cl
 func TestAnOlderDefinitionThatDropsTheMarkIsReported(t *testing.T) {
 	e := startEnv(t)
 	device := e.verified("server-example-661", uid(661), testKeyA)
-	e.coord = e.coordinator(pruning{e.admin})
+	e.coord = e.coordinator(pruning{Client: e.admin})
 	if err := e.coord.ClaimNeverHeld(e.ctx, device.Name, device.UID, "alloc-661"); !errors.Is(err, ErrHeldMarkDropped) {
 		t.Fatalf("a claim with no wipe while marks are dropped = %v", err)
 	}
@@ -402,7 +408,7 @@ func TestAServerIsLookedUpAgainOnceItsDrivesAreRead(t *testing.T) {
 }
 
 func TestAPlaceholderSerialNumberMatchesNoOtherServer(t *testing.T) {
-	for _, serial := range []string{"0000000000000000", "0000_0000_0000_0000.", " Unknown ", "N/A", "Default string", "To Be Filled By O.E.M.", "FFFFFFFF", "----"} {
+	for _, serial := range []string{"0000000000000000", "0000_0000_0000_0000.", " Unknown ", "N/A", "Default string", "To Be Filled By O.E.M.", "FFFFFFFF", "----", "0", "0123456789", "123456789", "Not Present", "INVALID", "03000200-0400-0500-0006-000700080009"} {
 		if key := identityKey(serial); key != "" {
 			t.Errorf("%q counts as the identity %q", serial, key)
 		}

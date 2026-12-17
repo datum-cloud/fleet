@@ -24,12 +24,13 @@ import (
 var ErrServerUnknown = errors.New("custody: the Device does not identify its server")
 
 // ErrHeldMarkDropped means that the stored DeviceCustody definition is older
-// than spec.held.
-var ErrHeldMarkDropped = errors.New("custody: the API server dropped the mark that an allocation held the server; roll out the DeviceCustody definition first")
+// than spec.held and spec.wipeProof.
+var ErrHeldMarkDropped = errors.New("custody: the API server dropped the record of the server's earlier use; roll out the DeviceCustody definition first")
 
 const maxHeldIdentities = 1024
 
-var placeholderIdentities = []string{"unknown", "none", "n/a", "na", "null", "not specified", "not available", "default string", "to be filled by o.e.m.", "system serial number", "serial number"}
+var placeholderIdentities = []string{"unknown", "none", "n/a", "na", "null", "not specified", "not available", "not present", "invalid", "default string", "to be filled by o.e.m.", "system serial number", "serial number",
+	"0", "123456789", "0123456789", "03000200-0400-0500-0006-000700080009"}
 
 // identityKey is the form identities are compared in, or "" for a value that
 // identifies nothing: a blank, a placeholder, or one character repeated.
@@ -275,7 +276,7 @@ func (c *Coordinator) markHeld(ctx context.Context, custody *ops.DeviceCustody, 
 }
 
 // keepsMark asks the API server, without storing anything, whether it would
-// keep the mark custody is about to be written with. A conflict decides
+// keep the mark and the wipe's proof that custody is about to be written with. A conflict decides
 // nothing, because the write that follows meets it too.
 func (c *Coordinator) keepsMark(ctx context.Context, custody *ops.DeviceCustody) error {
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(custody)
@@ -289,7 +290,9 @@ func (c *Coordinator) keepsMark(ctx context.Context, custody *ops.DeviceCustody)
 	} else if err != nil {
 		return err
 	}
-	if _, kept, err := unstructured.NestedMap(asked.Object, "spec", "held"); err != nil || !kept {
+	_, held, err := unstructured.NestedMap(asked.Object, "spec", "held")
+	_, proof, proofErr := unstructured.NestedMap(asked.Object, "spec", "wipeProof")
+	if err := errors.Join(err, proofErr); err != nil || !held || (custody.Spec.WipeProof != nil && !proof) {
 		return errors.Join(ErrHeldMarkDropped, err)
 	}
 	return nil
