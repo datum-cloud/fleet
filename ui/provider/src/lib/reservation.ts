@@ -187,6 +187,8 @@ export interface AllocationRecord {
     machineRef: { namespace: string; name: string };
     /** Made through a reserved-only offering: the capacity's release policy applies to it. */
     reservedOnly?: boolean;
+    /** What Fleet accepted: the offering the allocation was made through. */
+    accepted?: { machineOfferingRef?: { name: string } };
     /** Made for an allocation-only server: never shared. */
     allocationOnly?: boolean;
   };
@@ -239,6 +241,7 @@ export function withBinding(capacity: MachineCapacity, records?: AllocationRecor
     machineConsumer: consumerRef,
     ...(phase && phase !== 'Released' && { machinePhase: phase }),
     ...(bound[0].spec.reservedOnly && { machineReservedOnly: true }),
+    ...(bound[0].spec.accepted?.machineOfferingRef?.name && { machineOffering: bound[0].spec.accepted.machineOfferingRef.name }),
     ...(bound[0].spec.allocationOnly && { machineAllocationOnly: true }),
     ...(reclaim && { machineReclaim: reclaim }),
   };
