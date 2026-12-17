@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
@@ -53,8 +52,6 @@ type FleetCollector struct {
 	client      *http.Client
 	metrics     *Collector
 	gate        chan struct{}
-	mu          sync.Mutex
-	authBlocked bool
 	timeout     time.Duration
 	now         func() time.Time
 
@@ -158,11 +155,6 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 		return nil, errFleetRead
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		read.collector.mu.Lock()
-		read.collector.authBlocked = true
-		read.collector.mu.Unlock()
-	}
 	if response.StatusCode != http.StatusOK {
 		return nil, errFleetRead
 	}
@@ -429,12 +421,6 @@ func (collector *FleetCollector) Collect(ch chan<- prometheus.Metric) {
 	case collector.gate <- struct{}{}:
 		defer func() { <-collector.gate }()
 	default:
-		return
-	}
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), collector.timeout)

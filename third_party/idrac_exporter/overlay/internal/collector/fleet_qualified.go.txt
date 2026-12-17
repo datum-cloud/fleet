@@ -20,10 +20,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	}
 	ctx, cancel := context.WithTimeout(ctx, collector.timeout)
 	defer cancel()
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked || guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
+	if guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
 		return nil, errFleetRead
 	}
 	if assignment.Validate() != nil {
