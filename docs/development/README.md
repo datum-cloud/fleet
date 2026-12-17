@@ -693,6 +693,13 @@ The Installation CRD must be updated before the manager: Fleet creates no
 operation until the API stores these fields, and the Installation waits
 (`MachineNotRecorded`).
 
+When Fleet cannot start an installation yet and tries again, the Installation is
+`Pending` with a reason: `SiteUnavailable`, `AddressUnavailable`, `ServerBusy`,
+or `InstallationDelayed` for anything else. The message never carries the
+underlying error, which can name an internal address; the manager logs it. Once
+the `DeviceInstallation` exists, the Installation reports it and keeps its
+resolved image, even if the Machine is deleted.
+
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
 coordinator is the only writer of custody and operation status. Provider health,
