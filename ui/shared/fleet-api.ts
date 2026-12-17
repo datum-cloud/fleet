@@ -431,6 +431,31 @@ export interface ObservedNetworkInterface {
   speedMbps?: number;
 }
 
+/** What a server's own operating system last reported, named after its Device. Absent values are unknown. */
+export interface DeviceHostReport {
+  metadata: ObjectMeta;
+  spec: {
+    deviceRef: { name: string; uid: string };
+    systemUUID: string;
+    source: 'RunningOS' | 'BootImage';
+    observedAt: string;
+    networkPorts?: HostNetworkPort[];
+  };
+}
+
+export interface HostNetworkPort {
+  name: string;
+  macAddress: string;
+  pciAddress?: string;
+  vendorID?: string;
+  deviceID?: string;
+  model?: string;
+  driver?: string;
+  firmware?: string;
+  speedMbps?: number;
+  linkUp?: boolean;
+}
+
 export type DeviceLifecycle = 'Active' | 'Decommissioning' | 'Retired';
 
 export interface ReportedPlacement {

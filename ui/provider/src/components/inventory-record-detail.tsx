@@ -28,6 +28,7 @@ import { CapacityBar, useTelemetry } from './power-telemetry';
 import { BmcChip, BmcComparison, DiscoveryHealth, IdentityComparison, NicComparison } from './device-discovery';
 import { discovered, identityRows } from '../lib/device-discovery';
 import { DevicePowerFact, DevicePowerHistory } from './device-power';
+import { HostNetworkPorts } from './host-network-ports';
 import { DeviceUsage } from './device-usage';
 
 export type DetailKind = 'Site' | 'Device' | 'Facility' | 'Rack' | 'DeviceClaim' | 'Cable' | 'PowerFeed' | 'Manufacturer' | 'DeviceType';
@@ -178,6 +179,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
           {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
           {nicsObserved ? <NicComparison device={device} />
             : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
+          {!!device.spec.bmc && <HostNetworkPorts device={device} />}
         </FactSection>
         {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
           <Facts items={[
