@@ -75,10 +75,10 @@ func PhysicalWipeProven(wipe *ops.DeviceWipe, evidence *runtime.RawExtension) er
 }
 
 // What an installation's status says of a clean handoff that does not hold.
-// The customer reads it, so it names nothing outside its own server.
+// The customer reads the same of it, so it names nothing outside its own server.
 const (
-	uncleanServer   = "no wipe shows that this server is clean of earlier data, so it must be wiped before anything is installed"
-	uncleanDrive    = "a drive of this server was used elsewhere after its wipe, so the server must be wiped again before anything is installed"
+	UncleanServer   = "no wipe shows that this server is clean of earlier data, so it must be wiped before anything is installed"
+	UncleanDrive    = "a drive of this server was used elsewhere after its wipe, so the server must be wiped again before anything is installed"
 	uncheckedServer = "waiting: whether this server is clean of earlier data could not be checked"
 )
 
@@ -128,7 +128,7 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 			return unchecked("the records of the Device's earlier holders could not be read: %v", err)
 		}
 		if earlier != "" {
-			return unclean(uncleanServer, "%s shows the server had an earlier holder, and the allocation names no verified wipe since", earlier)
+			return unclean(UncleanServer, "%s shows the server had an earlier holder, and the allocation names no verified wipe since", earlier)
 		}
 		return nil
 	}
@@ -155,18 +155,18 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 		// A wipe admitted later belongs to a later release, so someone
 		// held the server after the wipe the allocation names.
 		if later := admittedFence(wipe.Status); later > proof.Fence {
-			return unclean(uncleanServer, "the allocation's clean handoff names wipe %s, and wipe %s was admitted after it", proof.Wipe, wipe.Name)
+			return unclean(UncleanServer, "the allocation's clean handoff names wipe %s, and wipe %s was admitted after it", proof.Wipe, wipe.Name)
 		}
 	}
 	if named == nil {
-		return unclean(uncleanServer, "the allocation's clean handoff names wipe %s, which does not exist", proof.Wipe)
+		return unclean(UncleanServer, "the allocation's clean handoff names wipe %s, which does not exist", proof.Wipe)
 	}
 	err := WipeProvesHandoff(device, allocation.Spec.CleaningPolicy, allocation.Spec.Drives, named, proof.Fence, named.Status.Evidence)
 	if err == nil {
 		err = PhysicalWipeProven(named, named.Status.Evidence)
 	}
 	if err != nil {
-		return unclean(uncleanServer, "the allocation's clean handoff is not proven by wipe %s: %v", proof.Wipe, err)
+		return unclean(UncleanServer, "the allocation's clean handoff is not proven by wipe %s: %v", proof.Wipe, err)
 	}
 	finished := metav1.Time{}
 	if named.Status.FinishedAt != nil {
@@ -177,9 +177,9 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 		return unchecked("the servers that customers hold could not be read: %v", err)
 	}
 	if moved != "" {
-		message := uncleanDrive
+		message := UncleanDrive
 		if moved == unrecordedClaim {
-			message = uncleanServer
+			message = UncleanServer
 		}
 		return unclean(message, "the allocation's clean handoff names wipe %s: %s", proof.Wipe, moved)
 	}

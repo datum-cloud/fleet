@@ -474,7 +474,8 @@ func (h InstallationHandler) consumerReader() client.Reader {
 // report writes the operation's state on the Installation and, once it
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
-// can quote a failed read of the server, so the customer reads a fixed one. A
+// can quote a failed read of the server, so the customer reads a fixed one. So
+// does the customer of one that failed: see failureMessage. A
 // success that names no allocation is not reported: the Machine could not
 // record it.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
@@ -496,7 +497,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	case phase.Ended():
 		status.Phase = InstallationFailed
 		status.CompletedAt = operation.Status.FinishedAt
-		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, orDefault(operation.Status.Reason, "InstallationFailed"), orDefault(operation.Status.Message, "The installation ended "+string(phase)+"."))
+		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, orDefault(operation.Status.Reason, "InstallationFailed"), failureMessage(operation.Status))
 	case phase == ops.PhasePending || phase == "":
 		// The coordinator may still refuse it; a refusal ends the operation.
 		message := "The installation is waiting for the server."

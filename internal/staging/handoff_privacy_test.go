@@ -217,7 +217,7 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 			if ready == nil || ready.Reason != custody.ReasonTargetDisks || !strings.Contains(ready.Message, test.reason) {
 				t.Fatalf("Ready = %+v, want %s saying %q", ready, custody.ReasonTargetDisks, test.reason)
 			}
-			if message := operation().Status.Message; message != ready.Message {
+			if message := operation().Status.Message; !strings.Contains(message, test.reason) || !strings.Contains(ready.Message, "Nothing was installed.") {
 				t.Errorf("the operation says %q and the Installation %q", message, ready.Message)
 			}
 			secret(&ops.DeviceInstallation{Status: ops.OperationStatus{Reason: operation().Status.Reason, Message: operation().Status.Message}})
