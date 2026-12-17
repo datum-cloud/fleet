@@ -698,7 +698,11 @@ When Fleet cannot start an installation yet and tries again, the Installation is
 or `InstallationDelayed` for anything else. The message never carries the
 underlying error, which can name an internal address; the manager logs it. Once
 the `DeviceInstallation` exists, the Installation reports it and keeps its
-resolved image, even if the Machine is deleted.
+resolved image, even if the Machine is deleted. While the operation waits for
+admission, the Installation says that it waits for the server, or a fixed
+sentence written for the customer; the operation's status says why. A refusal as
+`UnsupportedInstallation` says whether another image would help, or the provider
+must act first, and the manager logs the error.
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody

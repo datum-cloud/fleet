@@ -451,11 +451,26 @@ func TestAdmissionPreconditions(t *testing.T) {
 			// Another operation's bound claim is not this operation's.
 			withAddress("foreign", good),
 		}
+		logged := e.logs()
 		e.settle(device.Name)
 		for _, operation := range refused {
-			e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressMismatch)
+			input := operation.Spec.BootNetwork
+			if status := e.requirePhase(operation, ops.PhaseFailed, ReasonBootAddressMismatch); strings.Contains(status.Message, input.AddressClaim.Name) || strings.Contains(status.Message, input.Address) {
+				t.Errorf("the customer reads the claim in %q", status.Message)
+			}
+			if !strings.Contains(logged.String(), input.AddressClaim.Name) {
+				t.Errorf("the log does not name claim %s: %s", input.AddressClaim.Name, logged)
+			}
 		}
 		e.requireUntouched(device.Name, fence)
+		// No customer reads a wipe or a staff installation, so theirs keep it.
+		for _, operation := range []ops.Operation{&ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: "alloc-net-wipe-1", Namespace: "default"}, Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope(device, releaseUser, allocated("alloc-net"))}},
+			&ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: "staff-install", Namespace: "default"}}} {
+			refusal := checkAddressClaim(e.ctx, &Admission{Device: device, Reader: e.admin, Registry: e.coord.Registry, Operation: operation}, "DeviceWipe", *good)
+			if refusal == nil || refusal.Reason != ReasonBootAddressMismatch || refusal.Detail != "" || !strings.Contains(refusal.Message, good.AddressClaim.Name) || !strings.Contains(refusal.Message, good.Address) || !strings.Contains(refusal.Message, "not the operation's own") {
+				t.Errorf("%T: refusal = %+v, want the claim, its address and the cause", operation, refusal)
+			}
+		}
 		admitted := withAddress("bound", good)
 		// While IPAM cannot be read, the claim's state is unknown: the
 		// operation waits, admitted no further, and is checked again.

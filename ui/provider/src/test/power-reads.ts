@@ -24,3 +24,6 @@ export function isTrafficRead(url: string) {
 export function isSummaryRead(url: string) {
   return /\/serverstatuses\b/.test(url);
 }
+
+/** The Device page's read of what the server itself reported about its network ports. */
+export const isHostReportRead = (url: string) => /\/devicehostreports\/[^/?]+$/.test(url);

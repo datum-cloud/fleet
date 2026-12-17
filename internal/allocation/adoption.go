@@ -61,20 +61,26 @@ var (
 )
 
 // adoptionBlock is why adopted capacity cannot bind the Machine now. It is
-// transient when the cause clears without staff acting.
+// transient when the cause clears without staff acting. A customer reads a
+// transient reason, so what names another allocation is the detail.
 type adoptionBlock struct {
-	capacity, reason string
-	transient        bool
+	capacity, reason, detail string
+	transient                bool
 }
 
 func (b *adoptionBlock) Error() string {
-	return fmt.Sprintf("%s: capacity %s: %s", ErrAdoptionBlocked, b.capacity, b.reason)
+	message := fmt.Sprintf("%s: capacity %s: %s", ErrAdoptionBlocked, b.capacity, b.reason)
+	if b.detail != "" {
+		message += " (" + b.detail + ")"
+	}
+	return message
 }
 
 func (b *adoptionBlock) Is(target error) bool { return target == ErrAdoptionBlocked }
 
-// AdoptionWaits returns the reasons, without capacity names, that adopted
-// capacity is only temporarily unable to bind, from an error of Allocate.
+// AdoptionWaits returns the reasons, without the names of capacity or other
+// allocations, that adopted capacity is only temporarily unable to bind, from
+// an error of Allocate.
 func AdoptionWaits(err error) []string {
 	var reasons []string
 	var walk func(error)
@@ -207,7 +213,7 @@ func (a *Allocator) adoptable(ctx context.Context, request Request, machine *fle
 	if occupant, err := custody.Occupant(ctx, a.Provider, device); err != nil {
 		return nil, none, err
 	} else if occupant != "" {
-		return nil, none, waiting("allocation %s still names its Device", occupant)
+		return nil, none, &adoptionBlock{capacity: machine.Name, reason: "its last use has not been closed yet", detail: "allocation " + occupant + " still names its Device", transient: true}
 	}
 	if earlier, err := a.adoptedBefore(ctx, device, Name(request.Machine)); err != nil {
 		return nil, none, err

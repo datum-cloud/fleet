@@ -35,7 +35,7 @@ func adoptedInstaller(t *testing.T) (*stack, *installer) {
 	s.adopt(device.Name, consumerProject.RouteName)
 	s.allocator.PhysicalHTTPS = true
 	i := s.installer()
-	i.publishHTTPSImage()
+	i.publishHTTPSImage(imageName)
 	return s, i
 }
 

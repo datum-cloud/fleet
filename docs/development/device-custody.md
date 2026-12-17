@@ -2558,7 +2558,9 @@ It gives up when the installer has posted nothing for 35 minutes.
 once more, closes the window and records each drive. While the BMC does not
 answer that identity read, the worker repeats it every 30 seconds for up to 10
 minutes, because a failure there throws away a finished erase. It also repeats
-an answer with no system UUID or no serial number. An identity
+an answer with no system UUID or no serial number, and one with the right system
+UUID, another serial number and no SKU, because the recorded serial number can be
+the SKU. An identity
 other than the admitted one fails the wipe at once. Any failure closes the
 window first, which stops an installer that is still writing, then clears the
 boot override and forces the server off. There are three exceptions. When the
