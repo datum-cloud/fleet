@@ -3,7 +3,7 @@ import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetS
 import { displayLabel, type Named } from './display-names';
 import { namedType } from './hardware-catalog';
 import { projectRef, sameConsumer, type BindingPhase, type MachineReclaim, type PlannedStateView } from './capacity-state';
-import { serverBadgeLabel, STOPPED_RELEASE_REASONS, type ServerStateView } from './server-status';
+import { releaseStopped, serverBadgeLabel, type ServerStateView } from './server-status';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -288,7 +288,7 @@ function busyForDelete(
   capacity: Pick<MachineCapacity, 'machine' | 'machinePhase' | 'bindingUnknown'>,
   state: Pick<ServerStateView, 'stage' | 'heldBy' | 'allocationPhase' | 'operation' | 'current' | 'reasonCode'>
 ): string | undefined {
-  const releasing = state.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '') ? 'Its release has stopped' : 'Being wiped';
+  const releasing = releaseStopped(state) ? 'Its release has stopped' : state.current && state.reasonCode === 'HolderEnded' ? 'An ended allocation holds it' : 'Being wiped';
   if (capacity.machine || capacity.machinePhase) return capacity.machinePhase === 'Pending' ? 'Being allocated' : capacity.machinePhase === 'Releasing' ? releasing : 'A Machine uses it';
   if (!state.current) return capacity.bindingUnknown ? 'Allocations could not be read' : 'Its state is not known';
   if (state.stage === 'InUse') return state.allocationPhase === 'Pending' ? 'Being allocated' : 'A Machine uses it';

@@ -243,6 +243,7 @@ function SaleButton({ device }: { device: RawDevice }) {
   const capacity = useDeviceCapacity(true).byDevice?.get(device.metadata.name)?.[0];
   const blocked = useSalePermission(device.metadata.namespace ?? 'default', !!capacity);
   const projectLabel = useProjectLabels([capacity?.reservedFor, capacity?.machineProject]);
+  const { state } = useServerSummary(device);
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState('');
   const label = (capacity ? saleVerb(capacity) : 'putUp') === 'putUp' ? W.actions.putUpForSale : W.actions.takeOffSale;
@@ -251,7 +252,7 @@ function SaleButton({ device }: { device: RawDevice }) {
     {reason ? <NotBuilt label={label} reason={reason} />
       : <Button type="secondary" theme="outline" size="small" htmlType="button" onClick={() => { setDone(''); setOpen(true); }} data-testid="fleet-plugin-server-sale">{label}</Button>}
     {done && <Text size="xs" textColor="muted" role="status" data-testid="fleet-plugin-server-sale-done">{done}</Text>}
-    <SaleDialog target={open && capacity ? { capacity, label: displayLabel(device) } : undefined} onClose={() => setOpen(false)} onDone={setDone} projectLabel={projectLabel} />
+    <SaleDialog target={open && capacity ? { capacity: { ...capacity, state }, label: displayLabel(device) } : undefined} onClose={() => setOpen(false)} onDone={setDone} projectLabel={projectLabel} />
   </>;
 }
 

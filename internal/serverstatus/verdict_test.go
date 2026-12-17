@@ -440,24 +440,52 @@ func TestEveryHealthReason(t *testing.T) {
 	// Leaving the customer set releases nothing. Not knowing the set says
 	// nothing, as in every case above.
 	gone := bound(newAllocation(metal.AllocationActive))
-	gone.Customers = map[string]bool{"example-project-2": true}
+	gone.Gone = map[string]bool{"example-project": true}
 	got = run(t, "The project is no customer", gone, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Make the project a customer again, or keep the server held"})
 	if got.Reasons[1].Reason != "NotACustomer" || got.Summary != "Used by example-machine in example-project. Its project is gone or is no longer a customer." {
 		t.Errorf("no customer = %+v", got)
 	}
-	// A reclaim needs no project to start, and a pending allocation holds
-	// nothing.
-	reclaimable := newAllocation(metal.AllocationActive)
-	reclaimable.Spec.ReservedOnly = true
-	for name, allocation := range map[string]metal.MachineAllocation{"can be reclaimed": reclaimable, "is reclaimed": newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionTrue, "ReservationReleased", "")), "is pending": newAllocation("")} {
-		in := bound(allocation)
-		in.Customers = gone.Customers
-		in.Capacities[0].Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim
-		if got := Derive(in); len(got.Reasons) != 1 || got.Health != ops.HealthOK {
-			t.Errorf("an allocation that %s = %+v", name, got)
+	// A reclaim that is under way or due needs no project. The release of a
+	// deleted Machine does, also on a server that a reclaim could take back.
+	consumer := newAllocation("").Spec.ConsumerRef
+	other := consumer
+	other.Name = "example-project-2"
+	marked := cond("Reclaimed", metav1.ConditionTrue, "ReservationReleased", "")
+	unproven := cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", "")
+	const ask, remove = "Make the project a customer again, or keep the server held", "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+	for name, test := range map[string]struct {
+		allocation metal.MachineAllocation
+		reserved   *api.TypedReference
+		policy     string
+		next       string
+	}{
+		"releasing, its Machine deleted":               {newAllocation(metal.AllocationReleasing), &consumer, metal.ReservationReleaseReclaim, ask},
+		"releasing, its Machine deleted, unreserved":   {newAllocation(metal.AllocationReleasing), nil, metal.ReservationReleaseReclaim, ask},
+		"releasing, reclaimed":                         {newAllocation(metal.AllocationReleasing, marked), nil, metal.ReservationReleaseReclaim, ""},
+		"releasing, reclaimed after a refusal":         {newAllocation(metal.AllocationReleasing, unproven), nil, metal.ReservationReleaseReclaim, ""},
+		"active, reserved":                             {newAllocation(metal.AllocationActive), &consumer, metal.ReservationReleaseReclaim, remove},
+		"active, reserved, kept":                       {newAllocation(metal.AllocationActive), &consumer, metal.ReservationReleaseRetain, ask},
+		"active, no longer reserved":                   {newAllocation(metal.AllocationActive), nil, metal.ReservationReleaseReclaim, ""},
+		"active, reserved for another":                 {newAllocation(metal.AllocationActive), &other, metal.ReservationReleaseReclaim, ""},
+		"active, no longer reserved, kept":             {newAllocation(metal.AllocationActive), nil, metal.ReservationReleaseRetain, ask},
+		"active, reclaim marked, its reservation back": {newAllocation(metal.AllocationActive, marked), &consumer, metal.ReservationReleaseReclaim, remove},
+		"pending": {newAllocation(""), &consumer, metal.ReservationReleaseReclaim, ""},
+	} {
+		test.allocation.Spec.ReservedOnly = true
+		in := bound(test.allocation)
+		in.Gone = gone.Gone
+		in.Capacities[0].Spec.ReservedFor, in.Capacities[0].Spec.ReservationReleasePolicy = test.reserved, test.policy
+		got := Derive(in)
+		reported := slices.ContainsFunc(got.Reasons, func(r ops.ServerHealthReason) bool { return r.Reason == "NotACustomer" })
+		if reported != (test.next != "") || (reported && (got.Next != test.next || got.Health != ops.HealthNeedsAction)) {
+			t.Errorf("%s: health %s, next %q, reasons %+v, want next %q", name, got.Health, got.Next, got.Reasons, test.next)
 		}
 	}
-	gone.Customers["example-project"] = true
+	shared := bound(newAllocation(metal.AllocationActive))
+	shared.Gone = gone.Gone
+	shared.Capacities[0].Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim
+	run(t, "Nothing reclaims a server sold without a reservation", shared, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: ask})
+	gone.Gone = map[string]bool{"example-project-2": true}
 	if got = run(t, "The project is a customer", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"}); len(got.Reasons) != 1 {
 		t.Errorf("reasons = %+v", got.Reasons)
 	}

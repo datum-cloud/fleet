@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SALE_WORDS as S } from '../../../shared/wording';
-import { CHANGE_REASON } from '../lib/sale-settings';
+import { CHANGE_REASON, takeOffImpact } from '../lib/sale-settings';
+import { stateOf } from '../test/server-status';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
 import { capacityMenu, type CapacityTableRow } from './capacity-table';
 import { SaleDialog, useSalePermission } from './sale-dialog';
@@ -51,6 +52,14 @@ function stub(api: Api = {}) {
 }
 
 const patches = (fetch: ReturnType<typeof stub>) => fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([url, init]) => ({ dryRun: String(url).includes('dryRun=All'), url: String(url), body: JSON.parse(String(init!.body)) }));
+
+it('says in the impact of Take off sale when a release has stopped', () => {
+  const capacity = { ...toMachineCapacity(raw()), machine: 'example-db', machinePhase: 'Releasing' as const };
+  const stopped = stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason: 'WipeFailed' }] });
+  expect(takeOffImpact({ ...capacity, state: stopped })).toEqual([S.releaseStopped]);
+  expect(takeOffImpact({ ...capacity, state: stateOf({ stage: 'Releasing' }) })).toEqual([S.releasing]);
+  expect(takeOffImpact(capacity)).toEqual([S.releasing]);
+});
 
 function show(capacity: MachineCapacity = toMachineCapacity(raw())) {
   const onDone = vi.fn();

@@ -113,6 +113,42 @@ type Projector struct {
 	// DiscoveryMaxAge defaults to the coordinator's default.
 	DiscoveryMaxAge time.Duration
 	Now             func() time.Time
+
+	departures departures
+}
+
+// customersKept is how long the last good reads of the customers count while
+// no new one succeeds.
+const customersKept = 10 * time.Minute
+
+// departures counts, for each project that holds a server, the good reads of the
+// customers in a row that did not name it. One pass at a time uses it.
+type departures struct {
+	missed map[string]int
+	at     time.Time
+}
+
+// read takes the result of one read and returns the projects that are gone: the
+// last two good reads did not name them. A failed read adds nobody, so a
+// project that became a customer since the last good one is not gone.
+func (d *departures) read(customers map[string]bool, err error, allocations []metal.MachineAllocation, now time.Time) map[string]bool {
+	if err == nil {
+		missed := map[string]int{}
+		for index := range allocations {
+			phase, project := allocations[index].Status.Phase, allocations[index].Spec.ConsumerRef.Name
+			if (phase == metal.AllocationActive || phase == metal.AllocationReleasing) && !customers[project] {
+				missed[project] = d.missed[project] + 1
+			}
+		}
+		d.missed, d.at = missed, now
+	} else if now.Sub(d.at) >= customersKept {
+		d.missed = nil
+	}
+	gone := map[string]bool{}
+	for project, reads := range d.missed {
+		gone[project] = reads > 1
+	}
+	return gone
 }
 
 func (p *Projector) now() time.Time {
@@ -151,11 +187,10 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	// Not knowing the customers costs one line of a summary, so it fails
 	// nothing.
-	var customers map[string]bool
+	var gone map[string]bool
 	if p.Customers != nil {
-		if known, err := p.Customers(ctx); err == nil {
-			customers = known
-		}
+		customers, err := p.Customers(ctx)
+		gone = p.departures.read(customers, err, allocations.Items, p.now())
 	}
 	reservations := p.Reservations
 	if reservations == nil {
@@ -212,7 +247,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
-		in.Allocations, in.Customers = allocations.Items, customers
+		in.Allocations, in.Gone = allocations.Items, gone
 		if in.Device != nil {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec

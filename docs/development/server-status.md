@@ -192,33 +192,36 @@ not need action by itself.
 
 `NotACustomer` uses the customer set that the manager already keeps from the
 provider project's ServiceConsumers. It cannot tell a deleted project from one
-that stopped being a customer. If the set cannot be read, or is empty, the last
-one stands in for ten minutes, and after that nobody is reported. It is not shown
-for a server that a reclaim can take back, or is taking back, nor by a manager in
-`single` mode.
+that stopped being a customer. A project is reported once two good reads in a
+row did not name it. While the set cannot be read, or is empty, nobody is added,
+and those already reported stay so for ten minutes. A manager in `single` mode
+reports nobody. A reclaim needs no project, so a server that one is taking back,
+or is about to, is left out. A server whose Machine was deleted is not, because
+that release waits for the project, also under the `Reclaim` policy.
 
-**Alerting.** Some states can clear by themselves:
-
-- `custody_lost`: a live Machine normally takes its server back.
-- `drive_missing` and `drive_uncovered`: the drive comes back, or the release
-  makes its last wipes and the state becomes `wipe_failed`.
-- `no_wipe_method`: the site offers network boot again.
-- `not_a_customer`: the project becomes a customer again.
-- `holder_ended`: a manager is about to undo the claim.
-
-So wait longer than the grace before an alert fires:
+**Alerting.** Wait longer than the ten-minute grace, because some states clear by
+themselves. Alert on the states that staff can fix, and only track the others:
 
 ```yaml
-- alert: FleetServersStranded
-  expr: max by (state) (fleet_stranded_servers) > 0
+- alert: FleetServersNeedStaff
+  expr: max by (state) (fleet_stranded_servers{state=~"no_wipe_method|drive_missing|drive_uncovered|no_drive_to_wipe|not_a_customer"}) > 0
   for: 30m
+- alert: FleetServersOutOfUse
+  expr: max by (state) (fleet_stranded_servers{state!~"no_wipe_method|drive_missing|drive_uncovered|no_drive_to_wipe|not_a_customer"}) > 0
+  for: 1d
+  labels:
+    severity: info
 - alert: FleetServerStatusStale
   expr: time() - max(fleet_server_status_last_pass_timestamp_seconds) > 300
   for: 5m
 ```
 
+The second alert stays on while such a server exists, because Fleet has no fix
+for those states yet. Send it where work is tracked, not to on-call. Of its
+states, `custody_lost` and `holder_ended` can clear by themselves.
+
 A pass that fails to read the servers leaves the gauge at its last values. The
-second series, the time of the last pass that read them all, shows that.
+last series, the time of the last pass that read them all, shows that.
 
 ## Reservations and MachineAssignment
 

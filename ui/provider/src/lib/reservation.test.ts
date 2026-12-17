@@ -164,6 +164,8 @@ describe('capacityActions', () => {
       expect(actions(releasing, stopped).delete?.reason).toBe('Its release has stopped');
       expect(reasonLabel(reason)).not.toBe(reason);
     }
+    // No release runs for an allocation that is over.
+    expect(actions(held, stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason: 'HolderEnded' }] })).delete?.reason).toBe('An ended allocation holds it');
     // One that waits for a drive, or whose server has another problem, goes on.
     for (const reason of ['WaitingForDrive', 'BMCUnreachable']) {
       expect(actions(releasing, stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason }] })).delete?.reason).toBe('Being wiped');

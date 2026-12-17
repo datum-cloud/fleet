@@ -116,6 +116,8 @@ export interface MachineStateInput {
   loading?: boolean;
   /** How a bound server is named; the capacity's name by default. */
   serverLabel?: (capacity: MachineCapacity | undefined, allocation: AllocationRecord) => string;
+  /** Whether Fleet's summary says that the release of a server has stopped. */
+  releaseStopped?: (capacity: MachineCapacity) => boolean;
 }
 
 const MACHINE_UID_LABEL = 'fleet.datumapis.com/machine-uid';
@@ -323,7 +325,8 @@ export function machineState(input: MachineStateInput): MachineState {
         next: serverStep(allocation, capacity, server),
       });
     }
-    return result({ kind: 'Releasing', label: on(MACHINE_WORDS.releasing.staff, '') ?? MACHINE_WORDS.releasing.staff, short: MACHINE_WORDS.releasing.staff, attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
+    const stopped = capacity && allocation.status?.phase !== 'Released' && input.releaseStopped?.(capacity);
+    return result({ kind: 'Releasing', label: on(MACHINE_WORDS.releasing.staff, '') ?? MACHINE_WORDS.releasing.staff, short: MACHINE_WORDS.releasing.staff, attention: undefined, reason: stopped ? 'Deleted, but the release of its server has stopped. The server stays held.' : 'Deleted; Fleet is releasing and wiping its server.' });
   }
   // Final: the Machine is never bound again, so it waits for no server and no step offers to bind it.
   const reclaimed = reclaimedCondition(machine);

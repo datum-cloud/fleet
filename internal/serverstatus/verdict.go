@@ -59,9 +59,9 @@ type Inputs struct {
 	// Allocations are the MachineAllocations in the provider project. Derive
 	// keeps those that name the server and are not Released.
 	Allocations []metal.MachineAllocation
-	// Customers are the projects that are customers now, or nil when that is
-	// not known.
-	Customers map[string]bool
+	// Gone are the projects that hold an allocation and are no customers any
+	// more. It leaves out any project of which that is not known.
+	Gone map[string]bool
 	// Reservation is nil when the server is reserved for no one.
 	Reservation *Reservation
 	// Duplicate is true when another Device shares one of the Device's
@@ -213,19 +213,35 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 }
 
 // withoutCustomer adds that the project an allocation was made for is gone, or
-// is no longer a customer: leaving the customer set releases nothing. A reclaim
-// does not need the project to start, so capacity that one can take back, or is
-// taking back, is left out.
-func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, customers map[string]bool) verdict {
-	if customers == nil || (bound.phase != metal.AllocationActive && bound.phase != metal.AllocationReleasing) || bound.reclaim == "releasing" {
+// is no longer a customer: leaving the customer set releases nothing. A release
+// that a Machine's deletion started needs that project to go on. A reclaim does
+// not, so one that is under way or due is left out.
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, gone map[string]bool) verdict {
+	if bound.allocation == nil {
 		return v
 	}
 	spec := bound.allocation.Spec
-	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || customers[ref.Name] || (spec.ReservedOnly && capacity.Spec.ReclaimsOnReservationRelease()) {
+	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !gone[ref.Name] {
+		return v
+	}
+	next := "Make the project a customer again, or keep the server held"
+	switch bound.phase {
+	case metal.AllocationReleasing:
+		if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Reclaimed") != nil {
+			return v
+		}
+	case metal.AllocationActive:
+		if spec.ReservedOnly && capacity.Spec.ReclaimsOnReservationRelease() {
+			if reserved := capacity.Spec.ReservedFor; reserved == nil || *reserved != spec.ConsumerRef {
+				return v
+			}
+			next = "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+		}
+	default:
 		return v
 	}
 	v.findings[0].message += " Its project is gone or is no longer a customer."
-	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonNotACustomer, message: "Its project is gone or is no longer a customer, so nothing releases the server.", next: "Make the project a customer again, or keep the server held"})
+	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonNotACustomer, message: "Its project is gone or is no longer a customer, so nothing releases the server.", next: next})
 	v.warning = true
 	return v
 }
@@ -745,7 +761,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Customers)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Gone)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {

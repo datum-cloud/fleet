@@ -2,7 +2,10 @@ package serverstatus
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -93,6 +96,61 @@ func TestAHolderIsReadAgainBeforeItCountsAsOver(t *testing.T) {
 		inputs[0].Now = now
 		if got := Derive(inputs[0]); got.Reasons[0].Reason != test.reason {
 			t.Errorf("%s: reasons = %+v, want %s", name, got.Reasons, test.reason)
+		}
+	}
+}
+
+// TestAProjectIsGoneOnlyAfterTwoGoodReads never accuses a project that became
+// a customer while the customers could not be read, or that one read left out.
+func TestAProjectIsGoneOnlyAfterTwoGoodReads(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capacity := newCapacity(preparedTrue, healthyTrue, cond(custody.ConditionAvailable, metav1.ConditionFalse, "Held", "the holder is Allocation"))
+	const project, active = "example-project", metal.AllocationActive
+	type pass struct {
+		customers string // "-" is a failed read
+		after     time.Duration
+		held      string
+		gone      bool
+	}
+	for name, passes := range map[string][]pass{
+		"gone":                            {{project, 0, active, false}, {"other", 0, active, false}, {"other", 0, active, true}, {"other", 0, active, true}, {project, 0, active, false}},
+		"left out of one read":            {{project, 0, active, false}, {"other", 0, active, false}, {project, 0, active, false}, {"other", 0, active, false}},
+		"became a customer in an outage":  {{"other", 0, "", false}, {"other", 0, "", false}, {"-", time.Minute, active, false}, {"-", time.Minute, active, false}, {project, 0, active, false}},
+		"left out of the read before one": {{"other", 0, active, false}, {"-", time.Minute, active, false}, {"-", time.Minute, active, false}, {"other", 0, active, true}},
+		"gone before an outage":           {{"other", 0, active, false}, {"other", 0, active, true}, {"-", customersKept - time.Second, active, true}, {"-", time.Second, active, false}, {"other", 0, active, false}, {"other", 0, active, true}},
+		"came back in an outage":          {{"other", 0, metal.AllocationReleased, false}, {"other", 0, metal.AllocationReleased, false}, {"-", time.Minute, active, false}, {project, 0, active, false}},
+		"never read":                      {{"-", 0, active, false}, {"-", time.Hour, active, false}},
+	} {
+		clock := now
+		var served pass
+		projector := &Projector{Namespace: namespace, Now: func() time.Time { return clock }, Customers: func(context.Context) (map[string]bool, error) {
+			if served.customers == "-" {
+				return nil, errors.New("not read")
+			}
+			return map[string]bool{served.customers: true}, nil
+		}}
+		for step, next := range passes {
+			served, clock = next, clock.Add(next.after)
+			objects := []client.Object{newDevice(), capacity.DeepCopyObject().(client.Object)}
+			if next.held != "" {
+				allocation := newAllocation(next.held)
+				objects = append(objects, &allocation)
+			}
+			projector.Reader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			inputs, err := projector.Inputs(context.Background())
+			if err != nil || len(inputs) != 1 {
+				t.Fatalf("%s: %d servers, %v", name, len(inputs), err)
+			}
+			inputs[0].Custody = nil
+			got := Derive(inputs[0])
+			if gone := slices.ContainsFunc(got.Reasons, func(r ops.ServerHealthReason) bool { return r.Reason == reasonNotACustomer }); gone != next.gone {
+				t.Errorf("%s, pass %d: gone = %v, want %v", name, step+1, gone, next.gone)
+			}
 		}
 	}
 }

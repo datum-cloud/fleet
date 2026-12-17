@@ -774,6 +774,7 @@ export const SALE_WORDS = {
   offeringsUnread: 'Offerings could not be read, so which offerings sell it is not known.',
   reserved: (project: string) => `Reserved for ${project}. The reservation stays. ${project} cannot get this server for a new machine until it is put up for sale again.`,
   inUse: (machine: string, project: string) => `In use by ${machine} (${project}). It keeps running: Fleet never evicts a machine. The server comes back only when the customer releases it, and it is not offered again while off sale.`,
+  releaseStopped: 'The release of its machine has stopped, so the server stays held. It is not offered again while off sale.',
   releasing: 'Its machine is being released. Release finishes as usual; the server is then not offered again while off sale.',
   holderUnknown: 'Whether a machine holds this server could not be read. Taking it off sale never evicts one.',
   idle: 'No machine holds this server and no project has it reserved.',

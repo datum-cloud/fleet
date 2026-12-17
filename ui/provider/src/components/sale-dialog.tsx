@@ -18,6 +18,7 @@ import {
   choiceProblem, fetchCleaningPolicies, salePermission, newRequestId, offeringImpact, refusalOf, saleChanges, salePatch, saleVerb, takeOffImpact, writeSale,
   type Refusal, type SaleChoice, type SaleVerb,
 } from '../lib/sale-settings';
+import type { ServerStateView } from '../lib/server-status';
 import type { MachineCapacity } from '../types';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -33,7 +34,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 
 /** The server the dialog is for: its sale record as the page read it (with who holds it), and the name the page shows. */
 export interface SaleTarget {
-  capacity: MachineCapacity;
+  capacity: MachineCapacity & { state?: ServerStateView };
   label: string;
 }
 

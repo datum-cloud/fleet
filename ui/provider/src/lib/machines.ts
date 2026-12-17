@@ -14,7 +14,7 @@ import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
 import { plannedState } from './capacity-state';
-import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, withContestedSlot, type ServerStateView } from './server-status';
+import { indexServerStatuses, missingFrom, plannedRowState, releaseStopped, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, withContestedSlot, type ServerStateView } from './server-status';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -318,6 +318,7 @@ export function useMachinesView(project?: string): MachinesView {
           bindingError,
           loading: offerings.isPending || assignments.isPending || profiles.isPending || capacities.isPending || allocations.isPending,
           serverLabel: (capacity, allocation) => serverFor(capacity, allocation).label,
+          releaseStopped: (capacity) => releaseStopped(serverStateOf(capacity)),
         });
         const namespace = machine.metadata.namespace ?? 'default';
         const offering = machine.spec.machineClassRef.name;

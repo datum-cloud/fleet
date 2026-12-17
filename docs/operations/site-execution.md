@@ -812,6 +812,15 @@ namespace that holds the servers:
    kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{"\n"}'
    ```
 
+Each needs a role in the provider project:
+
+| To read | Role |
+| --- | --- |
+| `serverstatuses` | `fleet.datumapis.com-server-status-viewer` |
+| `machineallocations` | `metal.datumapis.com-provider`. It can also change capacities and offerings; no staff role only reads allocations |
+| `devicecustodies`, `devicewipes` | `fleet.datumapis.com-device-operations-viewer` |
+| `devices` | `fleet.datumapis.com-inventory-viewer` |
+
 Never edit custody or an allocation's status to free a server. That can hand
 one customer's disks to another.
 
@@ -820,13 +829,16 @@ one customer's disks to another.
 | `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
 | `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
-| `DriveMissing` | Discovery does not report a drive | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten-minute grace, or before the third wipe fails |
-| `DriveUncovered` | No method covers a drive | 2 | Correct the drive, or what discovery reads from it, in the same time |
+| `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
+| `DriveMissing` | The ten minutes are over and the drive is still missing. Fleet now makes wipes, which fail | 2, then `kubectl get device <server> -o yaml` | Put the same drive back before the third wipe fails. After that the reason is `WipeFailed` |
+| `DriveUncovered` | The same, for a drive that no method covers | 2 | Correct the drive, or what discovery reads from it, in the same time |
 | `NoDriveToWipe` | The plan covers no drive | 2 | Check the drives. The release goes on once discovery reports one |
 | `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted: keep it out of use |
 | `DeviceRecreated` | The Device was recorded again during the release | 2 | Keep it out of use. Do not delete a Device that is held |
-| `HolderEnded` | Custody names an allocation that is over | 3 | Keep it held. Fleet cannot free it yet |
-| `NotACustomer` | The project is gone or is no longer a customer | 1 | Make the project a customer again, or keep the server held |
+| `HolderEnded` | Custody names an allocation that is over, so no release is running | 3 | Keep it held. Fleet cannot free it yet |
+| `StillAllocated` | Custody has no holder, and an allocation that has not ended names the server | 2 and 3 | Wait, because this normally passes. If it lasts, keep the server out of use |
+| `CleaningStopped` | A release stopped for a reason that this version of the status does not know | 2 | Read the message. Keep the server held |
+| `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it |
 | `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
 | `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
 

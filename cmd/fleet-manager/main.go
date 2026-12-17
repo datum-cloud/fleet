@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"os"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -199,7 +198,7 @@ func main() {
 		must(err)
 		providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
 		must(err)
-		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical, customers(selection.Discovery, time.Now))
+		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical, customers(selection.Discovery))
 		must(err)
 		// Both need the leader lease: one coordinator writes custody.
 		if physical != nil {
