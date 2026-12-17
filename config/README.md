@@ -807,9 +807,22 @@ metrics off. A deployment can alert on these series:
 | `workqueue_depth{name}` | Keys waiting in each controller's queue |
 | `workqueue_longest_running_processor_seconds{name}` | How long the oldest running reconcile has run, so a stuck reconcile shows here |
 | `workqueue_unfinished_work_seconds{name}` | Work in progress that has not finished |
+| `fleet_manager_unsynced_watch_projects{side, group, kind}` | Projects in which the manager has not yet read a kind it watches. `side` is `project` for engaged projects and `provider` for the provider project |
 
 Only the elected leader runs controllers, so a standby replica reports no
-reconciles.
+reconciles and no unsynced kinds.
+
+A kind counts as unsynced for a short time after each start. Alert when it
+stays so, for example:
+
+```promql
+max by (side, group, kind) (fleet_manager_unsynced_watch_projects) > 0
+```
+
+held for 15 minutes. Either the kind is not installed there, or the manager
+may not list or watch it. The manager's log names the project. The series
+covers the first read only: it does not rise again when a permission is
+withdrawn or a kind is deleted later.
 
 ## Order of CRDs and manager
 
@@ -820,10 +833,13 @@ The other order also works, for an environment that installs the CRDs only
 once the manager is ready. The manager logs `if kind is a CRD, it should be
 installed before calling Start` with the kind, reports ready, and serves the
 other kinds. It looks for the missing kind every 10 seconds and serves it once
-it is installed, with no restart. A kind that is installed but lacks a field
-this manager needs is served with limits: while the Installation definition is
-an older one, new installations wait with reason `MachineNotRecorded`, and
-those already running finish. v0.0.17 and earlier exit or never become
+it is installed, with no restart. Until then
+`fleet_manager_unsynced_watch_projects` counts the projects that lack it.
+A project that serves a kind but denies the manager access keeps `/readyz`
+failing. A kind that is installed but lacks a field this manager needs is
+served with limits: while the Installation definition is an older one, new
+installations wait with reason `MachineNotRecorded`, and those already running
+finish. v0.0.17 and earlier exit or never become
 ready in that order (#701).
 
 ## Current readiness boundary

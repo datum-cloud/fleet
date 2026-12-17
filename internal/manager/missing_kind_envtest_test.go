@@ -2,19 +2,28 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,11 +46,12 @@ import (
 // one starts them all together when it lapses.
 func TestAManagerStartsBeforeAKindIsInstalled(t *testing.T) {
 	for name, held := range map[string]bool{"the lease is free": false, "an earlier pod holds the lease": true} {
-		t.Run(name, func(t *testing.T) { testManagerBeforeKind(t, held) })
+		t.Run(name, func(t *testing.T) { testManagerBeforeKind(t, held, false) })
 	}
+	t.Run("the kind may not be read", func(t *testing.T) { testManagerBeforeKind(t, false, true) })
 }
 
-func testManagerBeforeKind(t *testing.T, held bool) {
+func testManagerBeforeKind(t *testing.T, held, denied bool) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set; see docs/development/README.md")
 	}
@@ -98,11 +108,34 @@ func testManagerBeforeKind(t *testing.T, held bool) {
 	definition.SetAPIVersion("apiextensions.k8s.io/v1")
 	definition.SetKind("CustomResourceDefinition")
 	must(east.Get(ctx, client.ObjectKey{Name: "machinemanagementsessions.metal.datumapis.com"}, definition))
-	must(east.Delete(ctx, definition.DeepCopy()))
+	var deny atomic.Bool
+	deny.Store(denied)
+	if !denied {
+		must(east.Delete(ctx, definition.DeepCopy()))
+	}
 	missing := func() bool {
 		return apiMeta.IsNoMatchError(east.List(ctx, &fleetv1.MachineManagementSessionList{})) || apierrors.IsNotFound(east.List(ctx, &fleetv1.MachineManagementSessionList{}))
 	}
-	slow("the kind to be gone", missing)
+	if !denied {
+		slow("the kind to be gone", missing)
+	}
+	target, err := url.Parse(milo.url)
+	must(err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.FlushInterval = -1
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deny.Load() && strings.HasSuffix(r.URL.Path, "/machinemanagementsessions") {
+			status := apierrors.NewForbidden(schema.GroupResource{Group: fleetv1.GroupVersion.Group, Resource: "machinemanagementsessions"}, "", errors.New("synthetic denial")).Status()
+			status.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(status)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	// The server closes only once the manager's watches have ended.
+	t.Cleanup(func() { cancel(); front.Close() })
 	if held {
 		now := metav1.NowMicro()
 		leases, err := client.New(milo.root, client.Options{})
@@ -110,7 +143,7 @@ func testManagerBeforeKind(t *testing.T, held bool) {
 		must(leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "fleet-manager-test"},
 			Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("earlier-pod"), LeaseDurationSeconds: ptr.To(int32(15)), AcquireTime: &now, RenewTime: &now}}))
 	}
-	miloConfig := &rest.Config{Host: milo.url}
+	miloConfig := &rest.Config{Host: front.URL}
 	discovery, err := projectdiscovery.NewConsumerDiscovery(miloConfig, miloConfig, projectdiscovery.ConsumerScopedProjectionConfig{ProviderProject: "datum-cloud", ServiceNames: []string{projectdiscovery.MetalServiceName}}, scheme, func(o *ctrlmanager.Options) {
 		o.Controller.SkipNameValidation = ptr.To(true)
 	})
@@ -162,17 +195,35 @@ func testManagerBeforeKind(t *testing.T, held bool) {
 		must(east.Get(ctx, client.ObjectKey{Namespace: "default", Name: "m"}, &machine))
 		return machine.Status.RequestedHardware != nil
 	})
-	slow("the manager to be ready without the new kind", ready)
+	if !denied {
+		slow("the manager to be ready without the new kind", ready)
+	}
+
+	waiting := func() float64 {
+		return testutil.ToFloat64(unsyncedProjects.WithLabelValues(sideProject, fleetv1.GroupVersion.Group, "MachineManagementSession"))
+	}
+	slow("the metric to name the kind", func() bool { running(); return waiting() == 1 })
+	if denied && ready() {
+		t.Fatal("the manager is ready while a project denies it a kind")
+	}
+	if got := testutil.ToFloat64(unsyncedProjects.WithLabelValues(sideProject, fleetv1.GroupVersion.Group, "Machine")); got != 0 {
+		t.Fatalf("the metric counts %v projects waiting for Machines, want 0", got)
+	}
 
 	installed := &unstructured.Unstructured{Object: map[string]any{"spec": definition.Object["spec"]}}
 	installed.SetGroupVersionKind(definition.GroupVersionKind())
 	installed.SetName(definition.GetName())
 	installed.SetAnnotations(definition.GetAnnotations())
-	must(east.Create(ctx, installed))
+	if denied {
+		deny.Store(false)
+	} else {
+		must(east.Create(ctx, installed))
+	}
 	session := &fleetv1.MachineManagementSession{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "late"}, Spec: fleetv1.MachineManagementSessionSpec{
 		MachineRef: fleetv1.MachineReference{Name: "m"}, Profile: "Observe", ClientPublicKey: "ed25519:" + strings.Repeat("A", 43) + "=",
 	}}
 	slow("a session to be created", func() bool { running(); return east.Create(ctx, session.DeepCopyObject().(client.Object)) == nil })
 	slow("the session to be served with no restart", func() bool { running(); _, ok := served.Load("late"); return ok })
+	slow("the metric to clear", func() bool { running(); return waiting() == 0 })
 	slow("the manager to stay ready", ready)
 }
