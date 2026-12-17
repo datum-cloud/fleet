@@ -982,6 +982,9 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   envelope; `proxyFetch` returns its `data`.
 - `ui/shared/` holds code both plugins use. It must not import packages,
   because each plugin resolves dependencies from its own `node_modules`.
+- `ui/shared/paging.ts` reads a list page by page for both plugins. It starts
+  again when the continue token expires (410), and fails rather than loop or
+  return part of a list. `listAllPages` in `src/lib/api.ts` uses it.
 - `ui/shared/wording.ts` is the one staff and customer wording table: the
   nine server stages, health words, the customer availability words (D17,
   not shown yet), the machine words and the reason words, each with its
