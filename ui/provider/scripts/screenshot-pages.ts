@@ -109,12 +109,12 @@ export const PAGES: CapturePage[] = [
   { name: 'rack-page-cables', path: record('Rack', 'example-rack-a01', '&tab=cables'), ready: '.inventory-rack-tab[data-tab="cables"] table' },
   { name: 'rack-page-phone-sheet', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-srv-a01-01'), ready: '.inventory-rack-panel[data-variant="sheet"] .inventory-faceplate', viewports: ['phone'] },
   // The Server page (slice 6): a server in use, a healthy free one, one needing action, one Fleet has no summary for, and its Hardware & cabling tab.
-  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-who"]' },
-  { name: 'server-page-healthy', path: record('Device', 'example-srv-a02-03'), ready: '[data-testid="fleet-plugin-server-ok"]' },
-  { name: 'server-page-needs-action', path: record('Device', 'example-srv-a01-05'), ready: '[data-testid="fleet-plugin-server-ok"]' },
-  { name: 'server-page-no-summary', path: record('Device', 'example-srv-a03-01'), ready: '[data-testid="fleet-plugin-server-ok"]' },
-  { name: 'server-page-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '.server-hardware table' },
-  { name: 'server-page-more', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-more"]', click: '[data-testid="fleet-plugin-server-more"]', viewports: ['desktop-light', 'phone'] },
+  { name: 'server-detail', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-lifecycle"]' },
+  { name: 'server-page-healthy', path: record('Device', 'example-srv-a02-03'), ready: '[data-testid="fleet-plugin-server-health"]' },
+  { name: 'server-page-needs-action', path: record('Device', 'example-srv-a01-05'), ready: '[data-testid="fleet-plugin-server-health"]' },
+  { name: 'server-page-no-summary', path: record('Device', 'example-srv-a03-01'), ready: '[data-testid="fleet-plugin-server-health"]' },
+  { name: 'server-page-hardware', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-hardware"]' },
+  { name: 'server-page-history', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-history-card"] button', click: '[data-testid="fleet-plugin-server-history-card"] button', viewports: ['desktop-light', 'phone'] },
   // The secondary tab and the Record section that closes every record page.
   { name: 'device-hardware', path: record('Device', 'example-srv-a01-01', '&tab=hardware'), ready: '[data-tab="hardware"] .inventory-fact-section', element: '.inventory-record-tabs', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   // BMC discovery in the Hardware & management tab: matched, identity mismatch, key not approved.

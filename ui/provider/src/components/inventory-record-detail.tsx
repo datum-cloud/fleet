@@ -53,6 +53,8 @@ export interface DetailView {
   primary: ReactNode;
   tabs: RecordTab[];
   about?: FactItem[];
+  /** Parts of a Device page the Server page lays out as its own cards. */
+  parts?: { management: ReactNode };
 }
 
 const recordLabel = displayLabel;
@@ -150,6 +152,37 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const observed = discovered(device);
   const compared = identityRows(device).length > 0;
   const nicsObserved = !!device.status?.discovery?.inventory;
+  // Discovery's identity, NIC and BMC comparisons and the management facts: the Hardware & management tab
+  // here, and the Server page's BMC and discovery card.
+  const management = <>
+    <FactSection title="Device identity & network interfaces">
+      <Facts items={[
+        { label: 'Reported model', value: !compared && catalog && modelLabel(device.spec.identity) },
+        { label: 'System UUID', value: !compared && device.spec.identity.systemUUID },
+        { label: 'Recorded MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
+      ]} />
+      <IdentityComparison device={device} />
+      {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
+      {nicsObserved ? <NicComparison device={device} />
+        : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
+      {!!device.spec.bmc && <HostNetworkPorts device={device} />}
+    </FactSection>
+    {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
+      <Facts items={[
+        { label: 'Management endpoint', value: device.spec.bmc?.endpoint },
+        { label: 'Provider host', value: device.spec.providerHostRef && `${device.spec.providerHostRef.system}/${device.spec.providerHostRef.type}/${device.spec.providerHostRef.id}` },
+        { label: 'Discovery', value: !observed && device.spec.bmc && <span className="inventory-muted">Not discovered</span> },
+      ]} />
+      {observed && <DiscoveryHealth device={device} now={Date.now()} />}
+      <BmcComparison device={device} />
+    </FactSection>}
+    {!!device.spec.internalMappings?.length && <FactSection title="Internal paths">
+      <SmallTable label="Internal paths" head={['From', 'To']} rows={device.spec.internalMappings.map(mapping => [`${mapping.from.componentID}:${mapping.from.position}`, `${mapping.to.componentID}:${mapping.to.position}`])} />
+    </FactSection>}
+    {!!device.spec.serviceAssociations?.length && <FactSection title="Service references">
+      <SmallTable label="Service references" head={['Component', 'Service']} rows={device.spec.serviceAssociations.map(association => [association.componentID, `${association.serviceRef.system}/${association.serviceRef.type}/${association.serviceRef.id}`])} />
+    </FactSection>}
+  </>;
   const tabs: RecordTab[] = [
     {
       id: 'location', label: 'Location', content: <>
@@ -168,39 +201,12 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       id: 'hardware', label: 'Hardware & management', content: <>
         <InstalledHardware device={device} />
         <ObservedDrives device={device} />
-        <FactSection title="Device identity & network interfaces">
-          <Facts items={[
-            // The identity table states the recorded model and system UUID once discovery has read a System.
-            { label: 'Reported model', value: !compared && catalog && modelLabel(device.spec.identity) },
-            { label: 'System UUID', value: !compared && device.spec.identity.systemUUID },
-            { label: 'Recorded MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
-          ]} />
-          <IdentityComparison device={device} />
-          {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
-          {nicsObserved ? <NicComparison device={device} />
-            : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
-          {!!device.spec.bmc && <HostNetworkPorts device={device} />}
-        </FactSection>
-        {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
-          <Facts items={[
-            { label: 'Management endpoint', value: device.spec.bmc?.endpoint },
-            { label: 'Provider host', value: device.spec.providerHostRef && `${device.spec.providerHostRef.system}/${device.spec.providerHostRef.type}/${device.spec.providerHostRef.id}` },
-            { label: 'Discovery', value: !observed && device.spec.bmc && <span className="inventory-muted">Not discovered</span> },
-          ]} />
-          {observed && <DiscoveryHealth device={device} now={Date.now()} />}
-          <BmcComparison device={device} />
-        </FactSection>}
-        {!!device.spec.internalMappings?.length && <FactSection title="Internal paths">
-          <SmallTable label="Internal paths" head={['From', 'To']} rows={device.spec.internalMappings.map(mapping => [`${mapping.from.componentID}:${mapping.from.position}`, `${mapping.to.componentID}:${mapping.to.position}`])} />
-        </FactSection>}
-        {!!device.spec.serviceAssociations?.length && <FactSection title="Service references">
-          <SmallTable label="Service references" head={['Component', 'Service']} rows={device.spec.serviceAssociations.map(association => [association.componentID, `${association.serviceRef.system}/${association.serviceRef.type}/${association.serviceRef.id}`])} />
-        </FactSection>}
+        {management}
       </>,
     },
     { id: 'operations', label: 'Operations', ...power, content: <DevicePowerHistory device={device} /> },
   ];
-  return { summary, issues, primary, tabs };
+  return { summary, issues, primary, tabs, parts: { management } };
 }
 
 // ---- Cable ----

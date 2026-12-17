@@ -246,12 +246,11 @@ describe('rack Power tab redundancy view', () => {
 describe('device PSU telemetry', () => {
   it('shows per-PSU input power and observed status, and a draw summary', () => {
     open(SERVER, 'normal');
-    // The draw is one short fact in the header's identity strip; the full draw text and age are its tooltip and accessible text.
     const draw = screen.getByTitle('Draws ~358 W · 40 s ago');
     expect(draw.querySelector('.inventory-visually-hidden')).toHaveTextContent(/^Draws ~358 W · 40 s ago$/);
     expect(draw).not.toHaveTextContent(/verified/);
     expect(draw).toHaveTextContent(/^358 W/);
-    expect(draw.closest('dl')).toHaveClass('inventory-fact-strip');
+    expect(draw.closest('[data-testid="fleet-plugin-server-health"]')).not.toBeNull();
     const psu = screen.getByRole('button', { name: /^PSU 1: Cable recorded/ });
     expect(psu).toHaveAccessibleName(/telemetry 182 W · 40 s ago, status OK, 40 s ago/);
     fireEvent.click(psu);

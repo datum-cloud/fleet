@@ -427,6 +427,7 @@ function discovery(device: Device, { serial, key: publicKeySHA256, notAfter, nic
         systems: [{
           id: 'System.Embedded.1', uuid: device.spec.identity.systemUUID, manufacturer: 'Example Compute', model: `Example ${device.spec.identity.model}`,
           serialNumber: serial, sku: 'SYNTH-SKU-1', powerState: 'On', networkInterfaces: nics, resetTypes, resetTypesObserved: true,
+          processors: { model: 'Example CPU 32C', sockets: 2, cores: 64, threads: 128 }, memoryMiB: 524288,
         }],
       },
     },

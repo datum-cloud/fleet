@@ -410,6 +410,9 @@ export interface ObservedSystem {
   /** The ComputerSystem.Reset types the BMC advertises, read but never invoked. */
   resetTypes?: string[];
   resetTypesObserved?: boolean;
+  /** The System's processors as Redfish summarises them; cores and threads are totals across sockets. */
+  processors?: { model?: string; sockets?: number; cores?: number; threads?: number };
+  memoryMiB?: number;
 }
 
 export interface ObservedDrive {
@@ -422,6 +425,8 @@ export interface ObservedDrive {
   capacityBytes?: number;
   encryptionStatus?: string;
   inVolume?: boolean;
+  /** The BMC lists the bay but reports no drive in it. */
+  absent?: boolean;
 }
 
 export interface ObservedNetworkInterface {

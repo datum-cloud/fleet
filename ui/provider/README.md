@@ -393,7 +393,7 @@ Machine reads **In use**; API phase names stay in popovers.
   and request ID. A bulk batch running in this tab is one group above them,
   and its power operations carry its request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
-  the Server page's Running now tile and the Operations page: "Qualifying · Sent to the
+  the Server page's Recent operations card and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
   the coordinator recorded at admission (`status.deadline`, the same in
   custody) it reads **Needs action**. Fleet records no expected duration apart
