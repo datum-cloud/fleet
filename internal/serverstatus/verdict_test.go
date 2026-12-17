@@ -369,6 +369,134 @@ func TestEveryHealthReason(t *testing.T) {
 		t.Errorf("held by = %+v", got.HeldBy)
 	}
 
+	// A release that cannot go on says so, with the cause and the next step.
+	stoppedAt := func(reason, detail string, age time.Duration) metav1.Condition {
+		c := cond(custody.ConditionCleaning, metav1.ConditionFalse, reason, detail)
+		c.LastTransitionTime = metav1.NewTime(now.Add(-age))
+		return c
+	}
+	for reason, stop := range stops {
+		for detail, shown := range map[string]string{"the detail.": " (the detail).", "": "."} {
+			stopped := bound(newAllocation(metal.AllocationReleasing, stoppedAt(reason, detail, custody.DefaultCleaningGrace)))
+			stopped.Custody = holding(ops.HolderRelease)
+			stopped.Capacities[0].Status.Conditions[1] = health("IdentityChanged")
+			got = run(t, "Release stopped "+reason+detail, stopped, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: reason, next: stop.next, held: ops.HeldByRelease})
+			if got.Summary != "Taking the server back from example-machine in example-project has stopped: "+stop.message+shown || got.Reasons[1].Reason != "IdentityChanged" || stop.next == "" {
+				t.Errorf("stopped release = %+v", got)
+			}
+		}
+	}
+	unworded := bound(newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, "", "")))
+	unworded.Custody = holding(ops.HolderRelease)
+	run(t, "Release stopped, no reason", unworded, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "CleaningStopped"})
+	for _, reason := range []string{custody.ReasonDriveMissing, custody.ReasonDriveUncovered} {
+		waiting := bound(newAllocation(metal.AllocationReleasing, stoppedAt(reason, "drive disk-0 cannot be cleaned", custody.DefaultCleaningGrace-time.Second)))
+		waiting.Custody = holding(ops.HolderRelease)
+		got = run(t, "Release waits, "+reason, waiting, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "WaitingForDrive"})
+		if got.Summary != "Taking the server back from example-machine in example-project waits up to 10 min for a drive that cannot be wiped now (drive disk-0 cannot be cleaned)." || strandedStates[got.Reasons[0].Reason] != "" {
+			t.Errorf("waiting release = %+v", got)
+		}
+	}
+	releasing := bound(newAllocation(metal.AllocationReleasing))
+	releasing.Custody = holding(ops.HolderRelease)
+	run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing"})
+	holder := func(kind ops.HolderType, allocation string) *ops.DeviceCustodySpec {
+		spec := holding(kind)
+		spec.Holder.AllocationRef = &ops.LocalReference{Name: allocation}
+		return spec
+	}
+	for name, spec := range map[string]*ops.DeviceCustodySpec{"no one": holding(ops.HolderNone), "another allocation": holder(ops.HolderAllocation, "example-allocation-2")} {
+		lost := bound(newAllocation(metal.AllocationActive))
+		lost.Custody = spec
+		got = run(t, "Custody names "+name, lost, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: "Leave it in use; Fleet normally takes the record back by itself", held: ops.HeldByCustomer})
+		if got.Summary != "Used by example-machine in example-project, but Fleet's custody record no longer says so." {
+			t.Errorf("summary = %q", got.Summary)
+		}
+	}
+	// Only a release writes the condition, so its Machine is being deleted.
+	abandoned := bound(newAllocation(metal.AllocationActive, stoppedAt(custody.ReasonCustodyLost, "", time.Hour)))
+	abandoned.Custody = holding(ops.HolderNone)
+	run(t, "Custody lost, and the Machine is deleted", abandoned, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: "Keep it out of use; Fleet cannot finish the release yet"})
+	current := bound(newAllocation(metal.AllocationActive))
+	current.Custody = holder(ops.HolderAllocation, "example-allocation")
+	run(t, "Custody names the allocation", current, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
+	// An undo that did not happen leaves a holder that is over.
+	for name, allocations := range map[string][]metal.MachineAllocation{"no longer exists": nil, "is Released": {newAllocation(metal.AllocationReleased)}} {
+		ended := bound(allocations...)
+		ended.Custody = holder(ops.HolderAllocation, "example-allocation")
+		got = run(t, "The holder "+name, ended, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: "Keep it held; Fleet cannot free it yet", held: ops.HeldByRelease})
+		if got.Summary != "Held for allocation example-allocation, which "+name+", so no release will free the server." {
+			t.Errorf("summary = %q", got.Summary)
+		}
+	}
+	// The Device was recorded again, so the allocation is another
+	// incarnation's, and custody still names it.
+	replaced := newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonDeviceRecreated, "the Device was recorded again"))
+	replaced.Labels[deviceUIDLabel] = "example-uid-0"
+	again := bound(replaced)
+	again.Capacities[0].Status.Conditions[2] = held(ops.HolderRelease)
+	again.Custody = holder(ops.HolderRelease, "example-allocation")
+	run(t, "A release stopped at another incarnation", again, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "DeviceRecreated"})
+	// Leaving the customer set releases nothing. Not knowing the set says
+	// nothing, as in every case above.
+	gone := bound(newAllocation(metal.AllocationActive))
+	gone.Gone = map[string]bool{"example-project": true}
+	got = run(t, "The project is no customer", gone, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Make the project a customer again, or keep the server held"})
+	if got.Reasons[1].Reason != "NotACustomer" || got.Summary != "Used by example-machine in example-project. Its project is gone or is no longer a customer." {
+		t.Errorf("no customer = %+v", got)
+	}
+	// A reclaim that is under way or due needs no project. The release of a
+	// deleted Machine does, also on a server that a reclaim could take back.
+	consumer := newAllocation("").Spec.ConsumerRef
+	other := consumer
+	other.Name = "example-project-2"
+	marked := cond("Reclaimed", metav1.ConditionTrue, "ReservationReleased", "")
+	unproven := cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", "")
+	const ask, remove = "Make the project a customer again, or keep the server held", "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+	for name, test := range map[string]struct {
+		allocation metal.MachineAllocation
+		reserved   *api.TypedReference
+		policy     string
+		next       string
+	}{
+		"releasing, its Machine deleted":               {newAllocation(metal.AllocationReleasing), &consumer, metal.ReservationReleaseReclaim, ask},
+		"releasing, its Machine deleted, unreserved":   {newAllocation(metal.AllocationReleasing), nil, metal.ReservationReleaseReclaim, ask},
+		"releasing, reclaimed":                         {newAllocation(metal.AllocationReleasing, marked), nil, metal.ReservationReleaseReclaim, ""},
+		"releasing, reclaimed after a refusal":         {newAllocation(metal.AllocationReleasing, unproven), nil, metal.ReservationReleaseReclaim, ""},
+		"active, reserved":                             {newAllocation(metal.AllocationActive), &consumer, metal.ReservationReleaseReclaim, remove},
+		"active, reserved, kept":                       {newAllocation(metal.AllocationActive), &consumer, metal.ReservationReleaseRetain, ask},
+		"active, no longer reserved":                   {newAllocation(metal.AllocationActive), nil, metal.ReservationReleaseReclaim, ""},
+		"active, reserved for another":                 {newAllocation(metal.AllocationActive), &other, metal.ReservationReleaseReclaim, ""},
+		"active, no longer reserved, kept":             {newAllocation(metal.AllocationActive), nil, metal.ReservationReleaseRetain, ask},
+		"active, reclaim marked, its reservation back": {newAllocation(metal.AllocationActive, marked), &consumer, metal.ReservationReleaseReclaim, remove},
+		"pending": {newAllocation(""), &consumer, metal.ReservationReleaseReclaim, ""},
+	} {
+		test.allocation.Spec.ReservedOnly = true
+		in := bound(test.allocation)
+		in.Gone = gone.Gone
+		in.Capacities[0].Spec.ReservedFor, in.Capacities[0].Spec.ReservationReleasePolicy = test.reserved, test.policy
+		got := Derive(in)
+		reported := slices.ContainsFunc(got.Reasons, func(r ops.ServerHealthReason) bool { return r.Reason == "NotACustomer" })
+		if reported != (test.next != "") || (reported && (got.Next != test.next || got.Health != ops.HealthNeedsAction)) {
+			t.Errorf("%s: health %s, next %q, reasons %+v, want next %q", name, got.Health, got.Next, got.Reasons, test.next)
+		}
+	}
+	shared := bound(newAllocation(metal.AllocationActive))
+	shared.Gone = gone.Gone
+	shared.Capacities[0].Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim
+	run(t, "Nothing reclaims a server sold without a reservation", shared, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: ask})
+	gone.Gone = map[string]bool{"example-project-2": true}
+	if got = run(t, "The project is a customer", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"}); len(got.Reasons) != 1 {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+	tenant := newAllocation(metal.AllocationActive)
+	tenant.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
+	gone.Allocations = []metal.MachineAllocation{tenant}
+	run(t, "A namespace is no project", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
+	for _, reason := range []string{"StillAllocated", "WipeRequired"} {
+		run(t, reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
+	}
+
 	// Unreported conditions are never OK.
 	run(t, "Not checked", inputs(d(), newCapacity()), want{stage: ops.StageReachable, health: ops.HealthUnknown, reason: "NotChecked"})
 	run(t, "Check incomplete", inputs(d(), newCapacity(preparedTrue, cond(custody.ConditionHealthy, metav1.ConditionUnknown, "", ""), availableTrue)), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "CheckIncomplete"})

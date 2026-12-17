@@ -10,6 +10,7 @@ import { SALE_WORDS as S } from '../../../shared/wording';
 import { ApiError, METAL_API, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { CAPACITY_POOL_LABEL, POOL_MESSAGE, POOL_PATTERN } from './capacity-registration';
 import { offeringsFor } from './device-capacity';
+import { releaseStopped, type ServerStateView } from './server-status';
 import { toMachineCapacity, type MachineCapacity, type MachineOffering, type RawMachineCapacity } from '../types';
 
 export const CHANGE_REASON = 'fleet.datumapis.com/change-reason';
@@ -105,11 +106,11 @@ export function offeringImpact(before: MachineCapacity, after: MachineCapacity, 
  * What Take off sale does to whoever has the server. It never evicts: a
  * machine on the server keeps running, and a reservation stays.
  */
-export function takeOffImpact(capacity: MachineCapacity & { reservedForLabel?: string; machineProjectLabel?: string }, projectLabel?: (project: string) => string): string[] {
+export function takeOffImpact(capacity: MachineCapacity & { reservedForLabel?: string; machineProjectLabel?: string; state?: ServerStateView }, projectLabel?: (project: string) => string): string[] {
   const named = (project: string, shown?: string) => shown ?? projectLabel?.(project) ?? project;
   if (capacity.bindingUnknown) return [S.holderUnknown];
   const lines: string[] = [];
-  if (capacity.machine && (capacity.machinePhase === 'Releasing' || capacity.machineReclaim === 'releasing')) lines.push(S.releasing);
+  if (capacity.machine && (capacity.machinePhase === 'Releasing' || capacity.machineReclaim === 'releasing')) lines.push(releaseStopped(capacity.state) ? S.releaseStopped : S.releasing);
   else if (capacity.machine) lines.push(S.inUse(capacity.machine, named(capacity.machineProject ?? capacity.machineNamespace ?? '', capacity.machineProjectLabel)));
   if (capacity.reservedFor) lines.push(S.reserved(named(capacity.reservedFor, capacity.reservedForLabel)));
   else if (capacity.reservedForRef) lines.push(S.reserved(capacity.reservedForRef.name));

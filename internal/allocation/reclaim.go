@@ -108,6 +108,7 @@ func (a *Allocator) Reclaim(ctx context.Context, key client.ObjectKey) (bool, er
 		// the release started.
 		if marked != nil {
 			apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionReclaimed)
+			apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
 			if err := a.Provider.Status().Update(ctx, allocation); err != nil {
 				return false, err
 			}

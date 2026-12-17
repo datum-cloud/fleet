@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -239,6 +240,31 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 	disabled := expect("example-server-a", ops.StageQualified, ops.HealthOK, "AllocationDisabled")
 	if !disabled.Status.StageSince.Time.Equal(clock) || disabled.Status.Next != "Put up for sale" {
 		t.Fatalf("disabled = %+v", disabled.Status)
+	}
+
+	// The gauge counts each state of the last pass, and reads zero again once
+	// the cause is gone.
+	counted := func(state string) float64 { return testutil.ToFloat64(stranded.WithLabelValues(state)) }
+	capacity.Status.Conditions[2] = metav1.Condition{Type: custody.ConditionAvailable, Status: metav1.ConditionFalse, Reason: "WipeRequired", LastTransitionTime: metav1.NewTime(clock)}
+	if err := api.Status().Update(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	if err := projector.ProjectAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect("example-server-a", ops.StageQualified, ops.HealthNeedsAction, "WipeRequired")
+	if states := testutil.CollectAndCount(stranded); counted("wipe_required") != 1 || counted("wipe_failed") != 0 || states != len(strandedStates) {
+		t.Fatalf("%v servers need a wipe, %v failed one, in %d states", counted("wipe_required"), counted("wipe_failed"), states)
+	}
+	capacity.Status.Conditions[2] = metav1.Condition{Type: custody.ConditionAvailable, Status: metav1.ConditionFalse, Reason: "AllocationDisabled", LastTransitionTime: metav1.NewTime(clock)}
+	if err := api.Status().Update(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	if err := projector.ProjectAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if counted("wipe_required") != 0 {
+		t.Fatal("the gauge kept a server that is no longer stranded")
 	}
 
 	// A server that leaves is forgotten; the hand-made summary stays.

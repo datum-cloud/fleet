@@ -12,6 +12,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -267,6 +268,17 @@ func TestCapacityProjection(t *testing.T) {
 		"wipe proof ended": {func(in *CapacityInputs) {
 			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 1, Ended: "a drive moved"}}
 		}, 2, "WipeProofEnded", metav1.ConditionFalse},
+		"still allocated": {func(in *CapacityInputs) { in.Occupant = "alloc-active" }, 2, "StillAllocated", metav1.ConditionFalse},
+		"used, never wiped": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Held: &ops.HeldServer{Allocation: "alloc-earlier"}}
+		}, 2, "WipeRequired", metav1.ConditionFalse},
+		"used, and the wipe names no serial number": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0"}]}`)
+		}, 2, "WipeRequired", metav1.ConditionFalse},
+		"used, and another operation ran after the wipe": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0","serialNumber":"DRIVE-1"}]}`)
+			in.Custody.Fence++
+		}, 2, "WipeRequired", metav1.ConditionFalse},
 		"custody missing":         {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
 		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
 		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},
@@ -291,6 +303,23 @@ func TestCapacityProjection(t *testing.T) {
 			if condition.ObservedGeneration != 3 || condition.Reason == "" {
 				t.Fatalf("%s: condition = %+v", name, condition)
 			}
+		}
+	}
+	// A used server stays Available once a verified wipe is current, for
+	// customers who install nothing, and on a site that asks for no proof.
+	for name, mutate := range map[string]func(*CapacityInputs){
+		"wiped": func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0","serialNumber":"DRIVE-1"}]}`)
+		},
+		"never used": func(in *CapacityInputs) { in.InstallsNeedWipe = true },
+		"no install": func(in *CapacityInputs) {
+			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Held: &ops.HeldServer{Allocation: "alloc-earlier"}}
+		},
+	} {
+		in := base()
+		mutate(&in)
+		if projection := ProjectCapacity(in); !projection.Available() {
+			t.Errorf("%s: %+v", name, projection.Conditions)
 		}
 	}
 	// Serials compare without surrounding space on either side.
@@ -360,3 +389,10 @@ func TestCRDRules(t *testing.T) {
 }
 
 func typesUID(value string) types.UID { return types.UID(value) }
+
+// wipedCustody is free custody of a used server whose last operation is a
+// successful wipe with this evidence.
+func wipedCustody(evidence string) *ops.DeviceCustodySpec {
+	return &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Fence: 4, Held: &ops.HeldServer{Allocation: "alloc-earlier"},
+		LastResult: &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe"}, Fence: 4, Phase: ops.PhaseSucceeded, Evidence: &runtime.RawExtension{Raw: []byte(evidence)}}}
+}

@@ -101,6 +101,14 @@ describe('machineState', () => {
     expect(state(machine([c('Ready', 'True')], { deleting: true }), { allocations: [allocation()] })).toMatchObject({ kind: 'Releasing', label: 'Releasing c-1' });
   });
 
+  it('says when the release of a deleted Machine has stopped, not once its allocation is over', () => {
+    const deleted = machine([c('Ready', 'True')], { deleting: true });
+    const reason = (phase: string, stopped: boolean) => state(deleted, { allocations: [allocation({ phase })], releaseStopped: () => stopped }).reason;
+    expect(reason('Releasing', true)).toBe('Deleted, but the release of its server has stopped. The server stays held.');
+    expect(reason('Releasing', false)).toBe('Deleted; Fleet is releasing and wiping its server.');
+    expect(reason('Released', true)).toBe('Deleted; Fleet is releasing and wiping its server.');
+  });
+
   it('reads a deleted Machine whose release Fleet could not prove as release not confirmed', () => {
     const unproven = machine([c('Bound', 'True', 'MachineAllocationActive'), c('Ready', 'False', 'ReleaseUnproven')], { deleting: true });
     expect(state(unproven, { allocations: [allocation({ phase: 'Releasing' })] })).toMatchObject({ kind: 'ReleaseUnproven', short: 'Release not confirmed', attention: 'conflict', label: 'Release not confirmed on c-1' });

@@ -59,6 +59,9 @@ type Inputs struct {
 	// Allocations are the MachineAllocations in the provider project. Derive
 	// keeps those that name the server and are not Released.
 	Allocations []metal.MachineAllocation
+	// Gone are the projects that hold an allocation and are no customers any
+	// more. It leaves out any project of which that is not known.
+	Gone map[string]bool
 	// Reservation is nil when the server is reserved for no one.
 	Reservation *Reservation
 	// Duplicate is true when another Device shares one of the Device's
@@ -124,6 +127,8 @@ var healthy = map[string]finding{
 var available = map[string]finding{
 	"CustodyMissing":           {state: stateNotReady, message: "Fleet holds no custody record for the server yet."},
 	"WipeProofEnded":           {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
+	"StillAllocated":           {state: stateNotReady, message: "An allocation that has not ended still names the server, so nobody else is given it.", next: "Check the allocation that names it"},
+	"WipeRequired":             {state: stateNotReady, message: "The server was allocated before, and no verified wipe shows it clean, so no customer can install on it.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
 	"AllocationDisabled":       {state: stateDisabled, message: "The server is not for sale.", next: "Put up for sale"},
 	"DeviceNotActive":          {state: stateRetired, message: "Its Device is being decommissioned or is retired."},
 	"IdentityConflict":         {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},
@@ -137,6 +142,108 @@ var holders = map[ops.HolderType]finding{
 	ops.HolderService: {state: stateBusy, reason: "InService", message: "Held for staff work."},
 	ops.HolderRetired: {state: stateRetired, reason: "Retired", message: "The server is retired."},
 	ops.HolderNone:    {state: stateBusy, reason: "OperationRunning", message: "An operation is running on it."},
+}
+
+const (
+	reasonHolderEnded  = "HolderEnded"
+	reasonNotACustomer = "NotACustomer"
+)
+
+// Why a release cannot go on, from the allocation's Cleaning condition. The
+// condition's own message follows.
+var stops = map[string]finding{
+	custody.ReasonWipeFailed:      {message: "every wipe failed", next: "Keep it held; Fleet cannot wipe it again yet"},
+	custody.ReasonWipeUnproven:    {message: "a wipe succeeded, but its evidence does not show every drive erased", next: "Keep it held; Fleet cannot wipe it again yet"},
+	custody.ReasonNoWipeMethod:    {message: "its site cannot boot the wipe", next: "Give the site network boot; the release then goes on"},
+	custody.ReasonNoDriveToWipe:   {message: "there is no drive to wipe", next: "Check the server's drives and its cleaning policy"},
+	custody.ReasonDriveMissing:    {message: "one of its drives is missing", next: "Put the drive back, then let discovery read the server"},
+	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
+	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
+}
+
+// stopOf is why the allocation's release cannot go on, if it says so, and
+// whether it has stopped rather than waits for a drive. who is the Machine it
+// was made for.
+func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f finding, stopped, ok bool) {
+	cleaning := apiMeta.FindStatusCondition(allocation.Status.Conditions, custody.ConditionCleaning)
+	if cleaning == nil || cleaning.Status != metav1.ConditionFalse {
+		return finding{}, false, false
+	}
+	detail := strings.TrimSuffix(cleaning.Message, ".")
+	if detail != "" {
+		detail = " (" + detail + ")"
+	}
+	if (cleaning.Reason == custody.ReasonDriveMissing || cleaning.Reason == custody.ReasonDriveUncovered) && now.Sub(cleaning.LastTransitionTime.Time) < custody.DefaultCleaningGrace {
+		return finding{state: stateReleasing, reason: "WaitingForDrive", message: "Taking the server back from " + who + " waits up to " + ageWords(custody.DefaultCleaningGrace) + " for a drive that cannot be wiped now" + detail + "."}, false, true
+	}
+	f, known := withCode(stops, cleaning.Reason)
+	if !known {
+		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
+	}
+	f.state = stateReleasing
+	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
+	return f, true, true
+}
+
+func holds(holder ops.Holder, allocation string) bool {
+	if holder.AllocationRef == nil {
+		return holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease
+	}
+	return holder.AllocationRef.Name == allocation
+}
+
+// holderEnded reports a holder in custody whose allocation is over, which
+// nothing releases: a claim that landed after the release ended, and whose undo
+// did not happen. The second result is the allocation when it still exists.
+func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
+	if in.Custody == nil || in.Custody.Holder.AllocationRef == nil {
+		return finding{}, nil, false
+	}
+	name, how := in.Custody.Holder.AllocationRef.Name, "no longer exists"
+	for index := range in.Allocations {
+		if allocation := &in.Allocations[index]; allocation.Name == name {
+			if allocation.Status.Phase != metal.AllocationReleased {
+				return finding{}, allocation, false
+			}
+			how = "is Released"
+		}
+	}
+	return finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: "Keep it held; Fleet cannot free it yet"}, nil, true
+}
+
+// withoutCustomer adds that the project an allocation was made for is gone, or
+// is no longer a customer: leaving the customer set releases nothing. A release
+// that a Machine's deletion started needs that project to go on. A reclaim does
+// not, so one that is under way or due is left out.
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, gone map[string]bool) verdict {
+	if bound.allocation == nil {
+		return v
+	}
+	spec := bound.allocation.Spec
+	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !gone[ref.Name] {
+		return v
+	}
+	next := "Make the project a customer again, or keep the server held"
+	switch bound.phase {
+	case metal.AllocationReleasing:
+		if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Reclaimed") != nil {
+			return v
+		}
+	case metal.AllocationActive:
+		if spec.ReservedOnly && capacity.Spec.ReclaimsOnReservationRelease() {
+			if reserved := capacity.Spec.ReservedFor; reserved == nil || *reserved != spec.ConsumerRef {
+				return v
+			}
+			next = "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+		}
+	default:
+		return v
+	}
+	v.findings[0].message += " Its project is gone or is no longer a customer."
+	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonNotACustomer, message: "Its project is gone or is no longer a customer, so nothing releases the server.", next: next})
+	v.warning = true
+	return v
 }
 
 // KnownReasons lists the condition reasons Derive has wording for, so a
@@ -389,7 +496,22 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 	}
 	if bound.allocation != nil {
 		machine := bound.allocation.Spec.MachineRef.Name + " in " + consumerWords(bound.allocation.Spec.ConsumerRef)
+		stuck := func(f finding) verdict {
+			v := verdict{findings: []finding{f}, warning: true}
+			if hasProblem {
+				v.findings = append(v.findings, problem)
+			}
+			return refused(v)
+		}
+		stop, stopped, said := stopOf(bound.allocation, machine, in.Now)
+		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
+		case stopped && (lost || bound.phase == metal.AllocationReleasing):
+			return stuck(stop)
+		case lost:
+			return stuck(finding{state: stateInUse, reason: custody.ReasonCustodyLost, message: "Used by " + machine + ", but Fleet's custody record no longer says so.", next: "Leave it in use; Fleet normally takes the record back by itself"})
+		case said && bound.phase == metal.AllocationReleasing:
+			return refused(withProblem(stop))
 		case bound.reclaim == "releasing":
 			return withProblem(finding{state: stateReleasing, reason: "Reclaiming", message: "Being taken back from " + machine + " because its reservation was removed."})
 		case bound.phase == metal.AllocationReleasing:
@@ -402,6 +524,17 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 		return withProblem(finding{state: stateUnknown, reason: "AllocationPhaseUnknown", message: "An allocation for " + machine + " names this server; its phase is not reported."})
 	}
 	holder := heldBy(a, in.Custody)
+	if !bound.unknown {
+		ended, allocation, ok := holderEnded(in)
+		if ok {
+			return verdict{findings: []finding{ended}, warning: true}
+		}
+		if allocation != nil && holder == ops.HolderRelease {
+			if stop, stopped, ok := stopOf(allocation, "its Machine", in.Now); ok {
+				return verdict{findings: []finding{stop}, warning: stopped}
+			}
+		}
+	}
 	if holder == ops.HolderAllocation {
 		message := "Allocated to a Machine."
 		if bound.unknown {
@@ -628,7 +761,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = capacityVerdict(capacity, device, bound, in)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Gone)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {
@@ -658,6 +791,10 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		}
 	}
 	out.HeldBy = holderOf(bound, in.Custody)
+	if v.primary().reason == reasonHolderEnded {
+		// No customer uses the server, and it is not free either.
+		out.Stage, out.HeldBy = ops.StageReleasing, ops.ServerHolder{Type: ops.HeldByRelease, Summary: "An ended allocation"}
+	}
 	return out
 }
 

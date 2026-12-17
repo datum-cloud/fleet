@@ -249,6 +249,17 @@ export function serverState(
 // in internal/serverstatus/verdict.go); the problem is the reason worth filtering by.
 const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held']);
 
+/**
+ * The reason codes of a release that has stopped, so its server stays held:
+ * Go's stops, its word for a cause it does not know, and a project that is no
+ * customer, after which nothing goes on with the release. The Go test
+ * TestThePortalKnowsEveryStoppedRelease fails when they differ.
+ */
+export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'NotACustomer']);
+
+/** Whether a current summary says that the release of the server has stopped. */
+export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reasonCode'>): boolean => !!state?.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '');
+
 /** The reason code the Servers list files a server under: its first problem when it has one, else its first reason. */
 function reasonCodeOf(summary: NonNullable<RawServerStatus['status']>): string | undefined {
   const reasons = summary.reasons ?? [];

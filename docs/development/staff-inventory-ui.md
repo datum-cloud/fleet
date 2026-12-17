@@ -1792,8 +1792,9 @@ computes no verdict of its own: it formats the summary it reads.
   API's words, such as `Offered` and `NeedsAction`).
 - Reserve is offered only on a server the summary reads Offered and OK;
   Delete is disabled while it reads In use ("A Machine uses it", or "Being
-  allocated" for a Pending allocation), Releasing ("Being wiped"), or held for
-  service or an operation ("Fleet is working on it").
+  allocated" for a Pending allocation), Releasing ("Being wiped", or "Its
+  release has stopped" or "An ended allocation holds it" when a current summary
+  says so), or held for service or an operation ("Fleet is working on it").
 
 On a phone the pinned name column wraps instead of truncating, and the row
 menu stays beside the name. Disabled menu items show only the blocking

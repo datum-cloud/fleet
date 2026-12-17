@@ -10,6 +10,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 )
 
 // setReservation writes the capacity's reservation and its release policy in
@@ -228,10 +229,15 @@ func TestAReservationPutBackBeforeTheReleaseStartsKeepsTheServer(t *testing.T) {
 		if err := e.allocator.markReclaimed(e.ctx, current, metav1.ConditionTrue, ReasonReservationReleased, "decided before a restart"); err != nil {
 			t.Fatal(err)
 		}
+		if err := e.allocator.stopped(e.ctx, current, custody.ReasonCustodyLost, "lost before a restart", ErrCustodyLost); !errors.Is(err, ErrCustodyLost) {
+			t.Fatal(err)
+		}
+		e.requireStopped(current, custody.ReasonCustodyLost, "lost before a restart")
 		e.setReservation(device.Name, restore.to, restore.policy)
 		if done, err := e.allocator.Reclaim(e.ctx, client.ObjectKeyFromObject(bound)); !done || err != nil {
 			t.Fatalf("%s: reclaim = %v, %v", restore.name, done, err)
 		}
+		e.requireStopped(current, "", "")
 		version := e.read(bound).ResourceVersion
 		if done, err := e.allocator.Reclaim(e.ctx, client.ObjectKeyFromObject(bound)); !done || err != nil {
 			t.Fatalf("%s: second reclaim = %v, %v", restore.name, done, err)

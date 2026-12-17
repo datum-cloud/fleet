@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
@@ -16,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // ManagedByLabel marks every ServerStatus the projector writes. The projector
@@ -24,6 +26,44 @@ const (
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedByValue = "fleet-server-status-projector"
 )
+
+// strandedStates maps the reasons that can keep a server out of use to their
+// labels on the gauge. A server can be in more than one state.
+var strandedStates = map[string]string{
+	custody.ReasonWipeFailed:      "wipe_failed",
+	custody.ReasonWipeUnproven:    "wipe_unproven",
+	custody.ReasonNoWipeMethod:    "no_wipe_method",
+	custody.ReasonDriveMissing:    "drive_missing",
+	custody.ReasonDriveUncovered:  "drive_uncovered",
+	custody.ReasonNoDriveToWipe:   "no_drive_to_wipe",
+	custody.ReasonCustodyLost:     "custody_lost",
+	custody.ReasonDeviceRecreated: "device_recreated",
+	reasonHolderEnded:             "holder_ended",
+	reasonNotACustomer:            "not_a_customer",
+	"WipeProofEnded":              "wipe_proof_ended",
+	"WipeRequired":                "wipe_required",
+}
+
+var (
+	stranded = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "fleet_stranded_servers",
+		Help: "Servers in a state that can keep them out of use, by state, as of the last complete status pass. Some states clear by themselves, so alert on one that lasts.",
+	}, []string{"state"})
+	lastPass = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_server_status_last_pass_timestamp_seconds",
+		Help: "Unix time of the last status pass that read every server; 0 if there was none.",
+	})
+)
+
+func init() { metrics.Registry.MustRegister(stranded, lastPass) }
+
+// count sets the gauge from the reasons of every server in one pass.
+func count(reasons map[string]int, at time.Time) {
+	for reason, state := range strandedStates {
+		stranded.WithLabelValues(state).Set(float64(reasons[reason]))
+	}
+	lastPass.Set(float64(at.Unix()))
+}
 
 // Reservations says which consumer each server is reserved for. Today it is
 // read from MachineCapacity.spec.reservedFor (CapacityReservations). When
@@ -49,6 +89,10 @@ func (CapacityReservations) Reservations(_ context.Context, _ string, capacities
 	return out, nil
 }
 
+// Customers returns the projects that are customers now, by name, or an error
+// while that is not known.
+type Customers func(ctx context.Context) (map[string]bool, error)
+
 // Projector writes one ServerStatus per server in its namespace. A server is
 // a Device for which inventory.IsServer holds (its own function, else its
 // DeviceType's class), a Device a MachineCapacity names, or the Device name a
@@ -63,9 +107,48 @@ type Projector struct {
 	Namespace string
 	// Reservations defaults to CapacityReservations.
 	Reservations Reservations
+	// Customers is nil when the manager serves a fixed set of projects, which
+	// says nothing about the others.
+	Customers Customers
 	// DiscoveryMaxAge defaults to the coordinator's default.
 	DiscoveryMaxAge time.Duration
 	Now             func() time.Time
+
+	departures departures
+}
+
+// customersKept is how long the last good reads of the customers count while
+// no new one succeeds.
+const customersKept = 10 * time.Minute
+
+// departures counts, for each project that holds a server, the good reads of the
+// customers in a row that did not name it. One pass at a time uses it.
+type departures struct {
+	missed map[string]int
+	at     time.Time
+}
+
+// read takes the result of one read and returns the projects that are gone: the
+// last two good reads did not name them. A failed read adds nobody, so a
+// project that became a customer since the last good one is not gone.
+func (d *departures) read(customers map[string]bool, err error, allocations []metal.MachineAllocation, now time.Time) map[string]bool {
+	if err == nil {
+		missed := map[string]int{}
+		for index := range allocations {
+			phase, project := allocations[index].Status.Phase, allocations[index].Spec.ConsumerRef.Name
+			if (phase == metal.AllocationActive || phase == metal.AllocationReleasing) && !customers[project] {
+				missed[project] = d.missed[project] + 1
+			}
+		}
+		d.missed, d.at = missed, now
+	} else if now.Sub(d.at) >= customersKept {
+		d.missed = nil
+	}
+	gone := map[string]bool{}
+	for project, reads := range d.missed {
+		gone[project] = reads > 1
+	}
+	return gone
 }
 
 func (p *Projector) now() time.Time {
@@ -91,13 +174,23 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	if err := p.Reader.List(ctx, &capacities, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list MachineCapacities: %w", err)
 	}
+	// Allocations before custody: a release frees custody before it ends its
+	// allocation, so an allocation read Active with custody read free later
+	// has lost its server.
+	var allocations metal.MachineAllocationList
+	if err := p.Reader.List(ctx, &allocations, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("list MachineAllocations: %w", err)
+	}
 	var custodies ops.DeviceCustodyList
 	if err := p.Reader.List(ctx, &custodies, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeviceCustodies: %w", err)
 	}
-	var allocations metal.MachineAllocationList
-	if err := p.Reader.List(ctx, &allocations, client.InNamespace(p.Namespace)); err != nil {
-		return nil, fmt.Errorf("list MachineAllocations: %w", err)
+	// Not knowing the customers costs one line of a summary, so it fails
+	// nothing.
+	var gone map[string]bool
+	if p.Customers != nil {
+		customers, err := p.Customers(ctx)
+		gone = p.departures.read(customers, err, allocations.Items, p.now())
 	}
 	reservations := p.Reservations
 	if reservations == nil {
@@ -154,10 +247,13 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
-		in.Allocations = allocations.Items
+		in.Allocations, in.Gone = allocations.Items, gone
 		if in.Device != nil {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec
+			}
+			if err := p.confirmHolder(ctx, in); err != nil {
+				return nil, fmt.Errorf("read the holder of %s: %w", in.Name, err)
 			}
 			in.Duplicate = duplicate(in.Device, devices.Items)
 		}
@@ -166,6 +262,41 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	slices.SortFunc(out, func(a, b Inputs) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
+
+// confirmHolder reads the allocation that custody names, then custody, once
+// more when the lists say the allocation is over. An allocation created between
+// the two lists is in only one of them. One that is over before custody is read
+// again, and is still named there, holds the server for nobody.
+func (p *Projector) confirmHolder(ctx context.Context, in *Inputs) error {
+	for range maxConfirms {
+		if _, _, ended := holderEnded(*in); !ended {
+			return nil
+		}
+		name := in.Custody.Holder.AllocationRef.Name
+		allocation := &metal.MachineAllocation{}
+		err := p.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: name}, allocation)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		in.Allocations = slices.DeleteFunc(slices.Clone(in.Allocations), func(listed metal.MachineAllocation) bool { return listed.Name == name })
+		if err == nil {
+			in.Allocations = append(in.Allocations, *allocation)
+		}
+		state := &ops.DeviceCustody{}
+		if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(in.Device), state); client.IgnoreNotFound(err) != nil {
+			return err
+		} else if in.Custody = nil; err == nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
+			in.Custody = &state.Spec
+		}
+		if in.Custody == nil || holds(in.Custody.Holder, name) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// maxConfirms bounds how often confirmHolder reads a server that changes hands.
+const maxConfirms = 3
 
 // duplicate ports capacity.Duplicate over an already read list.
 func duplicate(device *inventory.Device, devices []inventory.Device) bool {
@@ -201,12 +332,18 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 	}
 	var failed error
 	seen := map[string]bool{}
+	counts := map[string]int{}
 	for _, in := range inputs {
 		seen[in.Name] = true
-		if err := p.write(ctx, in.Name, current[in.Name], Derive(in)); err != nil && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
+		status := Derive(in)
+		for _, reason := range status.Reasons {
+			counts[reason.Reason]++
+		}
+		if err := p.write(ctx, in.Name, current[in.Name], status); err != nil && !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", in.Name, err))
 		}
 	}
+	count(counts, p.now())
 	for name, status := range current {
 		if seen[name] || status.Labels[ManagedByLabel] != ManagedByValue {
 			continue

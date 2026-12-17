@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
+import { reasonLabel } from './server-facets';
 import { ApiError } from './api';
 import { stateOf, summary } from '../test/server-status';
-import { serverState } from './server-status';
+import { serverState, STOPPED_RELEASE_REASONS } from './server-status';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
 import { toMachineCapacity } from '../types';
@@ -153,6 +154,25 @@ describe('capacityActions', () => {
     expect(actions(held, stateOf({ stage: 'InUse', heldBy: { type: 'Customer', allocationPhase: 'Pending' } })).delete?.reason).toBe('Being allocated');
     expect(actions(held, stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } })).delete?.reason).toBe('Fleet is working on it');
     expect(actions(held, stateOf({ stage: 'Qualified', operation: { kind: 'DeviceCommissioning', name: 'c-1' } })).delete?.reason).toBe('Fleet is working on it');
+  });
+
+  it('says that a release has stopped, not that the server is being wiped', () => {
+    const releasing = { ...held, machine: 'example-db', machinePhase: 'Releasing' as const };
+    for (const reason of STOPPED_RELEASE_REASONS) {
+      const stopped = stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason }] });
+      expect(actions(held, stopped).delete?.reason).toBe('Its release has stopped');
+      expect(actions(releasing, stopped).delete?.reason).toBe('Its release has stopped');
+      expect(reasonLabel(reason)).not.toBe(reason);
+    }
+    // No release runs for an allocation that is over.
+    expect(actions(held, stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason: 'HolderEnded' }] })).delete?.reason).toBe('An ended allocation holds it');
+    // One that waits for a drive, or whose server has another problem, goes on.
+    for (const reason of ['WaitingForDrive', 'BMCUnreachable']) {
+      expect(actions(releasing, stateOf({ stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason }] })).delete?.reason).toBe('Being wiped');
+    }
+    // An old summary says nothing about now.
+    const old = serverState(summary({ name: 'a' }, { stage: 'Releasing', health: 'NeedsAction', reasons: [{ reason: 'WipeFailed' }] }, Date.now() - 10 * 60_000));
+    expect(actions(releasing, old).delete?.reason).toBe('Being wiped');
   });
 
   it('never offers Delete on a server in use when Fleet\'s summary is missing, denied or stale', () => {

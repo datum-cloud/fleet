@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,4 +119,28 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client
 		return fmt.Errorf("unexpected list %T", list)
 	}
 	return nil
+}
+
+// TestThePortalKnowsEveryStoppedRelease keeps the portal's list of the reasons
+// a release has stopped equal to this package's.
+func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "ui", "provider", "src", "lib", "server-status.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, found := strings.Cut(string(source), "STOPPED_RELEASE_REASONS = new Set([")
+	list, _, ended := strings.Cut(list, "]")
+	if !found || !ended {
+		t.Fatal("server-status.ts has no STOPPED_RELEASE_REASONS")
+	}
+	var portal []string
+	for _, reason := range strings.Split(list, ",") {
+		portal = append(portal, strings.Trim(reason, " '\n"))
+	}
+	want := append(slices.Collect(maps.Keys(stops)), "CleaningStopped", reasonNotACustomer)
+	slices.Sort(portal)
+	slices.Sort(want)
+	if !slices.Equal(portal, want) {
+		t.Errorf("the portal's reasons are %v, want %v", portal, want)
+	}
 }

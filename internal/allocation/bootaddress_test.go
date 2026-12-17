@@ -184,7 +184,9 @@ func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
 	if !errors.Is(last, ErrNoWipeMethod) {
 		t.Fatalf("release = %v, want %v", last, ErrNoWipeMethod)
 	}
+	e.requireStopped(allocation, custody.ReasonNoWipeMethod, "network boot")
 	// Nor while the site has not reported what it offers.
+	reported := e.allocator.Sites.(offering).Sites
 	e.allocator.Sites = undeclared{e.allocator.Sites}
 	if released, err := e.allocator.Release(e.ctx, allocation, machine(1)); released || !errors.Is(err, ErrDeliveryUnknown) {
 		t.Fatalf("release with no declaration = %v, %v, want %v", released, err, ErrDeliveryUnknown)
@@ -201,6 +203,11 @@ func TestAReleaseWipesOnlyWhereTheSiteOffersNetworkBoot(t *testing.T) {
 			t.Fatalf("release created %s; it may create nothing", name)
 		}
 	}
+	// The release goes on once the site offers network boot.
+	e.requireStopped(allocation, custody.ReasonNoWipeMethod, "network boot")
+	e.allocator.Sites, e.allocator.BootAddresses = reported, nil
+	e.release(allocation, machine(1))
+	e.requireStopped(allocation, "", "")
 }
 
 // TestBootAddressesFollowTheirOperations claims each installation's and

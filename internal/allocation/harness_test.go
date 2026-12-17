@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -345,6 +347,25 @@ func (e *env) requireReleaseStillOpen(device *inventory.Device, allocation *flee
 	state := e.custody(device.Name)
 	if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) || allocation.Status.Phase != fleetv1.AllocationReleasing {
 		e.t.Fatalf("holder = %+v, allocation %s", state.Spec.Holder, allocation.Status.Phase)
+	}
+}
+
+// requireStopped reads the allocation again and checks that its release says it
+// stopped for reason, or, with none, that it says nothing.
+func (e *env) requireStopped(allocation *fleetv1.MachineAllocation, reason, message string) {
+	e.t.Helper()
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+		e.t.Fatal(err)
+	}
+	condition := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
+	if reason == "" {
+		if condition != nil {
+			e.t.Fatalf("condition = %+v, want none", condition)
+		}
+		return
+	}
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != reason || !strings.Contains(condition.Message, message) {
+		e.t.Fatalf("condition = %+v, want %s", condition, reason)
 	}
 }
 
