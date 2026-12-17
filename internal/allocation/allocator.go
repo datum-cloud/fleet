@@ -262,6 +262,10 @@ var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, t
 // delivery declaration, so no method is selected yet.
 var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
 
+// ErrSiteUnreachable means a serving site could not be asked for its delivery
+// declaration. It wraps the cause, which can name the site's address.
+var ErrSiteUnreachable = errors.New("allocation: a serving site could not be reached")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
@@ -272,7 +276,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	if err != nil {
-		return ops.DeliveryInput{}, err
+		return ops.DeliveryInput{}, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
 	}
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown

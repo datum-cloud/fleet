@@ -137,6 +137,12 @@ decision; Fleet does not encode any source system in the role. Binding it,
 scoped to the provider project, is the explicit opt-in for that identity to
 write.
 
+An importer may pin the Device, Cable and PowerFeed schemas it was reviewed
+against and write nothing while Fleet serves others. A pull request that moves
+one of them gets a warning from `hack/notice-importer-schema.sh`, which never
+blocks it. Release an importer that has reviewed the new schema, then pin it
+with the Fleet build that serves it.
+
 A Project resource selector is project-wide, not a namespace filter. These
 ProtectedResources have Project parents, and a binding's `metadata.namespace`
 locates the IAM object, not the inventory it authorizes. Choosing `default` in a

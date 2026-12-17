@@ -9,11 +9,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
@@ -65,21 +67,33 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	if installation.Status.Phase == InstallationReady || installation.Status.Phase == InstallationFailed {
 		return manager.Outcome{}
 	}
+	if recorded := installation.Status.MachineUID; recorded != "" {
+		// An operation that exists is reported whatever became of the
+		// Machine since.
+		identity := h.machine(&fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name, UID: types.UID(recorded)}})
+		operation, err := h.operation(ctx, allocation.Name(identity), &installation)
+		if err != nil {
+			return h.retrying(ctx, &installation, err)
+		}
+		if operation != nil {
+			return h.report(ctx, &installation, operation)
+		}
+	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
 		message := "The Machine this Installation names does not exist."
 		if installation.Status.MachineUID != "" || installation.Status.ResolvedImage != nil {
 			message = "The Machine this Installation was for was deleted. This Installation cannot run on a new Machine of the same name. Create a new Installation for that one."
 		}
-		return h.waiting(ctx, &installation, "MachineNotFound", message)
+		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.waiting(ctx, &installation, "MachineNotFound", message) })
 	} else if err != nil {
-		return manager.Outcome{RetryError: err}
+		return h.retrying(ctx, &installation, err)
 	}
 	if recorded := installation.Status.MachineUID; recorded != string(machine.UID) {
 		// The cache may still show an earlier Machine of this name.
 		var live fleetv1.Machine
 		if err := h.consumerReader().Get(ctx, client.ObjectKeyFromObject(&machine), &live); client.IgnoreNotFound(err) != nil {
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, &installation, err)
 		} else if err != nil || live.UID != machine.UID {
 			return manager.Outcome{RetryError: manager.InProgressError{Reason: "the cache has not caught up with the Machine"}}
 		}
@@ -96,18 +110,18 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	if errors.Is(err, allocation.ErrConflict) {
 		return h.refused(ctx, &installation, "MachineConflict", "The Machine's allocation belongs to another Machine.")
 	} else if err != nil {
-		return manager.Outcome{RetryError: err}
+		return h.retrying(ctx, &installation, err)
 	}
 	var operation *ops.DeviceInstallation
-	if held != nil {
-		if operation, err = h.operation(ctx, held, &installation); err != nil {
-			return manager.Outcome{RetryError: err}
+	if installation.Status.MachineUID == "" && held != nil {
+		if operation, err = h.operation(ctx, held.Name, &installation); err != nil {
+			return h.retrying(ctx, &installation, err)
 		}
 	}
 	// An Installation admitted before Fleet recorded its Machine has a
 	// resolved image. Its operation is for an earlier Machine.
 	if installation.Status.MachineUID == "" && operation == nil && installation.Status.ResolvedImage != nil {
-		return h.machineReplaced(ctx, &installation)
+		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.machineReplaced(ctx, &installation) })
 	}
 	var history *allocation.History
 	named := ""
@@ -115,11 +129,11 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		history = &allocation.History{}
 		if held != nil {
 			if history, err = h.Allocator.History(ctx, held, custody.InstallationName(held.Name, string(installation.UID))); err != nil {
-				return manager.Outcome{RetryError: err}
+				return h.retrying(ctx, &installation, err)
 			}
 		}
 		if named, err = h.recordCurrent(ctx, &machine, history.Current); err != nil {
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, &installation, err)
 		}
 	}
 	if done, outcome := h.record(ctx, &installation, &machine, history, named); done {
@@ -176,10 +190,10 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
 			return h.refused(ctx, &installation, "UnsupportedInstallation", err.Error())
 		case err != nil:
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, &installation, err)
 		}
 	}
-	return h.report(ctx, &installation, &machine, held, operation)
+	return h.report(ctx, &installation, operation)
 }
 
 // errMachineNotRecorded is retried: the Installation schema the consumer
@@ -200,7 +214,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 		if recorded.Status.PredecessorUID == "" {
 			var err error
 			if recorded.Status.PredecessorUID, later, err = h.predecessor(ctx, installation, machine, history.Current, named); err != nil {
-				return true, manager.Outcome{RetryError: err}
+				return true, h.retrying(ctx, installation, err)
 			}
 		}
 		if recorded.Status.LastRunUID == "" {
@@ -208,7 +222,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 			if last := history.Last; last != nil && (later || last.Status.Phase != ops.PhaseSucceeded) && !custody.FinishedBefore(last.Status, installation.CreationTimestamp.Time, 0) {
 				pending, err := h.predecessorPending(ctx, installation, recorded.Status.PredecessorUID)
 				if err != nil {
-					return true, manager.Outcome{RetryError: err}
+					return true, h.retrying(ctx, installation, err)
 				}
 				if !pending {
 					return true, h.overtaken(ctx, installation, machine, last)
@@ -327,7 +341,7 @@ func (h InstallationHandler) precedence(ctx context.Context, installation *fleet
 	if !pending && current != predecessor {
 		var err error
 		if pending, err = h.predecessorPending(ctx, installation, predecessor); err != nil {
-			return true, manager.Outcome{RetryError: err}
+			return true, h.retrying(ctx, installation, err)
 		}
 	}
 	if pending {
@@ -360,16 +374,37 @@ func predecessorInstalling(name string) string {
 }
 
 // operation returns the DeviceInstallation made for the Installation under
-// the allocation, or nil.
-func (h InstallationHandler) operation(ctx context.Context, held *fleetv1.MachineAllocation, installation *fleetv1.Installation) (*ops.DeviceInstallation, error) {
+// the named allocation, or nil.
+func (h InstallationHandler) operation(ctx context.Context, held string, installation *fleetv1.Installation) (*ops.DeviceInstallation, error) {
 	operation := &ops.DeviceInstallation{}
-	key := client.ObjectKey{Namespace: h.Allocator.Namespace, Name: custody.InstallationName(held.Name, string(installation.UID))}
+	key := client.ObjectKey{Namespace: h.Allocator.Namespace, Name: custody.InstallationName(held, string(installation.UID))}
 	if err := h.Provider.Get(ctx, key, operation); apierrors.IsNotFound(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
 	return operation, nil
+}
+
+// admittedEarlier reports the operation of an Installation that Fleet
+// admitted before it recorded machineUID, and whose Machine is gone. Without
+// the Machine only the Installation's UID finds it. One that has no such
+// operation gets the outcome of otherwise.
+func (h InstallationHandler) admittedEarlier(ctx context.Context, installation *fleetv1.Installation, otherwise func() manager.Outcome) manager.Outcome {
+	if installation.Status.MachineUID != "" || installation.Status.ResolvedImage == nil {
+		return otherwise()
+	}
+	var list ops.DeviceInstallationList
+	if err := h.Provider.List(ctx, &list, client.InNamespace(h.Allocator.Namespace), client.MatchingLabels{ops.LabelInstallationUID: string(installation.UID)}); err != nil {
+		return h.retrying(ctx, installation, err)
+	}
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && operation.Name == custody.InstallationName(reference.Name, string(installation.UID)) {
+			return h.report(ctx, installation, operation)
+		}
+	}
+	return otherwise()
 }
 
 func (h InstallationHandler) machineReplaced(ctx context.Context, installation *fleetv1.Installation) manager.Outcome {
@@ -418,8 +453,9 @@ func (h InstallationHandler) consumerReader() client.Reader {
 }
 
 // report writes the operation's state on the Installation and, once it
-// succeeded, names the Machine's current installation.
-func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, held *fleetv1.MachineAllocation, operation *ops.DeviceInstallation) manager.Outcome {
+// succeeded, names the Machine's current installation. A Machine that is gone,
+// or recreated since, has none to name.
+func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
 	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, "InstallationAdmitted", "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
@@ -445,12 +481,18 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	// The Machine names its current installation before the Installation
 	// reports Ready, so a retry after either write failed repeats both.
 	if status.Phase == InstallationReady {
-		history, err := h.Allocator.History(ctx, held, "")
-		if err != nil {
+		var machine fleetv1.Machine
+		if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); client.IgnoreNotFound(err) != nil {
 			return manager.Outcome{RetryError: err}
-		}
-		if _, err := h.recordCurrent(ctx, machine, history.Current); err != nil {
-			return manager.Outcome{RetryError: err}
+		} else if err == nil && operation.Spec.Authority.AllocationRef.Name == allocation.Name(h.machine(&machine)) {
+			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: operation.Spec.Authority.AllocationRef.Name, Labels: map[string]string{fleetv1.LabelDeviceUID: operation.Labels[ops.LabelDeviceUID]}}}
+			history, err := h.Allocator.History(ctx, held, "")
+			if err != nil {
+				return manager.Outcome{RetryError: err}
+			}
+			if _, err := h.recordCurrent(ctx, &machine, history.Current); client.IgnoreNotFound(err) != nil {
+				return manager.Outcome{RetryError: err}
+			}
 		}
 	}
 	return manager.Outcome{RetryError: h.write(ctx, installation, status)}
@@ -468,7 +510,7 @@ func (h InstallationHandler) predecessorMismatch(ctx context.Context, installati
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: expected.Name}, &predecessor); apierrors.IsNotFound(err) {
 		return mismatch()
 	} else if err != nil {
-		return manager.Outcome{RetryError: err}
+		return h.retrying(ctx, installation, err)
 	}
 	if predecessor.Spec.MachineRef.Name != installation.Spec.MachineRef.Name || predecessor.DeletionTimestamp != nil || predecessor.Status.Phase == InstallationFailed {
 		return mismatch()
@@ -480,7 +522,7 @@ func (h InstallationHandler) predecessorMismatch(ctx context.Context, installati
 		}
 		var live fleetv1.Machine
 		if err := reader.Get(ctx, client.ObjectKeyFromObject(machine), &live); err != nil {
-			return manager.Outcome{RetryError: err}
+			return h.retrying(ctx, installation, err)
 		}
 		if ref := live.Status.CurrentInstallationRef; ref == nil || ref.Name != predecessor.Name {
 			return mismatch()
@@ -498,6 +540,32 @@ func (h InstallationHandler) waiting(ctx context.Context, installation *fleetv1.
 		condition("Accepted", metav1.ConditionUnknown, installation.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, installation.Generation, reason, message),
 	}})}
+}
+
+// retrying reports why an Installation whose operation does not exist yet is
+// being tried again, and returns the error that schedules the retry. The
+// error itself can name internal addresses and objects, so the customer reads
+// a fixed message for its kind, which a repeated error leaves unchanged. An
+// Installation that was admitted keeps its status.
+func (h InstallationHandler) retrying(ctx context.Context, installation *fleetv1.Installation, err error) manager.Outcome {
+	if apierrors.IsConflict(err) || installation.Status.ResolvedImage != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	reason, message := "InstallationDelayed", "Fleet could not start this installation yet. It keeps trying."
+	switch {
+	case errors.Is(err, allocation.ErrSiteUnreachable), errors.Is(err, allocation.ErrDeliveryUnknown):
+		reason, message = "SiteUnavailable", "Fleet has no answer from the site of this Machine's server. It keeps trying."
+	case errors.Is(err, allocation.ErrNoReportAddress):
+		reason, message = "AddressUnavailable", "The site of this Machine's server has no way to give it the network address an installation needs. Fleet keeps trying."
+	case errors.Is(err, bootaddress.ErrPending), errors.Is(err, bootaddress.ErrUnreachable), errors.Is(err, bootaddress.ErrExhausted):
+		reason, message = "AddressUnavailable", "Fleet is waiting for the network address this installation needs. It keeps trying."
+	case errors.Is(err, allocation.ErrBootNICBusy), errors.Is(err, allocation.ErrBootClaimsFull):
+		reason, message = "ServerBusy", "Fleet is still finishing earlier work on this Machine's server. It keeps trying."
+	}
+	if written := h.waiting(ctx, installation, reason, message); written.RetryError != nil {
+		return manager.Outcome{RetryError: errors.Join(err, written.RetryError)}
+	}
+	return manager.Outcome{RetryError: err}
 }
 
 // refused reports an Installation Fleet will not perform. The request is
