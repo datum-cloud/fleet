@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -688,7 +689,7 @@ func TestAReleaseWipePowersOffAServerThatStaysOnAfterTheErase(t *testing.T) {
 func TestAReleaseWipeRechecksTheServerAfterTheErase(t *testing.T) {
 	for name, change := range map[string]func(page []byte) []byte{
 		"another serial number": func(page []byte) []byte {
-			return bytes.ReplaceAll(page, []byte(`"SERIAL-001"`), []byte(`"SN-ANOTHER"`))
+			return bytes.ReplaceAll(page, []byte(`"SERIAL-001"`), []byte(`"SN-ANOTHER","SKU":"SKU-ANOTHER"`))
 		},
 		"another system UUID": func(page []byte) []byte {
 			return bytes.ReplaceAll(page, []byte(uuid), []byte("00000000-0000-4000-8000-0000000000ff"))
@@ -748,6 +749,31 @@ func TestAReleaseWipeAcceptsASerialNumberTheBMCReportsAsTheSKU(t *testing.T) {
 		return bytes.ReplaceAll(page, []byte(`"SerialNumber":"SERIAL-001"`), []byte(`"SerialNumber":"BOARD-9","SKU":"serial-001"`))
 	})
 	r.requireProven(t, r.finish(t))
+}
+
+func TestAReleaseWipeReadsAnEmptySKUAgainAfterTheErase(t *testing.T) {
+	for name, blanks := range map[string]int64{"filled in later": 2, "never filled in": math.MaxInt64} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			var blanked atomic.Int64
+			r.reportsSystem(func(page []byte) []byte {
+				sku := "serial-001"
+				if r.journaled(stepReleaseFinalOff) && bytes.Contains(page, []byte(`"SERIAL-001"`)) && blanked.Add(1) <= blanks {
+					sku = ""
+				}
+				return bytes.ReplaceAll(page, []byte(`"SerialNumber":"SERIAL-001"`), []byte(`"SerialNumber":"BOARD-9","SKU":"`+sku+`"`))
+			})
+			if blanks == math.MaxInt64 {
+				r.worker.Boot.Now = stepClock(time.Second)
+				r.requireHeld(t, r.finish(t), "another serial number or system UUID after the erase")
+			} else {
+				r.requireProven(t, r.finish(t))
+			}
+			if blanked.Load() < 2 {
+				t.Fatalf("%d reads had no SKU, so nothing is tested", blanked.Load())
+			}
+		})
+	}
 }
 
 func TestAReleaseWipeReadsAnIncompleteIdentityAgainAfterTheErase(t *testing.T) {

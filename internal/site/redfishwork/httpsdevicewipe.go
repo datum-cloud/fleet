@@ -357,23 +357,30 @@ func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HT
 }
 
 func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core HTTPSInstall, when string, within time.Duration) error {
+	another := &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
 	until := core.now().Add(within)
 	for {
+		unread := &site.Cause{Message: "the server's identity could not be read " + when}
 		hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
 		if err == nil {
 			serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
 			sameUUID := strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID)
 			sameSerial := serial == "" || strings.EqualFold(hardware.SerialNumber, serial) || strings.EqualFold(hardware.SKU, serial)
 			switch {
-			case !sameUUID && hardware.UUID != "", !sameSerial && hardware.SerialNumber != "":
-				return &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
 			case sameUUID && sameSerial:
 				return nil
+			case !sameUUID && hardware.UUID != "", !sameSerial && hardware.SerialNumber != "" && (!sameUUID || hardware.SKU != ""):
+				return another
+			case !sameSerial && hardware.SerialNumber != "":
+				unread = another
 			}
-			err = errors.New("the BMC reports no system UUID or no serial number")
+			err = errors.New("the BMC reports no system UUID, no serial number or no SKU")
+		}
+		if unread != another {
+			unread.Err = err
 		}
 		if !core.now().Before(until) {
-			return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}
+			return unread
 		}
 		waiting := time.NewTimer(core.powerPoll())
 		select {
@@ -382,7 +389,7 @@ func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core H
 			return site.ErrLeft
 		case <-ctx.Done():
 			waiting.Stop()
-			return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}
+			return unread
 		case <-waiting.C:
 		}
 	}
