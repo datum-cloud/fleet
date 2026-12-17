@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -214,4 +215,100 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 			t.Fatalf("refusal = %+v, want an undecided check", refusal)
 		}
 	})
+}
+
+// TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive binds a server on a
+// wipe, and then discovery reads its drive in a server another allocation
+// holds. No gate admits an installation on that proof, also once the drive is
+// back.
+func TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive(t *testing.T) {
+	e := startEnv(t)
+	const fence = 4
+	n := 3700
+	for _, test := range []struct {
+		name         string
+		read         time.Duration
+		held, back   bool
+		serial, want string
+	}{
+		{"read there after the wipe", time.Minute, true, false, "", "was read in server"},
+		{"read there after the wipe, and back since", time.Minute, true, true, "", "was read in server"},
+		{"read there before the wipe", -time.Minute, true, false, "", ""},
+		{"in a server nobody holds", time.Minute, false, false, "", ""},
+		{"another drive", time.Minute, true, false, "EXAMPLE-ANOTHER", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := e.sub(t)
+			n += 2
+			device := env.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+			other := env.verified(fmt.Sprintf("server-example-%04d", n+1), uid(n+1), fmt.Sprintf("%064x", n+1))
+			name := fmt.Sprintf("alloc-moved-%d", n)
+			spec := serviceInstallSpec(device)
+			spec.OperationEnvelope = envelope(device, providerUser, allocated(name))
+			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			proof := &metal.CleanHandoff{}
+			env.allocation(device, name, metal.AllocationActive, func(target *metal.MachineAllocationSpec) {
+				target.HTTPSInstall, target.TargetDisks = spec.HTTPSInstall, spec.TargetDisks
+				proof = env.handoffWipe(device, target, "wipe-"+name, fence, nil)
+				target.CleanHandoff = proof
+			})
+			wipe := &ops.DeviceWipe{}
+			if err := env.admin.Get(env.ctx, client.ObjectKey{Namespace: device.Namespace, Name: proof.Wipe}, wipe); err != nil {
+				t.Fatal(err)
+			}
+			state := env.custody(device.Name)
+			state.Spec.Fence = fence
+			state.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: wipe.Name}, Fence: fence, Phase: ops.PhaseSucceeded, FinishedAt: *wipe.Status.FinishedAt, Evidence: wipe.Status.Evidence}
+			if err := env.admin.Update(env.ctx, state); err != nil {
+				t.Fatal(err)
+			}
+			if test.held {
+				if err := env.coord.Claim(env.ctx, other.Name, other.UID, "alloc-other-"+name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(serial string, at time.Time) {
+				t.Helper()
+				if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(other), other); err != nil {
+					t.Fatal(err)
+				}
+				other.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = serial
+				other.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(at)
+				if err := env.admin.Status().Update(env.ctx, other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			serial := test.serial
+			if serial == "" {
+				serial = strings.ToUpper(cleaning.StorageOf(device).Drives[0].SerialNumber)
+			}
+			seen := wipe.Status.FinishedAt.Add(test.read)
+			read(serial, seen)
+			if test.back {
+				var devices inventory.DeviceList
+				var custodies ops.DeviceCustodyList
+				if err := errors.Join(env.admin.List(env.ctx, &devices, client.InNamespace(device.Namespace)), env.admin.List(env.ctx, &custodies, client.InNamespace(device.Namespace))); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.coord.VoidMovedProofs(env.ctx, devices.Items, custodies.Items); err != nil {
+					t.Fatal(err)
+				}
+				read("EXAMPLE-ITS-OWN", seen.Add(time.Hour))
+				env.settle(device.Name)
+			}
+			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n), ops.LabelDeviceUID: string(device.UID)}}, Spec: spec}
+			for gate, refusal := range map[string]*Refusal{
+				"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: env.admin, Operation: operation}),
+				"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, device, operation),
+			} {
+				if (refusal == nil) != (test.want == "") || (refusal != nil && (refusal.Retry || !strings.Contains(refusal.Message, test.want))) {
+					t.Errorf("%s refusal = %+v, want %q", gate, refusal, test.want)
+				}
+			}
+			err := env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, name, proof.Wipe, fence)
+			if test.want == "" && err != nil || test.want != "" && !errors.Is(err, ErrUnavailable) {
+				t.Errorf("claim on the proof = %v", err)
+			}
+		})
+	}
 }

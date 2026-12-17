@@ -6,9 +6,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -64,9 +68,10 @@ func TestAMachineDeletedWhileWaitingReleasesItsQuota(t *testing.T) {
 	}
 }
 
-// TestAnAllocationThatNeverHeldItsDeviceIsReleased releases an allocation a
-// crash left before it claimed custody, without touching custody.
-func TestAnAllocationThatNeverHeldItsDeviceIsReleased(t *testing.T) {
+// TestAnAllocationThatNeverHeldItsDeviceIsDeleted releases an allocation a
+// crash left before it claimed custody, without touching custody. Its record
+// goes, so the server still counts as one nobody held.
+func TestAnAllocationThatNeverHeldItsDeviceIsDeleted(t *testing.T) {
 	e := startEnv(t)
 	q := &quota{}
 	e.allocator.Quota = q
@@ -84,8 +89,11 @@ func TestAnAllocationThatNeverHeldItsDeviceIsReleased(t *testing.T) {
 	if err != nil || !released {
 		t.Fatalf("release = %v, %v", released, err)
 	}
-	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(orphan), orphan); err != nil || orphan.Status.Phase != fleetv1.AllocationReleased {
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(orphan), orphan); !apierrors.IsNotFound(err) {
 		t.Fatalf("allocation = %+v, %v", orphan.Status, err)
+	}
+	if earlier, err := custody.EarlierHolder(e.ctx, e.admin, e.device(device.Name), ""); err != nil || earlier != "" {
+		t.Fatalf("earlier holder = %q, %v", earlier, err)
 	}
 	if after := e.custody(device.Name); after.ResourceVersion != before.ResourceVersion || q.holds(machine(1)) {
 		t.Fatalf("custody changed (%s -> %s) or quota held %v", before.ResourceVersion, after.ResourceVersion, q.holds(machine(1)))
@@ -213,4 +221,123 @@ func TestEvidenceForOneOfTwoDrivesDoesNotFreeTheServer(t *testing.T) {
 	e.releaseUntilWipeFails(held, machine(1), "the server was freed on wipe evidence for one of its two drives")
 	e.requireEveryWipeStepFailed(held, custody.ReasonInvalidEvidence)
 	e.requireReleaseStillOpen(device, held)
+}
+
+// TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord releases an
+// allocation whose phase does not say that it held the server, while
+// something else does or custody cannot tell.
+func TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord(t *testing.T) {
+	for name, held := range map[string]func(*env, *inventory.Device, *fleetv1.MachineAllocation){
+		"claimed, then freed by hand": func(e *env, device *inventory.Device, allocation *fleetv1.MachineAllocation) {
+			if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
+				e.t.Fatal(err)
+			}
+			state := e.custody(device.Name)
+			state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+		"custody is gone": func(e *env, device *inventory.Device, _ *fleetv1.MachineAllocation) {
+			state := e.custody(device.Name)
+			state.Finalizers = nil
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := e.admin.Delete(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+		"custody is newer than the allocation": func(e *env, device *inventory.Device, _ *fleetv1.MachineAllocation) {
+			state := e.custody(device.Name)
+			state.Finalizers = nil
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := e.admin.Delete(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+			time.Sleep(1100 * time.Millisecond)
+			e.create(&ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: state.Name, Namespace: state.Namespace, Labels: state.Labels, Finalizers: []string{ops.CustodyFinalizer}},
+				Spec: ops.DeviceCustodySpec{DeviceRef: state.Spec.DeviceRef, Holder: ops.Holder{Type: ops.HolderNone}}})
+		},
+		"an operation ran under it": func(e *env, device *inventory.Device, allocation *fleetv1.MachineAllocation) {
+			power := &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{Name: "power-example", Namespace: namespace, Labels: operationLabels(allocation)},
+				Spec: ops.DevicePowerOperationSpec{OperationEnvelope: e.allocator.envelope(allocation, e.allocator.ProviderCreator), Action: ops.PowerOn, MachineGeneration: 1}}
+			e.create(power)
+			power.Status.Admission = &ops.OperationAdmission{Fence: e.custody(device.Name).Spec.Fence}
+			if err := e.admin.Status().Update(e.ctx, power); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+		"custody is of another Device": func(e *env, device *inventory.Device, _ *fleetv1.MachineAllocation) {
+			state := e.custody(device.Name)
+			state.Labels[ops.LabelDeviceUID] = uid(999)
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := startEnv(t)
+			q := &quota{}
+			e.allocator.Quota = q
+			device := e.server(1)
+			if _, err := q.Acquire(e.ctx, machine(1)); err != nil {
+				t.Fatal(err)
+			}
+			allocation, err := e.allocator.newAllocation(e.ctx, e.request(1), e.capacity(device.Name), e.device(device.Name), fleetv1.Hardware{}, "fleet-machine-601")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.create(allocation)
+			held(e, device, allocation)
+			if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); err != nil || !released {
+				t.Fatalf("release = %v, %v", released, err)
+			}
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil || allocation.Status.Phase != fleetv1.AllocationReleased {
+				t.Fatalf("allocation = %+v, %v", allocation.Status, err)
+			}
+		})
+	}
+}
+
+type dropsMarks struct{ client.Client }
+
+func (c dropsMarks) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
+	state, ok := object.(*ops.DeviceCustody)
+	if !ok {
+		return c.Client.Update(ctx, object, options...)
+	}
+	held := state.Spec.Held
+	state.Spec.Held = nil
+	err := c.Client.Update(ctx, state, options...)
+	state.Spec.Held = held
+	return err
+}
+
+// TestACurrentCustomerIsServedWhileMarksAreDropped runs a customer's
+// installation while the API server drops the mark, as one with an older
+// DeviceCustody definition does. Each pass reports it and still delivers.
+func TestACurrentCustomerIsServedWhileMarksAreDropped(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	e.loop.Coordinator.Client = dropsMarks{e.admin}
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(1, "install-example", ""), Image: image()}); err != nil {
+		t.Fatal(err)
+	}
+	reported := false
+	for range 200 {
+		err := e.loop.Pass(e.ctx)
+		reported = reported || errors.Is(err, custody.ErrHeldMarkDropped)
+		if last := e.custody(device.Name).Spec.LastResult; reported && last != nil && last.Kind == "DeviceInstallation" && last.Phase == ops.PhaseSucceeded {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("dropped mark reported %v, custody %+v", reported, e.custody(device.Name).Spec)
 }

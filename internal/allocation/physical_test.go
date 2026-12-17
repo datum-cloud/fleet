@@ -507,3 +507,65 @@ func TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe(t *testing.T) 
 		}
 	}
 }
+
+// TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere frees a wiped server, and
+// then its drive is read in a server another customer holds and is back
+// before anyone asks for the first server. Discovery never reads the first
+// server without the drive.
+func TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		read  time.Duration
+		bound bool
+	}{{"after the wipe", time.Minute, false}, {"only before the wipe", -time.Hour, true}} {
+		t.Run(test.name, func(t *testing.T) {
+			env := startEnv(t)
+			device := env.server(1)
+			storage := cleaning.StorageOf(device)
+			storage.Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+			if err := env.admin.Status().Update(env.ctx, device); err != nil {
+				t.Fatal(err)
+			}
+			capacity := env.capacity(device.Name)
+			capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: storage.Drives[0].SerialNumber}
+			if err := env.admin.Update(env.ctx, capacity); err != nil {
+				t.Fatal(err)
+			}
+			env.runner.Kinds["DeviceWipe"] = provenWipe{}
+			first, err := env.allocator.Allocate(env.ctx, env.request(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.release(first, machine(1))
+			env.allocator.PhysicalHTTPS = true
+
+			other := env.server(2)
+			if err := env.loop.Coordinator.Claim(env.ctx, other.Name, other.UID, "allocation-of-customer-2"); err != nil {
+				t.Fatal(err)
+			}
+			own := cleaning.StorageOf(other).Drives[0].SerialNumber
+			finished := env.custody(device.Name).Spec.LastResult.FinishedAt
+			for _, read := range []struct {
+				serial string
+				at     time.Duration
+			}{{storage.Drives[0].SerialNumber, test.read}, {own, test.read + time.Second}} {
+				other = env.device(other.Name)
+				other.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = read.serial
+				other.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(finished.Add(read.at))
+				if err := env.admin.Status().Update(env.ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.loop.Pass(env.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound, err := env.allocator.Allocate(env.ctx, env.request(3))
+			if test.bound && (err != nil || bound.Spec.CleanHandoff == nil) || !test.bound && !errors.Is(err, ErrPhysicalInputs) {
+				t.Fatalf("the next customer's request = %+v, %v", bound, err)
+			}
+			if wipe := (&ops.DeviceWipe{}); env.admin.Get(env.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(first.Name, 1)}, wipe) != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+				t.Fatalf("the wipe's own record changed: %+v", wipe.Status)
+			}
+		})
+	}
+}

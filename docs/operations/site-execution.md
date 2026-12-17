@@ -520,6 +520,7 @@ hardware.
 | First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
 | Release wipe of 16 TiB, 94 hours in all | 43 | 6% | 48 |
+| Release wipe whose System page always fails after the erase | 72 | 9% | 78 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
 | `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
@@ -653,12 +654,29 @@ How it works and what it checks is in
 2. Check the cleaning policy's `timePerTiB` against the slowest drive. A drive
    is written once and read once. A wipe that runs out of time fails, and its
    next step starts from the beginning.
-3. List the held releases and read what they wait for:
+3. Check which drives your servers have. Only NVMe drives can be wiped.
+4. List the held releases and read what they wait for:
 
 ```sh
 kubectl get machineallocations -o wide
 kubectl get devicewipes
 ```
+
+**What changes with the setting off.** These come with the manager of this build,
+whatever the setting:
+
+- Every server a customer holds, or held, is marked as used for good.
+- Custody with that mark stays when its Device is deleted. A person removes its
+  finalizer to delete it.
+- With unverified handoff on, a server that does not show which one it is, by
+  system UUID, serial number and the serial number of each drive, is refused.
+- A physical server is bound on a wipe only when the wipe's evidence names each
+  drive by serial number, and discovery has not since read one of those drives
+  in a server that a customer holds. See
+  [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
+- The time limit of every wipe follows the size of its drives.
+
+See [a used server is remembered](../development/device-custody.md#a-used-server-is-remembered).
 
 **What the first start with it on does to what is already there:**
 
@@ -677,13 +695,21 @@ settled.
 
 **While a wipe runs.** It takes hours to days: 16 TiB at 6 hours per TiB may
 take up to 96 hours and 40 minutes. The server is on and answers nobody. A
-rollout or restart of the site does not end it. The endpoint may be away for
-up to 30 minutes; the server stops writing after five and goes on when the
-endpoint is back.
+rollout or restart of the site does not end a running erase. But a restart while
+the server still boots the installer fails that wipe with nothing erased, which
+uses one of the release's three tries. The endpoint may be away for up to 30
+minutes; the server starts no new write after five and goes on when the endpoint
+is back.
 
 **To stop a wipe,** set `FLEET_DEVICE_WIPE` to `Disabled` and restart the site.
-The new process closes the erase window, and the server stops writing within
-five minutes. Drives that were already overwritten stay so.
+The new process closes the erase window, and the server starts no new write
+after at most five minutes. Data it wrote just before that can still reach the
+drive. Drives that were already overwritten stay so. The server is left powered
+on: power it off by hand once the window is closed.
+
+**Before you roll back the `DeviceCustody` CRD,** roll back the manager. The
+earlier definition drops the marks of used servers, and the manager of this
+build needs them.
 
 **Before you roll back the `BootWindow` CRD or the endpoint,** delete every
 erase window. The earlier CRD does not know the purpose `Erase`, so the API
@@ -707,18 +733,23 @@ kubectl -n fleet-boot-windows delete bootwindow <name>
 
 If the CRD was rolled back first, put the new one back and start again. If it
 cannot go back, delete the windows all the same: a delete is not checked against
-the schema. The installer then loses its window and stops writing within five
-minutes.
+the schema. The installer then loses its window and starts no new write after at
+most five minutes.
 
-**When a wipe fails,** the server is powered off and stays held, and the
-`DeviceWipe` message names each drive that was not finished by serial number.
+**When a wipe fails,** the server stays held, and the `DeviceWipe` message names
+each drive that was not finished by serial number, or says that this is
+unknown. The site powers the server
+off, and the message says whether it could. It leaves the power alone in three
+cases: the setting was turned off, the BMC no longer passes the site's checks
+after a restart, or a newer operation has the server.
 The release tries three times in all. Then a person decides. A drive that is
 missing, was swapped, or does not read back needs a replacement before the
 server can be cleaned.
 
-**What it does not do.** It overwrites the space a drive exposes. It does not
-reach blocks the drive has retired or keeps in reserve, and it erases NVMe
-drives only. The size the BMC reports for a drive must equal the size the
+**What it does not do.** It erases NVMe drives only. A server with a SATA or SAS
+drive in its plan is refused before anything is sent, and stays held. It
+overwrites the space a drive exposes, and does not reach blocks the drive has
+retired or keeps in reserve. The size the BMC reports for a drive must equal the size the
 server sees to the byte, or the wipe is refused.
 
 ### Commissioning at a hardware cell

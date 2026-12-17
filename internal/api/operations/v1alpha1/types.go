@@ -24,7 +24,8 @@ import (
 
 var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
 
-// CustodyFinalizer keeps custody until its holder is Retired.
+// CustodyFinalizer keeps custody until its holder is Retired, and beyond that
+// once an allocation held the server.
 const CustodyFinalizer = "fleet.datumapis.com/custody"
 
 // DeviceCustody names who holds one Device, the one operation running on it,

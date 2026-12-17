@@ -456,12 +456,17 @@ func (l *Loop) Pass(ctx context.Context) error {
 	if l.Power != nil {
 		l.Power.Expire(devices.Items, custodies.Items)
 	}
+	if err := l.Coordinator.VoidMovedProofs(ctx, devices.Items, custodies.Items); err != nil {
+		failed = errors.Join(failed, err)
+	}
 	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
-			l.Courier.complete = false
-			continue
+			if !errors.Is(err, custody.ErrHeldMarkDropped) {
+				l.Courier.complete = false
+				continue
+			}
 		}
 		if err := l.Courier.Deliver(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))

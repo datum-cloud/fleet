@@ -484,6 +484,11 @@ server freed by hand without a wipe is therefore refused, and so is one that
 was bound allocation-only before. While the records cannot be read, nothing is
 bound.
 
+This covers servers that Fleet installs. An allocation-only customer reaches the
+server outside Fleet, and Fleet neither wipes that server nor looks for an
+earlier holder before the bind, so such a customer can read what an earlier
+holder left. The provider must clean a server before it reserves it that way.
+
 What stays the same when a manager with this rule replaces an earlier one that
 ran with the flag:
 

@@ -730,7 +730,7 @@ installer is `ready`.
 | Config and status body | 8 KiB |
 | Longest erase window | 8 days |
 | Time between the installer's limit and the window's end | 10 minutes |
-| Time the installer may write after its last accepted post | 5 minutes, then it pauses |
+| Time the installer may start a write after its last accepted post | 5 minutes, then it pauses |
 | Time without an accepted post before it gives up | 30 minutes |
 
 An erase window holds its Device and its MAC for as long as it is open. Once

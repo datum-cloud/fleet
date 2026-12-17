@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -25,7 +29,23 @@ var ErrHeldMarkDropped = errors.New("custody: the API server dropped the mark th
 
 const maxHeldIdentities = 1024
 
-func identityKey(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
+var placeholderIdentities = []string{"unknown", "none", "n/a", "na", "null", "not specified", "not available", "default string", "to be filled by o.e.m.", "system serial number", "serial number"}
+
+// identityKey is the form identities are compared in, or "" for a value that
+// identifies nothing: a blank, a placeholder, or one character repeated.
+func identityKey(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	digits := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, value)
+	if digits == "" || slices.Contains(placeholderIdentities, value) || (len(digits) > 1 && strings.Trim(digits, digits[:1]) == "") {
+		return ""
+	}
+	return value
+}
 
 func addIdentity(known []string, values ...string) []string {
 	for _, value := range values {
@@ -214,12 +234,14 @@ func (c *Coordinator) heldMark(ctx context.Context, name string, holder ops.Hold
 
 // markHeld gives custody the mark of a server an allocation held. It adds
 // what discovery learned since while an allocation holds the server. A
-// server nobody holds is looked up once for each start of the manager,
-// because every claim writes the mark itself.
+// server nobody holds is looked up once for each start of the manager, and
+// again when discovery learns more of which server it is, because every claim
+// writes the mark itself.
 func (c *Coordinator) markHeld(ctx context.Context, custody *ops.DeviceCustody, device *inventory.Device) (Outcome, error) {
 	holder := custody.Spec.Holder
 	if custody.Spec.Held == nil {
-		if _, done := c.unheld.Load(custody.UID); done && holder.AllocationRef == nil && device != nil && custody.DeletionTimestamp.IsZero() {
+		looked := fmt.Sprint(serverOf(device))
+		if seen, _ := c.unheld.Load(custody.UID); seen == looked && holder.AllocationRef == nil && device != nil && custody.DeletionTimestamp.IsZero() {
 			return Outcome{}, nil
 		}
 		mark, err := c.heldMark(ctx, custody.Name, holder, device)
@@ -227,7 +249,7 @@ func (c *Coordinator) markHeld(ctx context.Context, custody *ops.DeviceCustody, 
 			return Outcome{}, err
 		}
 		if mark == nil {
-			c.unheld.Store(custody.UID, true)
+			c.unheld.Store(custody.UID, looked)
 			return Outcome{}, nil
 		}
 		custody.Spec.Held = mark
@@ -250,4 +272,25 @@ func (c *Coordinator) markHeld(ctx context.Context, custody *ops.DeviceCustody, 
 		}
 	}
 	return outcome, err
+}
+
+// keepsMark asks the API server, without storing anything, whether it would
+// keep the mark custody is about to be written with. A conflict decides
+// nothing, because the write that follows meets it too.
+func (c *Coordinator) keepsMark(ctx context.Context, custody *ops.DeviceCustody) error {
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(custody)
+	if err != nil {
+		return err
+	}
+	asked := &unstructured.Unstructured{Object: object}
+	asked.SetGroupVersionKind(ops.GroupVersion.WithKind("DeviceCustody"))
+	if err := c.Client.Update(ctx, asked, client.DryRunAll); apierrors.IsConflict(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, kept, err := unstructured.NestedMap(asked.Object, "spec", "held"); err != nil || !kept {
+		return errors.Join(ErrHeldMarkDropped, err)
+	}
+	return nil
 }

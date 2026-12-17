@@ -10,6 +10,7 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -142,6 +143,17 @@ func checkCleanHandoff(ctx context.Context, admission *Admission, allocation *me
 	}
 	if err != nil {
 		return refuse(ReasonTargetDisks, "the allocation's clean handoff is not proven by wipe %s: %v", proof.Wipe, err)
+	}
+	finished := metav1.Time{}
+	if named.Status.FinishedAt != nil {
+		finished = *named.Status.FinishedAt
+	}
+	moved, err := movedSince(ctx, admission.Reader, device, proof.Fence, named.Status.Evidence, finished)
+	if err != nil {
+		return undecided(ReasonTargetDisks, "waiting: the servers that customers hold could not be read: %v", err)
+	}
+	if moved != "" {
+		return refuse(ReasonTargetDisks, "the allocation's clean handoff names wipe %s: %s", proof.Wipe, moved)
 	}
 	return nil
 }

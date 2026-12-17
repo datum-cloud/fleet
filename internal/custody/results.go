@@ -245,7 +245,9 @@ func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID ty
 
 // ClaimNeverHeld claims a Device with no verified wipe, and only while no
 // record shows that it, or one of its drives, served another allocation. The
-// records are read in the same conditional update that takes the Device.
+// records are read in the same conditional update that takes the Device. It
+// returns ErrHeldMarkDropped while the stored definition drops the marks,
+// because their absence then shows nothing.
 func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
 	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true)
 }
@@ -269,7 +271,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		switch {
 		case device == nil, device.UID != deviceUID:
 			return fmt.Errorf("%w: the Device is not the incarnation the allocation names", ErrUnavailable)
-		case !custody.DeletionTimestamp.IsZero(), custody.Labels[ops.LabelDeviceUID] != string(deviceUID):
+		case Ending(custody):
+			return fmt.Errorf("%w: custody is being deleted", ErrUnavailable)
+		case custody.Labels[ops.LabelDeviceUID] != string(deviceUID):
 			return fmt.Errorf("%w: custody is for another Device incarnation", ErrUnavailable)
 		}
 		spec := &custody.Spec
@@ -280,6 +284,11 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			last := CurrentResult(spec)
 			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence {
 				return fmt.Errorf("%w: the verified wipe is no longer current", ErrUnavailable)
+			}
+			if moved, err := movedSince(ctx, c.Client, device, fence, last.Evidence, last.FinishedAt); err != nil {
+				return err
+			} else if moved != "" {
+				return fmt.Errorf("%w: %s", ErrUnavailable, moved)
 			}
 		}
 		switch {
@@ -315,6 +324,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return err
 		}
 		spec.Holder = holder
+		if neverHeld {
+			return c.keepsMark(ctx, custody)
+		}
 		return nil
 	}))
 }

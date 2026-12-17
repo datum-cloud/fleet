@@ -77,11 +77,9 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
-			// An adopted allocation that never held its server is deleted
-			// instead of Released: a Released adopted allocation is the
-			// record that the server was adopted and wiped, and it would
-			// block adopting a server that was never touched.
-			if allocation.Spec.Adopted() {
+			// It is deleted instead of Released when custody shows that: a
+			// Released allocation is a record that the server was used.
+			if allocation.Spec.Adopted() || a.neverClaimed(ctx, state, allocation) {
 				if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 					return false, err
 				}
@@ -389,6 +387,19 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
 	}
 	return false, nil
+}
+
+// neverClaimed reports whether custody shows that the allocation never held
+// its Device. A claim writes its mark with the holder, so custody that has no
+// mark, is for the same Device incarnation and is no newer than the
+// allocation was never claimed by it. Anything unread or unclear counts as a
+// claim.
+func (a *Allocator) neverClaimed(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) bool {
+	if state.UID == "" || state.Spec.Held != nil || state.Labels[ops.LabelDeviceUID] != allocation.Labels[fleetv1.LabelDeviceUID] || state.CreationTimestamp.After(allocation.CreationTimestamp.Time) {
+		return false
+	}
+	_, err := a.untouched(ctx, state, allocation)
+	return err == nil
 }
 
 // untouched reports whether nothing ran on an allocation-only allocation's

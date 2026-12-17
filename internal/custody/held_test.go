@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -119,6 +121,12 @@ func TestAUsedServerIsRememberedWhenItsRecordsAreDeleted(t *testing.T) {
 			e.delete(e.custody(old.Name))
 			e.settle(old.Name)
 			return e.verified(fmt.Sprintf("server-example-again-%d", n), old.Spec.Identity.SystemUUID, fmt.Sprintf("%064x", n))
+		}},
+		{"custody deleted by hand, then registered again under the same name", func(e *env, old *inventory.Device, n int) *inventory.Device {
+			e.retire(old)
+			e.delete(e.custody(old.Name))
+			e.settle(old.Name)
+			return e.verified(old.Name, old.Spec.Identity.SystemUUID, fmt.Sprintf("%064x", n))
 		}},
 		{"a drive moved to a server nobody had", func(e *env, old *inventory.Device, n int) *inventory.Device {
 			e.retire(old)
@@ -248,6 +256,9 @@ func TestAnUpgradeMarksServersThatWereUsedBefore(t *testing.T) {
 type pruning struct{ client.Client }
 
 func (p pruning) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
+	if asked, ok := object.(*unstructured.Unstructured); ok && asked.GetKind() == "DeviceCustody" {
+		unstructured.RemoveNestedField(asked.Object, "spec", "held")
+	}
 	custody, ok := object.(*ops.DeviceCustody)
 	if !ok {
 		return p.Client.Update(ctx, object, options...)
@@ -265,6 +276,12 @@ func TestAnOlderDefinitionThatDropsTheMarkIsReported(t *testing.T) {
 	e := startEnv(t)
 	device := e.verified("server-example-661", uid(661), testKeyA)
 	e.coord = e.coordinator(pruning{e.admin})
+	if err := e.coord.ClaimNeverHeld(e.ctx, device.Name, device.UID, "alloc-661"); !errors.Is(err, ErrHeldMarkDropped) {
+		t.Fatalf("a claim with no wipe while marks are dropped = %v", err)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("the refused claim took the server: %+v", holder)
+	}
 	e.allocation(device, "alloc-661", metal.AllocationActive)
 	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-661"); err != nil {
 		t.Fatal(err)
@@ -294,11 +311,16 @@ func TestAServerThatIsNotIdentifiedIsNeverTakenAsNew(t *testing.T) {
 		t.Fatalf("a new server = %q, %v", holder, err)
 	}
 	for name, change := range map[string]func(*inventory.Device){
-		"no system UUID":                func(d *inventory.Device) { d.Spec.Identity.SystemUUID = "" },
-		"no serial number":              func(d *inventory.Device) { d.Spec.Identity.Serial = " " },
-		"never discovered":              func(d *inventory.Device) { d.Status.Discovery = nil },
-		"storage not read":              func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].Storage = nil },
-		"no drives":                     func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].Storage.Drives = nil },
+		"no system UUID":              func(d *inventory.Device) { d.Spec.Identity.SystemUUID = "" },
+		"no serial number":            func(d *inventory.Device) { d.Spec.Identity.Serial = " " },
+		"never discovered":            func(d *inventory.Device) { d.Status.Discovery = nil },
+		"storage not read":            func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].Storage = nil },
+		"no drives":                   func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].Storage.Drives = nil },
+		"a placeholder system UUID":   func(d *inventory.Device) { d.Spec.Identity.SystemUUID = "ffffffff-ffff-ffff-ffff-ffffffffffff" },
+		"a placeholder serial number": func(d *inventory.Device) { d.Spec.Identity.Serial = "To Be Filled By O.E.M." },
+		"a placeholder drive serial": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = "0000_0000_0000_0000."
+		},
 		"a drive with no serial number": func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].Storage.Drives[0].SerialNumber = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -320,4 +342,78 @@ func TestAServerThatIsNotIdentifiedIsNeverTakenAsNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.requireRefusedWithoutAWipe(device)
+}
+
+// TestAMarkedServersNameStaysUsable deletes the custody of a used server by
+// hand. It is kept for its mark, and the server goes on serving allocations
+// under the same name.
+func TestAMarkedServersNameStaysUsable(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-681", uid(681), testKeyA)
+	e.used(device, "alloc-used-681")
+	e.retire(device)
+	e.delete(e.custody(device.Name))
+	e.settle(device.Name)
+	again := e.verified(device.Name, uid(681), testKeyA)
+	e.requireRefusedWithoutAWipe(again)
+	if custody := e.custody(device.Name); custody.DeletionTimestamp.IsZero() || custody.Spec.Held == nil {
+		t.Fatalf("custody = %+v, so nothing is tested", custody)
+	}
+	if err := e.coord.Claim(e.ctx, again.Name, again.UID, "alloc-next-681"); err != nil {
+		t.Fatalf("a claim that needs no earlier holder checked = %v", err)
+	}
+
+	fresh := e.verified("server-example-682", uid(682), fmt.Sprintf("%064x", 682))
+	e.delete(e.custody(fresh.Name))
+	if err := e.coord.Claim(e.ctx, fresh.Name, fresh.UID, "alloc-682"); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "custody is being deleted") {
+		t.Fatalf("a claim of custody that is about to go = %v", err)
+	}
+}
+
+// TestAServerIsLookedUpAgainOnceItsDrivesAreRead reads the drives of a server
+// after custody was first looked at. One of them served an allocation.
+func TestAServerIsLookedUpAgainOnceItsDrivesAreRead(t *testing.T) {
+	e := startEnv(t)
+	used := e.verified("server-example-691", uid(691), testKeyA)
+	e.used(used, "alloc-used-691")
+	device := e.verified("server-example-692", uid(692), fmt.Sprintf("%064x", 692))
+	storage := harnessStorage(device)
+	read := func(storage *inventory.ObservedStorage) {
+		t.Helper()
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+			t.Fatal(err)
+		}
+		device.Status.Discovery.Inventory.Systems[0].Storage = storage
+		if err := e.admin.Status().Update(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+	}
+	e.coord = e.coordinator(e.admin)
+	read(nil)
+	if held := e.custody(device.Name).Spec.Held; held != nil {
+		t.Fatalf("mark before the drives were read = %+v", held)
+	}
+	storage.Drives[0].SerialNumber = "EXAMPLE-SN-" + used.Name
+	read(storage)
+	if held := e.custody(device.Name).Spec.Held; held == nil || held.Allocation != "alloc-used-691" {
+		t.Fatalf("mark once a used drive was read = %+v", held)
+	}
+}
+
+func TestAPlaceholderSerialNumberMatchesNoOtherServer(t *testing.T) {
+	for _, serial := range []string{"0000000000000000", "0000_0000_0000_0000.", " Unknown ", "N/A", "Default string", "To Be Filled By O.E.M.", "FFFFFFFF", "----"} {
+		if key := identityKey(serial); key != "" {
+			t.Errorf("%q counts as the identity %q", serial, key)
+		}
+	}
+	for _, serial := range []string{"S5XXNA0R123456", "0000000000000001", "1"} {
+		if identityKey(serial) == "" {
+			t.Errorf("%q counts as a placeholder", serial)
+		}
+	}
+	zero := ops.HeldServer{DriveSerials: addIdentity(nil, "0000000000000000")}
+	if sameServer(zero, zero) {
+		t.Error("two servers match by a placeholder serial number")
+	}
 }
