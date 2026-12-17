@@ -134,6 +134,9 @@ func (c *Coordinator) now() time.Time {
 
 func (c *Coordinator) config() Config { return c.Config.withDefaults() }
 
+// SkewMargin is how far apart the coordinator allows two clocks to be.
+func (c *Coordinator) SkewMargin() time.Duration { return c.config().SkewMargin }
+
 // Outcome reports what one reconcile did.
 type Outcome struct {
 	// Changed is set when the reconcile wrote anything. Call again.
@@ -890,7 +893,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
-	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval,
+	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval, SkewMargin: cfg.SkewMargin,
 		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets, UnverifiedHandoff: cfg.UnverifiedHandoff}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.

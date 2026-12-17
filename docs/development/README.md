@@ -645,7 +645,8 @@ yet (`ImageNotFound`), the image's publication record is not written yet
 (`ImageNotEntitled`), the image-use check could not complete
 (`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
 an Installation of the same Machine that has not finished (`PredecessorInstalling`).
-A MachineImage event or the predecessor's status change wakes it. It fails for an
+A MachineImage event, a Machine event, the predecessor's status change or the
+result of another installation on the server wakes it. It fails for an
 outcome that cannot change: a withdrawn or incompatible image, a denial, or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
@@ -654,21 +655,41 @@ and only then returns the Device to `None`. The allocation, installations and
 wipes remain as the fence history. See [Cutover](device-custody.md#cutover-increment-c)
 for the gates, wipe steps and recovery.
 
-One Installation runs on a Machine at a time. While another has not finished,
-a new one waits (`InstallationInProgress`). It runs if the other fails, and is
-refused `PredecessorMismatch` if the other succeeds. Two created at the same
-moment can both get a `DeviceInstallation`. Each records the installation it
-was asked to replace, and custody, which admits one at a time, refuses the one
-whose record is no longer true, so the second never erases the first.
-`currentInstallationRef` names the last one custody ran, not the last one
-reported.
+One Installation runs on a Machine at a time. While another has not ended, a
+new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
+follows that one). One asked for while its Machine is being deleted waits for
+the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
 
-An Installation belongs to the first Machine Fleet finds under the name in
-`machineRef`, and records it in `status.machineUID`. It may be created before
-that Machine exists. If the Machine is deleted and another takes its name, the
-Installation is refused `MachineReplaced`. Fleet creates no operation until the
-Installation API stores that field, so the Installation CRD must be updated
-before the manager. Until then the Installation waits (`MachineNotRecorded`).
+- `machineUID`: the Machine it found under the name in `machineRef`. An
+  Installation may be created before its Machine. If the recorded Machine is
+  deleted and another takes its name, the Installation is refused
+  `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
+  Installation cannot be told apart from one the Installation was waiting for.
+- `predecessorUID`: the Installation that `expectedPredecessor` named, or
+  `None`. Another one created later under that name is not the predecessor.
+- `lastRunUID`: the last Installation that may have changed the server, or
+  `None`.
+
+Once another Installation may have changed the server since, a waiting one is
+refused, unless that other one is its predecessor. The reason is
+`PredecessorMismatch` if the other succeeded, and `PredecessorUnknown` if it
+failed without proof that it changed nothing. Only three failures are such
+proof: custody never admitted the operation, custody withdrew it before
+delivery, or no site process began it. A deadline, rejected evidence or any
+refusal by the site is not. After an unknown result the customer creates a new
+Installation, which may overwrite the server.
+
+Two Installations created at the same moment can both get a
+`DeviceInstallation`. Each records the last one that had run, and custody,
+which admits one at a time, refuses the one whose record is no longer true.
+`currentInstallationRef` names the last one that succeeded, in the order
+custody ran them. One made by an earlier Fleet whose Installation is gone has
+no name to show there. A request created more than the clock-skew margin after
+it finished may replace it.
+
+The Installation CRD must be updated before the manager: Fleet creates no
+operation until the API stores these fields, and the Installation waits
+(`MachineNotRecorded`).
 
 When Fleet cannot start an installation yet and tries again, the Installation is
 `Pending` with a reason: `SiteUnavailable`, `AddressUnavailable`, `ServerBusy`,
