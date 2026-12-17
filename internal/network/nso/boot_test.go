@@ -24,6 +24,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/network"
 )
 
 const (
@@ -132,7 +133,7 @@ func TestBootAttachmentIsTheOperationsOwnClaim(t *testing.T) {
 
 func TestBootAttachmentRefusesAnInterfaceNameNoClaimTakes(t *testing.T) {
 	ctx := context.Background()
-	for name, want := range map[string]error{strings.Repeat("a", 15): bootaddress.ErrPending, strings.Repeat("a", 16): bootaddress.ErrRefused} {
+	for name, want := range map[string]error{strings.Repeat("a", 15): bootaddress.ErrPending, strings.Repeat("a", 16): network.ErrInterfaceName} {
 		source, api, allocation := bootFixture(t, interceptor.Funcs{})
 		allocation.Spec.BootInterface = name
 		device := &inventory.Device{}
@@ -155,7 +156,7 @@ func TestBootAttachmentRefusesAnInterfaceNameNoClaimTakes(t *testing.T) {
 			t.Errorf("a name of %d characters: %v, want %v", len(name), err, want)
 		}
 		claims := &networkingv1.NetworkInterfaceClaimList{}
-		if err := api.List(ctx, claims); err != nil || (len(claims.Items) == 0) != errors.Is(want, bootaddress.ErrRefused) {
+		if err := api.List(ctx, claims); err != nil || (len(claims.Items) == 0) != errors.Is(want, network.ErrInterfaceName) {
 			t.Errorf("a name of %d characters left %d claims, %v", len(name), len(claims.Items), err)
 		}
 	}
