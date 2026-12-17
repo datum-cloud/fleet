@@ -198,7 +198,7 @@ const units = (n: number) => RACK_WORDS.units.value(n);
 export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; base: string }) {
   const shownFunctions = RACK_FUNCTIONS.filter((fn) => fn !== 'unclassified' || facilities.some((f) => f.racks.some((r) => r.byFunction.unclassified > 0) || f.unracked.some((d) => d.fn === 'unclassified')));
   return (
-    <SiteSection id={siteSectionId('racks')} title={W.racksSection} count={facilities.reduce((sum, f) => sum + f.racks.length, 0).toLocaleString('en-US')} hint={W.racksHint} testId="fleet-plugin-site-racks-section">
+    <SiteSection id={siteSectionId('racks')} title={W.racksSection} count={facilities.reduce((sum, f) => sum + f.racks.length, 0).toLocaleString('en-US')} testId="fleet-plugin-site-racks-section">
       {facilities.map(({ facility, racks, unracked }) => (
         <SiteGroup key={facility.name} title={facility.code} detail={facility.title && facility.title !== facility.code ? facility.title : undefined} count={W.rackCount(racks.length)} testId="fleet-plugin-site-facility-racks">
           {racks.length === 0 && unracked.length === 0

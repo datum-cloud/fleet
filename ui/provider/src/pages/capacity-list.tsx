@@ -56,6 +56,10 @@ import { useQueryClient } from '@tanstack/react-query';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
 const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
+/** What a site's page leaves out of the servers list; stable arrays, so the table's columns are not rebuilt each render. */
+const SITE_GROUPS_OMITTED = ['facility'] as const;
+const SITE_COLUMNS_OMITTED = ['operation'] as const;
+const NONE = [] as const;
 /** A facility key no server carries (record names cannot hold a NUL). */
 const NO_FACILITY = '\u0000no-facility';
 /** Every parameter that belongs to All servers: an address with one opens that tab. */
@@ -395,13 +399,14 @@ export default function CapacityList() {
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
   // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Register server,
-  // Copy link or grouping by facility; All servers keeps them all.
-  const listFeatures = { bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? (['facility'] as const) : [] };
+  // Copy link, grouping by facility or the Operation column; All servers keeps them all.
+  const listFeatures = { bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? SITE_GROUPS_OMITTED : NONE, columns: siteKey ? SITE_COLUMNS_OMITTED : NONE };
 
-  // The servers list's toolbar and table, shared by All servers and a site's card. Search, then the one Filter button with every facet and the planned-slot state in its panel, as on Inventory.
-  const serverToolbar = (
-    <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-      <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
+  // The servers list's controls and table, shared by All servers and a site's card. Search, then the one Filter
+  // button with every facet and the planned-slot state in its panel, as on Inventory, then Group by.
+  const serverSearch = <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />;
+  const serverFilter = (
+    <>
       <FilterPanel label="Filter servers" active={activeFacets + (filters.planned ? 1 : 0)} onClear={clearPanel} wide>
         <FacetFields facets={facetLists ?? []} onChoose={chooseFacet} />
         {plannedOptions.length > 0 && <FilterField label="Planned slot"><FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} /></FilterField>}
@@ -411,13 +416,20 @@ export default function CapacityList() {
           Clear filters
         </Button>
       )}
+    </>
+  );
+  const serverGroupBy = <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />;
+  const serverToolbar = (
+    <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
+      {serverSearch}
+      {serverFilter}
       <span className="ml-auto inline-flex flex-wrap items-center gap-2">
-        <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />
+        {serverGroupBy}
         {listFeatures.copyLink && <CopyLinkButton onResult={show} />}
       </span>
     </div>
   );
-  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
+  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
@@ -491,14 +503,14 @@ export default function CapacityList() {
       )}
 
       {(!siteKey || site) && !isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (siteKey
-        // A site's servers on their own card, like its Racks and Other equipment: the heading, the stages, the toolbar, then the table.
+        // A site's servers on their own card, like its Racks and Other equipment: the heading with compact controls at its right, then the table.
         ? (
-          <SiteSection id={siteSectionId('servers')} title={SITE_PAGE_WORDS.servers} count={siteRows.length.toLocaleString('en-US')} testId="fleet-plugin-site-servers"
-            aside={<Text size="xs" textColor="muted"><span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>{summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}</Text>}>
-            <div className="flex flex-col gap-3 border-b px-4 py-3">
-              <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
-              {serverToolbar}
-            </div>
+          <SiteSection
+            id={siteSectionId('servers')}
+            title={SITE_PAGE_WORDS.servers}
+            testId="fleet-plugin-site-servers"
+            count={<><span data-testid="fleet-plugin-server-total">{shown.length.toLocaleString('en-US')}</span>{shown.length !== siteRows.length && ` ${SITE_PAGE_WORDS.of} ${siteRows.length.toLocaleString('en-US')}`}</>}
+            aside={<div className="fleet-capacity-toolbar fleet-site-server-controls" data-testid="fleet-plugin-capacity-filter">{serverSearch}{serverFilter}{serverGroupBy}</div>}>
             {serverTable}
           </SiteSection>
         )

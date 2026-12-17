@@ -210,6 +210,16 @@ describe('a site page', () => {
     expect(within(cards[0]).getAllByTestId('fleet-plugin-site-facility-racks')).toHaveLength(2);
     // The summary's counts still reach each card by its anchor.
     expect(cards[1]).toHaveAttribute('id', 'fleet-site-servers');
+    // Search, Filter and Group by sit in the Servers card's heading row, beside its title; no stage strip, no Racks hint.
+    const heading = within(cards[1]).getByRole('heading', { name: 'Servers' });
+    expect(heading.parentElement!.contains(within(cards[1]).getByRole('searchbox', { name: 'Search servers' }))).toBe(true);
+    expect(heading.parentElement!.contains(within(cards[1]).getByTestId('fleet-plugin-filter-button'))).toBe(true);
+    expect(heading.parentElement!.contains(within(cards[1]).getByRole('combobox', { name: 'Group by' }))).toBe(true);
+    expect(screen.queryByTestId('fleet-plugin-server-stage-totals')).toBeNull();
+    expect(cards[0]).not.toHaveTextContent('top of the rack first');
+    // No Operation column on a site's page.
+    expect(within(cards[1]).queryByRole('columnheader', { name: /^Operation$/i })).toBeNull();
+    expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
   }, 60_000);
 
   it('keeps view tabs and bulk actions on All servers', async () => {
@@ -219,6 +229,8 @@ describe('a site page', () => {
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
     expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-server-stage-totals')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Operation$/i })).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
     expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);
