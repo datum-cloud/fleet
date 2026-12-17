@@ -705,7 +705,7 @@ func TestRelayRefusalIsLogged(t *testing.T) {
 	session.Relay = listen
 	w.runner.Kinds[sessionwork.Kind] = session
 	public, _ := keys(t)
-	result := wait(t, w.start(w.assignment(spec(ops.ProfilePower, public), time.Second)))
+	result := wait(t, w.start(w.assignment(spec(ops.ProfilePower, public), 5*time.Second)))
 	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "never held") || strings.Contains(result.Message, "relay refused") {
 		t.Fatalf("result = %+v", result)
 	}

@@ -206,9 +206,11 @@ func testManagerBeforeKind(t *testing.T, held, denied bool) {
 	if denied && ready() {
 		t.Fatal("the manager is ready while a project denies it a kind")
 	}
-	if got := testutil.ToFloat64(unsyncedProjects.WithLabelValues(sideProject, fleetv1.GroupVersion.Group, "Machine")); got != 0 {
-		t.Fatalf("the metric counts %v projects waiting for Machines, want 0", got)
-	}
+	// The Machine is served before every controller has started its own watch.
+	slow("the metric to count no project for Machines", func() bool {
+		running()
+		return testutil.ToFloat64(unsyncedProjects.WithLabelValues(sideProject, fleetv1.GroupVersion.Group, "Machine")) == 0
+	})
 
 	installed := &unstructured.Unstructured{Object: map[string]any{"spec": definition.Object["spec"]}}
 	installed.SetGroupVersionKind(definition.GroupVersionKind())
