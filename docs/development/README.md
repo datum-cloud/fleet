@@ -645,7 +645,8 @@ yet (`ImageNotFound`), the image's publication record is not written yet
 (`ImageNotEntitled`), the image-use check could not complete
 (`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
 an Installation of the same Machine that has not finished (`PredecessorInstalling`).
-A MachineImage event or the predecessor's status change wakes it. It fails for an
+A MachineImage event, a Machine event, the predecessor's status change or the
+result of another installation on the server wakes it. It fails for an
 outcome that cannot change: a withdrawn or incompatible image, a denial, or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
@@ -656,7 +657,8 @@ for the gates, wipe steps and recovery.
 
 One Installation runs on a Machine at a time. While another has not ended, a
 new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
-follows that one). When Fleet first sees an Installation it records, in status:
+follows that one). One asked for while its Machine is being deleted waits for
+the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
 
 - `machineUID`: the Machine it found under the name in `machineRef`. An
   Installation may be created before its Machine. If the recorded Machine is
@@ -681,7 +683,9 @@ Two Installations created at the same moment can both get a
 `DeviceInstallation`. Each records the last one that had run, and custody,
 which admits one at a time, refuses the one whose record is no longer true.
 `currentInstallationRef` names the last one that succeeded, in the order
-custody ran them.
+custody ran them. One made by an earlier Fleet whose Installation is gone has
+no name to show there. A request created more than the clock-skew margin after
+it finished may replace it.
 
 The Installation CRD must be updated before the manager: Fleet creates no
 operation until the API stores these fields, and the Installation waits

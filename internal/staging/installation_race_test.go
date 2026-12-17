@@ -3,11 +3,13 @@ package staging
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -126,6 +128,14 @@ func (i *installer) waitsFor(installation *fleetv1.Installation, reason string) 
 	assertInstallation(i.t, i.current(installation), InstallationPending, reason, reason, metav1.ConditionUnknown)
 }
 
+// says requires the customer's message to contain text.
+func (i *installer) says(installation *fleetv1.Installation, text string) {
+	i.t.Helper()
+	if ready := apiMeta.FindStatusCondition(i.current(installation).Status.Conditions, "Ready"); ready == nil || !strings.Contains(ready.Message, text) {
+		i.t.Fatalf("Ready = %+v, want a message with %q", ready, text)
+	}
+}
+
 func (i *installer) names(machine *fleetv1.Machine) string {
 	i.t.Helper()
 	if ref := i.getIn(i.public, machine).Status.CurrentInstallationRef; ref != nil {
@@ -148,11 +158,12 @@ func (i *installer) replaced(machine *fleetv1.Machine) *fleetv1.Machine {
 
 // providerHook is the allocator's provider client. during runs once, just
 // before a DeviceInstallation is created, as another manager replica would,
-// and lists counts the lists of DeviceInstallations.
+// listing runs once, just before they are listed, and lists counts the lists of DeviceInstallations.
 type providerHook struct {
 	client.Client
-	during func()
-	lists  int
+	during  func()
+	listing func()
+	lists   int
 }
 
 func (c *providerHook) Create(ctx context.Context, object client.Object, opts ...client.CreateOption) error {
@@ -167,6 +178,10 @@ func (c *providerHook) Create(ctx context.Context, object client.Object, opts ..
 func (c *providerHook) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if _, ok := list.(*ops.DeviceInstallationList); ok {
 		c.lists++
+		if listing := c.listing; listing != nil {
+			c.listing = nil
+			listing()
+		}
 		options := (&client.ListOptions{}).ApplyOptions(opts)
 		if options.LabelSelector == nil || options.LabelSelector.Empty() {
 			return errors.New("a list of every DeviceInstallation")
@@ -279,6 +294,34 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		})
 	}
 
+	i.run(t, "the-other-finishes-just-before-the-list", func(t *testing.T, machine *fleetv1.Machine) {
+		first, second := i.ask(machine, imageName, ""), i.ask(machine, imageName, "")
+		i.reconcile(first)
+		i.waitsFor(second, "InstallationInProgress")
+		i.allocator.Provider = &providerHook{Client: i.admin, listing: func() { i.finish(first, InstallationReady) }}
+		// The Machine this pass read is stale by now, so its write conflicts.
+		if out := i.handler.ReconcileEvent(i.ctx, i.request(second)); !apierrors.IsConflict(out.RetryError) {
+			t.Fatalf("retry = %v, want a conflict", out.RetryError)
+		}
+		i.refusedFor(second, "PredecessorMismatch")
+		i.says(second, "names "+first.Name+".")
+		if created := i.operationsFor(machine); len(created) != 1 {
+			t.Fatalf("operations = %d, want 1", len(created))
+		}
+	})
+
+	i.run(t, "a-chain-of-three", func(t *testing.T, machine *fleetv1.Machine) {
+		first := i.ask(machine, imageName, "")
+		second := i.ask(machine, imageName, first.Name)
+		third := i.ask(machine, imageName, second.Name)
+		i.waitsFor(third, "PredecessorInstalling")
+		i.waitsFor(second, "PredecessorInstalling")
+		i.finish(first, InstallationReady)
+		i.waitsFor(third, "PredecessorInstalling")
+		i.finish(second, InstallationReady)
+		i.finish(third, InstallationReady)
+	})
+
 	i.run(t, "the-first-is-reported-last", func(t *testing.T, machine *fleetv1.Machine) {
 		first := i.ask(machine, imageName, "")
 		i.finish(first, InstallationReady)
@@ -375,7 +418,13 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			unnamed(machine, first)
 			i.remove(i.current(first))
 			i.until("the operation succeeds", func() bool { return i.operationFor(machine, first).Status.Phase == ops.PhaseSucceeded })
-			i.refusedFor(i.ask(machine, imageName, predecessor), "PredecessorMismatch")
+			early := i.ask(machine, imageName, predecessor)
+			i.refusedFor(early, "PredecessorMismatch")
+			if reinstall {
+				i.says(early, "Z create a new Installation whose expectedPredecessor names "+predecessor+".")
+			} else {
+				i.says(early, "Z create a new Installation whose expectedPredecessor is None.")
+			}
 			i.finish(i.make(name, machine, imageName, predecessor, custody.DefaultSkewMargin+time.Minute), InstallationReady)
 		})
 	}
@@ -397,6 +446,8 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		})
 		i.waitsFor(pending, "MachineNotFound")
 		i.waitsFor(earlier, "MachineNotFound")
+		i.says(pending, "Create a new Installation")
+		i.says(earlier, "Create a new Installation")
 		replacement := i.bound(machine.Name)
 		i.refusedFor(pending, "MachineReplaced")
 		i.refusedFor(earlier, "MachineReplaced")
