@@ -401,6 +401,10 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 // claim claims custody for an existing allocation. It returns true when the
 // allocation holds its Device. An allocation that never held it is deleted
 // when another holder took the Device, so the caller selects again.
+//
+// A claim that returns an error may still have been stored, with only its
+// answer lost. It is undone at once if the allocation is over, because a retry
+// finds the Device already held and cannot tell that nothing ran.
 func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	switch allocation.Status.Phase {
 	case fleetv1.AllocationReleasing, fleetv1.AllocationReleased:
@@ -423,6 +427,8 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		}
 	}
 	uid := types.UID(allocation.Labels[fleetv1.LabelDeviceUID])
+	var free *ops.DeviceCustody
+	took := func(before *ops.DeviceCustody) { free = before }
 	var err error
 	// An adopted server is claimed with no clean handoff: its disks hold
 	// its own consumer's workload, not another tenant's.
@@ -430,19 +436,23 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		proof := allocation.Spec.CleanHandoff
 		switch {
 		case proof != nil:
-			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
+			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence, took)
 		case a.UnverifiedHandoff:
-			err = a.Custody.ClaimNeverHeld(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+			err = a.Custody.ClaimNeverHeld(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 		default:
 			return false, ErrPhysicalInputs
 		}
 	} else {
-		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 	}
 	switch {
 	case err == nil:
-		return true, a.setPhase(ctx, allocation, fleetv1.AllocationActive)
+		err := a.activate(ctx, allocation, free)
+		return err == nil, err
 	case !errors.Is(err, custody.ErrUnavailable):
+		if free != nil {
+			err = errors.Join(err, a.Custody.Unclaim(ctx, free, allocation.Name))
+		}
 		return false, err
 	case allocation.Status.Phase == fleetv1.AllocationActive:
 		return false, ErrCustodyLost
@@ -451,6 +461,64 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	// No effect ran under this allocation: it never held the Device.
 	return false, a.withdraw(ctx, allocation)
 }
+
+// activate makes an allocation that custody now names Active. The claim rests
+// on the allocation as it was read, and another manager, or a reclaim, may
+// have released it since. So the allocation is read again after the claim: a
+// claim made for an allocation that is already Released or deleted is undone,
+// because nothing else would free the server. One that is still Releasing is
+// left to its release, which looks at custody again when it ends. The name of
+// a deleted allocation can be in use again for another Device, and that
+// allocation is not the one claimed for.
+//
+// The quota of a Released allocation is returned here, because this pass may
+// have reserved it again after the release returned it. The quota of a deleted
+// allocation stays: a withdrawn allocation is deleted too, while its Machine is
+// live. ReleaseMachine returns it once the Machine is not.
+//
+// free is custody as the claim found it, or nil when the allocation already
+// held the Device.
+func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAllocation, free *ops.DeviceCustody) error {
+	if free == nil && allocation.Status.Phase == fleetv1.AllocationActive {
+		return nil
+	}
+	var err error
+	for range maxActivations {
+		current := &fleetv1.MachineAllocation{}
+		err = a.Provider.Get(ctx, client.ObjectKeyFromObject(allocation), current)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		released := current.Status.Phase == fleetv1.AllocationReleased
+		if err != nil || released || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
+			if free != nil {
+				if err := a.Custody.Unclaim(ctx, free, allocation.Name); err != nil {
+					return err
+				}
+			}
+			if released {
+				if err := a.releaseQuota(ctx, allocation, Owner(allocation)); err != nil {
+					return err
+				}
+			}
+			return ErrReleased
+		}
+		if current.Status.Phase == fleetv1.AllocationReleasing {
+			return ErrReleased
+		}
+		if err = a.setPhase(ctx, current, fleetv1.AllocationActive); err == nil {
+			*allocation = *current
+			return nil
+		} else if !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// maxActivations bounds how often activate reads an allocation that keeps
+// changing. The caller retries after that.
+const maxActivations = 5
 
 var errStorageUnread = errors.New("waiting for discovery to read the server's storage")
 

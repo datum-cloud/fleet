@@ -48,6 +48,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 	}
 
 	t.Run("admission raises the fence, sets the deadline and retains inputs and snapshot", func(t *testing.T) {
+		observed := e.clock.Now()
 		e := e.sub(t)
 		device := fresh()
 		before := e.custody(device.Name).Spec.Fence
@@ -62,7 +63,7 @@ func TestAdmissionPreconditions(t *testing.T) {
 		if active.InputDigest != digest || !active.Deadline.Time.Equal(e.clock.Now().Add(testDeadline)) || active.Creator.Username != staffUser {
 			t.Fatalf("active = %+v", active)
 		}
-		want := ops.DeviceSnapshot{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: device.Spec.Identity.SystemUUID, BMCPublicKeySHA256: fmt.Sprintf("%064x", n), DeviceGeneration: device.Generation, DiscoveryObservedAt: e.clock.Now().Format(time.RFC3339)}
+		want := ops.DeviceSnapshot{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: device.Spec.Identity.SystemUUID, BMCPublicKeySHA256: fmt.Sprintf("%064x", n), DeviceGeneration: device.Generation, DiscoveryObservedAt: observed.Format(time.RFC3339)}
 		if !reflect.DeepEqual(active.Snapshot, want) {
 			t.Fatalf("snapshot = %+v, want %+v", active.Snapshot, want)
 		}
