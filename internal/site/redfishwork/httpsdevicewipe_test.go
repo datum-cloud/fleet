@@ -764,7 +764,13 @@ func TestAReleaseWipeReadsAnEmptySKUAgainAfterTheErase(t *testing.T) {
 				return bytes.ReplaceAll(page, []byte(`"SerialNumber":"SERIAL-001"`), []byte(`"SerialNumber":"BOARD-9","SKU":"`+sku+`"`))
 			})
 			if blanks == math.MaxInt64 {
-				r.worker.Boot.Now = stepClock(time.Second)
+				afterFinalOff := fastClock()
+				r.worker.Boot.Now = func() time.Time {
+					if r.journaled(stepReleaseFinalOff) {
+						return afterFinalOff()
+					}
+					return time.Now()
+				}
 				r.requireHeld(t, r.finish(t), "another serial number or system UUID after the erase")
 			} else {
 				r.requireProven(t, r.finish(t))
