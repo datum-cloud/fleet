@@ -257,7 +257,7 @@ func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleet
 		name, image, want, logged string
 		fail                      func()
 	}{
-		{"the server takes no image of this kind", "example-https-image", image, "needs a UEFI HTTPS image", func() {}},
+		{"the server has no HTTPS target", "example-https-image", server, "pins no HTTPS install target", func() {}},
 		{"the site offers no method", imageName, server, "no delivery method", func() { i.allocator.Sites = noMethods{sites} }},
 		{"the server's inputs are not proven", imageName, server, capacity, named(allocation.ErrPhysicalInputs)},
 		{"the request is unsupported", imageName, server, capacity, named(allocation.ErrUnsupported)},
@@ -292,28 +292,42 @@ func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleet
 func (i *installations) waitsWithoutInternalNames(t *testing.T, machine *fleetv1.Machine) {
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
-	for reason, want := range map[string]string{
-		custody.ReasonBootAddress:         "The installation is waiting for the server.",
-		custody.ReasonDiscoveryNotCurrent: "The installation is waiting for the server.",
-		custody.ReasonOperationInProgress: "The installation is waiting for other work on the server to finish.",
+	const general = "The installation is waiting for the server."
+	const unclean = "waiting: whether this server is clean of earlier data could not be checked"
+	const others = "waiting: the Machine's other installations could not be read"
+	raw := "waiting: claim-of-another-customer could not be read: " + errInternal.Error()
+	for _, tt := range []struct{ reason, message, want string }{
+		{custody.ReasonBootAddress, raw, general},
+		{custody.ReasonDiscoveryNotCurrent, raw, general},
+		{custody.ReasonOperationInProgress, raw, "The installation is waiting for other work on the server to finish."},
+		{custody.ReasonTargetDisks, unclean, unclean},
+		{custody.ReasonTargetDisks, unclean + ": " + raw, general},
+		{custody.ReasonTargetDisks, raw, general},
+		{custody.ReasonPredecessorMismatch, others, others},
 	} {
 		operation := i.operationFor(machine, installation)
-		operation.Status = ops.OperationStatus{Phase: ops.PhasePending, Reason: reason, Message: "waiting: claim-of-another-customer could not be read: " + errInternal.Error()}
+		operation.Status = ops.OperationStatus{Phase: ops.PhasePending, Reason: tt.reason, Message: tt.message}
 		if err := i.admin.Status().Update(i.ctx, operation); err != nil {
 			t.Fatal(err)
 		}
 		i.reconcile(installation)
 		pending := i.current(installation)
 		assertInstallation(t, pending, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
-		if message := apiMeta.FindStatusCondition(pending.Status.Conditions, "Ready").Message; message != want {
-			t.Errorf("%s: message = %q, want %q", reason, message, want)
+		if message := apiMeta.FindStatusCondition(pending.Status.Conditions, "Ready").Message; message != tt.want {
+			t.Errorf("%s: message = %q, want %q", tt.reason, message, tt.want)
 		}
 	}
 
 	malformed := i.operationFor(machine, installation)
 	malformed.Spec.Authority.AllocationRef, malformed.Status = nil, ops.OperationStatus{Phase: ops.PhaseSucceeded}
-	if out := i.handler.report(i.ctx, i.current(installation), malformed); out.RetryError != nil {
-		t.Fatal(out.RetryError)
+	before := i.current(installation)
+	if out := i.handler.report(i.ctx, i.current(installation), malformed); out.RetryError == nil || !strings.Contains(out.RetryError.Error(), malformed.Name) {
+		t.Fatalf("retry = %v, want an error that names the operation", out.RetryError)
+	}
+	after := i.current(installation)
+	assertInstallation(t, after, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Fatalf("the Installation was written: %+v", after.Status)
 	}
 	if got := i.names(machine); got != "" {
 		t.Fatalf("the Machine names %q", got)

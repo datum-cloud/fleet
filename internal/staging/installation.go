@@ -3,6 +3,7 @@ package staging
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -473,8 +474,14 @@ func (h InstallationHandler) consumerReader() client.Reader {
 // report writes the operation's state on the Installation and, once it
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
-// can quote a failed read of the server, so the customer reads a fixed one.
+// can quote a failed read of the server, so the customer reads a fixed one. A
+// success that names no allocation is not reported: the Machine could not
+// record it.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
+	reference := operation.Spec.Authority.AllocationRef
+	if reference == nil && operation.Status.Phase == ops.PhaseSucceeded {
+		return manager.Outcome{RetryError: fmt.Errorf("installation %s/%s: operation %s succeeded and names no allocation", installation.Namespace, installation.Name, operation.Name)}
+	}
 	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, "InstallationAdmitted", "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
@@ -493,8 +500,11 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	case phase == ops.PhasePending || phase == "":
 		// The coordinator may still refuse it; a refusal ends the operation.
 		message := "The installation is waiting for the server."
-		if operation.Status.Reason == custody.ReasonOperationInProgress {
+		switch status := operation.Status; {
+		case status.Reason == custody.ReasonOperationInProgress:
 			message = "The installation is waiting for other work on the server to finish."
+		case custody.CustomerWaits(status.Message):
+			message = status.Message
 		}
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "AwaitingAdmission", message)
 	default:
@@ -503,7 +513,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	status.Conditions = []metav1.Condition{accepted, ready}
 	// The Machine names its current installation before the Installation
 	// reports Ready, so a retry after either write failed repeats both.
-	if reference := operation.Spec.Authority.AllocationRef; status.Phase == InstallationReady && reference != nil {
+	if status.Phase == InstallationReady {
 		var machine fleetv1.Machine
 		if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); client.IgnoreNotFound(err) != nil {
 			return manager.Outcome{RetryError: err}

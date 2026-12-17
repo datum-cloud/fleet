@@ -82,6 +82,13 @@ const (
 	uncheckedServer = "waiting: whether this server is clean of earlier data could not be checked"
 )
 
+// CustomerWaits reports whether a waiting installation's message is one of the
+// fixed sentences written for the customer. Any other message is for staff and
+// can quote a failed read.
+func CustomerWaits(message string) bool {
+	return message == uncheckedServer || message == uncheckedPredecessor
+}
+
 func unclean(message, format string, args ...any) *Refusal {
 	return &Refusal{Reason: ReasonTargetDisks, Message: message, Detail: fmt.Sprintf(format, args...)}
 }

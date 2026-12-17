@@ -175,3 +175,26 @@ func TestARecreatedOfferingReplacesThePublishersOwnClass(t *testing.T) {
 		t.Fatalf("customer class = %#v, %v", class, err)
 	}
 }
+
+// A Machine that names a profile nobody serves says what its owner can do.
+func TestAMissingProfileSaysWhatTheCustomerCanDo(t *testing.T) {
+	provider := providerCatalog(t, entitled("default", "standard", nil))
+	consumer := projectAPI(t)
+	publishFor(t, provider, consumer, consumerA)
+	says := func(profile, reason, want string) {
+		t.Helper()
+		accepted, _ := acquireFor(t, provider, consumer, consumerA, "standard", profile)
+		var got fleetv1.Machine
+		if err := consumer.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "standard-" + profile}, &got); err != nil {
+			t.Fatal(err)
+		}
+		if bound := apiMeta.FindStatusCondition(got.Status.Conditions, "Bound"); accepted != nil || bound == nil || bound.Reason != reason || bound.Message != want {
+			t.Errorf("accepted = %+v, Bound = %+v, want %s %q", accepted, bound, reason, want)
+		}
+	}
+	says("absent", "MachineProfilePending", `MachineProfile "absent" does not exist in this project. Create it if the class allows custom profiles, or create a Machine that names an existing profile.`)
+	if err := provider.Delete(context.Background(), &fleetv1.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "small"}}); err != nil {
+		t.Fatal(err)
+	}
+	says("small", "SourceMachineProfilePending", `The provider does not offer MachineProfile "small" now. Create a Machine that names another profile, or ask the provider for this one.`)
+}

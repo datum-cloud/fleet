@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -69,6 +70,10 @@ type Handler struct {
 	// session gateway. Gateways reads the connection details it reports.
 	ServeSessions bool
 	Gateways      SessionGateways
+
+	// waits is, by Machine UID, why its adopted server could not be bound
+	// when that was last logged. Without it every pass logs.
+	waits *sync.Map
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -184,11 +189,10 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if reasons := allocation.AdoptionWaits(err); len(reasons) > 0 {
 			// The project's adopted server is not ready to bind. The
 			// Machine waits for it, not for another server.
-			message := fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; "))
-			if bound := apiMeta.FindStatusCondition(claim.Status.Conditions, "Bound"); bound == nil || bound.Message != message {
+			if h.unlogged(claim.UID, err) {
 				log.FromContext(ctx).Info("the adopted server cannot be bound yet", "namespace", claim.Namespace, "machine", claim.Name, "error", err.Error())
 			}
-			return h.pending(ctx, &claim, "InsufficientCapacity", message, nil)
+			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("The server adopted for this project in Location %q cannot be bound yet: %s.", claim.Spec.LocationRef.Name, strings.Join(reasons, "; ")), nil)
 		}
 		waiting, waitErr := h.Allocator.AwaitingDelivery(ctx, allocate)
 		if waitErr != nil {
@@ -207,6 +211,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		// was withdrawn, and the retry checks access again.
 		return manager.Outcome{RetryError: err}
 	}
+	h.forget(claim.UID)
 	// An Installation created after the list above and before the
 	// allocation existed is in neither record yet. Listing again now that
 	// the allocation exists records it, and Install refuses it.
@@ -316,11 +321,11 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 				return nil, h.notGranted(ctx, claim, withdrawn, fmt.Sprintf("No Active assignment or reservation gives this project MachineClass %q any longer.", claim.Spec.MachineClassRef.Name))
 			}
 		}
-		return nil, h.dependency(ctx, claim, "MachineClassPending", fmt.Sprintf("MachineClass %q does not exist in this project. Fleet waits for it.", claim.Spec.MachineClassRef.Name), err)
+		return nil, h.dependency(ctx, claim, "MachineClassPending", fmt.Sprintf("MachineClass %q does not exist in this project. Create a Machine that names a class listed in this project, or ask the provider for this one.", claim.Spec.MachineClassRef.Name), err)
 	}
 	local := &fleetv1.MachineProfile{}
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Spec.MachineProfileRef.Name}, local); err != nil {
-		return nil, h.dependency(ctx, claim, "MachineProfilePending", fmt.Sprintf("MachineProfile %q does not exist in this project. Fleet waits for it.", claim.Spec.MachineProfileRef.Name), err)
+		return nil, h.dependency(ctx, claim, "MachineProfilePending", fmt.Sprintf("MachineProfile %q does not exist in this project. Create it if the class allows custom profiles, or create a Machine that names an existing profile.", claim.Spec.MachineProfileRef.Name), err)
 	}
 	if !publishedBy(class, h.ProviderProject) {
 		return nil, h.rejected(ctx, claim, "UnresolvedPublication", "The MachineClass is not one the provider published with a current resolved source.")
@@ -362,7 +367,7 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 		}
 		profile = &fleetv1.MachineProfile{}
 		if err := publisher.Client.Get(ctx, client.ObjectKey{Name: local.Annotations[publicationSourceNameAnnotation]}, profile); err != nil {
-			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", fmt.Sprintf("The provider does not offer MachineProfile %q now. Fleet waits for it.", claim.Spec.MachineProfileRef.Name), err)
+			return nil, h.dependency(ctx, claim, "SourceMachineProfilePending", fmt.Sprintf("The provider does not offer MachineProfile %q now. Create a Machine that names another profile, or ask the provider for this one.", claim.Spec.MachineProfileRef.Name), err)
 		}
 		if !ownedCopy(local, h.ProviderProject, profile) || !reflect.DeepEqual(local.Spec, profile.Spec) {
 			return nil, h.rejected(ctx, claim, "PublicationDrift", "Published inputs no longer match the exact provider source lifetimes.")
@@ -613,6 +618,21 @@ func (h Handler) machine(claim *fleetv1.Machine) allocation.Machine {
 	return allocation.MachineOf(manager.ProjectConsumer(h.Project, h.Public), claim)
 }
 
+// unlogged reports whether err is not what was last logged for the Machine.
+func (h Handler) unlogged(machine types.UID, err error) bool {
+	if h.waits == nil {
+		return true
+	}
+	last, _ := h.waits.Swap(machine, err.Error())
+	return last != err.Error()
+}
+
+func (h Handler) forget(machine types.UID) {
+	if h.waits != nil {
+		h.waits.Delete(machine)
+	}
+}
+
 func (h Handler) dependency(ctx context.Context, claim *fleetv1.Machine, reason, missing string, err error) manager.Outcome {
 	if apierrors.IsNotFound(err) {
 		return h.pending(ctx, claim, reason, missing, nil)
@@ -662,6 +682,7 @@ var errReleasing = manager.InProgressError{Reason: "synthetic release is in prog
 // is the one a deleted Machine gets, and it starts only once a live read
 // shows the Machine gone; the cache that reported it missing may lag.
 func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
+	h.forget(request.UID)
 	machine := allocation.Machine{Consumer: tenancy.Project(h.Project.RouteName), ConsumerUID: h.Project.UID, Namespace: request.Namespace, Name: request.Name, UID: request.UID}
 	gone, err := machine.Gone(ctx, h.Live)
 	if err != nil || !gone {
@@ -679,6 +700,7 @@ func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest
 }
 
 func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Outcome {
+	h.forget(claim.UID)
 	if !contains(claim.Finalizers, allocation.MachineFinalizer) {
 		// A claim that never reached allocation needs no release. One that
 		// did and lost its finalizer is released once it is gone.
@@ -820,6 +842,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
+		handler.waits = &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}

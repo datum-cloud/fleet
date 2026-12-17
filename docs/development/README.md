@@ -699,8 +699,8 @@ or `InstallationDelayed` for anything else. The message never carries the
 underlying error, which can name an internal address; the manager logs it. Once
 the `DeviceInstallation` exists, the Installation reports it and keeps its
 resolved image, even if the Machine is deleted. While the operation waits for
-admission, the Installation says only that it waits for the server, or for other
-work on it; the operation's status says why. A refusal as
+admission, the Installation says that it waits for the server, or a fixed
+sentence written for the customer; the operation's status says why. A refusal as
 `UnsupportedInstallation` says whether another image would help, or the provider
 must act first, and the manager logs the error.
 

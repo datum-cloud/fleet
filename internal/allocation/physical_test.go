@@ -147,7 +147,7 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 		t.Fatalf("incorrect pinned allocation: %+v", allocation.Spec)
 	}
 	request := Installation{Installation: env.installation(2, "physical-example", ""), Image: image()}
-	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrPhysicalInputs) {
+	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrPhysicalInputs) || !errors.Is(err, ErrImageUnusable) {
 		t.Fatalf("missing artifacts: %v", err)
 	}
 	artifacts := &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
@@ -673,5 +673,31 @@ func TestTheNextReleaseReplacesAnEndedProof(t *testing.T) {
 	}
 	if proof := env.custody(device.Name).Spec.WipeProof; proof.Ended != "" || proof.Wipe != third.Spec.CleanHandoff.Wipe {
 		t.Fatalf("custody records %+v", proof)
+	}
+}
+
+// TestAPhysicalImageRefusalSaysWhetherAnotherImageHelps tells an image the
+// server cannot take from a server that has no HTTPS install target.
+func TestAPhysicalImageRefusalSaysWhetherAnotherImageHelps(t *testing.T) {
+	target := &ops.HTTPSInstallInput{BootMACAddress: "02:00:00:00:00:01"}
+	artifacts := &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
+	for name, test := range map[string]struct {
+		target    *ops.HTTPSInstallInput
+		artifacts *fleetv1.HTTPSInstallArtifacts
+		firmware  string
+		image     bool
+	}{
+		"the server has no target":       {nil, artifacts, fleetv1.FirmwareUEFI, false},
+		"the image has no HTTPS files":   {target, nil, fleetv1.FirmwareUEFI, true},
+		"the image does not boot UEFI":   {target, artifacts, "BIOS", true},
+		"the image's download is broken": {target, &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw"}, fleetv1.FirmwareUEFI, true},
+	} {
+		request := Installation{Image: image()}
+		request.Image.Definition.HTTPSInstall = test.artifacts
+		spec := &ops.DeviceInstallationSpec{Image: ops.ImageInput{FirmwareModes: []string{test.firmware}}}
+		err := physicalImage(fleetv1.MachineAllocationSpec{HTTPSInstall: test.target}, request, spec)
+		if !errors.Is(err, ErrPhysicalInputs) || errors.Is(err, ErrImageUnusable) != test.image {
+			t.Errorf("%s: %v, want an image at fault: %t", name, err, test.image)
+		}
 	}
 }

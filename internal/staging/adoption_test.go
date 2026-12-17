@@ -151,6 +151,40 @@ func TestAMachineWaitsForItsAdoptedServerAndSaysWhy(t *testing.T) {
 	if said := strings.Count(logged.String(), occupant); said != 1 {
 		t.Errorf("the log names the allocation %d times, want once: %s", said, logged)
 	}
+
+	// The customer's sentence stays the same for another allocation and after
+	// a restart. The log says both.
+	const next = "allocation-of-a-third-customer"
+	before := got.ResourceVersion
+	record.Name = next
+	s.allocator.Provider = withAllocation{s.admin, record}
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 2)
+	if said := strings.Count(logged.String(), next); said != 2 {
+		t.Errorf("the log names the next allocation %d times, want once for each manager: %s", said, logged)
+	}
+	if after := s.get(claim).ResourceVersion; after != before {
+		t.Errorf("the Machine was written again: %s, then %s", before, after)
+	}
+
+	// What was logged is forgotten once the server is bound.
+	if _, kept := handler.waits.Load(claim.UID); !kept {
+		t.Error("the wait was not recorded")
+	}
+	s.allocator.Provider = s.admin
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+	if _, kept := handler.waits.Load(claim.UID); kept {
+		t.Error("the wait is still recorded after the bind")
+	}
+	handler.waits.Store(claim.UID, "seeded")
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+	if _, kept := handler.waits.Load(claim.UID); kept {
+		t.Error("the wait is still recorded after the Machine was deleted")
+	}
 }
 
 // withAllocation is a provider API that lists one more allocation.

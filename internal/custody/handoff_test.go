@@ -252,6 +252,22 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 		if refusal == nil || refusal.Reason != ReasonHolderMismatch || strings.Contains(refusal.Message, "alloc-gone") || !strings.Contains(refusal.Detail, "alloc-gone") {
 			t.Fatalf("refusal = %+v, want the allocation named only in the detail", refusal)
 		}
+
+		// A decision, and a Device that is gone, end the entry.
+		kept := func() bool { _, ok := env.coord.undecided.Load(device.Name); return ok }
+		if !kept() {
+			t.Fatal("the undecided check left no entry")
+		}
+		if d := env.coord.check(env.ctx, &kind, &Admission{Device: device, Reader: env.admin, Operation: unnamed, Custody: &ops.DeviceCustody{}, Registry: env.coord.Registry}); d.phase != ops.PhaseFailed || kept() {
+			t.Fatalf("decision = %+v, entry kept = %t, want a refusal that ends the entry", d, kept())
+		}
+		env.coord.undecided.Store("server-example-gone", "seeded")
+		if _, err := env.coord.Reconcile(env.ctx, "server-example-gone"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := env.coord.undecided.Load("server-example-gone"); ok {
+			t.Fatal("the entry of a Device that is gone was kept")
+		}
 	})
 }
 
