@@ -79,7 +79,7 @@ COPY --from=loader-build /out/ /
 # linux/amd64 only, from the same pinned Debian snapshot, and every file in
 # the archive carries a fixed time, so rebuilds give the same SHA256SUMS.
 # The installer trusts the boot root baked in below to fetch its config.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS installer-go
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS installer-go
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,id=fleet-go-mod,target=/go/pkg/mod go mod download
@@ -224,7 +224,7 @@ RUN --mount=type=bind,from=previous,source=/,target=/previous \
  && check-boot-notices /boot /notices \
  && find /boot/previous /boot/GENERATIONS /notices/previous /notices/BOOT-FILES.tsv -exec touch -h -d "@${INSTALLER_EPOCH}" {} +
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS server-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS server-build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
