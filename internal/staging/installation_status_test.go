@@ -144,16 +144,12 @@ func (c failingGets) Get(ctx context.Context, key client.ObjectKey, object clien
 	return c.Client.Get(ctx, key, object, opts...)
 }
 
-// TestAnInstallationWithFirstBootDataIsRefusedByName asks for first-boot data
+// refusesFirstBootDataByName asks for first-boot data
 // on a Machine that could install, and on one that does not exist. The Secret
 // is never read.
-func TestAnInstallationWithFirstBootDataIsRefusedByName(t *testing.T) {
-	s := startStack(t)
-	s.server(1)
-	i := s.installer()
-	i.publishImage(imageName, fleetv1.ImageAvailable)
+func (i *installations) refusesFirstBootDataByName(t *testing.T, bound *fleetv1.Machine) {
 	i.handler.Public = secretless{i.public, t}
-	for _, machine := range []*fleetv1.Machine{i.bound("first-boot"), {ObjectMeta: metav1.ObjectMeta{Name: "absent"}}} {
+	for _, machine := range []*fleetv1.Machine{bound, {ObjectMeta: metav1.ObjectMeta{Name: "absent"}}} {
 		plain := i.ask(machine, imageName, "")
 		installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: plain.Name + "-data"}, Spec: plain.Spec}
 		installation.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: "example-bootstrap"}
@@ -166,11 +162,11 @@ func TestAnInstallationWithFirstBootDataIsRefusedByName(t *testing.T) {
 		if message := apiMeta.FindStatusCondition(refused.Status.Conditions, "Ready").Message; !strings.Contains(message, "first-boot data") || !strings.Contains(message, "spec.bootstrapConfigRef") {
 			t.Fatalf("message = %q", message)
 		}
-		if created := i.operations(); len(created) != 0 {
+		if created := i.operationsFor(bound); len(created) != 0 {
 			t.Fatalf("created %d operations", len(created))
 		}
 	}
-	i.finish(i.ask(i.getIn(i.public, &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "first-boot"}}), imageName, ""), InstallationReady)
+	i.finish(i.ask(bound, imageName, ""), InstallationReady)
 }
 
 // secretless fails the test when a Secret is read.

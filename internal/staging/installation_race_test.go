@@ -474,6 +474,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 
 	i.run(t, "says-why-fleet-tries-again", i.saysWhyFleetTriesAgain)
 	i.run(t, "keeps-its-status-without-its-machine", i.keepsItsStatusWithoutItsMachine)
+	i.run(t, "refuses-first-boot-data-by-name", i.refusesFirstBootDataByName)
 
 	// Last, because it changes the API server's schema.
 	i.run(t, "the-api-does-not-store-the-record", func(t *testing.T, machine *fleetv1.Machine) {
