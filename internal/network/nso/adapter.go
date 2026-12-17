@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -38,6 +39,10 @@ type Authorizer interface {
 	AuthorizeNetworkUse(ctx context.Context, principal string, network fleetv1.NamespacedReference) error
 }
 
+// maxInterfaceName is the longest InterfaceName a NetworkInterfaceClaim
+// takes, the limit in NSO's CRD.
+const maxInterfaceName = 15
+
 // Adapter is Fleet's side of the NSO contract.
 type Adapter struct {
 	// Client reaches the NSO API that holds the consumer's Networks and
@@ -56,9 +61,10 @@ func ClaimName(allocation, iface string) string {
 	return "fleet-" + hex.EncodeToString(sum[:])[:40]
 }
 
-// Check admits a Machine's interfaces before allocation: each names a
-// Network in the Machine's namespace that exists, is ready, carries the
-// requested families, and that the principal may use. It reserves nothing.
+// Check admits a Machine's interfaces before allocation: each has a name a
+// claim takes, and names a Network in the Machine's namespace that exists,
+// is ready, carries the requested families, and that the principal may use.
+// It reserves nothing.
 func (a Adapter) Check(ctx context.Context, machine *fleetv1.Machine, principal string) error {
 	if len(machine.Spec.NetworkInterfaces) == 0 {
 		return nil
@@ -75,6 +81,9 @@ func (a Adapter) Check(ctx context.Context, machine *fleetv1.Machine, principal 
 			return fmt.Errorf("%w: interface names must be unique", network.ErrNotReady)
 		}
 		seen[request.Name] = true
+		if utf8.RuneCountInString(request.Name) > maxInterfaceName {
+			return fmt.Errorf("%w: %s is longer than %d characters", network.ErrInterfaceName, request.Name, maxInterfaceName)
+		}
 		reference := Reference(machine, request)
 		if reference.Namespace != machine.Namespace {
 			return fmt.Errorf("%w: a Network must be in the Machine's namespace", network.ErrUnauthorized)
