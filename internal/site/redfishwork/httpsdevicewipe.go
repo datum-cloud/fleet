@@ -362,10 +362,15 @@ func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core H
 		hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
 		if err == nil {
 			serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
-			if !strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID) || (serial != "" && !strings.EqualFold(hardware.SerialNumber, serial) && !strings.EqualFold(hardware.SKU, serial)) {
+			sameUUID := strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID)
+			sameSerial := serial == "" || strings.EqualFold(hardware.SerialNumber, serial) || strings.EqualFold(hardware.SKU, serial)
+			switch {
+			case !sameUUID && hardware.UUID != "", !sameSerial && hardware.SerialNumber != "":
 				return &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
+			case sameUUID && sameSerial:
+				return nil
 			}
-			return nil
+			err = errors.New("the BMC reports no system UUID or no serial number")
 		}
 		if !core.now().Before(until) {
 			return &site.Cause{Message: "the server's identity could not be read " + when, Err: err}

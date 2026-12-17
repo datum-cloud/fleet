@@ -749,3 +749,29 @@ func TestAReleaseWipeAcceptsASerialNumberTheBMCReportsAsTheSKU(t *testing.T) {
 	})
 	r.requireProven(t, r.finish(t))
 }
+
+func TestAReleaseWipeReadsAnIncompleteIdentityAgainAfterTheErase(t *testing.T) {
+	for name, change := range map[string][2]string{
+		"no system UUID":   {`"` + uuid + `"`, `""`},
+		"no serial number": {`"SERIAL-001"`, `""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			var reads, blanked atomic.Int64
+			r.reportsSystem(func(page []byte) []byte {
+				if !r.journaled(stepReleaseFinalOff) || reads.Add(1) > 2 {
+					return page
+				}
+				if blank := bytes.ReplaceAll(page, []byte(change[0]), []byte(change[1])); !bytes.Equal(blank, page) {
+					blanked.Add(1)
+					return blank
+				}
+				return page
+			})
+			r.requireProven(t, r.finish(t))
+			if blanked.Load() != 2 {
+				t.Fatalf("%d reads had %s", blanked.Load(), name)
+			}
+		})
+	}
+}
