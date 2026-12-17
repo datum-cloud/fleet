@@ -1,7 +1,18 @@
-import { ApiError, fetchCatalog, fetchMachines, useCatalog, useMachines } from './api';
+import {
+  ApiError,
+  fetchCatalog,
+  fetchMachines,
+  pollInterval,
+  useCatalog,
+  useCreateMachine,
+  useMachines,
+  useReleaseMachine,
+  useRestartMachine,
+  useSetMachinePower,
+} from './api';
 import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from './fixtures';
 import type { RawMachine } from '../types';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +80,15 @@ describe('list reads', () => {
     expect(fetch.mock.calls[1][0]).toMatch(/\/machines\?limit=100&continue=next%2B%2F%3D$/);
   });
 
+  it('reads on past a page with no items', async () => {
+    stub(
+      vi.fn()
+        .mockResolvedValueOnce(Response.json({ items: null, metadata: { continue: 'next' } }))
+        .mockResolvedValueOnce(Response.json({ items: [machine(1)] }))
+    );
+    expect(await fetchMachines('demo')).toHaveLength(1);
+  });
+
   it('finds classes and profiles past the first page, so a published profile reads as published', async () => {
     const [cls] = FIXTURE_CLASSES;
     const [profile] = FIXTURE_PROFILES;
@@ -80,7 +100,7 @@ describe('list reads', () => {
         machineprofiles: [...filler(profile, 'profile'), profile],
       })
     );
-    const last = (await fetchCatalog('demo')).find((o) => o.className === 'last');
+    const last = (await fetchCatalog('demo')).offerings.find((o) => o.className === 'last');
     expect(last?.profiles).toEqual([expect.objectContaining({ name: profile.metadata.name, published: true })]);
   });
 
@@ -162,11 +182,105 @@ describe('list queries', () => {
       })
     );
     const { result, unmount } = renderHook(() => useMachines('demo'), { wrapper });
-    // Each read takes 24 s against a 10 s poll.
-    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    // Each read takes 24 s. The window comes back every 5 s, which asks for a read each time.
+    for (let i = 0; i < 24; i++) {
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      act(() => focusManager.onFocus());
+    }
     expect(result.current.data).toHaveLength(250);
     expect(fetch.mock.calls.length).toBeGreaterThan(6);
     expect(most).toBe(1);
     unmount();
+  });
+});
+
+describe('polling', () => {
+  const READY = FIXTURE_MACHINES[0];
+  const SETTLING = FIXTURE_MACHINES[1];
+  const list = (raw: RawMachine, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ ...raw, metadata: { name: `m-${i}` } }));
+
+  it('waits longer for each page, up to a minute, and never less than the base', () => {
+    expect([0, 1, 2, 5, 6, 100].map((pages) => pollInterval(10_000, pages))).toEqual([10_000, 10_000, 20_000, 50_000, 60_000, 60_000]);
+  });
+
+  it.each([
+    ['one page', READY, 100, 10_000],
+    ['one page still changing', SETTLING, 100, 3_000],
+    ['three pages', READY, 250, 30_000],
+    ['three pages still changing', SETTLING, 250, 9_000],
+  ])('reads %s of machines again on time', async (_, raw, count, interval) => {
+    vi.useFakeTimers();
+    const fetch = stub(server({ machines: list(raw, count) }));
+    const { unmount } = renderHook(() => useMachines('demo'), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const once = fetch.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(interval - 10));
+    expect(fetch).toHaveBeenCalledTimes(once);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(fetch).toHaveBeenCalledTimes(2 * once);
+    unmount();
+  });
+
+  it('counts the pages of profiles, not only of classes, for the catalog', async () => {
+    vi.useFakeTimers();
+    const profiles = Array.from({ length: 250 }, (_, i) => ({ ...FIXTURE_PROFILES[0], metadata: { name: `p-${i}` } }));
+    const fetch = stub(server({ machineclasses: FIXTURE_CLASSES, machineprofiles: profiles }));
+    const { result, unmount } = renderHook(() => useCatalog('demo'), { wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(result.current.data).toHaveLength(FIXTURE_CLASSES.length);
+    await act(() => vi.advanceTimersByTimeAsync(29_000));
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(fetch).toHaveBeenCalledTimes(8);
+    unmount();
+  });
+});
+
+describe('writes', () => {
+  const INPUT = { name: 'm-new', machineClass: 'c', machineProfile: 'p', location: 'l' };
+
+  /** Lists answer at once until `hold`, then wait for ever; writes always answer. */
+  function holdingServer() {
+    const state = { held: false, lists: 0 };
+    stub(
+      vi.fn(async (_input: string, init?: RequestInit) => {
+        if (init?.method !== 'GET') return Response.json({});
+        state.lists++;
+        if (state.held) await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+        return Response.json({ items: [machine(1)] });
+      })
+    );
+    return state;
+  }
+
+  it.each([
+    ['create', () => useCreateMachine('demo'), INPUT],
+    ['release', () => useReleaseMachine('demo'), 'm-001'],
+    ['power', () => useSetMachinePower('demo'), { name: 'm-001', state: 'On' }],
+    ['restart', () => useRestartMachine('demo'), 'm-001'],
+  ])('finishes a %s without waiting for the list, which it reads again', async (_, useWrite, input) => {
+    const state = holdingServer();
+    const { result, unmount } = renderHook(() => ({ list: useMachines('demo'), write: useWrite() }), { wrapper });
+    await waitFor(() => expect(result.current.list.data).toHaveLength(1));
+    state.held = true;
+    await act(async () => void (await result.current.write.mutateAsync(input as never)));
+    expect(state.lists).toBe(2);
+    unmount();
+  });
+
+  it('reads the list again on return when the user left before the refresh was done', async () => {
+    const state = holdingServer();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const shared = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const first = renderHook(() => ({ list: useMachines('demo'), create: useCreateMachine('demo') }), { wrapper: shared });
+    await waitFor(() => expect(first.result.current.list.data).toHaveLength(1));
+    state.held = true;
+    await act(async () => void (await first.result.current.create.mutateAsync(INPUT)));
+    first.unmount();
+    state.held = false;
+    const back = renderHook(() => useMachines('demo'), { wrapper: shared });
+    await waitFor(() => expect(state.lists).toBe(3));
+    back.unmount();
   });
 });

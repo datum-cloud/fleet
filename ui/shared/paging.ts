@@ -4,7 +4,7 @@
 
 import type { List } from './fleet-api';
 
-const PAGE_LIMIT = 100;
+export const PAGE_LIMIT = 100;
 // 100,000 items. A list still going after this is not going to end.
 const MAX_PAGES = 1_000;
 const MAX_RESTARTS = 2;

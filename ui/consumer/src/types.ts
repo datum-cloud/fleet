@@ -231,7 +231,8 @@ export interface MachineCondition {
 }
 
 export interface MachineInterface {
-  name: string;
+  /** Absent until reported. */
+  name?: string;
   /** The network's name; its namespace is internal. Absent until reported. */
   network?: string;
   addresses: string[];
@@ -244,7 +245,9 @@ export interface MachineDetail extends Machine {
   /** The profile Fleet accepted; differs from the request only if Fleet says so. */
   acceptedProfile?: string;
   placement?: string;
-  /** Allocated hardware, one line per part; absent until a machine is bound. */
+  /** True once Fleet has given the Machine a server, even before its hardware is reported. */
+  assigned: boolean;
+  /** Allocated hardware, one line per part; absent until there is a part to show. */
   hardware?: { label: string; value: string }[];
   hardwareObservedAt?: string;
   interfaces: MachineInterface[];
@@ -252,29 +255,31 @@ export interface MachineDetail extends Machine {
   conditions: MachineCondition[];
 }
 
+const partLabel = (kind: string, name?: string) => (name ? `${kind} ${name}` : kind);
+
 function hardwareLines(hw: NonNullable<NonNullable<RawMachine['status']>['allocatedHardware']>['hardware']) {
   const lines: { label: string; value: string }[] = [];
   const cpu = hw.cpu;
   if (cpu) {
     const counts = [
-      cpu.sockets !== undefined && `${cpu.sockets} sockets`,
-      cpu.cores !== undefined && `${cpu.cores} cores`,
-      cpu.threads !== undefined && `${cpu.threads} threads`,
+      cpu.sockets != null && `${cpu.sockets} sockets`,
+      cpu.cores != null && `${cpu.cores} cores`,
+      cpu.threads != null && `${cpu.threads} threads`,
     ].filter(Boolean);
     const value = [cpu.model, counts.join(' / '), cpu.architecture].filter(Boolean).join(' · ');
     if (value) lines.push({ label: 'CPU', value });
   }
   if (hw.memory?.capacity) lines.push({ label: 'Memory', value: hw.memory.capacity });
   for (const gpu of hw.gpus ?? []) {
-    lines.push({ label: `GPU ${gpu.name}`, value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('GPU', gpu.name), value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
   }
   for (const disk of hw.disks ?? []) {
-    lines.push({ label: `Disk ${disk.name}`, value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('Disk', disk.name), value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
   }
   for (const nic of hw.interfaces ?? []) {
-    lines.push({ label: `NIC ${nic.name}`, value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
+    lines.push({ label: partLabel('NIC', nic.name), value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
   }
-  return lines;
+  return lines.length > 0 ? lines : undefined;
 }
 
 export function toMachineDetail(raw: RawMachine): MachineDetail {
@@ -285,10 +290,11 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     deletingSince: raw.metadata.deletionTimestamp,
     acceptedProfile: status.acceptedProfileRef?.name,
     placement: status.placement?.locationRef?.name,
-    hardware: status.allocatedHardware?.hardware && hardwareLines(status.allocatedHardware.hardware),
+    assigned: !!status.allocatedHardware,
+    hardware: hardwareLines(status.allocatedHardware?.hardware ?? {}),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({
-      name: i.name,
+      name: i.name || undefined,
       network: i.network?.name,
       addresses: interfaceAddresses(i),
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,

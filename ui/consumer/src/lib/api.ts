@@ -1,6 +1,6 @@
 import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from './fixtures';
 import type { List, PowerState } from '../../../shared/fleet-api';
-import { readAllPages } from '../../../shared/paging';
+import { PAGE_LIMIT, readAllPages } from '../../../shared/paging';
 import {
   isSettling,
   toCatalog,
@@ -17,6 +17,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from '@tanstack/react-query';
@@ -39,6 +40,19 @@ const settling = (machines: Pick<Machine, 'word'>[] = []) => machines.some((m) =
 // and polling pauses in a background tab, so without this a Machine that
 // changed while the tab was hidden stays stale until a reload.
 const MACHINE_QUERY = { refetchOnWindowFocus: 'always' as const, retry: false };
+
+// A read takes one request a page, so a longer list is polled less often and
+// the request rate stays level, up to the longest wait. One page keeps the
+// base interval.
+const MAX_INTERVAL_MS = 60_000;
+export const pollInterval = (base: number, pages: number) => Math.min(base * Math.max(pages, 1), MAX_INTERVAL_MS);
+const pagesOf = (items: unknown[] = []) => Math.ceil(items.length / PAGE_LIMIT);
+
+// Reads the machines again without making the caller wait: a long list takes
+// many requests, and a dialog closes as soon as its own write is done.
+function refreshMachines(queryClient: QueryClient, projectId: string | undefined): void {
+  void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] });
+}
 
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 const MACHINE_NAMESPACE = 'default';
@@ -115,20 +129,24 @@ export function useMachines(
     queryKey: [PLUGIN_ID, 'machines', projectId],
     enabled: !!projectId,
     queryFn: ({ signal }) => fetchMachines(projectId as string, signal),
-    refetchInterval: (query) => (settling(query.state.data) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS),
+    refetchInterval: ({ state: { data } }) =>
+      pollInterval(settling(data) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data)),
     ...MACHINE_QUERY,
   });
 }
 
 // MachineClasses and MachineProfiles are cluster-scoped in the project's
 // control plane: the project's own definitions or ones published into it.
-export async function fetchCatalog(projectId: string, signal?: AbortSignal): Promise<CatalogOffering[]> {
-  if (USE_FIXTURES) return toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
+export async function fetchCatalog(
+  projectId: string,
+  signal?: AbortSignal
+): Promise<{ offerings: CatalogOffering[]; pages: number }> {
+  if (USE_FIXTURES) return { offerings: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), pages: 1 };
   const [classes, profiles] = await Promise.all([
     listAll<RawMachineClass>(projectId, `${METAL_API}/machineclasses`, signal),
     listAll<RawMachineProfile>(projectId, `${METAL_API}/machineprofiles`, signal),
   ]);
-  return toCatalog(classes, profiles);
+  return { offerings: toCatalog(classes, profiles), pages: Math.max(pagesOf(classes), pagesOf(profiles)) };
 }
 
 export function useCatalog(projectId: string | undefined): UseQueryResult<CatalogOffering[], ApiError> {
@@ -136,7 +154,8 @@ export function useCatalog(projectId: string | undefined): UseQueryResult<Catalo
     queryKey: [PLUGIN_ID, 'catalog', projectId],
     enabled: !!projectId,
     queryFn: ({ signal }) => fetchCatalog(projectId as string, signal),
-    refetchInterval: REFETCH_INTERVAL_MS,
+    select: (catalog) => catalog.offerings,
+    refetchInterval: ({ state: { data } }) => pollInterval(REFETCH_INTERVAL_MS, data?.pages ?? 1),
     retry: false,
   });
 }
@@ -209,8 +228,7 @@ export function useCreateMachine(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input) => createMachine(projectId as string, input),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+    onSuccess: () => refreshMachines(queryClient, projectId),
   });
 }
 
@@ -229,8 +247,7 @@ export function useReleaseMachine(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (name) => releaseMachine(projectId as string, name),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+    onSuccess: () => refreshMachines(queryClient, projectId),
   });
 }
 
@@ -267,8 +284,7 @@ export function useRestartMachine(projectId: string | undefined): UseMutationRes
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (name) => restartMachine(projectId as string, name),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+    onSuccess: () => refreshMachines(queryClient, projectId),
   });
 }
 
@@ -278,7 +294,6 @@ export function useSetMachinePower(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ name, state }) => setMachinePower(projectId as string, name, state),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] }),
+    onSuccess: () => refreshMachines(queryClient, projectId),
   });
 }

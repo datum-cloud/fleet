@@ -408,9 +408,27 @@ describe('a Machine whose status is partly written', () => {
     expect(requested({ cpu: { architecture: 'amd64', cores: 24 } }).cpu).toBe('24 cores · amd64');
   });
 
-  it('has no hardware until the allocated hardware is there', () => {
-    expect(read({ ...full.status, allocatedHardware: {} }).hardware).toBeUndefined();
-    expect(read({ ...full.status, allocatedHardware: { hardware: { memory: {} } } }).hardware).toEqual([]);
+  it('has no hardware until a part is reported, but knows it has a server', () => {
+    for (const allocatedHardware of [{}, { hardware: {} }, { hardware: { memory: {} } }]) {
+      expect(read({ ...full.status, allocatedHardware })).toMatchObject({ assigned: true, hardware: undefined });
+    }
+    expect(read({ ...full.status, allocatedHardware: undefined })).toMatchObject({ assigned: false, hardware: undefined });
+  });
+
+  it('leaves out null CPU counts and the names of unnamed parts', () => {
+    const hardware = {
+      cpu: { sockets: null, cores: 24, threads: null },
+      gpus: [{ model: 'example' }],
+      disks: [{ capacity: '1Ti' }, { name: 'data' }],
+      interfaces: [{ speed: '25G' }],
+    };
+    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toEqual([
+      { label: 'CPU', value: '24 cores' },
+      { label: 'GPU', value: 'example' },
+      { label: 'Disk', value: '1Ti' },
+      { label: 'Disk data', value: '—' },
+      { label: 'NIC', value: '25G' },
+    ]);
   });
 
   it('has no placement until it names a location', () => {

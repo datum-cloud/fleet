@@ -204,7 +204,6 @@ function Filters({ machines }: { machines: Machine[] }) {
   );
 }
 
-// The smallest page size offered, so a table without the pager never hides a row.
 export const MACHINE_PAGE_SIZE = 50;
 const PAGE_SIZES = [MACHINE_PAGE_SIZE, 100];
 

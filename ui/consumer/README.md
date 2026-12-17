@@ -76,6 +76,15 @@ any page shows the error, never the pages read so far as if they were the
 whole list. Leaving the page cancels the read. A Machine whose status is only
 partly written stays in the list, with the missing parts blank.
 
+A list is read again every 10 seconds, or every 3 seconds while a Machine in it
+is still changing. Each page of 100 adds that much again, up to 60 seconds: 250
+Machines are read every 30 seconds, or every 9 while one is changing. The
+catalog counts the longer of classes and profiles. A Machine's own page always
+uses 10 and 3 seconds. Coming back to the tab reads the Machines at once, and so
+does each deploy, release, power change and restart, whose dialog closes without
+waiting for it. When a refresh fails, the page keeps what it last read and says
+it couldn't refresh it. A 403, or a 404 on a Machine's page, replaces it.
+
 Deploying creates a Machine in the `default` namespace for the chosen
 class, profile and location, with its power unmanaged. Every choice names its
 class, profile and location; `us-central-1` is the only location offered for

@@ -4,8 +4,8 @@ import { MachineTable } from '../components/machine-table';
 import { MachinesEmptyState } from '../components/machines-empty-state';
 import { MachinesPage } from '../components/machines-page';
 import { ReleaseDialog } from '../components/release-dialog';
-import { ErrorOrRestrictedState, LoadingState } from '../components/states';
-import { useCatalog, useMachines } from '../lib/api';
+import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
+import { ApiError, useCatalog, useMachines } from '../lib/api';
 import type { Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
@@ -18,11 +18,13 @@ type DeployState = { preset?: string } | undefined;
 
 export default function MachineList() {
   const { projectId } = useParams<{ projectId: string; serviceSlug: string }>();
-  const { data: machines, isLoading, error, refetch } = useMachines(projectId);
+  const { data, isLoading, error, refetch } = useMachines(projectId);
+  // A failed refresh keeps the last list. A 403 is an answer, not a failed read.
+  const machines = error instanceof ApiError && error.status === 403 ? undefined : data;
   // Only deploying needs the catalog, so a failed read leaves the list alone.
   const { data: offerings } = useCatalog(projectId);
   const options = deployOptions(offerings);
-  const isEmpty = !isLoading && !error && (machines?.length ?? 0) === 0;
+  const isEmpty = !isLoading && (machines ? machines.length === 0 : !error);
   const [releasing, setReleasing] = useState<string>();
   const [deploy, setDeploy] = useState<DeployState>();
   const startRelease = useCallback((machine: Machine) => setReleasing(machine.name), []);
@@ -51,7 +53,7 @@ export default function MachineList() {
       }>
       {isLoading && <LoadingState />}
 
-      {!isLoading && error && (
+      {!isLoading && error && !machines && (
         <ErrorOrRestrictedState
           error={error}
           errorTitle="Couldn't load machines"
@@ -60,9 +62,11 @@ export default function MachineList() {
         />
       )}
 
+      {error && machines && <RefreshFailed what="machines" onRetry={() => void refetch()} />}
+
       {isEmpty && <MachinesEmptyState offerings={offerings} onDeploy={startDeploy} />}
 
-      {!isLoading && !error && machines && machines.length > 0 && (
+      {machines && machines.length > 0 && (
         <>
           <MachineTable machines={machines} onRelease={startRelease} />
           {offerings && <AvailableProfiles offerings={offerings} onDeploy={startDeploy} />}
