@@ -33,7 +33,7 @@ import { effectiveFunction } from '../lib/hardware-catalog';
 import { equipmentPlacements } from '../lib/device-placement';
 import { toInventory } from '../inventory';
 import { serverDevice } from '../lib/device-capacity';
-import { SiteEquipment, SiteHeader, SiteRacks, siteSectionId, SiteSummary } from '../components/site-page';
+import { SiteEquipment, SiteHeader, SiteRacks, SiteSection, siteSectionId, SiteSummary } from '../components/site-page';
 import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
@@ -396,7 +396,28 @@ export default function CapacityList() {
   const ready = !isLoading && !error && !!rows;
   // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Register server,
   // Copy link or grouping by facility; All servers keeps them all.
-  const listFeatures = { views: !siteKey, bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? (['facility'] as const) : [] };
+  const listFeatures = { bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? (['facility'] as const) : [] };
+
+  // The servers list's toolbar and table, shared by All servers and a site's card. Search, then the one Filter button with every facet and the planned-slot state in its panel, as on Inventory.
+  const serverToolbar = (
+    <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
+      <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
+      <FilterPanel label="Filter servers" active={activeFacets + (filters.planned ? 1 : 0)} onClear={clearPanel} wide>
+        <FacetFields facets={facetLists ?? []} onChoose={chooseFacet} />
+        {plannedOptions.length > 0 && <FilterField label="Planned slot"><FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} /></FilterField>}
+      </FilterPanel>
+      {filtered && (
+        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter fleet-filter-clear" onClick={clear}>
+          Clear filters
+        </Button>
+      )}
+      <span className="ml-auto inline-flex flex-wrap items-center gap-2">
+        <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />
+        {listFeatures.copyLink && <CopyLinkButton onResult={show} />}
+      </span>
+    </div>
+  );
+  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
@@ -413,8 +434,7 @@ export default function CapacityList() {
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && !siteKey && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
       {/* The tabs, with Register server at the end of the same line. */}
-      <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
-        {siteKey && site && <Text as="h2" id={siteSectionId('servers')} size="lg" weight="semibold" className="scroll-mt-4">{SITE_PAGE_WORDS.servers}</Text>}
+      {!siteKey && <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
         {!siteKey && !isLoading && !error && rows && rows.length > 0 && (
           <Tabs value={tab} activationMode="manual">
             <TabsList aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
@@ -425,7 +445,7 @@ export default function CapacityList() {
           </Tabs>
         )}
         {listFeatures.register && <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>}
-      </div>
+      </div>}
 
       {isLoading && <LoadingState />}
 
@@ -470,26 +490,21 @@ export default function CapacityList() {
         <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} />
       )}
 
-      {(!siteKey || site) && !isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
+      {(!siteKey || site) && !isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (siteKey
+        // A site's servers on their own card, like its Racks and Other equipment: the heading, the stages, the toolbar, then the table.
+        ? (
+          <SiteSection id={siteSectionId('servers')} title={SITE_PAGE_WORDS.servers} count={siteRows.length.toLocaleString('en-US')} testId="fleet-plugin-site-servers"
+            aside={<Text size="xs" textColor="muted"><span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>{summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}</Text>}>
+            <div className="flex flex-col gap-3 border-b px-4 py-3">
+              <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
+              {serverToolbar}
+            </div>
+            {serverTable}
+          </SiteSection>
+        )
+        : (
         <div className="flex flex-col gap-4">
-          {siteKey && <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
-          {/* Search, then the one Filter button with every facet and the planned-slot state in its panel, as on Inventory. */}
-          <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
-            <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
-            <FilterPanel label="Filter servers" active={activeFacets + (filters.planned ? 1 : 0)} onClear={clearPanel} wide>
-              <FacetFields facets={facetLists} onChoose={chooseFacet} />
-              {plannedOptions.length > 0 && <FilterField label="Planned slot"><FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} /></FilterField>}
-            </FilterPanel>
-            {filtered && (
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter fleet-filter-clear" onClick={clear}>
-                Clear filters
-              </Button>
-            )}
-            <span className="ml-auto inline-flex flex-wrap items-center gap-2">
-              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />
-              {listFeatures.copyLink && <CopyLinkButton onResult={show} />}
-            </span>
-          </div>
+          {serverToolbar}
           <div className="flex min-w-0 flex-col gap-2">
             {listFeatures.bulk && bulk.batch && (
               <BulkResults
@@ -513,18 +528,18 @@ export default function CapacityList() {
             />}
             <Panel
               flush
-              title={listFeatures.views ? <ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} /> : SITE_PAGE_WORDS.serversAt(site?.title ?? '')}
+              title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
               aside={
                 <Text size="xs" textColor="muted">
                   <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
                   {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
                 </Text>
               }>
-              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
+              {serverTable}
             </Panel>
           </div>
         </div>
-      )}
+      ))}
 
       {siteKey && site && equipment && <SiteEquipment equipment={equipment} base={pluginRoot} several={site.facilities.length > 1} />}
 

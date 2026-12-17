@@ -17,7 +17,42 @@ import { FUNCTION_LABEL } from '../lib/hardware-catalog';
 import { EQUIPMENT_FUNCTIONS, type EquipmentFunction, type SiteDevice, type SiteScope } from '../lib/site-scope';
 import { RACK_FUNCTIONS, rackTally, type FacilityRacks, type RackDevice, type RackFunction } from '../lib/site-racks';
 import { RACK_WORDS } from '../../../shared/wording';
-import { Panel, StatStrip, type Stat } from './fleet-ui';
+import { StatStrip, type Stat } from './fleet-ui';
+
+/**
+ * One section of a site's page on its own card: a heading with its count and
+ * a hint, actions at the right, then the body. Sections stand apart instead of
+ * running together as headings over flat tables.
+ */
+export function SiteSection({ id, title, count, hint, aside, testId, children }: { id?: string; title: string; count?: ReactNode; hint?: string; aside?: ReactNode; testId?: string; children: ReactNode }) {
+  const headingId = `${id ?? testId}-title`;
+  return (
+    <Card id={id} role="region" aria-labelledby={headingId} className="min-w-0 scroll-mt-4 gap-0 overflow-hidden rounded-lg py-0 shadow-none" data-testid={testId}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3">
+        <Text as="h2" id={headingId} size="lg" weight="semibold">{title}</Text>
+        {count !== undefined && <Text size="xs" textColor="muted" className="rounded-full bg-muted px-2 py-0.5 tabular-nums" data-testid="fleet-plugin-site-section-count">{count}</Text>}
+        {hint && <Text size="xs" textColor="muted">{hint}</Text>}
+        {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+/** A group inside a section's card, such as one facility's racks or one function's devices: a muted strip, then its table. */
+function SiteGroup({ title, detail, count, aside, testId, id, fn, children }: { title: string; detail?: string; count?: ReactNode; aside?: ReactNode; testId?: string; id?: string; fn?: string; children: ReactNode }) {
+  return (
+    <div id={id} className="scroll-mt-4 border-b last:border-b-0" data-testid={testId} data-function={fn}>
+      <div className="flex flex-wrap items-center gap-x-2 border-b bg-muted/40 px-4 py-1.5 text-sm">
+        <Text size="sm" weight="semibold">{title}</Text>
+        {detail && <Text size="sm" textColor="muted">{detail}</Text>}
+        {count !== undefined && <Text size="xs" textColor="muted">{count}</Text>}
+        {aside && <span className="ml-auto">{aside}</span>}
+      </div>
+      <div className="min-w-0 overflow-x-auto">{children}</div>
+    </div>
+  );
+}
 
 /** Each section's anchor: the summary's counts scroll to it. */
 export const siteSectionId = (key: 'racks' | 'servers' | EquipmentFunction) => `fleet-site-${key}`;
@@ -96,25 +131,19 @@ export function SiteSummary({ racks, servers, equipment }: { racks: number; serv
  */
 export function SiteEquipment({ equipment, base, several }: { equipment: SiteDevice[]; base: string; several: boolean }) {
   return (
-    <section className="flex flex-col gap-3" aria-labelledby="fleet-site-equipment" data-testid="fleet-plugin-site-equipment">
-      <div className="flex flex-wrap items-baseline gap-x-3">
-        <Text as="h2" id="fleet-site-equipment" size="lg" weight="semibold">{W.equipment}</Text>
-        <Text size="xs" textColor="muted">{W.equipmentHint}</Text>
-      </div>
+    <SiteSection title={W.equipment} count={equipment.length.toLocaleString('en-US')} hint={W.equipmentHint} testId="fleet-plugin-site-equipment">
       {EQUIPMENT_FUNCTIONS.map((fn) => {
         const rows = equipment.filter((item) => item.fn === fn);
         if (fn === 'unclassified' && !rows.length) return null;
         return (
-          <div key={fn} id={siteSectionId(fn)} className="scroll-mt-4" data-function={fn}>
-            <Panel title={W.functions[fn]} count={<Text size="xs" textColor="muted">{rows.length.toLocaleString('en-US')}</Text>} aside={fn === 'unclassified' ? <Text size="xs" textColor="muted">{W.unclassifiedHint}</Text> : undefined} flush testId={`fleet-plugin-site-${fn}`}>
-              {rows.length === 0
-                ? <Text as="p" size="sm" textColor="muted" className="px-3 py-2">{W.none}</Text>
-                : <EquipmentTable rows={rows} base={base} several={several} />}
-            </Panel>
-          </div>
+          <SiteGroup key={fn} id={siteSectionId(fn)} fn={fn} title={W.functions[fn]} count={rows.length.toLocaleString('en-US')} aside={fn === 'unclassified' ? <Text size="xs" textColor="muted">{W.unclassifiedHint}</Text> : undefined} testId={`fleet-plugin-site-${fn}`}>
+            {rows.length === 0
+              ? <Text as="p" size="sm" textColor="muted" className="px-4 py-2">{W.none}</Text>
+              : <EquipmentTable rows={rows} base={base} several={several} />}
+          </SiteGroup>
         );
       })}
-    </section>
+    </SiteSection>
   );
 }
 
@@ -169,15 +198,11 @@ const units = (n: number) => RACK_WORDS.units.value(n);
 export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; base: string }) {
   const shownFunctions = RACK_FUNCTIONS.filter((fn) => fn !== 'unclassified' || facilities.some((f) => f.racks.some((r) => r.byFunction.unclassified > 0) || f.unracked.some((d) => d.fn === 'unclassified')));
   return (
-    <section id={siteSectionId('racks')} className="flex scroll-mt-4 flex-col gap-3" aria-labelledby="fleet-site-racks-title" data-testid="fleet-plugin-site-racks-section">
-      <div className="flex flex-wrap items-baseline gap-x-3">
-        <Text as="h2" id="fleet-site-racks-title" size="lg" weight="semibold">{W.racksSection}</Text>
-        <Text size="xs" textColor="muted">{W.racksHint}</Text>
-      </div>
+    <SiteSection id={siteSectionId('racks')} title={W.racksSection} count={facilities.reduce((sum, f) => sum + f.racks.length, 0).toLocaleString('en-US')} hint={W.racksHint} testId="fleet-plugin-site-racks-section">
       {facilities.map(({ facility, racks, unracked }) => (
-        <Panel key={facility.name} title={[facility.code, facility.title].filter(Boolean).join(' · ')} count={<Text size="xs" textColor="muted">{W.rackCount(racks.length)}</Text>} flush testId="fleet-plugin-site-facility-racks">
+        <SiteGroup key={facility.name} title={facility.code} detail={facility.title && facility.title !== facility.code ? facility.title : undefined} count={W.rackCount(racks.length)} testId="fleet-plugin-site-facility-racks">
           {racks.length === 0 && unracked.length === 0
-            ? <Text as="p" size="sm" textColor="muted" className="px-3 py-2">{W.noFacilityRacks}</Text>
+            ? <Text as="p" size="sm" textColor="muted" className="px-4 py-2">{W.noFacilityRacks}</Text>
             : (
               <Table>
                 <TableHeader>
@@ -203,9 +228,9 @@ export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; b
                 </TableBody>
               </Table>
             )}
-        </Panel>
+        </SiteGroup>
       ))}
-    </section>
+    </SiteSection>
   );
 }
 

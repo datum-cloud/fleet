@@ -254,7 +254,8 @@ Machine reads **In use**; API phase names stay in popovers.
   facility names, and its racks (named up to eight, else counted per
   facility). Then one line counting Servers,
   Network, Power, Passive and, when any, Unclassified, each a link to its
-  section. **Racks** comes next and reads Site > Facility > Rack > Device
+  section. Racks, Servers and Other equipment are each a card with a
+  heading and count, so the sections stand apart. **Racks** comes next and reads Site > Facility > Rack > Device
   (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
   and its units used, planned and not recorded (the Rack page's own counts,
   `lib/rack-units.ts`; a unit no record names is never called free), its

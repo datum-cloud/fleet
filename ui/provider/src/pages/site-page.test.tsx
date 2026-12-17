@@ -196,12 +196,29 @@ describe('a site page', () => {
     expect(view.router.state.location.search).toBe('?select=shown');
   }, 60_000);
 
+  it('puts Racks, Servers and Other equipment each on its own card, in that order', async () => {
+    renderAt(`${BASE}/sites/example-site-central`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBeGreaterThan(0), { timeout: 10_000 });
+    const cards = ['Racks', 'Servers', 'Other equipment'].map((name) => screen.getByRole('region', { name }));
+    expect(cards.map((card) => card.getAttribute('data-testid'))).toEqual(['fleet-plugin-site-racks-section', 'fleet-plugin-site-servers', 'fleet-plugin-site-equipment']);
+    for (let i = 1; i < cards.length; i++) expect(cards[i - 1].compareDocumentPosition(cards[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Each card holds its own section: the servers table and its toolbar are inside Servers, the network devices inside Other equipment.
+    expect(within(cards[1]).getByTestId('fleet-plugin-capacity-table')).toBeInTheDocument();
+    expect(within(cards[1]).getByTestId('fleet-plugin-capacity-filter')).toBeInTheDocument();
+    expect(within(cards[1]).getByTestId('fleet-plugin-server-total')).toHaveTextContent(String(total()));
+    expect(within(cards[2]).getByTestId('fleet-plugin-site-network')).toBeInTheDocument();
+    expect(within(cards[0]).getAllByTestId('fleet-plugin-site-facility-racks')).toHaveLength(2);
+    // The summary's counts still reach each card by its anchor.
+    expect(cards[1]).toHaveAttribute('id', 'fleet-site-servers');
+  }, 60_000);
+
   it('keeps view tabs and bulk actions on All servers', async () => {
     renderAt(`${BASE}?tab=all`);
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-views')).toBeInTheDocument(), { timeout: 10_000 });
     expect(screen.getByTestId('fleet-plugin-bulk-bar')).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
     expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);
