@@ -297,6 +297,9 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	}
 	if installation, ok := operation.(*ops.DeviceInstallation); ok && installation.Spec.HTTPSInstall != nil {
 		if refusal := c.Coordinator.CheckHTTPSInstallDispatch(ctx, device, installation); refusal != nil {
+			if refusal.Detail != "" {
+				return fmt.Errorf("%w: %s", refusal, refusal.Detail)
+			}
 			return refusal
 		}
 	}

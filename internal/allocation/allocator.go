@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -439,6 +440,7 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	case allocation.Status.Phase == fleetv1.AllocationActive:
 		return false, ErrCustodyLost
 	}
+	log.FromContext(ctx).Info("custody refused the claim", "allocation", allocation.Name, "device", allocation.Spec.DeviceRef.Name, "error", err.Error())
 	// No effect ran under this allocation: it never held the Device.
 	return false, a.withdraw(ctx, allocation)
 }

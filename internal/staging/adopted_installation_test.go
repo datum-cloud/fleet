@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,15 +35,7 @@ func adoptedInstaller(t *testing.T) (*stack, *installer) {
 	s.adopt(device.Name, consumerProject.RouteName)
 	s.allocator.PhysicalHTTPS = true
 	i := s.installer()
-	source := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
-		Availability: fleetv1.ImageAvailable,
-		Definition: &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
-			HTTPSInstall: &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}},
-	}}
-	i.create(source)
-	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", imageName); err != nil {
-		t.Fatal(err)
-	}
+	i.publishHTTPSImage()
 	return s, i
 }
 

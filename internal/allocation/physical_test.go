@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -21,6 +22,7 @@ import (
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type handoffSite struct {
@@ -599,6 +601,33 @@ func wiped(t *testing.T) (*env, *inventory.Device) {
 	env.release(first, machine(1))
 	env.allocator.PhysicalHTTPS = true
 	return env, device
+}
+
+// TestARefusedClaimIsLogged ends the proof of a wipe after an allocation was
+// made on it and before custody is claimed. The allocation goes, so the log is
+// where staff learn why.
+func TestARefusedClaimIsLogged(t *testing.T) {
+	env, device := wiped(t)
+	capacity, current := env.capacity(device.Name), env.device(device.Name)
+	made, err := env.allocator.newAllocation(env.ctx, env.request(2), capacity, current, fleetv1.Hardware{}, "fleet-machine-602")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.create(made)
+	state := env.custody(device.Name)
+	proof := made.Spec.CleanHandoff
+	state.Spec.WipeProof = &ops.WipeProof{Wipe: proof.Wipe, Fence: proof.Fence, Began: metav1.Now(), Ended: "EXAMPLE-WHY-IT-ENDED"}
+	if err := env.admin.Update(env.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	ctx := log.IntoContext(env.ctx, funcr.New(func(_, args string) { logged.WriteString(args) }, funcr.Options{}))
+	if held, err := env.allocator.claim(ctx, made); err != nil || held {
+		t.Fatalf("claim = %v, %v", held, err)
+	}
+	if !strings.Contains(logged.String(), "EXAMPLE-WHY-IT-ENDED") || !strings.Contains(logged.String(), made.Name) {
+		t.Fatalf("the log says %q", logged.String())
+	}
 }
 
 // TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain deletes the

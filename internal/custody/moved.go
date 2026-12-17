@@ -20,6 +20,8 @@ import (
 // server since.
 const ReasonDriveMoved = "DriveMoved"
 
+const unrecordedClaim = "custody does not record that the server was claimed on it"
+
 // wipeProof is what a wipe's evidence shows: each drive it erased, by serial
 // number, and when it began.
 func wipeProof(wipe string, fence int64, evidence *runtime.RawExtension, finished metav1.Time) *ops.WipeProof {
@@ -133,7 +135,7 @@ func movedSince(ctx context.Context, reader client.Reader, device *inventory.Dev
 		recorded = spec.WipeProof != nil && spec.WipeProof.Wipe == proof.Wipe && spec.WipeProof.Fence == proof.Fence
 	}
 	if held && !recorded {
-		return "custody does not record that the server was claimed on it", nil
+		return unrecordedClaim, nil
 	}
 	return movedDrive(heldDrives(devices.Items, custodies.Items), device.Name, proof), nil
 }

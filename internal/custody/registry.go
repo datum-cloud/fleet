@@ -177,6 +177,10 @@ type Refusal struct {
 	// again; it is never admitted on an undecided check.
 	Retry bool
 	Cause error
+	// Detail is what staff need that the operation's status must not say,
+	// because a customer can read it: whatever names another server,
+	// allocation, operation or drive. Custody logs it.
+	Detail string
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }

@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Sites reports what each site serving a Device has stored. The site
@@ -936,6 +937,10 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
 		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission)); refusal != nil {
+			if refusal.Detail != "" {
+				log.FromContext(ctx).Info("the operation is not admitted", "device", device.Name, "kind", kind.GVK.Kind, "operation", operation.GetName(),
+					"reason", refusal.Reason, "detail", refusal.Detail, "undecided", refusal.Retry)
+			}
 			// An undecided check is not a refusal: every row waits for
 			// it, and a staff operation still expires if it is never
 			// admitted.

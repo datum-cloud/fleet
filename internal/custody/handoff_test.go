@@ -197,7 +197,7 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 				switch {
 				case tt.want == "" && refusal != nil:
 					t.Errorf("%s refused a proven handoff: %v", gate, refusal)
-				case tt.want != "" && (refusal == nil || refusal.Reason != ReasonTargetDisks || refusal.Retry || !strings.Contains(refusal.Message, tt.want)):
+				case tt.want != "" && (refusal == nil || refusal.Reason != ReasonTargetDisks || refusal.Retry || !strings.Contains(refusal.Detail, tt.want)):
 					t.Errorf("%s refusal = %+v, want %s naming %q", gate, refusal, ReasonTargetDisks, tt.want)
 				}
 			}
@@ -307,7 +307,7 @@ func TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive(t *testing.T) {
 				"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: device, Reader: env.admin, Operation: operation}),
 				"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, device, operation),
 			} {
-				if (refusal == nil) != (test.want == "") || (refusal != nil && (refusal.Retry || !strings.Contains(refusal.Message, test.want))) {
+				if (refusal == nil) != (test.want == "") || (refusal != nil && (refusal.Retry || !strings.Contains(refusal.Detail, test.want))) {
 					t.Errorf("%s refusal = %+v, want %q", gate, refusal, test.want)
 				}
 			}
@@ -368,7 +368,7 @@ func TestAnEndedProofOutlivesLaterOperations(t *testing.T) {
 				}
 			}
 			for gate, refusal := range gates() {
-				if refusal == nil || !strings.Contains(refusal.Message, "custody does not record") {
+				if refusal == nil || !strings.Contains(refusal.Detail, "custody does not record") {
 					t.Fatalf("%s with no claim recorded = %+v", gate, refusal)
 				}
 			}
@@ -408,7 +408,7 @@ func TestAnEndedProofOutlivesLaterOperations(t *testing.T) {
 			read("EXAMPLE-ITS-OWN", wipe.Status.FinishedAt.Add(time.Hour))
 			operate("once it is back")
 			for gate, refusal := range gates() {
-				if refusal == nil || refusal.Retry || refusal.Reason != ReasonTargetDisks || !strings.Contains(refusal.Message, "was read in server "+other.Name) {
+				if refusal == nil || refusal.Retry || refusal.Reason != ReasonTargetDisks || refusal.Message != uncleanDrive || !strings.Contains(refusal.Detail, "was read in server "+other.Name) {
 					t.Errorf("%s = %+v", gate, refusal)
 				}
 			}
