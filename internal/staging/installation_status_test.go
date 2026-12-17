@@ -203,11 +203,12 @@ func (c failingReads) Get(ctx context.Context, key client.ObjectKey, object clie
 	return c.Client.Get(ctx, key, object, opts...)
 }
 
-// refusesFirstBootDataByName asks for first-boot data
-// on a Machine that could install, and on one that does not exist. The Secret
-// is never read.
+// refusesFirstBootDataByName asks for first-boot data on a Machine that could
+// install, and on one that does not exist. The Secret is never read.
 func (i *installations) refusesFirstBootDataByName(t *testing.T, bound *fleetv1.Machine) {
-	i.handler.Public = secretless{i.public, t}
+	public, live := i.handler.Public, i.handler.Live
+	t.Cleanup(func() { i.handler.Public, i.handler.Live = public, live })
+	i.handler.Public, i.handler.Live = secretless{i.public, t}, secretless{i.public, t}
 	for _, machine := range []*fleetv1.Machine{bound, {ObjectMeta: metav1.ObjectMeta{Name: "absent"}}} {
 		plain := i.ask(machine, imageName, "")
 		installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: plain.Name + "-data"}, Spec: plain.Spec}

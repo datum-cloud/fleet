@@ -1722,8 +1722,12 @@ enabled:
 ### How is the feature enabled or disabled?
 
 - Per environment, by the hub and cell setting that carries bootstrap
-  payloads. With it off, admission refuses `BootstrapUnsupported` and
-  nothing is sent.
+  payloads. With it off, custody refuses a staff `DeviceInstallation` that
+  names a `bootstrapSecretRef` with `BootstrapUnsupported`, and nothing is
+  sent.
+- The setting does not cover a customer's `Installation`. One that sets
+  `bootstrapConfigRef` is refused either way: at create by the customer
+  admission webhook, and by the manager where that webhook does not run.
 - An installation with no `bootstrapSecretRef` behaves as today, apart from
   the hostname, the datasource file and the two first-boot units.
 
@@ -2088,9 +2092,10 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    test pins every role's exact permissions, and because applying the
    changed coordinator role to an environment where it is already bound
    grants Secret read there. **The review in step 11 comes before this
-   step is applied to an environment.** *Staging, after its review:* an
-   installation by name shows `resolvedBootstrap` and is refused
-   `BootstrapUnsupported`, because no site carries payloads yet; a wrong
+   step is applied to an environment.** *Staging, after its review:* a
+   staff `DeviceInstallation` that names a Secret shows `resolvedBootstrap`
+   and custody refuses it `BootstrapUnsupported`, because no site carries
+   payloads yet; a wrong
    type, a missing Secret and a wrong pin are each refused with their
    message; no `SealedPayload` remains after any of them.
 9. **Site worker.** Depends on steps 6 and 7 for the spec field and the
