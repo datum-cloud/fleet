@@ -1678,10 +1678,12 @@ an earlier draft swapped the whole rail on the plugin's pages, which hid the
 other Operations entries. The entry declares flat `items` that staff-portal is
 to nest under Infrastructure as one level of children, making it a
 collapsible parent that is active and expanded on every plugin page, with
-four children in lifecycle order: **Inventory**, **Servers** (the plugin
-root), **Offerings** and **Machines**. Catalog moved into Inventory as the
-Hardware models group, and Profiles into Offerings as the Hardware profiles
-tab; their old paths stay mounted and redirect. The breadcrumb reads
+four children: **Sites** (the plugin root, listed first so a host that opens
+the entry at its first child lands on the entry's own page), then in
+lifecycle order **Inventory**, **Offerings** and **Machines**. Catalog
+moved into Inventory as the Hardware models group, and Profiles into
+Offerings as the Hardware profiles tab; their old paths stay mounted and
+redirect. The breadcrumb reads
 `Operations / Infrastructure / <item>`. The contract (item fields, no `children`, host icon
 names, the longest matching path wins, and the root item is active only when
 no other item matches) is in the

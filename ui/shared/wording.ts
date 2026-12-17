@@ -482,8 +482,6 @@ export const FLEET_OVERVIEW_WORDS = {
     noFeeds: 'No power feeds recorded',
     status: 'Status',
     servers: 'Servers',
-    sale: 'Sale',
-    health: 'Health',
     models: 'Models',
     offerings: 'Offerings',
     racks: 'Racks',
@@ -491,9 +489,6 @@ export const FLEET_OVERVIEW_WORDS = {
     noServers: 'no servers',
     noRacks: 'No racks recorded',
     running: 'Running',
-    /** How each server's facility was found: reported, or inferred from something else. */
-    placedBy: 'Placed by',
-    via: { reported: 'Reported', plan: 'Install plan', location: 'Location', pool: 'Pool name', device: 'Device name' } as Record<string, string>,
     more: (count: number) => `+${count.toLocaleString('en-US')} more`,
     allServers: 'All servers »',
     elevations: 'Elevations',
