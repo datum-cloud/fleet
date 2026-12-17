@@ -42,19 +42,14 @@ func (c failingLists) List(ctx context.Context, list client.ObjectList, opts ...
 	return c.Client.List(ctx, list, opts...)
 }
 
-// TestAnInstallationSaysWhyFleetTriesAgain fails each step before the
+// saysWhyFleetTriesAgain fails each step before the
 // operation exists. The Installation says so once, without the error's text,
 // and installs when the failure clears.
-func TestAnInstallationSaysWhyFleetTriesAgain(t *testing.T) {
-	s := startStack(t)
-	s.server(1)
-	i := s.installer()
-	i.publishImage(imageName, fleetv1.ImageAvailable)
-	machine := i.bound("retried")
-	sites := s.allocator.Sites
+func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Machine) {
+	sites := i.allocator.Sites
 	failing := func(err error) func() {
 		return func() {
-			s.allocator.Provider = failingLists{Client: s.admin, err: fmt.Errorf("%w: %w", err, errInternal)}
+			i.allocator.Provider = failingLists{Client: i.admin, err: fmt.Errorf("%w: %w", err, errInternal)}
 		}
 	}
 	var installation *fleetv1.Installation
@@ -62,7 +57,7 @@ func TestAnInstallationSaysWhyFleetTriesAgain(t *testing.T) {
 		name, reason string
 		fail         func()
 	}{
-		{"the site cannot be reached", "SiteUnavailable", func() { s.allocator.Sites = unreachableSites{sites} }},
+		{"the site cannot be reached", "SiteUnavailable", func() { i.allocator.Sites = unreachableSites{sites} }},
 		{"the site reports no methods", "SiteUnavailable", failing(allocation.ErrDeliveryUnknown)},
 		{"no source for the report address", "AddressUnavailable", failing(allocation.ErrNoReportAddress)},
 		{"the address is not bound yet", "AddressUnavailable", failing(bootaddress.ErrPending)},
@@ -85,22 +80,17 @@ func TestAnInstallationSaysWhyFleetTriesAgain(t *testing.T) {
 		if again := i.current(installation); again.ResourceVersion != pending.ResourceVersion {
 			t.Fatalf("%s: a repeated failure was written again", tt.name)
 		}
-		s.allocator.Provider, s.allocator.Sites = s.admin, sites
+		i.allocator.Provider, i.allocator.Sites = i.admin, sites
 	}
-	if created := i.operations(); len(created) != 0 {
+	if created := i.operationsFor(machine); len(created) != 0 {
 		t.Fatalf("created %d operations", len(created))
 	}
 	i.finish(installation, InstallationReady)
 }
 
-// TestAnInstallInFlightKeepsItsStatusWithoutItsMachine deletes the Machine
+// keepsItsStatusWithoutItsMachine deletes the Machine
 // while its Installation runs, recreates it, and then fails a provider read.
-func TestAnInstallInFlightKeepsItsStatusWithoutItsMachine(t *testing.T) {
-	s := startStack(t)
-	s.server(1)
-	i := s.installer()
-	i.publishImage(imageName, fleetv1.ImageAvailable)
-	machine := i.bound("deleted")
+func (i *installations) keepsItsStatusWithoutItsMachine(t *testing.T, machine *fleetv1.Machine) {
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
 	before := i.current(installation)

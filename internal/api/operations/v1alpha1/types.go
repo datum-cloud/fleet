@@ -89,9 +89,9 @@ const LabelDeviceUID = "fleet.datumapis.com/device-uid"
 const LabelInstallationUID = "fleet.datumapis.com/installation-uid"
 
 // AnnotationPredecessor records, on an allocation's DeviceInstallation, the
-// installation the server ran when this one was asked for: a
+// last one that may have changed the server when this one was asked for: a
 // DeviceInstallation's name, or None. Admission refuses the installation once
-// the server runs another. One created before Fleet recorded it has none.
+// that is another one. One created before Fleet recorded it has none.
 const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
 
 // AnnotationInstallationName records the name of the Installation a
