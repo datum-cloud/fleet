@@ -1,6 +1,8 @@
 // The network ports a server's own operating system reported, under the BMC's
 // view of them. See "Host hardware reports" in
 // docs/operations/physical-inventory.md.
+import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
+import { Text } from '@datum-cloud/datum-ui/typography';
 import type { Device, HostNetworkPort } from '../../../shared/fleet-api';
 import { readFailure } from '../lib/device-capacity';
 import { speedWords } from '../lib/device-discovery';
@@ -9,7 +11,7 @@ import { formatAge } from '../lib/telemetry';
 import { SmallTable } from './inventory-record-layout';
 import { ErrorState, RestrictedState } from './states';
 
-const unknown = <span className="inventory-muted">Unknown</span>;
+const unknown = <Text textColor="muted">Unknown</Text>;
 const numeric = (value?: string) => value ? <span className="inventory-numeric">{value}</span> : unknown;
 
 function portRow(port: HostNetworkPort) {
@@ -27,6 +29,13 @@ function portRow(port: HostNetworkPort) {
   ];
 }
 
+/** A report's time is its writer's clock, so one ahead of this clock is said to be. */
+function observedWords(observedAt: string) {
+  const age = (Date.now() - Date.parse(observedAt)) / 1000;
+  if (!Number.isFinite(age)) return 'at an unknown time';
+  return age < -60 ? 'at a time in the future, so a clock is wrong' : formatAge(age);
+}
+
 /** Nothing without a report: most servers have none. */
 export function HostNetworkPorts({ device }: { device: Device }) {
   const report = useHostReport(device);
@@ -41,10 +50,10 @@ export function HostNetworkPorts({ device }: { device: Device }) {
   const { source, observedAt, networkPorts } = report.data.spec;
   const mismatch = reportMismatch(device, report.data);
   return <div>
-    <h5>Network ports · reported by the {SOURCE_WORDS[source] ?? source}, <time dateTime={observedAt} title={observedAt}>{formatAge((Date.now() - Date.parse(observedAt)) / 1000)}</time></h5>
-    {mismatch ? <p className="inventory-discovery-mark" data-tone="warning">Not shown: {mismatch}</p>
-      : !networkPorts ? <p className="inventory-muted">Network ports were not read</p>
-        : !networkPorts.length ? <p className="inventory-muted">No network ports reported</p>
+    <h5>Network ports · reported by the {SOURCE_WORDS[source] ?? source}, <time dateTime={observedAt} title={observedAt}>{observedWords(observedAt)}</time></h5>
+    {mismatch ? <Alert variant="warning"><AlertDescription>Not shown: {mismatch}</AlertDescription></Alert>
+      : !networkPorts ? <Text as="p" textColor="muted">Network ports were not read</Text>
+        : !networkPorts.length ? <Text as="p" textColor="muted">No network ports reported</Text>
           : <SmallTable label="Reported network ports" head={['Port', 'MAC address', 'Card', 'PCI address', 'PCI ID', 'Driver', 'Firmware', 'Speed', 'Link']} rows={networkPorts.map(portRow)} />}
   </div>;
 }

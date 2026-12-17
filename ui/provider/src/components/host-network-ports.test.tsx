@@ -54,6 +54,18 @@ describe('Network ports a server reports', () => {
     expect(await screen.findByText('Network ports were not read')).toBeVisible();
   });
 
+  it.each([
+    ['a time ahead of this clock', new Date(Date.now() + 3_600_000).toISOString(), /at a time in the future, so a clock is wrong$/],
+    ['a time it cannot read', 'not-a-time', /at an unknown time$/],
+    ['a time seconds ahead as fresh', new Date(Date.now() + 20_000).toISOString(), /, 0 s ago$/],
+  ])('shows %s', async (_, observedAt, words) => {
+    const device = server();
+    const report = reportFor(device);
+    report.spec.observedAt = observedAt;
+    show(device, report);
+    expect(await screen.findByRole('heading')).toHaveTextContent(words);
+  });
+
   it('shows nothing without a report, or with one for an earlier Device of the same name', async () => {
     const device = server();
     const missing = show(device, 404);
