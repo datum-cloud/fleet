@@ -30,6 +30,12 @@ type installations struct {
 	servers int
 }
 
+func startInstallations(t *testing.T) *installations {
+	i := &installations{installer: startStack(t).installer()}
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	return i
+}
+
 func (i *installations) run(t *testing.T, name string, test func(t *testing.T, machine *fleetv1.Machine)) {
 	t.Run(name, func(t *testing.T) {
 		outer, provider, public := i.t, i.allocator.Provider, i.handler.Public
@@ -201,10 +207,10 @@ func (c *providerHook) List(ctx context.Context, list client.ObjectList, opts ..
 }
 
 // TestInstallationsNeverEraseAnother covers requests that compete for one
-// server, and Machines and Installations whose names are used again.
+// server. It and the next two are separate tests so that CI runs them in
+// separate jobs.
 func TestInstallationsNeverEraseAnother(t *testing.T) {
-	i := &installations{installer: startStack(t).installer()}
-	i.publishImage(imageName, fleetv1.ImageAvailable)
+	i := startInstallations(t)
 
 	for _, tt := range []struct {
 		name, reason string
@@ -362,8 +368,12 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		}
 		i.finish(i.ask(machine, imageName, deleted.Name), InstallationReady)
 	})
+}
 
-	// The rest of these reuse an Installation's name.
+// TestAReusedInstallationNameNeverErasesAnother covers Installations whose
+// names are used again, and those an earlier Fleet made.
+func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "a-name-used-again-while-another-waits", func(t *testing.T, machine *fleetv1.Machine) {
 		original := i.ask(machine, imageName, "")
 		i.finish(original, InstallationReady)
@@ -494,7 +504,12 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			i.finish(i.make(name, machine, imageName, predecessor, custody.DefaultSkewMargin+time.Minute), InstallationReady)
 		})
 	}
+}
 
+// TestAnInstallationKeepsToItsMachine covers Machines whose names are used
+// again, and what Fleet needs to record the one an Installation is for.
+func TestAnInstallationKeepsToItsMachine(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "a-machine-used-again", func(t *testing.T, machine *fleetv1.Machine) {
 		pending, earlier := i.make("pending", machine, "example-absent-image", "", 0), i.make("earlier", machine, imageName, "", 0)
 		i.waitsFor(pending, "ImageNotFound")
