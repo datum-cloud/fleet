@@ -349,9 +349,10 @@ update). A retry finds the same allocation by its name.
   A withdrawn allocation can be made again, with the same name and the same
   server, while its earlier claim is being undone. Custody names an allocation
   by name, so the new one finds the server already claimed. Before it becomes
-  `Active`, it writes its own UID to custody's `fleet.datumapis.com/allocation-uid`
-  label. An undo that read custody earlier then fails to write, reads again, and
-  leaves the server to the new allocation.
+  `Active`, it writes its own UID to custody's
+  `fleet.datumapis.com/allocation-uid` label. An undo that read custody earlier
+  then fails to write, reads again, and leaves the server to the new allocation.
+  The label stays on a free server, where nothing reads it.
 
   Three rare orders still leave the Device held, and never free it by mistake.
   A manager claims after the release ended, then stops or loses the API server

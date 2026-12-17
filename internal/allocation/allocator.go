@@ -509,9 +509,7 @@ func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAll
 			return ErrReleased
 		}
 		if current.Status.Phase != fleetv1.AllocationActive && (free == nil || current.UID != allocation.UID) {
-			if err = a.Custody.TakeOver(ctx, current.Spec.DeviceRef.Name, current.Name, current.UID); errors.Is(err, custody.ErrUnavailable) {
-				continue
-			} else if err != nil {
+			if err := a.Custody.TakeOver(ctx, current.Spec.DeviceRef.Name, current.Name, current.UID); err != nil {
 				return err
 			}
 		}

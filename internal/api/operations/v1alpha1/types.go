@@ -118,7 +118,8 @@ const LabelDeviceUID = "fleet.datumapis.com/device-uid"
 
 // LabelAllocationUID records on custody the allocation that last took over a
 // claim made under its name. Custody's spec names an allocation by name only,
-// and a deleted allocation's name can be in use again.
+// and a deleted allocation's name can be in use again. It stays when the
+// server is free, where nothing reads it.
 const LabelAllocationUID = "fleet.datumapis.com/allocation-uid"
 
 // LabelInstallationUID records the Installation a DeviceInstallation

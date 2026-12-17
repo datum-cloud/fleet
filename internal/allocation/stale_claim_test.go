@@ -291,8 +291,6 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 					t.Errorf("unclaim = %v", err)
 				}
 			} else {
-				// The undo reads custody, then finds no allocation. Only then
-				// is it made again.
 				steps.claiming = func() {
 					remove(t, allocation)
 					steps.read = func() {
@@ -316,6 +314,28 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			requireFree(t, again, fleetv1.AllocationReleased)
 		})
 	}
+	run("takes a claim over, and the answer is lost", func(t *testing.T) {
+		n, device := next(), unused()
+		allocation := pending(t, device, n)
+		claim(t, allocation)
+		claimer, steps := e.manager()
+		steps.lost = true
+		if _, err := claimer.Allocate(e.ctx, e.request(n)); !errors.Is(err, errLost) || phase(t, allocation) == fleetv1.AllocationActive {
+			t.Fatalf("allocate = %v, allocation %q", err, phase(t, allocation))
+		}
+		taken := e.custody(device)
+		if taken.Labels[ops.LabelAllocationUID] != string(allocation.UID) {
+			t.Fatalf("labels = %v, want the allocation's UID", taken.Labels)
+		}
+		held, err := claimer.Allocate(e.ctx, e.request(n))
+		if err != nil || held.UID != allocation.UID || held.Status.Phase != fleetv1.AllocationActive || heldBy(device) != allocation.Name {
+			t.Fatalf("retry = %v, held by %q", err, heldBy(device))
+		}
+		if again := e.custody(device); again.Labels[ops.LabelAllocationUID] != string(allocation.UID) {
+			t.Fatalf("labels after the retry = %v", again.Labels)
+		}
+		e.release(allocation, machine(n))
+	})
 	run("allocated again on the same server, and over again", func(t *testing.T) {
 		n, device := next(), unused()
 		allocation := pending(t, device, n)
