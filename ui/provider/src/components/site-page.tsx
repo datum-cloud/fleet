@@ -7,7 +7,7 @@ import { Text } from '@datum-cloud/datum-ui/typography';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { Card } from '@datum-cloud/datum-ui/card';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import type { ReactNode } from 'react';
 import { SITE_PAGE_WORDS as W } from '../../../shared/wording';
@@ -17,7 +17,9 @@ import { FUNCTION_LABEL } from '../lib/hardware-catalog';
 import { EQUIPMENT_FUNCTIONS, type EquipmentFunction, type SiteDevice, type SiteScope } from '../lib/site-scope';
 import { RACK_FUNCTIONS, rackTally, type FacilityRacks, type RackDevice, type RackFunction } from '../lib/site-racks';
 import { RACK_WORDS } from '../../../shared/wording';
-import { StatStrip, type Stat } from './fleet-ui';
+import { CountChipGroup, StatStrip, type Count, type Stat, type Tone } from './fleet-ui';
+import type { RackUnitCounts } from '../lib/rack-units';
+import './site-page.css';
 
 /**
  * One section of a site's page on its own card: a heading with its count and
@@ -196,7 +198,6 @@ const units = (n: number) => RACK_WORDS.units.value(n);
  * links to. Devices at the facility in no rack are the last row, Unracked.
  */
 export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; base: string }) {
-  const shownFunctions = RACK_FUNCTIONS.filter((fn) => fn !== 'unclassified' || facilities.some((f) => f.racks.some((r) => r.byFunction.unclassified > 0) || f.unracked.some((d) => d.fn === 'unclassified')));
   return (
     <SiteSection id={siteSectionId('racks')} title={W.racksSection} count={facilities.reduce((sum, f) => sum + f.racks.length, 0).toLocaleString('en-US')} testId="fleet-plugin-site-racks-section">
       {facilities.map(({ facility, racks, unracked }) => (
@@ -204,29 +205,10 @@ export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; b
           {racks.length === 0 && unracked.length === 0
             ? <Text as="p" size="sm" textColor="muted" className="px-4 py-2">{W.noFacilityRacks}</Text>
             : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{W.rackHead.rack}</TableHead>
-                    <TableHead className="text-right">{W.rackHead.height}</TableHead>
-                    <TableHead className="text-right">{W.rackHead.used}</TableHead>
-                    <TableHead className="text-right">{W.rackHead.planned}</TableHead>
-                    <TableHead className="text-right" title={RACK_WORDS.units.unrecordedHint}>{W.rackHead.unrecorded}</TableHead>
-                    {shownFunctions.map((fn) => <TableHead key={fn} className="text-right">{FUNCTION_WORD[fn]}</TableHead>)}
-                    <TableHead><span className="sr-only">{W.elevation}</span></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {racks.map((rack) => (
-                    <RackRow key={rack.name} label={rack.label} name={rack.name} devices={rack.devices} byFunction={rack.byFunction} functions={shownFunctions} base={base}
-                      height={rack.height !== undefined ? units(rack.height) : <Text size="sm" textColor="muted">{W.noHeight}</Text>}
-                      used={rack.units ? units(rack.units.used) : '?'} planned={rack.units ? units(rack.units.planned) : '?'} unrecorded={rack.units ? units(rack.units.unrecorded) : '?'} />
-                  ))}
-                  {unracked.length > 0 && (
-                    <RackRow label={W.unracked} hint={W.unrackedHint} devices={unracked} byFunction={rackTally(unracked)} functions={shownFunctions} base={base} height="—" used="—" planned="—" unrecorded="—" />
-                  )}
-                </TableBody>
-              </Table>
+              <ul className="divide-y">
+                {racks.map((rack) => <RackRow key={rack.name} label={rack.label} name={rack.name} height={rack.height} units={rack.units} devices={rack.devices} byFunction={rack.byFunction} base={base} />)}
+                {unracked.length > 0 && <RackRow label={W.unracked} hint={W.unrackedHint} devices={unracked} byFunction={rackTally(unracked)} base={base} />}
+              </ul>
             )}
         </SiteGroup>
       ))}
@@ -234,61 +216,81 @@ export function SiteRacks({ facilities, base }: { facilities: FacilityRacks[]; b
   );
 }
 
-function RackRow({ label, name, hint, devices, byFunction, functions, base, height, used, planned, unrecorded }: { label: string; name?: string; hint?: string; devices: RackDevice[]; byFunction: Record<RackFunction, number>; functions: RackFunction[]; base: string; height: ReactNode; used: ReactNode; planned: ReactNode; unrecorded: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const columns = 6 + functions.length;
+const CHIP_TONE: Record<RackFunction, Tone> = { server: 'inUse', network: 'info', power: 'unknown', passive: 'unknown', unclassified: 'unknown' };
+
+/**
+ * A rack's units as one bar: used, planned and not recorded, in that order, never "free" (a unit no
+ * record names may be empty or unrecorded). Its words say the same, so the bar is one image to a
+ * screen reader. Without a height or readable placements it says so instead of drawing.
+ */
+function UnitsBar({ units, height, label }: { units?: RackUnitCounts; height?: number; label: string }) {
+  if (!units) return <Text size="sm" textColor="muted" data-testid="fleet-plugin-site-rack-units">{height === undefined ? W.noHeight : W.unitsUnknown}</Text>;
+  const words = W.unitsLine(units.used, units.planned, units.unrecorded, units.height);
+  const pct = (value: number) => `${(value / units.height) * 100}%`;
   return (
-    <Fragment>
-      <TableRow data-testid="fleet-plugin-site-rack" data-rack={name ?? 'unracked'}>
-        <TableCell>
+    <div className="flex min-w-0 flex-col gap-1" data-testid="fleet-plugin-site-rack-units">
+      <div className="fleet-units-bar" role="img" aria-label={`${label}: ${words}`}>
+        {units.used > 0 && <span data-part="used" style={{ width: pct(units.used) }} />}
+        {units.planned > 0 && <span data-part="planned" style={{ width: pct(units.planned) }} />}
+      </div>
+      <Text size="xs" textColor="muted" aria-hidden="true" className="tabular-nums">
+        <span data-units="used">{units.used}U</span> {W.unitWords.used} · <span data-units="planned">{units.planned}U</span> {W.unitWords.planned} · <span data-units="unrecorded">{units.unrecorded}U</span> {W.unitWords.unrecorded}
+      </Text>
+    </div>
+  );
+}
+
+function RackRow({ label, name, hint, height, units, devices, byFunction, base }: { label: string; name?: string; hint?: string; height?: number; units?: RackUnitCounts; devices: RackDevice[]; byFunction: Record<RackFunction, number>; base: string }) {
+  const [open, setOpen] = useState(false);
+  const chips: Count[] = RACK_FUNCTIONS.map((fn) => ({ key: fn, count: byFunction[fn], word: W.chip[fn](byFunction[fn]), tone: CHIP_TONE[fn] }));
+  return (
+    <li data-testid="fleet-plugin-site-rack" data-rack={name ?? 'unracked'}>
+      <div className="fleet-site-rack-row">
+        <div className="min-w-0">
           {devices.length > 0
             ? (
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link inline-flex items-center gap-1 text-foreground" aria-expanded={open} aria-label={open ? W.hide(label) : W.show(label)} onClick={() => setOpen((value) => !value)}>
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link inline-flex items-center gap-1 font-semibold text-foreground" aria-expanded={open} aria-label={open ? W.hide(label) : W.show(label)} onClick={() => setOpen((value) => !value)}>
                 <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />{label}
               </Button>
             )
-            : <span className="inline-flex items-center gap-1 pl-[18px]">{label}</span>}
-          {hint && <Text size="xs" textColor="muted" className="block">{hint}</Text>}
-        </TableCell>
-        <TableCell className="text-right tabular-nums">{height}</TableCell>
-        <TableCell className="text-right tabular-nums" data-units="used">{used}</TableCell>
-        <TableCell className="text-right tabular-nums">{planned}</TableCell>
-        <TableCell className="text-right tabular-nums" data-units="unrecorded">{unrecorded}</TableCell>
-        {functions.map((fn) => <TableCell key={fn} className="text-right tabular-nums" data-function={fn}>{byFunction[fn] > 0 ? byFunction[fn] : <Text size="sm" textColor="muted">0</Text>}</TableCell>)}
-        <TableCell className="text-right">{name && <Link to={`${base}/inventory?kind=Rack&record=${encodeURIComponent(name)}&namespace=default`} className="fleet-link" aria-label={W.elevationOf(label)}>{W.elevation}</Link>}</TableCell>
-      </TableRow>
+            : <span className="inline-flex items-center gap-1 pl-[18px] font-semibold">{label}</span>}
+          {name && <Text size="xs" textColor="muted" className="block pl-[18px]">{height !== undefined ? RACK_WORDS.units.of(height) : W.noHeight}</Text>}
+          {hint && <Text size="xs" textColor="muted" className="block pl-[18px]">{hint}</Text>}
+        </div>
+        <div className="min-w-0">{name ? <UnitsBar units={units} height={height} label={label} /> : null}</div>
+        <div className="min-w-0"><CountChipGroup items={chips} /></div>
+        <div className="text-right">{name && <Link to={`${base}/inventory?kind=Rack&record=${encodeURIComponent(name)}&namespace=default`} className="fleet-link text-sm" aria-label={W.elevationOf(label)}>{W.elevation}</Link>}</div>
+      </div>
       {open && (
-        <TableRow data-testid="fleet-plugin-site-rack-devices" data-rack={name ?? 'unracked'}>
-          <TableCell colSpan={columns} className="bg-muted/30 p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-24 text-right">{W.deviceHead.unit}</TableHead>
-                  <TableHead className="w-20">{W.deviceHead.face}</TableHead>
-                  <TableHead>{W.deviceHead.device}</TableHead>
-                  <TableHead>{W.deviceHead.function}</TableHead>
-                  <TableHead>{W.deviceHead.model}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {devices.map(({ device, fn, placement }) => {
-                  const shown = displayLabel(device);
-                  const span = placement.position === undefined ? undefined : (placement.height ?? 1) > 1 ? `U${placement.position}–U${placement.position + placement.height! - 1}` : `U${placement.position}`;
-                  return (
-                    <TableRow key={device.metadata.name} data-testid="fleet-plugin-site-rack-device" data-device={device.metadata.name}>
-                      <TableCell className="text-right tabular-nums">{span ?? <Text size="sm" textColor="muted">{name ? W.unitUnknown : '—'}</Text>}</TableCell>
-                      <TableCell className="capitalize">{placement.face ?? '—'}</TableCell>
-                      <TableCell><Link to={deviceHref(base, device.metadata.namespace ?? 'default', device.metadata.name)} className="fleet-link" aria-label={W.open(shown)}>{shown}</Link></TableCell>
-                      <TableCell>{fn === 'unclassified' ? W.functions.unclassified : FUNCTION_LABEL[fn]}</TableCell>
-                      <TableCell>{placement.model?.label ?? '—'}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </TableCell>
-        </TableRow>
+        <div className="overflow-x-auto border-t bg-muted/30" data-testid="fleet-plugin-site-rack-devices" data-rack={name ?? 'unracked'}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-24 text-right">{W.deviceHead.unit}</TableHead>
+                <TableHead className="w-20">{W.deviceHead.face}</TableHead>
+                <TableHead>{W.deviceHead.device}</TableHead>
+                <TableHead>{W.deviceHead.function}</TableHead>
+                <TableHead>{W.deviceHead.model}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {devices.map(({ device, fn, placement }) => {
+                const shown = displayLabel(device);
+                const span = placement.position === undefined ? undefined : (placement.height ?? 1) > 1 ? `U${placement.position}–U${placement.position + placement.height! - 1}` : `U${placement.position}`;
+                return (
+                  <TableRow key={device.metadata.name} data-testid="fleet-plugin-site-rack-device" data-device={device.metadata.name}>
+                    <TableCell className="text-right tabular-nums">{span ?? <Text size="sm" textColor="muted">{name ? W.unitUnknown : '—'}</Text>}</TableCell>
+                    <TableCell className="capitalize">{placement.face ?? '—'}</TableCell>
+                    <TableCell><Link to={deviceHref(base, device.metadata.namespace ?? 'default', device.metadata.name)} className="fleet-link" aria-label={W.open(shown)}>{shown}</Link></TableCell>
+                    <TableCell>{fn === 'unclassified' ? W.functions.unclassified : FUNCTION_LABEL[fn]}</TableCell>
+                    <TableCell>{placement.model?.label ?? '—'}</TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
-    </Fragment>
+    </li>
   );
 }

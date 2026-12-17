@@ -256,11 +256,13 @@ Machine reads **In use**; API phase names stay in popovers.
   Network, Power, Passive and, when any, Unclassified, each a link to its
   section. Racks, Servers and Other equipment are each a card with a
   heading and count, so the sections stand apart. **Racks** comes next and reads Site > Facility > Rack > Device
-  (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
-  and its units used, planned and not recorded (the Rack page's own counts,
-  `lib/rack-units.ts`; a unit no record names is never called free), its
-  Devices by function, and a link to the Rack page in Inventory for the
-  elevation. A rack's row opens to its Devices, top of the rack first, with
+  (`lib/site-racks.ts`): a group per facility, a row per rack with its name
+  and height, a bar of its units used, planned and not recorded with the
+  same counts in words (the Rack page's own counts, `lib/rack-units.ts`; a
+  unit no record names is never called free; the bar is one image whose
+  label reads the counts), its Devices by kind as badges, and a link to the
+  Rack page in Inventory for the elevation. The bar's colours are datum-ui
+  theme tokens (`site-page.css`), so it reads in light and dark. A rack's row opens to its Devices, top of the rack first, with
   unit and face; Devices placed at the facility in no rack listed are the
   last row, **Unracked**. **Servers** is All servers pinned to the site's
   facilities: the pin is not written into the address and the Filter panel
@@ -268,7 +270,9 @@ Machine reads **In use**; API phase names stay in popovers.
   view), no row selection or bulk actions, no Register server or Copy link,
   and no grouping by facility, even on a site with several facilities, since
   the page and its Racks section already split by facility; search, the
-  other filters and the other groupings work as on All servers. A Site none of
+  other filters and the other groupings work as on All servers. Its search,
+  Filter and Group by sit compact at the right of the card's heading, with no
+  stage strip, and its table leaves out the Operation column. A Site none of
   whose facilities is recorded pins a facility no server has, so its page
   lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot

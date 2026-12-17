@@ -125,9 +125,17 @@ describe('a site page', () => {
     const [exb1] = screen.getAllByTestId('fleet-plugin-site-facility-racks');
     expect(exb1).toHaveTextContent(/^EXB1/);
     const rack = within(exb1).getAllByTestId('fleet-plugin-site-rack').find((row) => row.getAttribute('data-rack') === rackIn('example-exb1'))!;
-    expect(rack.querySelector('[data-function="network"]')).toHaveTextContent('1');
-    expect(rack.querySelector('[data-function="passive"]')).toHaveTextContent('1');
-    expect(rack.querySelector('[data-function="unclassified"]')).toHaveTextContent('1');
+    // Its devices by kind as small badges; a kind with none has no badge.
+    const chip = (row: HTMLElement, fn: string) => row.querySelector(`[data-testid="fleet-plugin-count-chip"][data-key="${fn}"]`);
+    expect(chip(rack, 'network')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'passive')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'unclassified')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'power')).toBeNull();
+    // Its units as a bar, used then planned, never free, with the same counts in words for a screen reader.
+    const bar = within(rack).getByRole('img');
+    expect(bar.getAttribute('aria-label')).toMatch(/^\S+: \d+U used, \d+U planned, \d+U not recorded, of 42U$/);
+    expect(bar.querySelector('[data-part="used"]')).not.toBeNull();
+    expect(rack).not.toHaveTextContent(/free/i);
     // Used counts the recorded units, the Rack page's own count; its elevation is the Rack page.
     expect(rack.querySelector('[data-units="used"]')!.textContent).toMatch(/^\d+U$/);
     // Without a recorded height or readable placements a rack's units read "?" or "Height not recorded", never 0U.
@@ -144,7 +152,8 @@ describe('a site page', () => {
     // The Device at the facility in no rack is the last row, Unracked.
     const unracked = within(exb1).getAllByTestId('fleet-plugin-site-rack').at(-1)!;
     expect(unracked).toHaveAttribute('data-rack', 'unracked');
-    expect(unracked.querySelector('[data-function="network"]')).toHaveTextContent('1');
+    expect(chip(unracked, 'network')).toHaveAttribute('data-count', '1');
+    expect(within(unracked).queryByRole('img')).toBeNull();
   }, 60_000);
 
   it('lists nothing for a Site none of whose facilities is recorded, never the whole fleet', async () => {
