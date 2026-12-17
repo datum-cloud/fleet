@@ -27,27 +27,43 @@ const (
 	ManagedByValue = "fleet-server-status-projector"
 )
 
-// strandedStates maps each reason of a server that nobody can use until staff
-// act to its label on the gauge. A server can be in more than one state.
+// strandedStates maps the reasons that can keep a server out of use to their
+// labels on the gauge. A server can be in more than one state.
 var strandedStates = map[string]string{
-	custody.ReasonWipeFailed:     "wipe_failed",
-	custody.ReasonNoWipeMethod:   "no_wipe_method",
-	custody.ReasonDriveMissing:   "drive_missing",
-	custody.ReasonDriveUncovered: "drive_uncovered",
-	custody.ReasonNoDriveToWipe:  "no_drive_to_wipe",
-	custody.ReasonCustodyLost:    "custody_lost",
-	reasonHolderEnded:            "holder_ended",
-	reasonNotACustomer:           "not_a_customer",
-	"WipeProofEnded":             "wipe_proof_ended",
-	"WipeRequired":               "wipe_required",
+	custody.ReasonWipeFailed:      "wipe_failed",
+	custody.ReasonWipeUnproven:    "wipe_unproven",
+	custody.ReasonNoWipeMethod:    "no_wipe_method",
+	custody.ReasonDriveMissing:    "drive_missing",
+	custody.ReasonDriveUncovered:  "drive_uncovered",
+	custody.ReasonNoDriveToWipe:   "no_drive_to_wipe",
+	custody.ReasonCustodyLost:     "custody_lost",
+	custody.ReasonDeviceRecreated: "device_recreated",
+	reasonHolderEnded:             "holder_ended",
+	reasonNotACustomer:            "not_a_customer",
+	"WipeProofEnded":              "wipe_proof_ended",
+	"WipeRequired":                "wipe_required",
 }
 
-var stranded = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Name: "fleet_stranded_servers",
-	Help: "Servers that stay out of use until staff act, by state, as of the last status pass.",
-}, []string{"state"})
+var (
+	stranded = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "fleet_stranded_servers",
+		Help: "Servers in a state that can keep them out of use, by state, as of the last complete status pass. Some states clear by themselves, so alert on one that lasts.",
+	}, []string{"state"})
+	lastPass = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_server_status_last_pass_timestamp_seconds",
+		Help: "Unix time of the last status pass that read every server; 0 if there was none.",
+	})
+)
 
-func init() { metrics.Registry.MustRegister(stranded) }
+func init() { metrics.Registry.MustRegister(stranded, lastPass) }
+
+// count sets the gauge from the reasons of every server in one pass.
+func count(reasons map[string]int, at time.Time) {
+	for reason, state := range strandedStates {
+		stranded.WithLabelValues(state).Set(float64(reasons[reason]))
+	}
+	lastPass.Set(float64(at.Unix()))
+}
 
 // Reservations says which consumer each server is reserved for. Today it is
 // read from MachineCapacity.spec.reservedFor (CapacityReservations). When
@@ -201,6 +217,9 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec
 			}
+			if err := p.confirmHolder(ctx, in); err != nil {
+				return nil, fmt.Errorf("read the holder of %s: %w", in.Name, err)
+			}
 			in.Duplicate = duplicate(in.Device, devices.Items)
 		}
 		out = append(out, *in)
@@ -208,6 +227,41 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	slices.SortFunc(out, func(a, b Inputs) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
+
+// confirmHolder reads the allocation that custody names, then custody, once
+// more when the lists say the allocation is over. An allocation created between
+// the two lists is in only one of them. One that is over before custody is read
+// again, and is still named there, holds the server for nobody.
+func (p *Projector) confirmHolder(ctx context.Context, in *Inputs) error {
+	for range maxConfirms {
+		if _, _, ended := holderEnded(*in); !ended {
+			return nil
+		}
+		name := in.Custody.Holder.AllocationRef.Name
+		allocation := &metal.MachineAllocation{}
+		err := p.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: name}, allocation)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		in.Allocations = slices.DeleteFunc(slices.Clone(in.Allocations), func(listed metal.MachineAllocation) bool { return listed.Name == name })
+		if err == nil {
+			in.Allocations = append(in.Allocations, *allocation)
+		}
+		state := &ops.DeviceCustody{}
+		if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(in.Device), state); client.IgnoreNotFound(err) != nil {
+			return err
+		} else if in.Custody = nil; err == nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
+			in.Custody = &state.Spec
+		}
+		if in.Custody == nil || holds(in.Custody.Holder, name) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// maxConfirms bounds how often confirmHolder reads a server that changes hands.
+const maxConfirms = 3
 
 // duplicate ports capacity.Duplicate over an already read list.
 func duplicate(device *inventory.Device, devices []inventory.Device) bool {
@@ -254,9 +308,7 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", in.Name, err))
 		}
 	}
-	for reason, state := range strandedStates {
-		stranded.WithLabelValues(state).Set(float64(counts[reason]))
-	}
+	count(counts, p.now())
 	for name, status := range current {
 		if seen[name] || status.Labels[ManagedByLabel] != ManagedByValue {
 			continue

@@ -152,28 +152,38 @@ const (
 // Why a release cannot go on, from the allocation's Cleaning condition. The
 // condition's own message follows.
 var stops = map[string]finding{
-	custody.ReasonWipeFailed:     {message: "every wipe failed", next: "Keep it held; Fleet cannot wipe it again yet"},
-	custody.ReasonNoWipeMethod:   {message: "its site cannot boot the wipe", next: "Give the site network boot; the release then goes on"},
-	custody.ReasonNoDriveToWipe:  {message: "there is no drive to wipe", next: "Check the server's drives and its cleaning policy"},
-	custody.ReasonDriveMissing:   {message: "one of its drives is missing", next: "Put the drive back, then let discovery read the server"},
-	custody.ReasonDriveUncovered: {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
-	custody.ReasonCustodyLost:    {message: "Fleet lost its record that the allocation holds the server", next: "Keep it out of use until its custody record is repaired"},
+	custody.ReasonWipeFailed:      {message: "every wipe failed", next: "Keep it held; Fleet cannot wipe it again yet"},
+	custody.ReasonWipeUnproven:    {message: "a wipe succeeded, but its evidence does not show every drive erased", next: "Keep it held; Fleet cannot wipe it again yet"},
+	custody.ReasonNoWipeMethod:    {message: "its site cannot boot the wipe", next: "Give the site network boot; the release then goes on"},
+	custody.ReasonNoDriveToWipe:   {message: "there is no drive to wipe", next: "Check the server's drives and its cleaning policy"},
+	custody.ReasonDriveMissing:    {message: "one of its drives is missing", next: "Put the drive back, then let discovery read the server"},
+	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
+	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
 }
 
-// stopOf is why the allocation's release cannot go on, if it says so. who is
-// the Machine it was made for.
-func stopOf(allocation *metal.MachineAllocation, who string) (finding, bool) {
+// stopOf is why the allocation's release cannot go on, if it says so, and
+// whether it has stopped rather than waits for a drive. who is the Machine it
+// was made for.
+func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f finding, stopped, ok bool) {
 	cleaning := apiMeta.FindStatusCondition(allocation.Status.Conditions, custody.ConditionCleaning)
 	if cleaning == nil || cleaning.Status != metav1.ConditionFalse {
-		return finding{}, false
+		return finding{}, false, false
 	}
-	f, ok := withCode(stops, cleaning.Reason)
-	if !ok {
+	detail := strings.TrimSuffix(cleaning.Message, ".")
+	if detail != "" {
+		detail = " (" + detail + ")"
+	}
+	if (cleaning.Reason == custody.ReasonDriveMissing || cleaning.Reason == custody.ReasonDriveUncovered) && now.Sub(cleaning.LastTransitionTime.Time) < custody.DefaultCleaningGrace {
+		return finding{state: stateReleasing, reason: "WaitingForDrive", message: "Taking the server back from " + who + " waits up to " + ageWords(custody.DefaultCleaningGrace) + " for a drive that cannot be wiped now" + detail + "."}, false, true
+	}
+	f, known := withCode(stops, cleaning.Reason)
+	if !known {
 		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
 	}
 	f.state = stateReleasing
-	f.message = strings.TrimSuffix("Taking the server back from "+who+" has stopped: "+f.message+" ("+strings.TrimSuffix(cleaning.Message, "."), " (") + ")."
-	return f, true
+	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
+	return f, true, true
 }
 
 func holds(holder ops.Holder, allocation string) bool {
@@ -203,12 +213,15 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 }
 
 // withoutCustomer adds that the project an allocation was made for is gone, or
-// is no longer a customer: leaving the customer set releases nothing.
-func withoutCustomer(v verdict, bound binding, customers map[string]bool) verdict {
-	if bound.allocation == nil || customers == nil {
+// is no longer a customer: leaving the customer set releases nothing. A reclaim
+// does not need the project to start, so capacity that one can take back, or is
+// taking back, is left out.
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, customers map[string]bool) verdict {
+	if customers == nil || (bound.phase != metal.AllocationActive && bound.phase != metal.AllocationReleasing) || bound.reclaim == "releasing" {
 		return v
 	}
-	if ref := bound.allocation.Spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || customers[ref.Name] {
+	spec := bound.allocation.Spec
+	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || customers[ref.Name] || (spec.ReservedOnly && capacity.Spec.ReclaimsOnReservationRelease()) {
 		return v
 	}
 	v.findings[0].message += " Its project is gone or is no longer a customer."
@@ -474,14 +487,15 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			}
 			return refused(v)
 		}
-		if stop, ok := stopOf(bound.allocation, machine); ok && bound.phase == metal.AllocationReleasing {
-			return stuck(stop)
-		}
+		stop, stopped, said := stopOf(bound.allocation, machine, in.Now)
+		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
-		case bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name):
-			lost, _ := withCode(stops, custody.ReasonCustodyLost)
-			lost.state, lost.message = stateInUse, "Used by "+machine+", but Fleet's custody record no longer says so."
-			return stuck(lost)
+		case stopped && (lost || bound.phase == metal.AllocationReleasing):
+			return stuck(stop)
+		case lost:
+			return stuck(finding{state: stateInUse, reason: custody.ReasonCustodyLost, message: "Used by " + machine + ", but Fleet's custody record no longer says so.", next: "Leave it in use; Fleet normally takes the record back by itself"})
+		case said && bound.phase == metal.AllocationReleasing:
+			return refused(withProblem(stop))
 		case bound.reclaim == "releasing":
 			return withProblem(finding{state: stateReleasing, reason: "Reclaiming", message: "Being taken back from " + machine + " because its reservation was removed."})
 		case bound.phase == metal.AllocationReleasing:
@@ -500,8 +514,8 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			return verdict{findings: []finding{ended}, warning: true}
 		}
 		if allocation != nil && holder == ops.HolderRelease {
-			if stop, ok := stopOf(allocation, "its Machine"); ok {
-				return verdict{findings: []finding{stop}, warning: true}
+			if stop, stopped, ok := stopOf(allocation, "its Machine", in.Now); ok {
+				return verdict{findings: []finding{stop}, warning: stopped}
 			}
 		}
 	}
@@ -731,7 +745,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, in.Customers)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Customers)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {
@@ -761,6 +775,10 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		}
 	}
 	out.HeldBy = holderOf(bound, in.Custody)
+	if v.primary().reason == reasonHolderEnded {
+		// No customer uses the server, and it is not free either.
+		out.Stage, out.HeldBy = ops.StageReleasing, ops.ServerHolder{Type: ops.HeldByRelease, Summary: "An ended allocation"}
+	}
 	return out
 }
 

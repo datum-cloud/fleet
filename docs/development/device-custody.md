@@ -384,11 +384,13 @@ update). A retry finds the same allocation by its name.
 
   | Reason | What stopped it | What clears it |
   | --- | --- | --- |
-  | `WipeFailed` | The last wipe failed, or its evidence does not show every drive erased. The message names the wipe and its reason | Nothing today. A finished wipe never runs again |
-  | `NoWipeMethod` | The site offers no network boot, so no wipe was made | The site offers it |
-  | `DriveMissing`, `DriveUncovered` | Discovery does not report a drive, or no method covers it. After ten minutes the release makes a wipe anyway, which fails | The drive can be cleaned again, or the reason becomes `WipeFailed` |
+  | `WipeFailed` | The last wipe failed. The message names the wipe and its reason | Nothing today. A finished wipe never runs again |
+  | `WipeUnproven` | A wipe succeeded, and its evidence does not show every drive erased | Nothing today |
+  | `NoWipeMethod` | The site offers no network boot, so no wipe can be made, whatever the drives | The site offers it |
+  | `DriveMissing`, `DriveUncovered` | Discovery does not report a drive, or no method covers it. The release waits ten minutes, then makes wipes anyway, which fail | The drive can be cleaned again, or the reason becomes `WipeFailed` |
   | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
-  | `CustodyLost` | Custody no longer names an `Active` allocation, or the Device was recorded again | Custody names the allocation again |
+  | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
+  | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).

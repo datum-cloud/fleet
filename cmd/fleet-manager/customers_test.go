@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -22,18 +23,35 @@ func (d discovered) Expected(ctx context.Context) ([]multicluster.ClusterName, e
 	return names, d.expected
 }
 
-func TestCustomersAreKnownOnlyFromASyncedConsumerList(t *testing.T) {
-	if customers(projectdiscovery.StaticDiscovery{"project-a"}) != nil {
+// TestCustomersDoNotFlap keeps the last customers for a while when they cannot
+// be read, are none, or come too late, and knows nothing before the first read.
+func TestCustomersDoNotFlap(t *testing.T) {
+	now := time.Unix(1, 0)
+	if customers(projectdiscovery.StaticDiscovery{"project-a"}, nil) != nil {
 		t.Error("one fixed project says nothing about the others")
 	}
 	served := projectdiscovery.StaticDiscovery{"project-a"}
-	found, err := customers(discovered{StaticDiscovery: served})(context.Background())
-	if err != nil || len(found) != 1 || !found["project-a"] {
-		t.Errorf("customers = %v, %v", found, err)
-	}
-	for _, unknown := range []discovered{{served, errors.New("not synced"), nil}, {served, nil, errors.New("not listed")}} {
-		if found, err := customers(unknown)(context.Background()); err == nil || found != nil {
-			t.Errorf("customers = %v, %v, want unknown", found, err)
+	failures := map[string]discovered{"not synced": {served, errors.New("not synced"), nil}, "not listed": {served, nil, errors.New("not listed")}, "empty": {}}
+	source := &discovered{}
+	read := customers(source, func() time.Time { return now })
+	check := func(when string, known bool) {
+		t.Helper()
+		found, err := read(context.Background())
+		if known != (err == nil) || known != found["project-a"] || len(found) > 1 {
+			t.Errorf("%s: customers = %v, %v, want known %v", when, found, err, known)
 		}
+	}
+	for name, failure := range failures {
+		*source = failure
+		check("before the first read, "+name, false)
+	}
+	for name, failure := range failures {
+		*source = discovered{StaticDiscovery: served}
+		check("read", true)
+		*source = failure
+		now = now.Add(customersKept - time.Second)
+		check(name+", soon after", true)
+		now = now.Add(time.Second)
+		check(name+", too long after", false)
 	}
 }

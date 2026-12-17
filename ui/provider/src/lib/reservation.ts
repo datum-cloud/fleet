@@ -3,7 +3,7 @@ import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetS
 import { displayLabel, type Named } from './display-names';
 import { namedType } from './hardware-catalog';
 import { projectRef, sameConsumer, type BindingPhase, type MachineReclaim, type PlannedStateView } from './capacity-state';
-import { serverBadgeLabel, type ServerStateView } from './server-status';
+import { serverBadgeLabel, STOPPED_RELEASE_REASONS, type ServerStateView } from './server-status';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -286,19 +286,20 @@ export interface CapacityActions {
  */
 function busyForDelete(
   capacity: Pick<MachineCapacity, 'machine' | 'machinePhase' | 'bindingUnknown'>,
-  state: Pick<ServerStateView, 'stage' | 'heldBy' | 'allocationPhase' | 'operation' | 'current'>
+  state: Pick<ServerStateView, 'stage' | 'heldBy' | 'allocationPhase' | 'operation' | 'current' | 'reasonCode'>
 ): string | undefined {
-  if (capacity.machine || capacity.machinePhase) return capacity.machinePhase === 'Pending' ? 'Being allocated' : capacity.machinePhase === 'Releasing' ? 'Being wiped' : 'A Machine uses it';
+  const releasing = state.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '') ? 'Its release has stopped' : 'Being wiped';
+  if (capacity.machine || capacity.machinePhase) return capacity.machinePhase === 'Pending' ? 'Being allocated' : capacity.machinePhase === 'Releasing' ? releasing : 'A Machine uses it';
   if (!state.current) return capacity.bindingUnknown ? 'Allocations could not be read' : 'Its state is not known';
   if (state.stage === 'InUse') return state.allocationPhase === 'Pending' ? 'Being allocated' : 'A Machine uses it';
-  if (state.stage === 'Releasing') return 'Being wiped';
+  if (state.stage === 'Releasing') return releasing;
   if (state.heldBy === 'Service' || state.operation) return 'Fleet is working on it';
   return undefined;
 }
 
 export function capacityActions(
   capacity: Pick<MachineCapacity, 'location' | 'deleting' | 'reservedFor' | 'reservedForRef' | 'machine' | 'bindingUnknown' | 'registrationProtected' | 'machinePhase' | 'machineReservedOnly' | 'reclaimOnRelease' | 'planned'>,
-  state: Pick<ServerStateView, 'stage' | 'stageLabel' | 'health' | 'label' | 'heldBy' | 'allocationPhase' | 'operation' | 'current'>,
+  state: Pick<ServerStateView, 'stage' | 'stageLabel' | 'health' | 'label' | 'heldBy' | 'allocationPhase' | 'operation' | 'current' | 'reasonCode'>,
   /** The planned slot's own state, for a row that stands for one: it has no stage to read. */
   planned?: Pick<PlannedStateView, 'key' | 'reason'>
 ): CapacityActions {

@@ -46,7 +46,7 @@ var ErrCleaningBlocked = errors.New("a drive cannot be cleaned")
 
 // DefaultCleaningGrace is how long release waits for a drive it cannot clean
 // to reappear before it creates a wipe that will fail.
-const DefaultCleaningGrace = 10 * time.Minute
+const DefaultCleaningGrace = custody.DefaultCleaningGrace
 
 // Release advances the release of an allocation by one step and reports
 // whether it is Released. Callers repeat it while the custody coordinator
@@ -438,10 +438,10 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	case ops.PhaseSucceeded:
 		if allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted()) {
 			if err := custody.PhysicalWipeProven(wipe, wipe.Status.Evidence); err != nil {
-				return false, a.stopped(ctx, allocation, custody.ReasonWipeFailed, fmt.Sprintf("wipe %s succeeded, and its evidence does not show every drive erased: %v", wipe.Name, err), fmt.Errorf("%w: %v", ErrWipeFailed, err))
+				return false, a.stopped(ctx, allocation, custody.ReasonWipeUnproven, fmt.Sprintf("wipe %s: %v", wipe.Name, err), fmt.Errorf("%w: %v", ErrWipeFailed, err))
 			}
 		}
-		return true, a.resumed(ctx, allocation)
+		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
 		failed, err := a.failedSteps(ctx, allocation.Name, current.Step)
 		if err != nil {
@@ -573,7 +573,7 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	// The allocation's device-uid label records the incarnation it holds;
 	// a Device recreated under the same name is not that server.
 	if string(device.UID) != allocation.Labels[fleetv1.LabelDeviceUID] {
-		return a.stopped(ctx, allocation, custody.ReasonCustodyLost, "the Device was deleted and recorded again, so it is not shown to be the server the allocation held", fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost))
+		return a.stopped(ctx, allocation, custody.ReasonDeviceRecreated, "the Device was deleted and recorded again, so it is not shown to be the server the allocation held", fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost))
 	}
 	pin := allocation.Spec.CleaningPolicy
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(device), nil)
@@ -586,11 +586,20 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	// A wipe network-boots, the only method it has. Where the site offers
 	// no network boot, or has not reported what it offers, nothing claims a
 	// boot address and no wipe is made.
-	offered := a.offersNetworkBoot(ctx, allocation)
-	if blocked := blockedReason(plan); blocked != nil {
+	offered, reason := a.offersNetworkBoot(ctx, allocation), ""
+	if current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning); current != nil {
+		reason = current.Reason
+	}
+	switch blocked := blockedReason(plan); {
+	case errors.Is(offered, ErrNoWipeMethod):
+		return a.stopped(ctx, allocation, custody.ReasonNoWipeMethod, "the site offers no network boot, the only method a wipe uses", offered)
+	case offered != nil && reason == custody.ReasonNoWipeMethod:
+		// What the site offers is not known to have changed.
+		return offered
+	case blocked != nil:
 		// The grace runs on the allocator's clock from when the plan first
 		// blocked.
-		if current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning); current != nil && current.Reason != custody.ReasonDriveMissing && current.Reason != custody.ReasonDriveUncovered {
+		if reason != custody.ReasonDriveMissing && reason != custody.ReasonDriveUncovered {
 			apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
 		}
 		blocked.LastTransitionTime = metav1.NewTime(a.now())
@@ -605,10 +614,10 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 		}
 		// The drive has stayed uncleanable past the grace: create the wipe,
 		// and admission fails it.
-	} else if errors.Is(offered, ErrNoWipeMethod) {
-		return a.stopped(ctx, allocation, custody.ReasonNoWipeMethod, "the site offers no network boot, the only method a wipe uses", offered)
-	} else if err := a.resumed(ctx, allocation, clearedBy(offered)...); err != nil {
-		return err
+	default:
+		if err := a.resumed(ctx, allocation); err != nil {
+			return err
+		}
 	}
 	if offered != nil {
 		return offered
@@ -663,16 +672,6 @@ func blockedReason(plan []ops.PlannedDrive) *metav1.Condition {
 		}
 		return &metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason,
 			Message: fmt.Sprintf("drive %s (%s) cannot be cleaned", d.Name, d.SerialNumber)}
-	}
-	return nil
-}
-
-// clearedBy is the reasons of the Cleaning condition that a plan with every
-// drive clears: all of them, or only those about drives while what the site
-// offers is not known.
-func clearedBy(offered error) []string {
-	if offered != nil {
-		return []string{custody.ReasonDriveMissing, custody.ReasonDriveUncovered, custody.ReasonNoDriveToWipe}
 	}
 	return nil
 }

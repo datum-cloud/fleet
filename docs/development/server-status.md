@@ -117,7 +117,7 @@ health like this:
 | --- | --- |
 | Not ready, Unhealthy, No Location | NeedsAction |
 | Unknown | Unknown |
-| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, which makes it NeedsAction |
+| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, or its release has stopped, which makes it NeedsAction |
 
 The reason codes are the projector's condition reasons where one applies
 (`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,
@@ -125,11 +125,13 @@ The reason codes are the projector's condition reasons where one applies
 `BMCKeyNotApproved`, `BMCKeyChanged`, `DiscoveryStale`, …), and a few the
 summary adds: `NotRegistered` (a reachable server with no sale record),
 `DiscoveryPending`, `NoInventoryRecord`, `CapacityAmbiguous`,
-`AllocationsAmbiguous`, `ReclaimRefused`. `TestReasonCoverage` fails when a code
+`AllocationsAmbiguous`, `ReclaimRefused`, `WaitingForDrive`, and the reasons of
+[servers that stay out of use](#servers-that-stay-out-of-use).
+`TestReasonCoverage` fails when a code
 in `verdict.go` has no test case, and `TestWordingForEveryProjectorReason`
 fails when the capacity projector writes a reason the summary has no words for.
 
-`TestMatchesTheServersPage` pins the verdict over 10,472 combinations of the
+`TestMatchesTheServersPage` pins the verdict over 12,320 combinations of the
 three conditions (every reason, Unknown and absent), the allocation policy, the
 Location and a reservation. Its golden file was first written from the Servers
 page's own `capacityState`, so the port began by reading every combination as
@@ -157,38 +159,66 @@ Where the summary differs from what the Servers page showed before it read the s
 
 ## Servers that stay out of use
 
-A server can be held, or free, and still be of no use to anyone until staff
-act. Each such server has one of these reasons, `NeedsAction` health and a next
-step. The gauge `fleet_stranded_servers{state}` counts them. It names no
-server, and a server in two states counts in both.
+A server can be held, or free, and still be of no use to anyone. Each such
+server has one of these reasons, `NeedsAction` health and a next step. The gauge
+`fleet_stranded_servers{state}` counts them. It names no server, and a server in
+two states counts in both.
 
 | Reason | `state` | What it means |
 | --- | --- | --- |
-| `WipeFailed` | `wipe_failed` | The release made its last wipe and it failed. The summary has the last wipe's reason |
+| `WipeFailed` | `wipe_failed` | The release made its last wipe and it failed. The summary has that wipe's reason |
+| `WipeUnproven` | `wipe_unproven` | A wipe succeeded, but its evidence does not show every drive erased |
 | `NoWipeMethod` | `no_wipe_method` | The site offers no network boot, so the release cannot wipe the server |
-| `DriveMissing`, `DriveUncovered`, `NoDriveToWipe` | `drive_missing`, `drive_uncovered`, `no_drive_to_wipe` | A drive the release must wipe is not there, or no method covers it |
-| `CustodyLost` | `custody_lost` | An allocation says it has the server, and custody does not |
-| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. An undo of a late claim failed |
-| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This is the second reason, after how the server is used |
+| `DriveMissing`, `DriveUncovered` | `drive_missing`, `drive_uncovered` | A drive is not there, or no method covers it, and the ten-minute grace is over |
+| `NoDriveToWipe` | `no_drive_to_wipe` | The plan covers no drive |
+| `CustodyLost` | `custody_lost` | An `Active` allocation names the server, and custody does not |
+| `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
+| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The undo of a late claim failed. The stage is Releasing, because nobody uses the server |
+| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
-| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it |
+| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
 
-The first six come from the allocation's `Cleaning` condition and from custody.
-See [Allocation, installation and
+For what staff can do, see [a server that stays out of
+use](../operations/site-execution.md#a-server-that-stays-out-of-use). The
+reasons of a release come from the allocation's `Cleaning` condition; see
+[Allocation, installation and
 release](device-custody.md#allocation-installation-and-release). The last two
 are reasons of the capacity's `Available` condition.
 
+During the grace a release reads `WaitingForDrive`. It is not counted, and does
+not need action by itself.
+
+`HolderEnded` is shown only after the allocation, then custody, were read again.
+
 `NotACustomer` uses the customer set that the manager already keeps from the
 provider project's ServiceConsumers. It cannot tell a deleted project from one
-that stopped being a customer, and it says neither while the set is not known.
-A manager in `single` mode never says it.
+that stopped being a customer. If the set cannot be read, or is empty, the last
+one stands in for ten minutes, and after that nobody is reported. It is not shown
+for a server that a reclaim can take back, or is taking back, nor by a manager in
+`single` mode.
 
-A server whose reading is taken while its allocation is created can read
-`HolderEnded` for one pass, so an alert should wait some minutes:
+**Alerting.** Some states can clear by themselves:
 
-```promql
-max by (state) (fleet_stranded_servers) > 0
+- `custody_lost`: a live Machine normally takes its server back.
+- `drive_missing` and `drive_uncovered`: the drive comes back, or the release
+  makes its last wipes and the state becomes `wipe_failed`.
+- `no_wipe_method`: the site offers network boot again.
+- `not_a_customer`: the project becomes a customer again.
+- `holder_ended`: a manager is about to undo the claim.
+
+So wait longer than the grace before an alert fires:
+
+```yaml
+- alert: FleetServersStranded
+  expr: max by (state) (fleet_stranded_servers) > 0
+  for: 30m
+- alert: FleetServerStatusStale
+  expr: time() - max(fleet_server_status_last_pass_timestamp_seconds) > 300
+  for: 5m
 ```
+
+A pass that fails to read the servers leaves the gauge at its last values. The
+second series, the time of the last pass that read them all, shows that.
 
 ## Reservations and MachineAssignment
 

@@ -249,6 +249,9 @@ export function serverState(
 // in internal/serverstatus/verdict.go); the problem is the reason worth filtering by.
 const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held']);
 
+/** Reasons a release has stopped, so its server stays held (stops and holderEnded in internal/serverstatus/verdict.go). */
+export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'HolderEnded', 'NotACustomer']);
+
 /** The reason code the Servers list files a server under: its first problem when it has one, else its first reason. */
 function reasonCodeOf(summary: NonNullable<RawServerStatus['status']>): string | undefined {
   const reasons = summary.reasons ?? [];

@@ -758,6 +758,9 @@ server can be cleaned. The server status then says that taking the server back
 has stopped, with the last wipe's reason, and so does the allocation's
 `Cleaning` condition.
 
+See [a server that stays out of use](#a-server-that-stays-out-of-use) for each
+reason a release can stop for.
+
 **When a capacity says `WipeProofEnded`,** discovery read one of the server's
 drives in a server that a customer holds, after the last wipe began. Custody's
 last result then says `DriveMoved`, unless a later operation replaced it. The
@@ -784,6 +787,48 @@ drive in its plan is refused before anything is sent, and stays held. It
 overwrites the space a drive exposes, and does not reach blocks the drive has
 retired or keeps in reserve. The size the BMC reports for a drive must equal the size the
 server sees to the byte, or the wipe is refused.
+
+### A server that stays out of use
+
+The server status says why a server is stuck, and the gauge
+`fleet_stranded_servers` counts such servers. These commands only read. Use the
+namespace that holds the servers:
+
+1. The reason, the summary and the next step:
+
+   ```sh
+   kubectl get serverstatuses -o custom-columns='NAME:.metadata.name,STAGE:.status.stage,REASON:.status.reasons[*].reason,SUMMARY:.status.summary'
+   ```
+
+2. Why a release stopped, for each allocation:
+
+   ```sh
+   kubectl get machineallocations -o custom-columns='NAME:.metadata.name,SERVER:.spec.deviceRef.name,PHASE:.status.phase,WHY:.status.conditions[?(@.type=="Cleaning")].message'
+   ```
+
+3. Who custody says holds the server:
+
+   ```sh
+   kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{"\n"}'
+   ```
+
+Never edit custody or an allocation's status to free a server. That can hand
+one customer's disks to another.
+
+| Reason | Meaning | Command | What staff can do today |
+| --- | --- | --- | --- |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
+| `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
+| `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
+| `DriveMissing` | Discovery does not report a drive | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten-minute grace, or before the third wipe fails |
+| `DriveUncovered` | No method covers a drive | 2 | Correct the drive, or what discovery reads from it, in the same time |
+| `NoDriveToWipe` | The plan covers no drive | 2 | Check the drives. The release goes on once discovery reports one |
+| `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted: keep it out of use |
+| `DeviceRecreated` | The Device was recorded again during the release | 2 | Keep it out of use. Do not delete a Device that is held |
+| `HolderEnded` | Custody names an allocation that is over | 3 | Keep it held. Fleet cannot free it yet |
+| `NotACustomer` | The project is gone or is no longer a customer | 1 | Make the project a customer again, or keep the server held |
+| `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
+| `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
 
 ### Commissioning at a hardware cell
 

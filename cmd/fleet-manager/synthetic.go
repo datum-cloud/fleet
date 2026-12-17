@@ -110,8 +110,10 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads, UnverifiedHandoff: flags.physicalUnverifiedHandoff},
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
+	// The capacity status must ask for a wipe exactly where the allocator does.
+	physicalHTTPS := flags.physicalLifecycle && !flags.syntheticStaging
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace),
-		PhysicalHTTPS: flags.physicalLifecycle && !flags.syntheticStaging}
+		PhysicalHTTPS: physicalHTTPS}
 	// The capacity projector's identity also writes the server summaries:
 	// one writer of derived status, reading what it already reads plus the
 	// allocations that name each server.
@@ -130,13 +132,14 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		Provider: provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
-		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
-		Sites:    sites,
+		PhysicalHTTPS: physicalHTTPS,
+		Capacity:      &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
+		Sites:         sites,
 	}
 	if !flags.syntheticStaging {
 		// A physical server's boot interface and target disk come from its
 		// capacity. Capacity that names neither is bound allocation-only.
-		allocator.PhysicalHTTPS, allocator.UnverifiedHandoff = true, flags.physicalUnverifiedHandoff
+		allocator.UnverifiedHandoff = flags.physicalUnverifiedHandoff
 		return allocator, loop, nil, nil
 	}
 	// A Device the synthetic site does not enroll has no boot or install
