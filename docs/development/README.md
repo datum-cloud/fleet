@@ -667,7 +667,8 @@ the next Machine of that name (`MachineDeleting`). When Fleet first sees an Inst
   `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
   Installation cannot be told apart from one the Installation was waiting for.
 - `predecessorUID`: the Installation that `expectedPredecessor` named, or
-  `None`. Another one created later under that name is not the predecessor.
+  `None`. Another one created later under that name is not the predecessor,
+  and neither is one that failed under the name of the current installation.
 - `lastRunUID`: the last Installation that may have changed the server, or
   `None`.
 
