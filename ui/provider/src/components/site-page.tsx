@@ -134,7 +134,7 @@ export function SiteEquipment({ equipment, base, several }: { equipment: SiteDev
         count={equipment.length.toLocaleString('en-US')}
         testId="fleet-plugin-site-equipment"
         aside={(
-          <TabsList className="fleet-site-kind-tabs" aria-label={W.equipmentKinds}>
+          <TabsList className="fleet-segmented" aria-label={W.equipmentKinds}>
             {kinds.map((fn) => {
               const count = byKind.get(fn)!.length;
               return (
@@ -261,9 +261,9 @@ function RackRow({ label, name, hint, height, units, devices, byFunction, base }
                 <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />{label}
               </Button>
             )
-            : <span className="inline-flex items-center gap-1 pl-[18px] font-semibold">{label}</span>}
-          {name && <Text size="xs" textColor="muted" className="block pl-[18px]">{height !== undefined ? RACK_WORDS.units.of(height) : W.noHeight}</Text>}
-          {hint && <Text size="xs" textColor="muted" className="block pl-[18px]">{hint}</Text>}
+            : <span className="inline-flex items-center gap-1 fleet-rack-indent font-semibold">{label}</span>}
+          {name && <Text size="xs" textColor="muted" className="block fleet-rack-indent">{height !== undefined ? RACK_WORDS.units.of(height) : W.noHeight}</Text>}
+          {hint && <Text size="xs" textColor="muted" className="block fleet-rack-indent">{hint}</Text>}
         </div>
         <div className="min-w-0">{name ? <UnitsBar units={units} height={height} label={label} /> : null}</div>
         <div className="min-w-0"><CountChipGroup items={chips} /></div>

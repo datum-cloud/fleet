@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import './physical-inventory.css';
+import './fleet-page.css';
 
 /** Lists shorter than this are scanned by eye, so they show no search box. */
 export const SEARCH_MIN_ROWS = 10;
@@ -26,7 +27,7 @@ export function FleetPage({
   children: ReactNode;
 }) {
   return (
-    <div data-testid={testId} className={['flex min-w-0 flex-col gap-3 p-4', className].filter(Boolean).join(' ')}>
+    <div data-testid={testId} className={['fleet-page-surface flex min-w-0 flex-col gap-3 p-4', className].filter(Boolean).join(' ')}>
       {(title || actions) && (
         <div className="fleet-page-head">
           {title && <h1>{title}</h1>}

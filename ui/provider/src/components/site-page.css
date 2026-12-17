@@ -22,14 +22,8 @@
 @media (max-width:639px) { .fleet-site-section-aside { flex-basis:100%; margin-left:0; } .fleet-site-header-actions { margin-left:0; } }
 /* The header's two buttons at the design's size: 30px tall, 12px across, 13px text. */
 .fleet-site-header-button { height:30px; padding:0 12px; gap:6px; font-size:13px; }
-/* The site page sits on a muted surface so its cards stand out, as in the design. In dark, muted is the card's own colour, so the page background is used. */
-.fleet-site-surface { min-height:100%; background:var(--muted); }
-.dark .fleet-site-surface { background:var(--background); }
-@media (min-width:640px) { .fleet-site-surface { padding:20px 28px 40px; gap:20px; } }
-/* Other equipment's kinds: a quiet segmented switch at the design's size, the chosen kind on the card's colour. */
-.fleet-site-kind-tabs { height:30px; padding:3px; gap:2px; border-radius:6px; background:var(--muted); max-width:100%; overflow-x:auto; }
-.dark .fleet-site-kind-tabs { background:var(--background); }
-.fleet-site-kind-tabs [role="tab"] { height:100%; flex:none; gap:6px; padding:0 10px; border:1px solid transparent; border-radius:4px; font-size:13px; font-weight:500; color:var(--muted-foreground); box-shadow:none; }
-.fleet-site-kind-tabs [role="tab"][data-state="active"] { background:var(--card); border-color:var(--border); color:var(--foreground); font-weight:600; box-shadow:none; }
-.fleet-site-kind-tabs [role="tab"]:disabled { opacity:.5; }
+/* The site page's cards stand further apart than other pages' sections. */
+.fleet-site-surface { gap:20px; }
 .fleet-site-kind-count { font-size:12px; font-weight:400; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+/* Under the chevron, so the rack name, height and hint line up (an arbitrary-value utility would not reach the portal). */
+.fleet-rack-indent { padding-left:18px; }

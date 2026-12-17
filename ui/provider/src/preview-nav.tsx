@@ -40,6 +40,7 @@ export function PreviewNav() {
         </Link>
       ))}
     </nav>
-    <Outlet />
+    {/* staff-portal's <main>: white, a flex column filling the rest of the window; its plugin outlet is flex-1 too. */}
+    <main className="fleet-preview-main"><Outlet /></main>
   </>;
 }
