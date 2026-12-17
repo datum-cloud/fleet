@@ -141,6 +141,8 @@ type Admission struct {
 	Now time.Time
 	// DiscoveryInterval is how often BMC discovery reads each BMC.
 	DiscoveryInterval time.Duration
+	// SkewMargin is the coordinator's Config.SkewMargin.
+	SkewMargin time.Duration
 	// Offered is the boot delivery methods every site serving the Device
 	// offers, in the first site's order of preference. OfferedKnown is
 	// false while a serving site has not reported a current declaration.

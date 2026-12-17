@@ -820,7 +820,10 @@ The other order also works, for an environment that installs the CRDs only
 once the manager is ready. The manager logs `if kind is a CRD, it should be
 installed before calling Start` with the kind, reports ready, and serves the
 other kinds. It looks for the missing kind every 10 seconds and serves it once
-it is installed, with no restart. v0.0.17 and earlier exit or never become
+it is installed, with no restart. A kind that is installed but lacks a field
+this manager needs is served with limits: while the Installation definition is
+an older one, new installations wait with reason `MachineNotRecorded`, and
+those already running finish. v0.0.17 and earlier exit or never become
 ready in that order (#701).
 
 ## Current readiness boundary

@@ -56,6 +56,9 @@ var (
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
+	// ErrInstalling means another installation for the same allocation has
+	// not ended, so no new one is created yet.
+	ErrInstalling = errors.New("another installation for the allocation has not finished")
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
@@ -834,6 +837,9 @@ type Installation struct {
 	Consumer client.Reader
 	// Current is the Machine's current installation, or empty.
 	Current string
+	// History is the allocation's other installations, as History returned
+	// them. Nil makes Install read them.
+	History *History
 	// Image is the provider image the catalog resolved for the
 	// Installation. Install checks it against the allocation's hardware
 	// and retains its digest on the operation.
@@ -897,13 +903,32 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	// An existing installation keeps the delivery and boot address it was
 	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
-	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+	err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing)
+	if err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
 		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	history := request.History
+	if history == nil {
+		if history, err = a.History(ctx, allocation, name); err != nil {
+			return nil, err
+		}
+	}
+	if history.Unended != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInstalling, history.Unended.Name)
+	}
+	// Current is what the caller read on the Machine, which can be behind
+	// what the server runs. An installation made before its Installation's
+	// name was recorded is not compared here.
+	if history.Current != nil {
+		if recorded := history.Current.Annotations[ops.AnnotationInstallationName]; recorded != "" && recorded != request.Current {
+			return nil, ErrPredecessor
+		}
+	}
+	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(history.Last)}
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
@@ -954,6 +979,47 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return nil, err
 	}
 	return operation, nil
+}
+
+// History is what an allocation's installations did to its server.
+type History struct {
+	// Current is the installation the server runs, or nil.
+	Current *ops.DeviceInstallation
+	// Last is the last that ended and may have changed the server, or nil.
+	// It is Current unless a later one failed.
+	Last *ops.DeviceInstallation
+	// Unended is one that has not ended, or nil.
+	Unended *ops.DeviceInstallation
+}
+
+// History reads the allocation's installations. It leaves out the one named
+// except, which a concurrent request for the same Installation may have
+// created since the caller looked it up. A list cannot keep two callers from
+// both creating an installation; custody admission, which checks the
+// predecessor each records, decides between them.
+func (a *Allocator) History(ctx context.Context, allocation *fleetv1.MachineAllocation, except string) (*History, error) {
+	var list ops.DeviceInstallationList
+	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace), client.MatchingLabels(operationLabels(allocation))); err != nil {
+		return nil, err
+	}
+	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
+	history := &History{Current: custody.CurrentInstallation(list.Items, allocation.Name), Last: custody.LastRun(list.Items, allocation.Name)}
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {
+			history.Unended = operation
+		}
+	}
+	return history, nil
+}
+
+// SkewMargin is how far apart the API server's clock and the coordinator's
+// may be.
+func (a *Allocator) SkewMargin() time.Duration {
+	if a.Custody == nil {
+		return custody.DefaultSkewMargin
+	}
+	return a.Custody.SkewMargin()
 }
 
 // sameInstallation returns an existing installation only if it is the one
