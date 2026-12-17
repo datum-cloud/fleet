@@ -184,7 +184,8 @@ export default function CapacityList() {
     return names.length ? names : [NO_FACILITY];
   }, [siteKey, site]);
   // The site page has no view tabs, so it always lists every view: a view= in the address does not narrow it unseen.
-  const pin = useCallback((q: ServerQuery): ServerQuery => (pinned ? { ...q, view: 'all', facets: { ...q.facets, facility: pinned } } : q), [pinned]);
+  // Nor does it group by facility: a group=facility in the address lists the servers ungrouped.
+  const pin = useCallback((q: ServerQuery): ServerQuery => (pinned ? { ...q, view: 'all', group: q.group === 'facility' ? 'none' : q.group, facets: { ...q.facets, facility: pinned } } : q), [pinned]);
   const unpin = useCallback((q: ServerQuery): ServerQuery => { if (!pinned) return q; const { facility: _pinned, ...facets } = q.facets; return { ...q, facets }; }, [pinned]);
   const query = useMemo(() => pin(readServerQuery(params)), [params, pin]);
   const searched = useMemo(() => rows && filterCapacities(rows, filters), [rows, filters.search, filters.project, filters.pool, filters.planned, filters.server]);
@@ -280,11 +281,12 @@ export default function CapacityList() {
   useEffect(() => {
     // Wait for the placements and Devices: until they are read, a rack filter lists none of the rack's servers.
     const ready = (placement.loaded || placement.failed) && (devicesRead.loaded || devicesRead.failed || !!namespace);
-    if (params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
+    // A site's page has no selection to fill.
+    if (siteKey || params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
     selectApplied.current = true;
     setSelected(new Set(shown.map(capacityRowKey)));
     setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
-  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace]);
+  }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace, siteKey]);
   const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
   const racksSelected = [...new Set(selectedRows.map((row) => row.placement?.rack?.label).filter(Boolean))];
   const scope = facilitiesSelected.length > 1 ? BULK_WORDS.facilities(facilitiesSelected.length) : facilitiesSelected.length === 1 ? [facilitiesSelected[0], racksSelected.length === 1 ? racksSelected[0] : undefined].filter(Boolean).join(' › ') : undefined;
@@ -392,8 +394,9 @@ export default function CapacityList() {
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
-  // What the servers list offers. A site's page lists its servers without the view tabs or bulk actions; All servers keeps both.
-  const listFeatures = { views: !siteKey, bulk: !siteKey };
+  // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Register server,
+  // Copy link or grouping by facility; All servers keeps them all.
+  const listFeatures = { views: !siteKey, bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? (['facility'] as const) : [] };
 
   return (
     <FleetPage testId="fleet-plugin-capacity-list">
@@ -421,7 +424,7 @@ export default function CapacityList() {
             </TabsList>
           </Tabs>
         )}
-        <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>
+        {listFeatures.register && <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>}
       </div>
 
       {isLoading && <LoadingState />}
@@ -483,8 +486,8 @@ export default function CapacityList() {
               </Button>
             )}
             <span className="ml-auto inline-flex flex-wrap items-center gap-2">
-              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
-              <CopyLinkButton onResult={show} />
+              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} omit={[...listFeatures.groups]} />
+              {listFeatures.copyLink && <CopyLinkButton onResult={show} />}
             </span>
           </div>
           <div className="flex min-w-0 flex-col gap-2">

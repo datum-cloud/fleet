@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectOptions } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -172,6 +173,24 @@ describe('a site page', () => {
     expect(screen.queryAllByTestId('fleet-plugin-select-row')).toHaveLength(0);
     expect(screen.queryByTestId('fleet-plugin-select-all')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-capacity-table')).not.toHaveAttribute('data-select');
+    // No Register server or Copy link, and no grouping by facility on a page scoped to a site, even one with two facilities.
+    expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-server-copy-link')).toBeNull();
+    expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).not.toContain('facility');
+  }, 60_000);
+
+  it('lists a site\'s servers ungrouped when the address asks to group them by facility', async () => {
+    renderAt(`${BASE}/sites/example-site-central?group=facility`);
+    await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
+    expect(screen.queryAllByTestId('fleet-plugin-server-group-title')).toHaveLength(0);
+  }, 60_000);
+
+  it('leaves select=shown alone on a site page, which has no selection to fill', async () => {
+    const view = renderAt(`${BASE}/sites/example-site-central?select=shown`);
+    await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBeGreaterThan(0), { timeout: 10_000 });
+    // All servers applies select=shown once and drops it from the address; here nothing reads it.
+    expect(view.router.state.location.search).toBe('?select=shown');
   }, 60_000);
 
   it('keeps view tabs and bulk actions on All servers', async () => {
@@ -179,6 +198,9 @@ describe('a site page', () => {
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-views')).toBeInTheDocument(), { timeout: 10_000 });
     expect(screen.getByTestId('fleet-plugin-bulk-bar')).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
+    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
+    expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);
 
   it('keeps a facet chosen on the site out of the pin, and says when the address names nothing', async () => {
