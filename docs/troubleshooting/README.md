@@ -25,7 +25,8 @@ integration as a bug.
 
 The [BMC fault catalog](bmc-faults.md) lists the faults real BMCs have shown,
 by vendor, model and firmware, and says whether Fleet's fix has worked on the
-affected hardware.
+affected hardware. Before you reset a faulty BMC,
+[capture what it answers](../operations/bmc-discovery.md#capture-a-faulty-bmc-with---capture).
 
 ## Recover safely
 

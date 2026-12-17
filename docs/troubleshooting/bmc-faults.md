@@ -220,17 +220,20 @@ here.
 
 ## Add a fault
 
-1. Open an issue for the fault as a sub-issue of the one above.
-2. Add an entry to `bmc-faults.yaml`. Write `unknown` or `unproven` for what
+1. Before anyone resets the BMC,
+   [capture what it answers](../operations/bmc-discovery.md#capture-a-faulty-bmc-with---capture).
+2. Open an issue for the fault as a sub-issue of the one above.
+3. Add an entry to `bmc-faults.yaml`. Write `unknown` or `unproven` for what
    nobody has seen. Take a hardware result only from the issue.
-3. Name at least one test. `proves: fix` is a test that fails without the fix.
+4. Name at least one test. `proves: fix` is a test that fails without the fix.
    `proves: fault` is one that only shows what the fault does. An entry with a
    fix needs at least one of the first kind.
-4. Build the test on `internal/bmctest` where it fits. It serves the documents
+5. Build the test on `internal/bmctest` where it fits. It serves the documents
    recorded from a real controller and can fail the System, refuse everyone,
-   never reply, or hang after a number of reads. Assert the exact condition
-   status and reason Fleet writes, read back from the code that writes them.
-5. Regenerate this page:
+   never reply, or hang after a number of reads. It can also serve the pages of
+   a capture. Assert the exact condition status and reason Fleet writes, read
+   back from the code that writes them.
+6. Regenerate this page:
 
    ```sh
    go test ./internal/bmctest -run TestFaultPage -update

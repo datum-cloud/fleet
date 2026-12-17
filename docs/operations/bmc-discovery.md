@@ -218,6 +218,59 @@ kubectl -n <namespace> exec deploy/fleet-bmc-discovery -- \
   /fleet-bmc-discovery --config=/etc/fleet/bmc-discovery/config.yaml --once
 ```
 
+### Capture a faulty BMC with `--capture`
+
+Run this before you reset a faulty BMC, because a reset clears the evidence:
+
+```sh
+kubectl -n <namespace> exec deploy/fleet-bmc-discovery -- \
+  /fleet-bmc-discovery --config=/etc/fleet/bmc-discovery/config.yaml \
+  --capture=<device namespace>/<device name> > bmc.json
+```
+
+It reads the BMC of one Device over the pinned connection and prints each
+answer as JSON, with its status and any error text. It sends `GET` requests
+only and writes nothing to Milo. The command is part of discovery because
+discovery already runs where the BMC network is reachable, holds the
+credential and checks the approved key. It does not wait for
+`minContactInterval`.
+
+> [!WARNING]
+> Each run reads every System page once. MSI CX171-S4056 controllers on
+> firmware 1.46.20260616 stop serving that page after about 780 reads since
+> they last restarted
+> ([issue 562](https://github.com/datum-cloud/fleet/issues/562)). Do not run
+> it in a loop, or on a server whose reads are being counted.
+
+**What it reads.** The service root, first without the credential and then with
+it, then the Systems, Managers, Chassis, update and task pages and the pages
+under them that hold boot, BIOS, network, storage, virtual media, firmware
+version and reset details. It skips logs, accounts, sessions and certificates.
+It reads no page twice and stops after 150 requests, 16 MiB, 10 minutes or 3
+requests in a row with no reply. After a `401` or `423`, or a `403` for the
+service root, it stops and does not send the credential again, so a capture
+cannot lock the account.
+
+**What it keeps.** Redaction is an allow-list, so anything it does not know is
+replaced:
+
+- Property names, path parts and values stay only when they are in a list of
+  Redfish terms. Error text keeps only listed words.
+- Serial numbers, asset tags, UUIDs, hostnames, user names and addresses are
+  always replaced, whatever they hold.
+- Numbers become `0` unless the property is a known count, size or reading.
+- Maker, model and version text stays, unless it holds an address, a UUID, a
+  serial number found elsewhere in the capture, or a value from the Device
+  record or its credential.
+
+The same original value gets the same replacement everywhere, so links still
+lead to the right page. MAC addresses, IPv4 addresses and UUIDs get synthetic
+ones of the same form.
+
+Read the file before you publish it. The one place a new identifier could
+remain is a maker, model or version field that holds one nothing else reports.
+Then follow [Add a fault](../troubleshooting/bmc-faults.md#add-a-fault).
+
 ## Credential Secrets
 
 One Secret per Device, in the credential namespace, never in Git, Milo or the
@@ -629,8 +682,8 @@ A provider operation that waits with `DiscoveryNotCurrent` because the last
 complete read is too old quotes the reason and message of the read that
 failed, so the operation names the document as well.
 
-Not read: `Chassis`, `NetworkAdapters` and their ports, firmware inventory,
-sessions. Basic authentication is used; no Redfish session is created.
+Not read outside a [capture](#capture-a-faulty-bmc-with---capture): `Chassis`
+and firmware inventory. Never read: `NetworkAdapters` and their ports, sessions. Basic authentication is used; no Redfish session is created.
 
 ## Tests
 
