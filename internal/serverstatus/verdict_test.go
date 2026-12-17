@@ -269,6 +269,7 @@ func TestEveryHealthReason(t *testing.T) {
 
 	// Available False.
 	for reason, w := range map[string]want{
+		"WipeProofEnded":           {stage: ops.StageQualified, health: ops.HealthNeedsAction, next: "Keep it out of use; Fleet cannot wipe a free server yet"},
 		"CustodyMissing":           {stage: ops.StageQualified, health: ops.HealthNeedsAction},
 		"IdentityConflict":         {stage: ops.StageQualified, health: ops.HealthNeedsAction, next: "Resolve the duplicate Device"},
 		"CleaningPolicyUnresolved": {stage: ops.StageQualified, health: ops.HealthNeedsAction, next: "Set a cleaning policy that exists"},

@@ -122,10 +122,20 @@ type Work struct {
 	holds      Holds
 	sent       bool
 	payload    *Payload
+	leaving    <-chan struct{}
 	// progress stores a progress result for the assignment. Only a run of
 	// an assignment has one, never a stop.
 	progress func(phase ops.Phase, evidence any) error
 }
+
+// Leaving is closed once the site process is asked to stop. A Resumer whose
+// effect goes on at the server may then return ErrLeft, so the next site
+// process takes the run over instead of waiting for this one.
+func (w *Work) Leaving() <-chan struct{} { return w.leaving }
+
+// ErrLeft means a Resumer left its run going at the server for the next site
+// process. The runner stores no result for it.
+var ErrLeft = errors.New("site: the run was left to the next site process")
 
 // ErrNoProgress means a progress result could not be published: the work
 // is a stop, or a newer fence passed the assignment.
@@ -246,6 +256,24 @@ func (b *ProcessBeginnings) Begin(ctx context.Context, assignment Assignment) er
 type Recoverer interface {
 	RecoverWithin() time.Duration
 	Recover(ctx context.Context, work *Work, refused *custody.Refusal) error
+}
+
+// Resumer is a Recoverer whose effect goes on at the server without the site
+// process, such as an erase of a server's drives that runs for days. Before
+// the deadline, the runner calls Resume in place of Recover for a run an
+// earlier site process began and lost its journal of.
+//
+// Resume finds the run that goes on and follows it to its end. It must prove
+// that what it found is this assignment's own run, and it must not begin the
+// effect a second time. A run it cannot find or cannot prove is undone and
+// reported failed, as Recover does.
+//
+// A server whose BMC does not answer is asked again, further and further
+// apart, until the deadline. Any other refusal of the framework's checks goes
+// to Recover.
+type Resumer interface {
+	Recoverer
+	Resume(ctx context.Context, work *Work) (any, error)
 }
 
 // Stopper is the site worker of a stoppable kind. For a stop assignment the
@@ -417,6 +445,13 @@ type Runner struct {
 	// SettleWithin bounds a stop assignment. It defaults to
 	// DefaultSettleWithin.
 	SettleWithin time.Duration
+	// ResumeRetry is the first wait before a resumed run asks a BMC that did
+	// not answer again. Each later wait is twice as long, up to 30 times the
+	// first. It defaults to one minute.
+	ResumeRetry time.Duration
+
+	leaveOnce, leftOnce sync.Once
+	left                chan struct{}
 	// waiting, when set, is called each time a worker waits for the run
 	// lock. Tests use it to know a copy is waiting.
 	waiting func()
@@ -430,6 +465,47 @@ func (r *Runner) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+func (r *Runner) leaving() chan struct{} {
+	r.leftOnce.Do(func() { r.left = make(chan struct{}) })
+	return r.left
+}
+
+// Leave tells every running and later run that the site process is asked to
+// stop. Only a Resumer acts on it.
+func (r *Runner) Leave() {
+	left := r.leaving()
+	r.leaveOnce.Do(func() { close(left) })
+}
+
+func (r *Runner) resumeRetry() time.Duration {
+	if r.ResumeRetry > 0 {
+		return r.ResumeRetry
+	}
+	return time.Minute
+}
+
+const resumeRetryCap = 30
+
+func unanswered(refusal *custody.Refusal) bool {
+	return refusal != nil && (refusal.Reason == ReasonBMCUnavailable || refusal.Reason == ReasonSystemUnanswered)
+}
+
+func (r *Runner) prepareResume(ctx context.Context, work *Work) *custody.Refusal {
+	for wait := r.resumeRetry(); ; wait = min(2*wait, resumeRetryCap*r.resumeRetry()) {
+		refusal := r.prepare(ctx, work, false)
+		if !unanswered(refusal) || ctx.Err() != nil {
+			return refusal
+		}
+		select {
+		case <-ctx.Done():
+			return refusal
+		case <-work.Leaving():
+			return refusal
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (r *Runner) logger() *slog.Logger {
@@ -580,7 +656,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if assignment.Stop != nil {
 		return r.settle(ctx, assignment, finish, failWith)
 	}
-	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds}
+	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving()}
 	work.progress = func(phase ops.Phase, evidence any) error {
 		if fence, err := r.Store.Current(assignment.Device); err != nil {
 			return err
@@ -634,7 +710,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	// process began it, and when a run stopped here starts after the
 	// deadline. Any other kind runs again from its first step.
 	recoverer, _ := kind.(Recoverer)
-	if !lost && !past {
+	resumer, _ := kind.(Resumer)
+	if !lost || past {
+		resumer = nil
+	}
+	if (!lost && !past) || resumer != nil {
 		recoverer = nil
 	}
 	// A stoppable kind's evidence must cover everything its run sent, and
@@ -671,7 +751,22 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if recoverer == nil && past {
 		return fail(ReasonDeadline, errDeadline.Error(), nil)
 	}
-	refusal := r.prepare(ctx, work, recoverer == nil && !work.sent && !lost)
+	var refusal *custody.Refusal
+	if resumer != nil {
+		refusal = r.prepareResume(ctx, work)
+		select {
+		case <-work.Leaving():
+			if unanswered(refusal) {
+				return custody.SiteResult{}, ErrLeft
+			}
+		default:
+		}
+		if refusal != nil {
+			recoverer, work.Connection = resumer, nil
+		}
+	} else {
+		refusal = r.prepare(ctx, work, recoverer == nil && !work.sent && !lost)
+	}
 	if noted, ok := work.Connection.(interface{ Note() string }); ok {
 		prepared = noted.Note()
 	}
@@ -698,19 +793,27 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if refusal != nil {
 		return fail(refusal.Reason, refusal.Message, refusal.Cause)
 	}
-	// The record is written and confirmed before the kind runs, so before
-	// its first effect. A worker that cannot confirm it sends nothing and
-	// stores no result: it is started again.
-	if err := r.Begun.Begin(ctx, assignment); err != nil {
-		if parent.Err() != nil {
-			return custody.SiteResult{}, context.Cause(parent)
+	var evidence any
+	if resumer != nil {
+		evidence, err = resumer.Resume(ctx, work)
+	} else {
+		// The record is written and confirmed before the kind runs, so before
+		// its first effect. A worker that cannot confirm it sends nothing and
+		// stores no result: it is started again.
+		if err := r.Begun.Begin(ctx, assignment); err != nil {
+			if parent.Err() != nil {
+				return custody.SiteResult{}, context.Cause(parent)
+			}
+			return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be written; nothing was sent: %w", err)
 		}
-		return custody.SiteResult{}, fmt.Errorf("site: the begun record could not be written; nothing was sent: %w", err)
+		// A stop of this run then knows its journal is this process's whole
+		// record of it.
+		r.Store.markBegun(assignment.Device, assignment.Key())
+		evidence, err = kind.Run(ctx, work)
 	}
-	// A stop of this run then knows its journal is this process's whole
-	// record of it.
-	r.Store.markBegun(assignment.Device, assignment.Key())
-	evidence, err := kind.Run(ctx, work)
+	if errors.Is(err, ErrLeft) {
+		return custody.SiteResult{}, ErrLeft
+	}
 	// A worker stopped from outside, such as a Pod being shut down, stores
 	// no result.
 	if err != nil && parent.Err() != nil {

@@ -30,7 +30,7 @@ const setting = "physical-unverified-handoff"
 // until it is added here with its reason, and a production root is never
 // added. Keep config/README.md#unverified-handoff in step.
 var labRoots = map[string]string{
-	"overlays/physical-catalog-staging": "the non-production physical catalog overlay, for a site that has no physical wipe worker yet",
+	"overlays/physical-catalog-staging": "the non-production physical catalog overlay, whose new servers have never been wiped",
 }
 
 // productionRoots are the roots this repository publishes for production.

@@ -292,12 +292,17 @@ func (r *SiteReconciler) overwritten(object client.Object) bool {
 //
 // A worker that waits for a retry, for dispatch or for its payload is not
 // running, and is not started: the next site process starts it. A stop
-// assignment is the exception: it is started, and the drain waits for it.
+// assignment is the exception: it is started, and the drain waits for it. A
+// run that goes on at the server without the site is left to the next site
+// process, so the drain does not wait hours for it.
 func (r *SiteReconciler) Drain(ctx context.Context) error {
 	r.init()
 	r.mu.Lock()
 	r.draining = true
 	r.mu.Unlock()
+	if r.Runner != nil {
+		r.Runner.Leave()
+	}
 	for {
 		r.mu.Lock()
 		busy := len(r.running) + len(r.settling)

@@ -206,6 +206,9 @@ const BootstrapMismatchMessage = "the window config's bootstrap data does not ma
 // endpoint's EvidenceClient implements it; worker tests fake it.
 type WindowAPI interface {
 	ConfirmDiskBoot(ctx context.Context, key string, confirmation DiskBootConfirmation) error
+	// AuthorizeErase lets the installer that reported ready in an erase
+	// window write to its disks. Repeating it changes nothing.
+	AuthorizeErase(ctx context.Context, key string, authorization EraseAuthorization) error
 	// OpenWindow PUTs request at EvidenceWindowsPrefix+key and returns the
 	// window's status and boot secret. Repeating the identical request
 	// returns the same window. key must be WindowKey(request.Operation).
@@ -231,9 +234,10 @@ type OpenRequest struct {
 	// MaxWindowMACs, that NextPrefix answers for.
 	MACs []string `json:"macs"`
 	// Kind is WindowKindInstall, which an empty kind also means,
-	// WindowKindBurnIn or WindowKindWipe. An install window carries
-	// InstallerDigest and Config; a burn-in window carries ImageDigest and
-	// BurnIn instead, and a wipe window InstallerDigest and Wipe.
+	// WindowKindBurnIn, WindowKindWipe or WindowKindErase. An install window
+	// carries InstallerDigest and Config; a burn-in window carries
+	// ImageDigest and BurnIn instead, a wipe window InstallerDigest and Wipe,
+	// and an erase window InstallerDigest and Erase.
 	Kind string `json:"kind,omitempty"`
 	// LoaderDigest is sha256:<hex> of the loader the window's boot secret
 	// URL serves. InstallerDigest is sha256:<hex> of the installer's
@@ -257,6 +261,7 @@ type OpenRequest struct {
 	// rules as Config.
 	BurnIn *BurnInConfig `json:"burnIn,omitempty"`
 	Wipe   *WipeConfig   `json:"wipe,omitempty"`
+	Erase  *EraseConfig  `json:"erase,omitempty"`
 }
 
 // InstallConfig is the installer's config.json.
@@ -497,10 +502,12 @@ type WindowStatus struct {
 	Duplicates int `json:"duplicates"`
 	Rejected   int `json:"rejected"`
 	// Kind is WindowKindBurnIn for a burn-in window, WindowKindWipe for a
-	// wipe window and empty for an install window. BurnIn is set exactly
+	// wipe window, WindowKindErase for an erase window and empty for an install window. BurnIn is set exactly
 	// when Kind is WindowKindBurnIn.
 	Kind   string        `json:"kind,omitempty"`
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
+	// Erase is set exactly when Kind is WindowKindErase.
+	Erase *EraseStatus `json:"erase,omitempty"`
 }
 
 // OpenedWindow is the endpoint's answer to an open: the window's status and
@@ -1230,13 +1237,15 @@ func (r OpenRequest) Validate(key string) error {
 		return r.validateBurnIn(key)
 	case WindowKindWipe:
 		return r.validateWipe(key)
+	case WindowKindErase:
+		return r.validateErase(key)
 	case WindowKindInstall:
 	default:
-		return errors.New("httpsboot: the window kind is not install, burnin or wipe")
+		return errors.New("httpsboot: the window kind is not install, burnin, wipe or erase")
 	}
 	switch {
-	case r.Wipe != nil:
-		return errors.New("httpsboot: an install window carries no wipe config")
+	case r.Wipe != nil || r.Erase != nil:
+		return errors.New("httpsboot: an install window carries no wipe or erase config")
 	case r.BurnIn != nil || r.ImageDigest != "":
 		return errors.New("httpsboot: an install window carries no burn-in config and no burn-in image digest")
 	case !validDigest(r.InstallerDigest):

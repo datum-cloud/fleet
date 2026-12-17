@@ -202,22 +202,25 @@ func TestServiceInstallation(t *testing.T) {
 		})
 	}
 
-	// An allocation with no clean handoff is admitted only where the site has
-	// no physical wipe worker and says so. A proof it does record is still
+	// An allocation with no clean handoff is admitted only where the manager
+	// says so, and only on a server with no earlier holder. A proof it does record is still
 	// honored; the CRD refuses an incomplete one before admission sees it.
 	for _, tt := range []struct {
 		name       string
 		unverified bool
 		proof      string
 		wantReason string
+		earlier    string
 	}{
-		{"no-handoff-refused", false, "", ReasonTargetDisks},
-		{"no-handoff-admitted", true, "", ""},
-		{"complete-proof-admitted", false, "proven", ""},
+		{"no-handoff-refused", false, "", ReasonTargetDisks, ""},
+		{"no-handoff-admitted", true, "", "", ""},
+		{"no-handoff-after-an-allocation", true, "", ReasonTargetDisks, "allocation"},
+		{"no-handoff-after-an-installation", true, "", ReasonTargetDisks, "installation"},
+		{"complete-proof-admitted", false, "proven", "", ""},
 		// The setting admits an allocation with no proof. It never excuses
 		// a proof that names a wipe custody cannot find.
-		{"forged-proof-refused", false, "forged", ReasonTargetDisks},
-		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks},
+		{"forged-proof-refused", false, "forged", ReasonTargetDisks, ""},
+		{"forged-proof-refused-with-the-setting", true, "forged", ReasonTargetDisks, ""},
 	} {
 		t.Run("allocation-https/unverified/"+tt.name, func(t *testing.T) {
 			env := e.sub(t)
@@ -238,6 +241,15 @@ func TestServiceInstallation(t *testing.T) {
 			})
 			if err := env.coord.Claim(env.ctx, device.Name, device.UID, name); err != nil {
 				t.Fatal(err)
+			}
+			switch tt.earlier {
+			case "allocation":
+				env.allocation(device, "alloc-of-an-earlier-project", metal.AllocationReleased)
+			case "installation":
+				earlier := serviceInstallSpec(device)
+				earlier.OperationEnvelope = envelope(device, providerUser, allocated("alloc-of-an-earlier-project"))
+				earlier.HTTPSInstall = spec.HTTPSInstall
+				env.create(&ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-of-an-earlier-project", uid(n+9000)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n + 9000)}}, Spec: earlier})
 			}
 			request := uid(n)
 			operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(name, request), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: request}}, Spec: spec}
@@ -270,6 +282,59 @@ func TestServiceInstallation(t *testing.T) {
 			t.Fatalf("snapshot = %+v", snapshot)
 		}
 	})
+
+	for _, unverified := range []bool{true, false} {
+		t.Run(fmt.Sprintf("staff reinstall a server an earlier allocation used, unverified handoff %v", unverified), func(t *testing.T) {
+			env := e.sub(t)
+			env.coord.Config.UnverifiedHandoff = unverified
+			device := fresh()
+			earlier := "alloc-earlier-" + device.Name
+			released := env.allocation(device, earlier, metal.AllocationReleased)
+			installed := serviceInstallSpec(device)
+			installed.OperationEnvelope = envelope(device, providerUser, allocated(earlier))
+			installed.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: device.Spec.Interfaces[0].MACAddress}
+			finished := metav1.NewTime(env.clock.Now())
+			installation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName(earlier, uid(n)), Namespace: device.Namespace, Labels: map[string]string{ops.LabelInstallationUID: uid(n)}}, Spec: installed}
+			env.create(installation)
+			installation.Status = ops.OperationStatus{Admission: admitted(1), Fence: 1, Phase: ops.PhaseSucceeded, FinishedAt: &finished}
+			if err := env.admin.Status().Update(env.ctx, installation); err != nil {
+				t.Fatal(err)
+			}
+			proven := env.handoffWipe(device, &released.Spec, "wipe-proven-"+device.Name, 1, nil)
+			wipe := env.handoffWipe(device, &released.Spec, "wipe-failed-"+device.Name, 2, func(wipe *ops.DeviceWipe) {
+				wipe.Spec.Authority = allocated(earlier)
+				wipe.Status.Phase, wipe.Status.Evidence = ops.PhaseFailed, nil
+			})
+			if holder, err := EarlierHolder(env.ctx, env.admin, device, ""); err != nil || holder == "" {
+				t.Fatalf("no record of the earlier holder: %q, %v", holder, err)
+			}
+
+			operation := env.serviceInstallation(device, nil)
+			env.settle(device.Name)
+			status := env.requirePhase(operation, ops.PhaseAdmitted, "")
+			if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderService {
+				t.Fatalf("holder = %+v, want Service", holder)
+			}
+			if err := env.result(device.Name, ops.PhaseSucceeded, encode(t, firstBoot(status, device))); err != nil {
+				t.Fatal(err)
+			}
+			env.settle(device.Name)
+			env.requirePhase(operation, ops.PhaseSucceeded, "")
+			if holder := env.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+				t.Fatalf("holder after the staff install = %+v, want None", holder)
+			}
+			next := "alloc-next-" + device.Name
+			for claim, err := range map[string]error{
+				"with no wipe":               env.coord.ClaimNeverHeld(env.ctx, device.Name, device.UID, next),
+				"with a wipe from before it": env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, next, proven.Wipe, proven.Fence),
+				"with the failed wipe":       env.coord.ClaimAfterWipe(env.ctx, device.Name, device.UID, next, wipe.Wipe, wipe.Fence),
+			} {
+				if !errors.Is(err, ErrUnavailable) {
+					t.Errorf("a customer's claim %s after the staff install = %v", claim, err)
+				}
+			}
+		})
+	}
 
 	t.Run("a staff install waits for discovery that went stale, then is admitted", func(t *testing.T) {
 		e := e.sub(t)

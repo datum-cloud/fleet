@@ -970,6 +970,24 @@ only check the endpoint and the site make, so an older endpoint or site
 passes a new code through unchanged. The site already refuses an endpoint
 that serves an installer other than the one its build was published with.
 
+### Erase codes
+
+A [release wipe](site-execution.md#release-wipes) ends with one of these codes
+when the installer refuses or stops it. The `wipe-disk-` codes of a disk wipe
+apply too: `wipe-disk-absent` is a planned disk the server does not have, and
+`wipe-disk-changed` a disk that changed during the erase.
+
+| Code | What happened | Was a drive written |
+|---|---|---|
+| `erase-disk-unplanned` | The server has a disk the wipe does not plan | Not at the start. A disk that appears later also stops the erase, and the message then counts the finished drives |
+| `erase-disk-size` | A planned disk has another size than the plan | As above |
+| `erase-not-authorized` | The site did not let the installer write | No |
+| `erase-failed` | A disk could not be written, flushed or read | Yes |
+| `erase-readback-mismatch` | A disk did not read back what was written. Replace it | Yes |
+| `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
+| `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
+| `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
+
 ### Who can order a disk wipe
 
 One Fleet admin with the wipe operator role orders a

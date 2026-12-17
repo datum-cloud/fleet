@@ -669,6 +669,81 @@ lists each disk it wiped:
 A wipe window takes no first-boot report. Its status body is limited to
 8 KiB, and an install or burn-in status that lists wiped disks is refused.
 
+### Erase windows
+
+A [release wipe](device-custody.md#the-release-wipe-worker) boots the same
+installer in a window of kind `erase`. The open names the installer digest,
+exactly one MAC and an erase config. The endpoint adds the status URL and serves
+it as `config.json`:
+
+```json
+{
+  "version": "fleet.datumapis.com/erase-config/v1",
+  "operation": "<window key>",
+  "systemUUID": "<lowercase UUID>",
+  "disks": [{"serial": "<serial>", "sizeBytes": 3840755982336}],
+  "limitSeconds": 347400,
+  "status": {"url": "https://<endpoint>/boot/v1/w/<capability>/status"},
+  "trustPEM": "<boot root>"
+}
+```
+
+`limitSeconds` is how long the installer may work, counted from when it asked
+for the config. The site sends the time from the open until 10 minutes before
+the window ends. Each time the endpoint serves the config, it lowers that to
+the time left by its own clock, so a server that boots slowly stops at the same
+moment as a fast one. The server's clock is used only to measure elapsed time.
+With no time left the endpoint answers 404, and nothing is erased.
+
+The installer posts its state to the status URL. `run` is random for each start
+of the installer, and the first post fixes it for the window:
+
+```json
+{
+  "run": "<16 lowercase hex>",
+  "state": "erasing",
+  "disks": [{"serial": "<serial>", "sizeBytes": 3840755982336, "writtenBytes": 3840755982336, "verifiedBytes": 1099511627776}]
+}
+```
+
+| State | Meaning | The endpoint answers |
+|---|---|---|
+| `ready` | Every planned disk was found and no other, and nothing was written | 202 until the site authorizes the erase, then 204 |
+| `erasing` | Posted every minute and before each disk | 204 only when authorized |
+| `erased` | Every byte of every disk was written and read back. Final | 204 only when authorized |
+| `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
+
+Anything else changes nothing and is answered 409: a post from another run,
+other disks or sizes than before, less progress than before, and a post after
+a final one. Once the window closed, every post is answered 404. The installer
+stops at either.
+
+The site lets the installer write with
+`POST /evidence/v1/windows/<key>/authorize-erase` on the evidence port. The body
+names the operation, the fence, the SHA-256 of the window's boot secret and the
+run. The endpoint takes it only when all four match an open window whose
+installer is `ready`.
+
+| Limit | Value |
+|---|---|
+| Disks in one erase | 1 to 16, each serial once, each with a size |
+| Config and status body | 8 KiB |
+| Longest erase window | 8 days |
+| Time between the installer's limit and the window's end | 10 minutes |
+| Time the installer may start a write after its last accepted post | 5 minutes, then it pauses |
+| Time without an accepted post before it gives up | 30 minutes |
+
+An erase window holds its Device and its MAC for as long as it is open. Once
+its installer has posted it no longer counts toward the endpoint's limit of open windows,
+so wipes that take days do not keep other servers from installing.
+
+The `BootWindow` CRD keeps the erase in `status.erase`, and `spec.purpose` is
+`Erase`. Roll the CRD out before the endpoint, and the endpoint before the
+site. An earlier endpoint cannot read a window of this kind, so do not roll it
+back while one is open.
+
+### Installer bootstrap status
+
 The installer's `written` status may carry the digest it verified on disk:
 
 ```json

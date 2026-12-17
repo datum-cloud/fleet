@@ -240,17 +240,30 @@ func progressRank(phase ops.Phase) int {
 // incarnation, so a Device recreated after selection is never claimed for an
 // allocation made against the earlier one.
 func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
-	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0)
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, false)
 }
 
+// ClaimNeverHeld claims a Device with no verified wipe, and only while no
+// record shows that it, or one of its drives, served another allocation. The
+// records are read in the same conditional update that takes the Device. It
+// returns ErrHeldMarkDropped while the stored definition drops the marks,
+// because their absence then shows nothing.
+func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string) error {
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true)
+}
+
+// ClaimAfterWipe claims a Device on the verified wipe admitted at fence, and
+// records that wipe, so its proof can still end while the allocation holds the
+// Device. It returns ErrHeldMarkDropped while the stored definition drops the
+// record.
 func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
 	if wipe == "" || fence < 1 {
 		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
 	}
-	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence)
+	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence, false)
 }
 
-func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64) error {
+func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, neverHeld bool) error {
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
@@ -262,7 +275,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		switch {
 		case device == nil, device.UID != deviceUID:
 			return fmt.Errorf("%w: the Device is not the incarnation the allocation names", ErrUnavailable)
-		case !custody.DeletionTimestamp.IsZero(), custody.Labels[ops.LabelDeviceUID] != string(deviceUID):
+		case Ending(custody):
+			return fmt.Errorf("%w: custody is being deleted", ErrUnavailable)
+		case custody.Labels[ops.LabelDeviceUID] != string(deviceUID):
 			return fmt.Errorf("%w: custody is for another Device incarnation", ErrUnavailable)
 		}
 		spec := &custody.Spec
@@ -274,6 +289,13 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			if last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Phase != ops.PhaseSucceeded || last.Fence != fence {
 				return fmt.Errorf("%w: the verified wipe is no longer current", ErrUnavailable)
 			}
+			proof := wipeProof(wipe, fence, last.Evidence, last.FinishedAt)
+			if moved, err := movedSince(ctx, c.Client, device, proof, false); err != nil {
+				return err
+			} else if moved != "" {
+				return fmt.Errorf("%w: %s", ErrUnavailable, moved)
+			}
+			spec.WipeProof = proof
 		}
 		switch {
 		case inventory.LifecycleOf(device) != inventory.DeviceActive:
@@ -290,7 +312,27 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		} else if occupant != "" && occupant != allocation {
 			return fmt.Errorf("%w: allocation %s still names the Device", ErrUnavailable, occupant)
 		}
-		spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
+		if neverHeld {
+			if earlier, err := EarlierHolder(ctx, c.Client, device, allocation); errors.Is(err, ErrServerUnknown) {
+				return fmt.Errorf("%w: %w", ErrUnavailable, err)
+			} else if err != nil {
+				return err
+			} else if earlier != "" {
+				return fmt.Errorf("%w: %s shows the server had an earlier holder, and no verified wipe since is named", ErrUnavailable, earlier)
+			}
+		}
+		holder := ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
+		if spec.Held == nil {
+			if spec.Held, err = c.heldMark(ctx, deviceName, holder, device); err != nil {
+				return err
+			}
+		} else if _, err := mergeServer(spec.Held, serverOf(device)); err != nil {
+			return err
+		}
+		spec.Holder = holder
+		if neverHeld || wipe != "" {
+			return c.keepsMark(ctx, custody)
+		}
 		return nil
 	}))
 }

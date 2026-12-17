@@ -187,13 +187,21 @@ describes. An unset `powerState` leaves power unmanaged. The Machine's
 create the Machine without it, then an Installation that names the Machine.
 The simulator overlay does not serve power and still refuses `powerState: On`.
 
-The cell has no worker that wipes physical drives, so no server can show a
-verified wipe. `--physical-unverified-handoff` binds a server without one and
-admits its installations; without the flag such a bind is refused. For the same
-reason the release of an installed server stops at its cleaning gate and the
-server stays held until staff resolve it. Only a listed lab root may turn the
-flag on, and a render check fails any other root that does; see
-[unverified handoff](../../config/README.md#unverified-handoff).
+A server is bound only with a verified wipe, which its last release made. A
+new server has none. `--physical-unverified-handoff` binds a server that nobody
+has held yet without one and admits its installations; without the flag such a
+bind is refused. A server with an earlier holder needs the wipe either way. The
+refusal covers customers only: staff can still install on such a server once no
+holder and no live allocation has it, with the flag on or off, because a staff
+installation puts no customer on it. The staff installation is no wipe. Binding
+the server to a customer for installation afterwards still needs a verified
+one, made after the staff installation, and only a release makes one.
+Only a listed lab root may turn the flag on, and a render check fails any other
+root that does; see [unverified handoff](../../config/README.md#unverified-handoff).
+
+The release of an installed server erases its drives only at a site that turns
+[release wipes](#release-wipes) on. Elsewhere it stops at its cleaning gate and
+the server stays held until staff resolve it.
 
 An allocation bound without the flag records the wipe that cleaned its server
 and the fence that wipe was admitted at. The allocator checks that record when
@@ -511,6 +519,8 @@ hardware.
 | First install whose BIOS or boot certificate page always fails while the setting applies | 46 | 6% | 50 |
 | First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
+| Release wipe of 16 TiB, 94 hours in all | 43 | 6% | 48 |
+| Release wipe whose System page always fails after the erase | 72 | 9% | 78 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
 | `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
@@ -525,7 +535,9 @@ hardware.
 | BMC session: opening it and an `On` or `ForceOff` that never shows | 25 | 3% | 28 |
 | BMC session: opening it and a restart that never shows | 49 | 6% | 52 |
 
-A longer image or burn-in adds 2 reads a minute. A server that is slow to shut
+A longer image or burn-in adds 2 reads a minute. A release wipe adds 2 a minute
+only while the server boots, at most 20 minutes, and none while it erases
+drives. A server that is slow to shut
 down before an install adds 12 a minute, for at most 2 minutes. A BMC reset
 that works starts the BMC's own count again.
 
@@ -620,6 +632,156 @@ together. No IPMI reset has run against a real BMC.
 
 IPMI may not answer a reset it acts on, so the site records one as sent once the
 login succeeds. If no answer came, the site's log says so.
+
+### Release wipes
+
+When a customer releases a server, the site can erase its drives and return it
+to the pool with no manual step. This destroys everything on every drive the
+allocation recorded. It is off by default. A site sets `FLEET_DEVICE_WIPE` to
+`Enabled`, from key `mode` of the optional ConfigMap `fleet-site-device-wipe`.
+Any value other than `Enabled` or `Disabled` stops the site at start. Off, the
+site refuses each release wipe as `UnsupportedKind` and sends nothing.
+
+It also needs the site's [HTTPS boot settings](https-install.md#configuring-a-site).
+How it works and what it checks is in
+[the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
+
+**Before you turn it on:**
+
+1. Roll out the `BootWindow` and `DeviceCustody` CRDs, the boot endpoint and
+   the manager of this build, the CRDs first. An older endpoint refuses the erase window, and the site refuses a
+   wipe that an older manager admitted. Both fail with nothing erased.
+2. Check the cleaning policy's `timePerTiB` against the slowest drive. A drive
+   is written once and read once. A wipe that runs out of time fails, and its
+   next step starts from the beginning.
+3. Check which drives your servers have. Only NVMe drives can be wiped.
+4. List the held releases and read what they wait for:
+
+```sh
+kubectl get machineallocations -o wide
+kubectl get devicewipes
+```
+
+**What changes with the setting off.** These come with the manager of this build,
+whatever the setting:
+
+- Every server a customer holds, or held, is marked as used for good.
+- Custody with that mark stays when its Device is deleted. A person removes its
+  finalizer to delete it.
+- With unverified handoff on, a server that does not show which one it is, by
+  system UUID, serial number and the serial number of each drive, is refused.
+- A physical server is bound on a wipe only when the wipe's evidence names each
+  drive by serial number, and discovery has not since read one of those drives
+  in a server that a customer holds. See
+  [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
+- The time limit of every wipe follows the size of its drives.
+
+See [a used server is remembered](../development/device-custody.md#a-used-server-is-remembered).
+
+**What the first start with it on does to what is already there:**
+
+| What is there | What happens |
+| --- | --- |
+| A release whose three wipes failed, such as every release at a site that had no worker | Nothing. It stays held for a person |
+| A wipe that ended, whatever its result | Nothing. A finished wipe never runs again |
+| A release that has not used its three steps | It creates its next wipe, which erases the server at once |
+| A wipe that waits to be admitted or sent | It runs and erases the server at once |
+| A wipe an earlier manager admitted | It fails with nothing sent. The release creates its next step, which erases the server |
+| A Machine deleted from then on | Its server is erased |
+
+So a release that has not given up is erased as soon as the setting is on. To
+keep such a server's data, do not turn the setting on before that release is
+settled.
+
+**While a wipe runs.** It takes hours to days: 16 TiB at 6 hours per TiB may
+take up to 96 hours and 40 minutes. The server is on and answers nobody. A
+rollout or restart of the site does not end a running erase. But a restart while
+the server still boots the installer fails that wipe with nothing erased, which
+uses one of the release's three tries. The endpoint may be away for up to 30
+minutes; the server starts no new write after five and goes on when the endpoint
+is back.
+
+**To stop a wipe,** set `FLEET_DEVICE_WIPE` to `Disabled` and restart the site.
+The new process closes the erase window, and the server starts no new write
+after at most five minutes. Data it wrote just before that can still reach the
+drive. Drives that were already overwritten stay so. The server is left powered
+on: power it off by hand once the window is closed.
+
+**Before you roll back the `DeviceCustody` CRD,** roll back the manager. The
+earlier definition drops the marks of used servers and the record of the wipe
+each was claimed on, and the manager of this build needs both.
+
+**What a manager rollback costs.** An earlier manager drops both from custody it
+writes. The next manager of this build makes the marks again from the other
+records, but it cannot restore the record of a wipe. So it refuses new
+installations on each server that was already claimed on a wipe, until that
+server's next release wipes it again. What is installed keeps running, and power
+still works. The same holds for a server an earlier manager claimed on a wipe
+before or during the upgrade. See
+[a used server is remembered](../development/device-custody.md#a-used-server-is-remembered).
+
+**Before you roll back the `BootWindow` CRD or the endpoint,** delete every
+erase window. The earlier CRD does not know the purpose `Erase`, so the API
+server refuses the next write to such a window, even one that only closes it.
+
+1. Stop running wipes as above. A server whose wipe was stopped stays held.
+2. List the erase windows, in the endpoint's cluster, and wait until each reads
+   `true` under `CLOSED`:
+
+```sh
+kubectl -n fleet-boot-windows get bootwindows | grep -E '^NAME| Erase '
+```
+
+3. Delete each one by name. Its Secret goes with it:
+
+```sh
+kubectl -n fleet-boot-windows delete bootwindow <name>
+```
+
+4. Roll back the sites, then the endpoint, then the CRD.
+
+If the CRD was rolled back first, put the new one back and start again. If it
+cannot go back, delete the windows all the same: a delete is not checked against
+the schema. The installer then loses its window and starts no new write after at
+most five minutes.
+
+**When a wipe fails,** the server stays held, and the `DeviceWipe` message names
+each drive that was not finished by serial number, or says that this is
+unknown. The site powers the server
+off, and the message says whether it could. It leaves the power alone in four
+cases: the erase window was requested and never shown open, the setting was
+turned off, the BMC no longer passes the site's checks after a restart, or a
+newer operation has the server.
+The release tries three times in all. Then a person decides. A drive that is
+missing, was swapped, or does not read back needs a replacement before the
+server can be cleaned.
+
+**When a capacity says `WipeProofEnded`,** discovery read one of the server's
+drives in a server that a customer holds, after the last wipe began. Custody's
+last result then says `DriveMoved`, unless a later operation replaced it. The
+capacity's message names the drive and the other server. The wipe counts for nothing any
+more, also once the drive is back.
+
+- If a customer holds the server whose proof ended, its capacity reads `Held`,
+  and its next installation is refused. The customer reads only that a drive was
+  used elsewhere. Custody's `spec.wipeProof.ended` and the manager's log say
+  which drive and where, so do not pass those on. Deleting the Machine wipes the
+  server again.
+- If nobody holds it, there is no safe way back today. Fleet cannot wipe a server
+  that no Machine holds, so keep it out of use. Do not edit custody to offer it
+  again.
+- If other hardware was registered under the name of such a server, it reads
+  `WipeProofEnded` too, because the record follows the Device's name. Delete that
+  Device and register the hardware under a new name. Always give different
+  hardware a new name.
+
+See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
+
+**What it does not do.** It erases NVMe drives only. A server with a SATA or SAS
+drive in its plan is refused before anything is sent, and stays held. It
+overwrites the space a drive exposes, and does not reach blocks the drive has
+retired or keeps in reserve. The size the BMC reports for a drive must equal the size the
+server sees to the byte, or the wipe is refused.
 
 ### Commissioning at a hardware cell
 
@@ -730,6 +892,8 @@ sent a termination signal and drains:
   ended it first. Both are safe: create the operation again. A rollout
   that waits for nothing takes seconds; one waits this long only while an
   install or a burn-in is running.
+- A [release wipe](#release-wipes) that is erasing drives is left running, and
+  the drain does not wait for it. The next site process follows it to its end.
 - A stop assignment delivered during the drain is started. It sends
   nothing, and it ends a worker that could serve until its deadline, such
   as a management session, which can last up to an hour.

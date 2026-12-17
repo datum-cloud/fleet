@@ -24,7 +24,8 @@ import (
 
 var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
 
-// CustodyFinalizer keeps custody until its holder is Retired.
+// CustodyFinalizer keeps custody until its holder is Retired, and beyond that
+// once an allocation held the server.
 const CustodyFinalizer = "fleet.datumapis.com/custody"
 
 // DeviceCustody names who holds one Device, the one operation running on it,
@@ -70,6 +71,37 @@ type DeviceCustodySpec struct {
 	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
 	LastResult      *OperationResult `json:"lastResult,omitempty"`
 	LastBMCResult   *OperationResult `json:"lastBMCResult,omitempty"`
+	// Held marks a server that an allocation held. The claim writes it, and
+	// nothing Fleet does removes it, not even a verified wipe or the end of
+	// the Device.
+	Held *HeldServer `json:"held,omitempty"`
+	// WipeProof is the wipe the server was last claimed on, or the later one
+	// whose proof ended. No operation replaces it.
+	WipeProof *WipeProof `json:"wipeProof,omitempty"`
+}
+
+// WipeProof is a verified wipe that shows a server clean, until one of its
+// drives is used in another server.
+type WipeProof struct {
+	// Wipe and Fence name the DeviceWipe and the fence it was admitted at.
+	Wipe  string `json:"wipe"`
+	Fence int64  `json:"fence"`
+	// Began is when the wipe began, and DriveSerials is each drive it erased,
+	// in lowercase.
+	Began        metav1.Time `json:"began"`
+	DriveSerials []string    `json:"driveSerials,omitempty"`
+	// Ended says why the wipe proves nothing any more. It is never cleared.
+	Ended string `json:"ended,omitempty"`
+}
+
+// HeldServer names a server an allocation held by everything that identifies
+// it, in lowercase, so it is found again under another Device name.
+type HeldServer struct {
+	// Allocation is the first allocation known to have held the server.
+	Allocation    string   `json:"allocation"`
+	SystemUUIDs   []string `json:"systemUUIDs,omitempty"`
+	SerialNumbers []string `json:"serialNumbers,omitempty"`
+	DriveSerials  []string `json:"driveSerials,omitempty"`
 }
 
 // DeviceReference names the Device. No spec holds an object UID: the Device
@@ -560,6 +592,25 @@ type WipeEvidence struct {
 	Steps        []StepEvidence `json:"steps,omitempty"`
 	WipedDisks   []string       `json:"wipedDisks,omitempty"`
 	PolicyDigest string         `json:"policyDigest,omitempty"`
+	// Drives is what was done to each drive, by serial number. A site that
+	// erases a physical server's drives always records it.
+	Drives []DriveWipeEvidence `json:"drives,omitempty"`
+	// SystemUUID is the server the cleaning environment ran on, and
+	// SourceAddress the address it reported from.
+	SystemUUID    string `json:"systemUUID,omitempty"`
+	SourceAddress string `json:"sourceAddress,omitempty"`
+}
+
+// DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
+// overwritten, and every byte read back and compared.
+type DriveWipeEvidence struct {
+	Name             string         `json:"name"`
+	SerialNumber     string         `json:"serialNumber"`
+	CapacityBytes    int64          `json:"capacityBytes"`
+	Method           CleaningMethod `json:"method"`
+	Verify           VerifyMode     `json:"verify"`
+	OverwrittenBytes int64          `json:"overwrittenBytes"`
+	VerifiedBytes    int64          `json:"verifiedBytes"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }
