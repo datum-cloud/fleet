@@ -633,6 +633,7 @@ status:
     - {type: Bound, status: "True"}
     - {type: Ready, status: "True"}
     - {type: NetworkReady, status: "True"}
+    - {type: PowerRequestFulfilled, status: "True", reason: Fulfilled}
     - {type: Releasing, status: "False"}
 ```
 
@@ -885,6 +886,10 @@ Each resource defines its conditions:
   cleanup obligation.
 - **Machine:** `RequestResolved` reports only whether the exact requested CPU
   and memory were resolved and pinned (see [requested hardware](#requested-hardware)).
+- **Machine:** `PowerRequestFulfilled` reports whether the latest `powerState` or
+  `restartRequest` was carried out, and why it waits, was refused or failed. It
+  is absent when the Machine asks for nothing (see
+  [the reasons](../../development/device-custody.md#why-a-power-request-waits)).
 - **Machine:** `Accepted` requires retained identity and validated inputs;
   `Bound` requires a committed allocation. `Ready` requires network and power
   handoff, plus verified installation when required. An allocation-only Machine

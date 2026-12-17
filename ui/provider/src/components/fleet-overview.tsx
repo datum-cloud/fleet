@@ -9,11 +9,10 @@
 
 import { Card } from '@datum-cloud/datum-ui/card';
 import { Input } from '@datum-cloud/datum-ui/input';
-import { Separator } from '@datum-cloud/datum-ui/separator';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { ChevronRight } from 'lucide-react';
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { pluginBase } from './device-usage';
 import { FieldSelect } from './field-select';
@@ -22,7 +21,7 @@ import { applyServerQuery, NO_SALE_RECORD, NONE_KEY, type Faceted, type ServerQu
 import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
 import { useSearchDraft } from '../lib/use-search-draft';
 import './fleet-overview.css';
-import { CountChipGroup, Panel, Pill, stageKeyTone, type Count, type Tone } from './fleet-ui';
+import { CountChipGroup, Panel, Pill, StatStrip, stageKeyTone, type Count, type Tone } from './fleet-ui';
 
 type Facets = ServerQuery['facets'];
 /** The count a facet filter returns and the list it opens. */
@@ -96,22 +95,8 @@ export function FleetTotals({ items, listHref, updated }: { items: OverviewItem[
     { key: 'running', label: W.running, ...(operations.length ? linked({ operation: operations }) : { count: 0, to: undefined }) },
     { key: 'retired', label: W.retired, ...linked({ stage: ['retired'] }) },
   ];
-  return (
-    // Bold numbers between hairlines; at the page's top edge, so it sits just under the host's breadcrumb.
-    <div role="group" aria-label={W.totals} className="-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 lg:justify-end" data-testid="fleet-plugin-overview-totals">
-      {updated && <Text size="xs" textColor="muted" className="lg:mr-auto">{updated}</Text>}
-      {totals.map((t, index) => (
-        <Fragment key={t.key}>
-          {index > 0 && <Separator orientation="vertical" className="h-4" />}
-          <Text size="sm" textColor="muted" data-key={t.key}>
-            {t.label}: {t.to
-              ? <Link to={t.to} className="font-semibold text-foreground" data-testid="fleet-plugin-overview-number" data-count={t.count}>{fmt(t.count)}</Link>
-              : <span className="font-semibold text-foreground" data-count={t.count}>{fmt(t.count)}</span>}
-          </Text>
-        </Fragment>
-      ))}
-    </div>
-  );
+  // Bold numbers between hairlines, at the page's top edge just under the host's breadcrumb.
+  return <StatStrip top label={W.totals} lead={updated} testId="fleet-plugin-overview-totals" valueTestId="fleet-plugin-overview-number" items={totals.map((t) => ({ key: t.key, label: t.label, value: fmt(t.count), count: t.count, to: t.to }))} />;
 }
 
 export function FleetOverview({

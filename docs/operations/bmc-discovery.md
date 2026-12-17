@@ -146,6 +146,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `concurrency` | `4` | BMCs contacted at once (1–64). |
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
 | `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
+| `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after a power operation that ended without proving the server's power state. See [After a power operation](#after-a-power-operation). Needs the role in [Milo access](#milo-access). |
 
 ### Milo access
 
@@ -162,6 +163,17 @@ With `refreshForInstallations`, also bind
 `fleet.datumapis.com-discovery-refresh-reader`, which grants only
 `fleet.datumapis.com/deviceinstallations.get`, `.list` and `.watch`. Without
 the binding, discovery cannot sync its cache and does not start.
+
+With `refreshAfterPowerOperations`, also bind
+`fleet.datumapis.com-discovery-power-refresh-reader`, which grants only
+`fleet.datumapis.com/devicecustodies.get`, `.list` and `.watch`. That is read
+access to every `DeviceCustody` in the project, so bind it only to discovery's
+identity. Discovery watches them all, and gets one by name only when the watch
+shows a failed power operation that no BMC read has followed. Without the
+binding, discovery runs and keeps its schedule, but no power operation gets a
+read. It logs one error that names the setting and the role, and the client
+library logs each refused list as it retries. Once the role is bound, the
+refresh starts working without a restart.
 
 The discoverer role grants no `devices.update`, `devices.patch` or any other kind, and inherits
 no role. Discovery writes with a JSON merge patch on `devices/status` and an
@@ -205,6 +217,59 @@ to Milo. Against the running Deployment:
 kubectl -n <namespace> exec deploy/fleet-bmc-discovery -- \
   /fleet-bmc-discovery --config=/etc/fleet/bmc-discovery/config.yaml --once
 ```
+
+### Capture a faulty BMC with `--capture`
+
+Run this before you reset a faulty BMC, because a reset clears the evidence:
+
+```sh
+kubectl -n <namespace> exec deploy/fleet-bmc-discovery -- \
+  /fleet-bmc-discovery --config=/etc/fleet/bmc-discovery/config.yaml \
+  --capture=<device namespace>/<device name> > bmc.json
+```
+
+It reads the BMC of one Device over the pinned connection and prints each
+answer as JSON, with its status and any error text. It sends `GET` requests
+only and writes nothing to Milo. The command is part of discovery because
+discovery already runs where the BMC network is reachable, holds the
+credential and checks the approved key. It does not wait for
+`minContactInterval`.
+
+> [!WARNING]
+> Each run reads every System page once. MSI CX171-S4056 controllers on
+> firmware 1.46.20260616 stop serving that page after about 780 reads since
+> they last restarted
+> ([issue 562](https://github.com/datum-cloud/fleet/issues/562)). Do not run
+> it in a loop, or on a server whose reads are being counted.
+
+**What it reads.** The service root, first without the credential and then with
+it, then the Systems, Managers, Chassis, update and task pages and the pages
+under them that hold boot, BIOS, network, storage, virtual media, firmware
+version and reset details. It skips logs, accounts, sessions and certificates.
+It reads no page twice and stops after 150 requests, 16 MiB, 10 minutes or 3
+requests in a row with no reply. After a `401` or `423`, or a `403` for the
+service root, it stops and does not send the credential again, so a capture
+cannot lock the account.
+
+**What it keeps.** Redaction is an allow-list, so anything it does not know is
+replaced:
+
+- Property names, path parts and values stay only when they are in a list of
+  Redfish terms. Error text keeps only listed words.
+- Serial numbers, asset tags, UUIDs, hostnames, user names and addresses are
+  always replaced, whatever they hold.
+- Numbers become `0` unless the property is a known count, size or reading.
+- Maker, model and version text stays, unless it holds an address, a UUID, a
+  serial number found elsewhere in the capture, or a value from the Device
+  record or its credential.
+
+The same original value gets the same replacement everywhere, so links still
+lead to the right page. MAC addresses, IPv4 addresses and UUIDs get synthetic
+ones of the same form.
+
+Read the file before you publish it. The one place a new identifier could
+remain is a maker, model or version field that holds one nothing else reports.
+Then follow [Add a fault](../troubleshooting/bmc-faults.md#add-a-fault).
 
 ## Credential Secrets
 
@@ -467,6 +532,51 @@ is `StaleObservation`.
 - A failed status write keeps the attempt in memory and writes it on the next
   reconcile, without contacting the BMC again before its schedule.
 
+### After a power operation
+
+A failed or interrupted power operation may have changed the server's power.
+Until discovery reads the BMC again, the Machine's power is `Unknown`, for up
+to `interval`. With `refreshAfterPowerOperations`, discovery reads the BMC once
+when that happens.
+
+**Which endings get a read.** Every `DevicePowerOperation` recorded in
+`DeviceCustody` `spec.lastResult` that did not succeed: one that failed, ran
+past its deadline, was withdrawn, was refused by the site, or was never started
+there. These need none:
+
+| Ending | Why |
+| --- | --- |
+| Succeeded | Custody accepts a success only with the power state the site read afterward. |
+| Refused, superseded or expired before admission | Nothing was sent, and custody records no result, so the Machine's power stays known. |
+| A BMC reset | Its result is in `spec.lastBMCResult` and does not make power `Unknown`. |
+
+Installations, wipes and management sessions also leave power `Unknown` until
+the next scheduled read. They are not power operations and this setting does
+not cover them.
+
+**How many reads.** At most one for each operation, across restarts. Any
+attempt recorded in `status.discovery.lastAttemptAt` after the operation's
+`finishedAt` answers it, a failed attempt included. One read is one normal
+discovery pass, so it gets each System page once. The next scheduled read then
+comes `interval` after it.
+
+**What still applies.** The read waits out `minContactInterval`. It does not
+resend a credential the BMC has not accepted. When the last attempt read no
+inventory, the operation adds no read: the next scheduled attempt answers it.
+A read that fails changes neither the backoff nor the next scheduled attempt.
+
+**Clocks.** The custody coordinator stamps `finishedAt` when it records the
+result, and discovery stamps its attempts with its own clock.
+
+- If the coordinator's clock is ahead, discovery waits until its own clock has
+  passed `finishedAt`, then reads once. The read is late by the difference, and
+  scheduled reads continue meanwhile.
+- If discovery's clock is ahead, a read made shortly before the operation ended
+  can look later than it. The operation then gets no read of its own, and the
+  Machine shows what that earlier read found until the next scheduled read.
+- Both times have one-second precision. A read in the same second as
+  `finishedAt` does not count as later, so one more follows.
+
 ## What is read
 
 Service root, then every Manager and every ComputerSystem (up to 16 of each),
@@ -572,8 +682,8 @@ A provider operation that waits with `DiscoveryNotCurrent` because the last
 complete read is too old quotes the reason and message of the read that
 failed, so the operation names the document as well.
 
-Not read: `Chassis`, `NetworkAdapters` and their ports, firmware inventory,
-sessions. Basic authentication is used; no Redfish session is created.
+Not read outside a [capture](#capture-a-faulty-bmc-with---capture): `Chassis`
+and firmware inventory. Never read: `NetworkAdapters` and their ports, sessions. Basic authentication is used; no Redfish session is created.
 
 ## Tests
 

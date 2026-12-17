@@ -418,6 +418,10 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		return nil, nil, err
 	}
 	if hardwareMode() {
+		wipes, err := deviceWipes(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
 		if options.credentialDir == "" {
 			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
 		}
@@ -425,7 +429,14 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if err != nil {
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
-		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
+		networks, err := bmcNetworks()
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(networks) == 0 {
+			ctrl.Log.Info("FLEET_BMC_NETWORKS is unset: the site refuses every BMC assignment until it names the BMC management networks")
+		}
+		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy, networks)
 		runner.Access = withColdReset(withControllerResets(runner.Access, resets), coldReset)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		runner.Kinds[bmcwork.Kind] = bmcwork.Reset{}
@@ -443,6 +454,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		// one before it reads a credential.
 		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
 		runner.Kinds["DeviceDiskWipe"] = redfishwork.HTTPSWipe{Boot: install}
+		runner.Kinds["DeviceWipe"] = redfishwork.HTTPSDeviceWipe{Boot: install, Off: !wipes}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
@@ -480,7 +492,11 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, ControllerResets: resets, ColdReset: coldReset}
+	networks, err := bmcNetworks()
+	if err != nil {
+		return nil, nil, err
+	}
+	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, Networks: networks, ControllerResets: resets, ColdReset: coldReset}
 	// A Redfish site that serves no network boot runs power operations only,
 	// on the target each admitted snapshot names. It needs no installer
 	// artifacts, boot evidence or console capture.
@@ -563,6 +579,17 @@ func serveSessions(runner *site.Runner, config sessionwork.RelayConfig) (string,
 	}
 	runner.Kinds[sessionwork.Kind] = sessionwork.Session{Access: runner.Access, Relay: listener}
 	return config.Endpoint, nil
+}
+
+// bmcNetworks reads FLEET_BMC_NETWORKS, the comma-separated management
+// networks a site's BMCs live in. A hardware site with none refuses every
+// BMC assignment; a Redfish lab site with none reaches any endpoint.
+func bmcNetworks() ([]netip.Prefix, error) {
+	networks, err := site.ParseNetworks(os.Getenv("FLEET_BMC_NETWORKS"))
+	if err != nil {
+		return nil, fmt.Errorf("FLEET_BMC_NETWORKS: %w", err)
+	}
+	return networks, nil
 }
 
 // enrolledAccess is a Redfish site's access with its enrollment. The HTTPS

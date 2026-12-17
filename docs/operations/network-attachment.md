@@ -10,11 +10,33 @@ This page describes the implemented contract. The design is the [server
 networking enhancement][server-networking]. What is still proposed is listed
 under [Implemented versus proposed](#implemented-versus-proposed).
 
+## Limits
+
+The API server refuses a new Machine outside these limits:
+
+| Field | Limit | Reason |
+| --- | --- | --- |
+| Interfaces | 16 | The MachineAllocation's `status.network` records at most 16 |
+| Interface name | 63 characters | The limit of a Device inventory interface and of the allocation's record |
+| Network namespace | 63 characters | The Kubernetes limit |
+| Network name | 253 characters | The Kubernetes limit |
+| Address class name | 63 characters | The limit of the `NetworkInterfaceClaim` |
+
+The `NetworkInterfaceClaim` accepts an interface name of at most 15 characters.
+The API server takes a Machine with a longer name, but the Machine then stays
+`Pending` with the reason `InterfaceNameTooLong` and reserves no capacity. Its
+interfaces cannot change, so create another Machine with a shorter name.
+
+A Machine stored before these limits that exceeds one can still be
+deleted, and it accepts every update that leaves its interfaces unchanged,
+through CRD validation ratcheting, which needs Kubernetes 1.33 or later. Its
+interfaces are immutable, so no update is refused that was allowed before.
+
 ## Before allocation
 
 The Metal provider checks each interface before it reserves capacity:
 
-- the name is unique;
+- the name is unique and at most 15 characters;
 - the Network is in the Machine's namespace, exists, is `Ready` at its
   generation, and carries each requested address family; and
 - the principal the Machine was admitted for may use the Network.
@@ -26,6 +48,7 @@ one of these reasons:
 | --- | --- |
 | `NetworkAttachmentUnsupported` | No network owner is configured, or NSO has no physical attachment mode |
 | `NetworkUseNotAuthorized` | The principal may not use a Network, or no network-use check is configured |
+| `InterfaceNameTooLong` | An interface name is longer than the 15 characters a claim accepts |
 | `NetworkNotReady` | A Network is missing, not ready, or does not carry a requested family |
 
 ## Attachment

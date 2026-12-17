@@ -1,13 +1,12 @@
-import { Badge } from '@datum-cloud/datum-ui/badge';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
-import { Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import { Plus, RefreshCw, Search } from 'lucide-react';
 import { type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useSearchDraft } from '../lib/use-search-draft';
 import { FieldSelect } from './field-select';
+import { FilterField, FilterPanel } from './filter-panel';
 import { sections } from './inventory-navigation';
 import './physical-inventory.css';
 
@@ -63,19 +62,11 @@ export function InventoryToolbar({ section, search = '', onSearch, searchKey, lo
   const active = [hasLocation && location, hasModel && model, hasCapacity && !capacityBlocked && capacity].filter(Boolean).length;
   return <div className="inventory-toolbar">
     <SearchField key={searchKey} section={section} search={search} onSearch={onSearch} />
-    {(hasLocation || hasModel) && <Popover>
-      <PopoverTrigger asChild>
-        <Button type="secondary" theme="borderless" size="small" htmlType="button" disabled={!onLocation && !onModel} aria-label={active ? `Filter, ${active} active` : 'Filter'} icon={<SlidersHorizontal size={16} aria-hidden="true" />}>
-          <span className="inventory-filter-label">Filter</span>{active > 0 && <Badge type="primary" theme="solid" className="inventory-filter-count" aria-hidden="true">{active}</Badge>}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="inventory-filter-panel" aria-label={`Filter ${section.title.toLowerCase()}`}>
-        {hasLocation && <Label className="inventory-filter-field">Facility<FieldSelect aria-label="Filter by facility" value={location} disabled={!onLocation} onValueChange={value => onLocation?.(value)} none="All facilities" options={facilities} /></Label>}
-        {hasCapacity && <Label className="inventory-filter-field">Sale<FieldSelect aria-label="Filter by sale state" value={capacityBlocked ? '' : capacity} disabled={!onCapacity || !!capacityBlocked} onValueChange={value => onCapacity?.(value)} none="All devices" options={capacities} />{capacityBlocked && <span className="inventory-muted" data-testid="inventory-capacity-filter-blocked">{capacityBlocked}</span>}</Label>}
-        {hasModel && <Label className="inventory-filter-field">{section.kind === 'Cable' ? 'Medium' : 'Model'}<FieldSelect aria-label={`Filter by ${modelWord}`} value={model} disabled={!onModel} onValueChange={value => onModel?.(value)} none={section.kind === 'Cable' ? 'All media' : 'All models'} options={models.map(value => ({ value, label: value }))} /></Label>}
-        <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!active || !onClear} onClick={onClear}>Clear filters</Button>
-      </PopoverContent>
-    </Popover>}
+    {(hasLocation || hasModel) && <FilterPanel label={`Filter ${section.title.toLowerCase()}`} active={active} disabled={!onLocation && !onModel} onClear={onClear}>
+      {hasLocation && <FilterField label="Facility"><FieldSelect aria-label="Filter by facility" value={location} disabled={!onLocation} onValueChange={value => onLocation?.(value)} none="All facilities" options={facilities} /></FilterField>}
+      {hasCapacity && <FilterField label="Sale"><FieldSelect aria-label="Filter by sale state" value={capacityBlocked ? '' : capacity} disabled={!onCapacity || !!capacityBlocked} onValueChange={value => onCapacity?.(value)} none="All devices" options={capacities} />{capacityBlocked && <span className="inventory-muted" data-testid="inventory-capacity-filter-blocked">{capacityBlocked}</span>}</FilterField>}
+      {hasModel && <FilterField label={section.kind === 'Cable' ? 'Medium' : 'Model'}><FieldSelect aria-label={`Filter by ${modelWord}`} value={model} disabled={!onModel} onValueChange={value => onModel?.(value)} none={section.kind === 'Cable' ? 'All media' : 'All models'} options={models.map(value => ({ value, label: value }))} /></FilterField>}
+    </FilterPanel>}
     <div className="inventory-toolbar-actions">
       <Button type="secondary" theme="borderless" size="icon" htmlType="button" disabled={!onRetry} onClick={onRetry} aria-label="Refresh inventory" title="Refresh inventory" icon={<RefreshCw size={16} aria-hidden="true" />} />
       {management ?? <CreatePlaceholder section={section} />}

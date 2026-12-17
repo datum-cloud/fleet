@@ -22,6 +22,11 @@ const NoDigestKey = "the coordinator holds no bootstrap digest key, so it cannot
 // Secret resolved while this deployment carries no bootstrap payloads.
 const NoBootstrapSecretYet = "this Fleet deployment does not carry bootstrap data to its sites yet; create the installation without bootstrapSecretRef"
 
+// CustomerBootstrapUnsupported is the refusal for a customer's Installation
+// that names first-boot data, at create and by the manager alike. Nothing has
+// looked for the Secret.
+const CustomerBootstrapUnsupported = "Fleet does not support first-boot data on Machines yet, so it did not read the Secret in spec.bootstrapConfigRef or install anything. Create a new Installation without spec.bootstrapConfigRef."
+
 // ReasonBootstrapUnverified: the installer's written status did not carry
 // the admitted bootstrap digest, so the worker did not boot the disk.
 const ReasonBootstrapUnverified = "BootstrapUnverified"

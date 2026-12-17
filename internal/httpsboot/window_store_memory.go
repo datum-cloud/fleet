@@ -88,7 +88,9 @@ func (m *memoryWindows) Create(_ context.Context, window Window, secrets WindowS
 		if !other.window.Live(admission.Now) {
 			continue
 		}
-		live++
+		if other.window.HoldsSlot(admission.Now) {
+			live++
+		}
 		if other.window.Holds(window.Device, window.MACs) {
 			return Window{}, ErrStoreHeld
 		}

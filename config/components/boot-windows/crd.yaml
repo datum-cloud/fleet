@@ -37,6 +37,7 @@ spec:
         # that was written is never removed.
         - {rule: '!has(oldSelf.status) || has(self.status)', message: a window's status is never removed}
         - {rule: '!has(self.status) || !has(self.status.reportPhase) || (has(self.spec.requireDiskBoot) && self.spec.requireDiskBoot)', message: only a window that requires a disk boot has a report phase}
+        - {rule: "!has(self.status) || !has(self.status.erase) || self.spec.purpose == 'Erase'", message: only an erase window has an erase status}
         properties:
           apiVersion: {type: string}
           kind: {type: string}
@@ -52,9 +53,11 @@ spec:
             - {rule: "self.purpose != 'BurnIn' || !has(self.osImage)", message: a burn-in window serves no OS image}
             - {rule: "self.purpose != 'Wipe' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: a wipe window does not boot the installed disk}
             - {rule: "self.purpose != 'Wipe' || !has(self.osImage)", message: a wipe window serves no OS image}
+            - {rule: "self.purpose != 'Erase' || !has(self.requireDiskBoot) || !self.requireDiskBoot", message: an erase window does not boot the installed disk}
+            - {rule: "self.purpose != 'Erase' || !has(self.osImage)", message: an erase window serves no OS image}
             required: [purpose, deviceRef, operation, fence, macs, loaderDigest, imageDigest, bootRootSHA256, bootAddress, openedAt, fetchExpires, reportExpires, requestDigest, bootSecretSHA256, capabilitySHA256, reportTokenSHA256]
             properties:
-              purpose: {type: string, enum: [Install, BurnIn, Wipe]}
+              purpose: {type: string, enum: [Install, BurnIn, Wipe, Erase]}
               # The Device in the provider project the site worker reads it
               # from. No object UID.
               deviceRef:
@@ -122,6 +125,14 @@ spec:
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.report) || (has(self.burnIn) && has(self.burnIn.report) && self.burnIn.report == oldSelf.burnIn.report)', message: an accepted burn-in report never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.reportReceivedAt) || (has(self.burnIn) && has(self.burnIn.reportReceivedAt) && self.burnIn.reportReceivedAt == oldSelf.burnIn.reportReceivedAt)', message: a burn-in report's arrival time never changes}
             - {rule: '!has(oldSelf.burnIn) || !has(oldSelf.burnIn.from) || (has(self.burnIn) && has(self.burnIn.from) && self.burnIn.from == oldSelf.burnIn.from)', message: a burn-in report's source never changes}
+            - {rule: '!has(oldSelf.erase) || has(self.erase)', message: an erase status is never removed}
+            # Ready, then Erasing, then Erased. Failed may follow either of
+            # the first two. Erased and Failed are final.
+            - {rule: "!has(oldSelf.erase) || !has(self.erase) || (oldSelf.erase.state in ['Erased', 'Failed'] ? self.erase == oldSelf.erase : (oldSelf.erase.state == 'Ready' || self.erase.state != 'Ready'))", message: an erase state never goes backwards and a final one never changes}
+            - {rule: '!has(oldSelf.erase) || !has(self.erase) || self.erase.run == oldSelf.erase.run', message: an erase belongs to one start of the installer}
+            - {rule: '!has(oldSelf.erase) || !has(oldSelf.erase.authorizedAt) || (has(self.erase) && has(self.erase.authorizedAt) && self.erase.authorizedAt == oldSelf.erase.authorizedAt)', message: an erase is authorized once}
+            - {rule: "!has(self.erase) || !(self.erase.state in ['Erasing', 'Erased']) || has(self.erase.authorizedAt)", message: only an authorized erase writes}
+            - {rule: "!has(self.erase) || self.erase.state != 'Erased' || (has(self.erase.disks) && size(self.erase.disks) > 0 && self.erase.disks.all(d, d.writtenBytes == d.sizeBytes && d.verifiedBytes == d.sizeBytes))", message: a finished erase wrote and read back every byte}
             - {rule: "!has(oldSelf.reportPhase) || (has(self.reportPhase) && (self.reportPhase == oldSelf.reportPhase || oldSelf.reportPhase == 'AwaitingDiskBoot'))", message: a report phase never goes backwards}
             - {rule: '!has(oldSelf.report) || (has(self.report) && self.report == oldSelf.report)', message: an accepted report never changes}
             - {rule: '(has(self.duplicates) ? self.duplicates : 0) >= (has(oldSelf.duplicates) ? oldSelf.duplicates : 0)', message: the duplicate report counter never decreases}
@@ -212,6 +223,27 @@ spec:
                       passes: {type: integer, format: int64, minimum: 0}
                   reportReceivedAt: {type: string, format: date-time}
                   from: {type: string, minLength: 1, maxLength: 45}
+              # Absent until the installer of an erase window posts.
+              erase:
+                type: object
+                required: [run, state]
+                properties:
+                  run: {type: string, pattern: '^[0-9a-f]{16}$'}
+                  state: {type: string, enum: [Ready, Erasing, Erased, Failed]}
+                  code: {type: string, pattern: '^[a-z-]{1,32}$'}
+                  authorizedAt: {type: string, format: date-time}
+                  lastStatusAt: {type: string, format: date-time}
+                  disks:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      required: [serial, sizeBytes, writtenBytes, verifiedBytes]
+                      properties:
+                        serial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
+                        sizeBytes: {type: integer, format: int64, minimum: 1}
+                        writtenBytes: {type: integer, format: int64, minimum: 0}
+                        verifiedBytes: {type: integer, format: int64, minimum: 0}
               # Absent on a window that requires a disk boot reads as
               # AwaitingDiskBoot: a create stores no status.
               reportPhase: {type: string, enum: [AwaitingDiskBoot, DiskBootObserved]}

@@ -21,10 +21,10 @@ jobs:
   # rest shard takes every package the others do not name, so a new package
   # is always tested. The custody, allocation, staging and redfishwork
   # packages run their tests one after another, so their tests are dealt
-  # round-robin across shards: three for custody, four for allocation and two
-  # each for staging and redfishwork.
-  # Allocation's tests take about 19 minutes together, so each of its four
-  # shards takes up to about five and a half, well inside go test's
+  # round-robin across shards: three for custody, six for allocation, four for
+  # staging and two for redfishwork.
+  # Allocation's and staging's tests take about 35 and 23 minutes together, so
+  # each of their shards takes up to about six and a half, inside go test's
   # ten-minute package timeout. Add a shard before one comes near it.
   # -count=1 keeps a restored cache from replaying results, and a skipped test
   # fails the shard: every skip in this repository means a missing tool or
@@ -40,12 +40,16 @@ jobs:
         - {shard: custody-1, packages: custody, part: 1, parts: 3}
         - {shard: custody-2, packages: custody, part: 2, parts: 3}
         - {shard: custody-3, packages: custody, part: 3, parts: 3}
-        - {shard: allocation-1, packages: allocation, part: 1, parts: 4}
-        - {shard: allocation-2, packages: allocation, part: 2, parts: 4}
-        - {shard: allocation-3, packages: allocation, part: 3, parts: 4}
-        - {shard: allocation-4, packages: allocation, part: 4, parts: 4}
-        - {shard: staging-1, packages: staging, part: 1, parts: 2}
-        - {shard: staging-2, packages: staging, part: 2, parts: 2}
+        - {shard: allocation-1, packages: allocation, part: 1, parts: 6}
+        - {shard: allocation-2, packages: allocation, part: 2, parts: 6}
+        - {shard: allocation-3, packages: allocation, part: 3, parts: 6}
+        - {shard: allocation-4, packages: allocation, part: 4, parts: 6}
+        - {shard: allocation-5, packages: allocation, part: 5, parts: 6}
+        - {shard: allocation-6, packages: allocation, part: 6, parts: 6}
+        - {shard: staging-1, packages: staging, part: 1, parts: 4}
+        - {shard: staging-2, packages: staging, part: 2, parts: 4}
+        - {shard: staging-3, packages: staging, part: 3, parts: 4}
+        - {shard: staging-4, packages: staging, part: 4, parts: 4}
         - {shard: redfishwork-1, packages: redfishwork, part: 1, parts: 2}
         - {shard: redfishwork-2, packages: redfishwork, part: 2, parts: 2}
         - {shard: api, packages: api, part: 1, parts: 1}
@@ -141,6 +145,7 @@ jobs:
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -222,6 +227,8 @@ jobs:
     - run: ./hack/boot-https/test-check-boot-notices.sh
     - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh
     - run: ./hack/test-validate-workflows.sh
+    - run: shellcheck -S warning hack/notice-importer-schema.sh hack/test-notice-importer-schema.sh
+    - run: ./hack/test-notice-importer-schema.sh
     - run: ./hack/boot-https/check-root-fingerprints
   # Builds the whole HTTPS boot image for both platforms, twice and without
   # cache, against a throwaway root whose key is deleted at once, and fails
@@ -248,6 +255,7 @@ jobs:
         build: [1, 2]
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     - env:
         ROOT: ${{ needs.boot-https-root.outputs.pem }}
       run: base64 -d <<<"$ROOT" > "$RUNNER_TEMP/fixture-root.pem"
@@ -286,6 +294,7 @@ jobs:
     timeout-minutes: 35
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: true}
     - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2

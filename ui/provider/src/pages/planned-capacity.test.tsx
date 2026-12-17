@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chooseValue, openSelect } from '../test/field-select';
+import { chooseValue, openSelect, selectOptions } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -137,6 +137,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The planned-slot dropdown in the Filter panel, opening the panel when it is closed. */
+function plannedFilter(): HTMLElement {
+  const button = screen.getByTestId('fleet-plugin-filter-button');
+  if (button.getAttribute('data-state') !== 'open') fireEvent.click(button);
+  return screen.getByRole('combobox', { name: 'Filter by planned slot' });
+}
+
 describe('Planned servers on the Servers page', () => {
   it('lists each planned slot with its place, expected model and delivery state, and the arrived server on its slot row', async () => {
     renderPage();
@@ -155,10 +162,10 @@ describe('Planned servers on the Servers page', () => {
     // The arrived Device is its slot's candidate, never a row of its own, and a planned server has no "No device record" mark.
     expect(within(table).queryByText('Arrived GPU 01')).toBeNull();
     expect(within(table).queryByTestId('fleet-plugin-capacity-no-device')).toBeNull();
-    // Outstanding, arrived and mismatched planned servers are counted beside the filters; a count filters to its state.
-    const counts = screen.getByTestId('fleet-plugin-planned-counts');
-    expect(within(counts).getAllByRole('button').map((button) => button.textContent)).toEqual(['Mismatch 1', 'Arrived 1', 'Awaiting delivery 1', 'Planned 1']);
-    fireEvent.click(within(counts).getByRole('button', { name: 'Arrived 1' }));
+    // No quick-filter buttons count planned slots; the planned-slot filter in the filter row reaches each delivery state.
+    expect(screen.queryByTestId('fleet-plugin-planned-counts')).toBeNull();
+    expect(selectOptions(plannedFilter()).map((option) => option.text)).toEqual(['All planned slots', 'Mismatch', 'Arrived', 'Awaiting delivery', 'Planned', 'Unknown']);
+    chooseValue(plannedFilter(), 'arrived');
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
   });
 
@@ -167,10 +174,10 @@ describe('Planned servers on the Servers page', () => {
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     await within(table).findByText('GPU slot U24');
     // Planned slots are chosen by their delivery state; a stage or health a server has never selects one.
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by planned slot' }), 'mismatch');
+    chooseValue(plannedFilter(), 'mismatch');
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
     expect(within(row('GPU slot U22')).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent(/^Mismatch$/);
-    chooseValue(screen.getByRole('combobox', { name: 'Filter by planned slot' }), '');
+    chooseValue(plannedFilter(), '');
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(6));
   });
 

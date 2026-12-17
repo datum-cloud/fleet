@@ -30,7 +30,7 @@ export function FieldSelect({ value, onValueChange, options = [], groups = [], n
   required?: boolean; disabled?: boolean; className?: string;
   id?: string; title?: string;
   'aria-label'?: string; 'aria-describedby'?: string;
-  'data-problem'?: string; 'data-attention'?: string;
+  'data-problem'?: string; 'data-attention'?: string; 'data-facet'?: string;
 }) {
   // An option cannot carry the empty value; that is `none`.
   const item = (option: FieldOption) => option.value && <SelectItem key={option.value} value={option.value} data-value={option.value} disabled={option.disabled} title={option.hint} className={option.attention ? 'inventory-option-attention' : undefined}>{option.label}</SelectItem>;

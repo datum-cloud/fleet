@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -55,6 +56,9 @@ var (
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
+	// ErrInstalling means another installation for the same allocation has
+	// not ended, so no new one is created yet.
+	ErrInstalling = errors.New("another installation for the allocation has not finished")
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
@@ -206,10 +210,11 @@ type Allocator struct {
 	BootInterface string
 	TargetDisks   []string
 	PhysicalHTTPS bool
-	// UnverifiedHandoff binds a physical server without a verified wipe.
-	// The site has no worker that wipes physical drives yet, so no server
-	// can show one. The allocation then records no clean handoff, and the
-	// coordinator admits its installations only under the same setting.
+	// UnverifiedHandoff binds a physical server that nobody has held yet
+	// without a verified wipe: only a release makes one, so a new server
+	// can show none. The allocation then records no clean handoff, and the
+	// coordinator admits its installations only under the same setting. A
+	// server with an earlier holder needs the wipe whatever this says.
 	UnverifiedHandoff bool
 	// AllocationOnly names the Devices this allocator binds without boot
 	// or install inputs. Their allocations pin neither, so no installation
@@ -257,6 +262,10 @@ var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, t
 // delivery declaration, so no method is selected yet.
 var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
 
+// ErrSiteUnreachable means a serving site could not be asked for its delivery
+// declaration. It wraps the cause, which can name the site's address.
+var ErrSiteUnreachable = errors.New("allocation: a serving site could not be reached")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
@@ -267,7 +276,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	if err != nil {
-		return ops.DeliveryInput{}, err
+		return ops.DeliveryInput{}, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
 	}
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown
@@ -392,6 +401,10 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 // claim claims custody for an existing allocation. It returns true when the
 // allocation holds its Device. An allocation that never held it is deleted
 // when another holder took the Device, so the caller selects again.
+//
+// A claim that returns an error may still have been stored, with only its
+// answer lost. It is undone at once if the allocation is over, because a retry
+// finds the Device already held and cannot tell that nothing ran.
 func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	switch allocation.Status.Phase {
 	case fleetv1.AllocationReleasing, fleetv1.AllocationReleased:
@@ -414,6 +427,8 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		}
 	}
 	uid := types.UID(allocation.Labels[fleetv1.LabelDeviceUID])
+	var free *ops.DeviceCustody
+	took := func(before *ops.DeviceCustody) { free = before }
 	var err error
 	// An adopted server is claimed with no clean handoff: its disks hold
 	// its own consumer's workload, not another tenant's.
@@ -421,26 +436,89 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		proof := allocation.Spec.CleanHandoff
 		switch {
 		case proof != nil:
-			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
+			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence, took)
 		case a.UnverifiedHandoff:
-			err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+			err = a.Custody.ClaimNeverHeld(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 		default:
 			return false, ErrPhysicalInputs
 		}
 	} else {
-		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 	}
 	switch {
 	case err == nil:
-		return true, a.setPhase(ctx, allocation, fleetv1.AllocationActive)
+		err := a.activate(ctx, allocation, free)
+		return err == nil, err
 	case !errors.Is(err, custody.ErrUnavailable):
+		if free != nil {
+			err = errors.Join(err, a.Custody.Unclaim(ctx, free, allocation.Name))
+		}
 		return false, err
 	case allocation.Status.Phase == fleetv1.AllocationActive:
 		return false, ErrCustodyLost
 	}
+	log.FromContext(ctx).Info("custody refused the claim", "allocation", allocation.Name, "device", allocation.Spec.DeviceRef.Name, "error", err.Error())
 	// No effect ran under this allocation: it never held the Device.
 	return false, a.withdraw(ctx, allocation)
 }
+
+// activate makes an allocation that custody now names Active. The claim rests
+// on the allocation as it was read, and another manager, or a reclaim, may
+// have released it since. So the allocation is read again after the claim: a
+// claim made for an allocation that is already Released or deleted is undone,
+// because nothing else would free the server. One that is still Releasing is
+// left to its release, which looks at custody again when it ends. The name of
+// a deleted allocation can be in use again for another Device, and that
+// allocation is not the one claimed for.
+//
+// The quota of a Released allocation is returned here, because this pass may
+// have reserved it again after the release returned it. The quota of a deleted
+// allocation stays: a withdrawn allocation is deleted too, while its Machine is
+// live. ReleaseMachine returns it once the Machine is not.
+//
+// free is custody as the claim found it, or nil when the allocation already
+// held the Device.
+func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAllocation, free *ops.DeviceCustody) error {
+	if free == nil && allocation.Status.Phase == fleetv1.AllocationActive {
+		return nil
+	}
+	var err error
+	for range maxActivations {
+		current := &fleetv1.MachineAllocation{}
+		err = a.Provider.Get(ctx, client.ObjectKeyFromObject(allocation), current)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		released := current.Status.Phase == fleetv1.AllocationReleased
+		if err != nil || released || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
+			if free != nil {
+				if err := a.Custody.Unclaim(ctx, free, allocation.Name); err != nil {
+					return err
+				}
+			}
+			if released {
+				if err := a.releaseQuota(ctx, allocation, Owner(allocation)); err != nil {
+					return err
+				}
+			}
+			return ErrReleased
+		}
+		if current.Status.Phase == fleetv1.AllocationReleasing {
+			return ErrReleased
+		}
+		if err = a.setPhase(ctx, current, fleetv1.AllocationActive); err == nil {
+			*allocation = *current
+			return nil
+		} else if !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// maxActivations bounds how often activate reads an allocation that keeps
+// changing. The caller retries after that.
+const maxActivations = 5
 
 var errStorageUnread = errors.New("waiting for discovery to read the server's storage")
 
@@ -665,7 +743,7 @@ func inLocation(capacity *fleetv1.MachineCapacity, location string) bool {
 // incarnation, holder None and no active operation.
 func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 	spec := state.Spec
-	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
+	return !custody.Ending(state) && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
 		spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
@@ -728,8 +806,11 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 		// A clean handoff proves a server was wiped of the last tenant's
 		// data. An adopted server holds its own consumer's workload, and
 		// wiping it would destroy that workload.
-		if !a.UnverifiedHandoff && adoption == nil {
+		if adoption == nil {
 			handoff, err = a.cleanHandoff(ctx, device, policy, drives)
+			if errors.Is(err, ErrPhysicalInputs) && a.UnverifiedHandoff {
+				err = a.neverHeld(ctx, device, err)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -828,6 +909,9 @@ type Installation struct {
 	Consumer client.Reader
 	// Current is the Machine's current installation, or empty.
 	Current string
+	// History is the allocation's other installations, as History returned
+	// them. Nil makes Install read them.
+	History *History
 	// Image is the provider image the catalog resolved for the
 	// Installation. Install checks it against the allocation's hardware
 	// and retains its digest on the operation.
@@ -891,13 +975,32 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	// An existing installation keeps the delivery and boot address it was
 	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
-	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+	err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing)
+	if err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
 		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	history := request.History
+	if history == nil {
+		if history, err = a.History(ctx, allocation, name); err != nil {
+			return nil, err
+		}
+	}
+	if history.Unended != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInstalling, history.Unended.Name)
+	}
+	// Current is what the caller read on the Machine, which can be behind
+	// what the server runs. An installation made before its Installation's
+	// name was recorded is not compared here.
+	if history.Current != nil {
+		if recorded := history.Current.Annotations[ops.AnnotationInstallationName]; recorded != "" && recorded != request.Current {
+			return nil, ErrPredecessor
+		}
+	}
+	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(history.Last)}
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
@@ -948,6 +1051,47 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return nil, err
 	}
 	return operation, nil
+}
+
+// History is what an allocation's installations did to its server.
+type History struct {
+	// Current is the installation the server runs, or nil.
+	Current *ops.DeviceInstallation
+	// Last is the last that ended and may have changed the server, or nil.
+	// It is Current unless a later one failed.
+	Last *ops.DeviceInstallation
+	// Unended is one that has not ended, or nil.
+	Unended *ops.DeviceInstallation
+}
+
+// History reads the allocation's installations. It leaves out the one named
+// except, which a concurrent request for the same Installation may have
+// created since the caller looked it up. A list cannot keep two callers from
+// both creating an installation; custody admission, which checks the
+// predecessor each records, decides between them.
+func (a *Allocator) History(ctx context.Context, allocation *fleetv1.MachineAllocation, except string) (*History, error) {
+	var list ops.DeviceInstallationList
+	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace), client.MatchingLabels(operationLabels(allocation))); err != nil {
+		return nil, err
+	}
+	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
+	history := &History{Current: custody.CurrentInstallation(list.Items, allocation.Name), Last: custody.LastRun(list.Items, allocation.Name)}
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {
+			history.Unended = operation
+		}
+	}
+	return history, nil
+}
+
+// SkewMargin is how far apart the API server's clock and the coordinator's
+// may be.
+func (a *Allocator) SkewMargin() time.Duration {
+	if a.Custody == nil {
+		return custody.DefaultSkewMargin
+	}
+	return a.Custody.SkewMargin()
 }
 
 // sameInstallation returns an existing installation only if it is the one

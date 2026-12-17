@@ -21,6 +21,13 @@ integration as a bug.
 | Milo live acceptance returns nonzero or reports `Blocked` | The current harness does not run the live scenario; valid preflight cannot establish `Passed`. Invalid configuration yields `NotRun` evidence when possible | [Acceptance commands](../../test/acceptance/milo/README.md#commands) |
 | Acceptance evidence cannot be written or verified | Check the absent-or-empty destination, file permissions, symlink restrictions, and exact three-file evidence contract | [Acceptance evidence](../../test/acceptance/milo/README.md#evidence) |
 
+## BMC faults
+
+The [BMC fault catalog](bmc-faults.md) lists the faults real BMCs have shown,
+by vendor, model and firmware, and says whether Fleet's fix has worked on the
+affected hardware. Before you reset a faulty BMC,
+[capture what it answers](../operations/bmc-discovery.md#capture-a-faulty-bmc-with---capture).
+
 ## Recover safely
 
 If you cannot verify an operation or cleanup result, treat it as unknown, not

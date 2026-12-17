@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -22,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Sites reports what each site serving a Device has stored. The site
@@ -77,8 +79,9 @@ type Config struct {
 	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
 	// UnverifiedHandoff admits a physical HTTPS installation for an
-	// allocation that records no clean handoff. It matches the allocator's
-	// setting of the same name, for a site with no physical wipe worker.
+	// allocation that records no clean handoff, while no record shows that
+	// the server had an earlier holder. It matches the allocator's setting
+	// of the same name.
 	UnverifiedHandoff bool
 }
 
@@ -123,6 +126,8 @@ type Coordinator struct {
 	BootstrapKey *sealed.DigestKey
 	// Now is the clock. Tests inject one.
 	Now func() time.Time
+
+	unheld sync.Map
 }
 
 func (c *Coordinator) now() time.Time {
@@ -133,6 +138,9 @@ func (c *Coordinator) now() time.Time {
 }
 
 func (c *Coordinator) config() Config { return c.Config.withDefaults() }
+
+// SkewMargin is how far apart the coordinator allows two clocks to be.
+func (c *Coordinator) SkewMargin() time.Duration { return c.config().SkewMargin }
 
 // Outcome reports what one reconcile did.
 type Outcome struct {
@@ -165,7 +173,15 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	done := custody.Spec.ActiveOperation == nil && (holder == ops.HolderRetired || (device == nil && holder == ops.HolderNone))
 	// Deleting custody only removes the finalizer once it is done. Until
 	// then custody keeps working, so deadlines still pass.
+	//
+	// Custody of a server an allocation held is kept, whoever deletes it: it
+	// is what shows that the server was used once it is registered again.
 	if !custody.DeletionTimestamp.IsZero() && done {
+		if outcome, err := c.markHeld(ctx, custody, device); err != nil || outcome.Changed {
+			return outcome, err
+		}
+	}
+	if !custody.DeletionTimestamp.IsZero() && done && custody.Spec.Held == nil {
 		if slices.Contains(custody.Finalizers, ops.CustodyFinalizer) {
 			custody.Finalizers = slices.DeleteFunc(custody.Finalizers, func(f string) bool { return f == ops.CustodyFinalizer })
 			return c.writeCustody(ctx, custody)
@@ -185,6 +201,9 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	}
 	if device == nil {
 		if done {
+			if outcome, err := c.markHeld(ctx, custody, device); err != nil || outcome.Changed || custody.Spec.Held != nil {
+				return outcome, err
+			}
 			if err := c.Client.Delete(ctx, custody, client.Preconditions{UID: &custody.UID, ResourceVersion: &custody.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return Outcome{}, err
 			}
@@ -196,6 +215,11 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	// admitted against the earlier one still runs.
 	if custody.Spec.ActiveOperation == nil && custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		setDeviceUID(custody, device)
+		// A Device registered again under a retired one's name finds the
+		// custody that was kept for its mark, and its server is in service.
+		if custody.Spec.Holder.Type == ops.HolderRetired && custody.Spec.Held != nil && inventory.LifecycleOf(device) != inventory.DeviceRetired {
+			custody.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+		}
 		return c.writeCustody(ctx, custody)
 	}
 	var requeue time.Duration
@@ -208,6 +232,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		},
 		func() (Outcome, error) { return c.settleHolder(ctx, custody, device) },
 		func() (Outcome, error) { return c.admit(ctx, custody, device) },
+		func() (Outcome, error) { return c.markHeld(ctx, custody, device) },
 	}
 	for _, step := range steps {
 		outcome, err := step()
@@ -231,8 +256,12 @@ func (c *Coordinator) create(ctx context.Context, device *inventory.Device) (Out
 	if err != nil {
 		return Outcome{}, err
 	}
+	held, err := c.heldMark(ctx, device.Name, holder, device)
+	if err != nil {
+		return Outcome{}, err
+	}
 	custody := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: device.Namespace, Finalizers: []string{ops.CustodyFinalizer}},
-		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder}}
+		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder, Held: held}}
 	setDeviceUID(custody, device)
 	if err := c.Client.Create(ctx, custody); err != nil && !apierrors.IsAlreadyExists(err) {
 		return Outcome{}, err
@@ -890,7 +919,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
-	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval,
+	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval, SkewMargin: cfg.SkewMargin,
 		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets, UnverifiedHandoff: cfg.UnverifiedHandoff}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.
@@ -911,6 +940,10 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
 		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission)); refusal != nil {
+			if refusal.Detail != "" {
+				log.FromContext(ctx).Info("the operation is not admitted", "device", device.Name, "kind", kind.GVK.Kind, "operation", operation.GetName(),
+					"reason", refusal.Reason, "detail", refusal.Detail, "undecided", refusal.Retry)
+			}
 			// An undecided check is not a refusal: every row waits for
 			// it, and a staff operation still expires if it is never
 			// admitted.

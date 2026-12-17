@@ -125,3 +125,45 @@ func TestAnInstallationNameHeldByAnotherOperationIsAConflict(t *testing.T) {
 		}
 	}
 }
+
+// TestInstallChecksWhatTheServerRuns gives Install a Machine's current
+// installation that is behind what the operations show.
+func TestInstallChecksWhatTheServerRuns(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}
+	allocation := &fleetv1.MachineAllocation{
+		ObjectMeta: metav1.ObjectMeta{Name: "alloc-example", Labels: map[string]string{fleetv1.LabelDeviceUID: "device-1"}},
+		Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: meta.Name}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+			Hardware: fleetv1.Hardware{CPU: fleetv1.HardwareCPU{Architecture: "amd64"}, Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}}},
+		Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive},
+	}
+	for name, test := range map[string]struct {
+		phase            ops.Phase
+		expects, current string
+		want             error
+	}{
+		"another finished since the Machine was read": {ops.PhaseSucceeded, "", "", ErrPredecessor},
+		"it names the one that finished":              {ops.PhaseSucceeded, "ran", "ran", nil},
+		"another has not ended":                       {ops.PhaseVerifying, "", "", ErrInstalling},
+		"another failed before admission":             {ops.PhaseFailed, "", "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example-install-ran", Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: "device-1"}, Annotations: map[string]string{ops.AnnotationInstallationName: "ran"}}, Status: ops.OperationStatus{Phase: test.phase}}
+			ran.Spec.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: allocation.Name}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&inventory.Device{ObjectMeta: meta}, &ops.DeviceCustody{ObjectMeta: meta}, ran).Build()
+			installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Name: "next", Namespace: "default", UID: "installation-2"}, Spec: fleetv1.InstallationSpec{ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
+			if test.expects != "" {
+				installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: test.expects}
+			}
+			a := &Allocator{Provider: c, Namespace: "default", Sites: installTestSite{offering{methods: custody.NetworkBootOnly}}}
+			if _, err := a.Install(context.Background(), allocation, Installation{Installation: installation, Current: test.current, Image: image()}); !errors.Is(err, test.want) {
+				t.Fatalf("err = %v, want %v", err, test.want)
+			}
+		})
+	}
+}

@@ -286,6 +286,7 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   NetworkAttachmentUnsupported: { staff: { label: 'Network not supported', sentence: "The server's site cannot attach the requested network." } },
   NetworkUseNotAuthorized: { staff: { label: 'Network not permitted', sentence: 'The project may not use the requested network.' } },
   NetworkNotReady: { staff: { label: 'Network not ready', sentence: 'The requested network is not ready.' } },
+  InterfaceNameTooLong: { staff: { label: 'Interface name too long', sentence: 'A requested network interface has a name longer than 15 characters.' } },
   AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
   NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
   // Installation (internal/standalone/runner.go writes Installing on Ready)
@@ -356,6 +357,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   DiscoveryNotCurrent: 'Discovery stale',
   IdentityChanged: 'Identity changed',
   CustodyMissing: 'No custody record',
+  WipeProofEnded: 'Keep out of use',
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',
@@ -378,7 +380,7 @@ export const OPERATION_WORDS = {
 } as const;
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
-/** The facets in the sidebar, in order, with their headings. */
+/** The facets in the Filter panel, in order, with their labels. */
 export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
@@ -528,13 +530,12 @@ export const SERVER_LIST_WORDS = {
   model: 'Model',
   next: 'Next step',
   groupBy: 'Group by',
-  filters: 'Filters',
   copyLink: 'Copy link',
   copied: 'Link copied',
   copyFailed: "Couldn't copy the link",
   servers: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
-  showMore: (count: number) => `Show ${count.toLocaleString('en-US')} more`,
-  clear: 'Clear',
+  /** A facet's dropdown with no option chosen. */
+  allOptions: 'All',
   stageTotals: 'Servers by stage',
   /** When the summaries were last read: "Updated 40 s ago". */
   updated: (age: string) => `Updated ${age} ago`,

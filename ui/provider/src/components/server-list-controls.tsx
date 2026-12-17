@@ -1,16 +1,12 @@
 // The Servers list's controls at fleet scale: built-in view tabs, Copy link,
-// Group by, and the facet sidebar with counts (asset-clarity §3, slice P1).
+// Group by, and the facets with counts in the Filter panel (asset-clarity §3, slice P1).
 // Every control writes the address, so a copied link reproduces the list.
 
 import { Button } from '@datum-cloud/datum-ui/button';
-import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
-import { Label } from '@datum-cloud/datum-ui/label';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@datum-cloud/datum-ui/collapsible';
-import { useBreakpoint, useCopyToClipboard } from '@datum-cloud/datum-ui/hooks';
+import { useCopyToClipboard } from '@datum-cloud/datum-ui/hooks';
 import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { ChevronDown, ChevronUp, Link2 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { Link2 } from 'lucide-react';
 import { Link } from 'react-router';
 import {
   SERVER_FACET_WORDS,
@@ -23,7 +19,7 @@ import {
 } from '../../../shared/wording';
 import { GROUP_KEYS, VIEW_KEYS, type FacetOption } from '../lib/server-facets';
 import { FieldSelect } from './field-select';
-import { Panel } from './fleet-ui';
+import { FilterSelect } from './filter-panel';
 import './server-list.css';
 
 const count = (value: number) => value.toLocaleString('en-US');
@@ -85,66 +81,25 @@ export function GroupBySelect({ value, onChange }: { value: ServerGroupKey; onCh
   );
 }
 
-/** A facet shows this many options before "Show more". */
-const FACET_SHOWN = 8;
-
-function Facet({ facet, options, onToggle }: { facet: ServerFacetKey; options: FacetOption[]; onToggle: (facet: ServerFacetKey, key: string) => void }) {
-  const [all, setAll] = useState(false);
-  const id = useId();
-  // Selected options always show, even past the cut.
-  const shown = all ? options : options.filter((option, index) => index < FACET_SHOWN || option.selected);
-  const hidden = options.length - shown.length;
-  return (
-    <section className="flex flex-col gap-1" aria-labelledby={`${id}-heading`} data-testid="fleet-plugin-server-facet" data-facet={facet}>
-      <Text as="h3" id={`${id}-heading`} size="xs" weight="semibold" textColor="muted" className="uppercase tracking-wide">{SERVER_FACET_WORDS[facet]}</Text>
-      <ul className="flex flex-col">
-        {shown.map((option) => {
-          const inputId = `${id}-${option.key}`;
-          return (
-            <li key={option.key} className="fleet-facet-option flex items-center gap-2 py-1">
-              <Checkbox id={inputId} checked={option.selected} onCheckedChange={() => onToggle(facet, option.key)} data-value={option.key} />
-              <Label htmlFor={inputId} className="min-w-0 flex-1 cursor-pointer font-normal">{option.label}</Label>
-              <Text size="xs" textColor="muted" className="tabular-nums" data-testid="fleet-plugin-server-facet-count" data-value={option.key}>{count(option.count)}</Text>
-            </li>
-          );
-        })}
-      </ul>
-      {hidden > 0 && (
-        <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={() => setAll(true)}>
-          {SERVER_LIST_WORDS.showMore(hidden)}
-        </Button>
-      )}
-    </section>
-  );
-}
-
 /**
- * Facets with counts. On a phone the sidebar folds behind a Filters button
- * above the table, saying how many filters apply.
+ * One labelled multi-select per facet, for the Filter panel. Each option
+ * carries the number of servers it would show given every other filter;
+ * options chosen in one facet are OR'd, facets are AND'd.
  */
-export function FacetSidebar({ facets, active, onToggle, onClear }: { facets: { facet: ServerFacetKey; options: FacetOption[] }[]; active: number; onToggle: (facet: ServerFacetKey, key: string) => void; onClear?: () => void }) {
-  const phone = useBreakpoint() === 'mobile';
-  const [open, setOpen] = useState(false);
-  const body = (
-    <div className="flex flex-col gap-4" data-testid="fleet-plugin-server-facets">
-      {facets.filter(({ options }) => options.length > 0).map(({ facet, options }) => <Facet key={facet} facet={facet} options={options} onToggle={onToggle} />)}
-    </div>
-  );
-  const clear = active > 0 && onClear && (
-    <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={onClear}>{SERVER_LIST_WORDS.clear}</Button>
-  );
-  if (!phone) return <aside className="w-56 shrink-0" aria-label={SERVER_LIST_WORDS.filters}><Panel title={SERVER_LIST_WORDS.filters} aside={clear}>{body}</Panel></aside>;
-  const Chevron = open ? ChevronUp : ChevronDown;
-  return (
-    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-3">
-      <CollapsibleTrigger asChild>
-        <Button type="secondary" theme="outline" size="small" htmlType="button" className="self-start" aria-expanded={open} icon={<Chevron size={14} aria-hidden="true" />} iconPosition="right">
-          {SERVER_LIST_WORDS.filters}{active > 0 && ` (${active})`}
-        </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <aside aria-label={SERVER_LIST_WORDS.filters}>{body}</aside>
-      </CollapsibleContent>
-    </Collapsible>
-  );
+export function FacetFields({ facets, onChoose }: { facets: { facet: ServerFacetKey; options: FacetOption[] }[]; onChoose: (facet: ServerFacetKey, keys: string[]) => void }) {
+  return <>
+    {facets.filter(({ options }) => options.length > 0).map(({ facet, options }) => (
+      <FilterSelect
+        key={facet}
+        multiple
+        label={SERVER_FACET_WORDS[facet]}
+        aria-label={`Filter by ${SERVER_FACET_WORDS[facet].toLowerCase()}`}
+        data-facet={facet}
+        none={SERVER_LIST_WORDS.allOptions}
+        value={options.filter((option) => option.selected).map((option) => option.key)}
+        onChange={(keys) => onChoose(facet, keys)}
+        options={options.map((option) => ({ value: option.key, label: `${option.label} (${count(option.count)})` }))}
+      />
+    ))}
+  </>;
 }

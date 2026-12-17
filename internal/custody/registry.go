@@ -141,6 +141,8 @@ type Admission struct {
 	Now time.Time
 	// DiscoveryInterval is how often BMC discovery reads each BMC.
 	DiscoveryInterval time.Duration
+	// SkewMargin is the coordinator's Config.SkewMargin.
+	SkewMargin time.Duration
 	// Offered is the boot delivery methods every site serving the Device
 	// offers, in the first site's order of preference. OfferedKnown is
 	// false while a serving site has not reported a current declaration.
@@ -177,6 +179,10 @@ type Refusal struct {
 	// again; it is never admitted on an undecided check.
 	Retry bool
 	Cause error
+	// Detail is what staff need that the operation's status must not say,
+	// because a customer can read it: whatever names another server,
+	// allocation, operation or drive. Custody logs it.
+	Detail string
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -357,6 +363,18 @@ func (r *Registry) AddRule(rule Rule) error {
 }
 
 func (r *Registry) Kind(name string) *Kind { return r.kinds[name] }
+
+// Reasons returns every reason an operation of the kind may carry: the
+// shared ones and the kind's own.
+func (r *Registry) Reasons(kind string) []string {
+	out := slices.Clone(sharedReasons)
+	if entry := r.kinds[kind]; entry != nil {
+		for _, reason := range entry.Reasons {
+			out = append(out, reason.Name)
+		}
+	}
+	return out
+}
 
 // Declared reports whether a reason is shared or declared by the kind for
 // the given source.

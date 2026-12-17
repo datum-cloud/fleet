@@ -1,7 +1,7 @@
 // The Servers list at fleet scale (asset-clarity §3 "Servers list at fleet
 // scale", slice P1): each server's stage and health, the facet values it
 // carries, the built-in views, grouping, and the address that holds them all.
-// Pure functions only, so the counts the sidebar shows and the rows the table
+// Pure functions only, so the counts the filter row shows and the rows the table
 // lists come from one place and are tested together.
 
 import {

@@ -124,6 +124,7 @@ type fakeEndpoint struct {
 	// closeFailures is how many closes fail before one applies.
 	closeFailures     int
 	lostDiskBootReply bool
+	grants            []httpsboot.EraseAuthorization
 	// onClose runs before each close is answered.
 	onClose func()
 }
@@ -310,6 +311,9 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	if request.Kind == httpsboot.WindowKindWipe {
 		e.windows[key].Kind = httpsboot.WindowKindWipe
 	}
+	if request.Kind == httpsboot.WindowKindErase {
+		e.windows[key].Kind, e.windows[key].Erase = httpsboot.WindowKindErase, &httpsboot.EraseStatus{}
+	}
 	if e.dropOpen {
 		return httpsboot.OpenedWindow{}, true, errors.New("connection reset")
 	}
@@ -359,7 +363,24 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		burnIn := *status.BurnIn
 		copied.BurnIn = &burnIn
 	}
+	if status.Erase != nil {
+		erase := status.Erase.Clone()
+		copied.Erase = &erase
+	}
 	return copied, true, nil
+}
+
+func (e *fakeEndpoint) AuthorizeErase(_ context.Context, key string, grant httpsboot.EraseAuthorization) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.grants = append(e.grants, grant)
+	s := e.windows[key]
+	if s == nil || s.Closed || s.Erase == nil || s.Erase.State != httpsboot.EraseReady || s.Erase.Run != grant.Run || s.Operation != grant.Operation || s.Fence != grant.Fence || s.BootSecretSHA256 != grant.BootSecretSHA256 {
+		return httpsboot.ErrWindowConflict
+	}
+	now := time.Now()
+	s.Erase.AuthorizedAt = &now
+	return nil
 }
 
 func (e *fakeEndpoint) ConfirmDiskBoot(_ context.Context, key string, c httpsboot.DiskBootConfirmation) error {

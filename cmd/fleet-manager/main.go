@@ -67,7 +67,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
 	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
 	flags.BoolVar(&f.managementSessions, "management-sessions", false, "admit consumer projects' MachineManagementSessions, create their DeviceManagementSessions, and give each ready session the relay endpoint its site reports; the site must run the session gateway (requires --physical-customer-lifecycle or --synthetic-staging)")
-	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
+	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server that nobody has held yet without a verified wipe, and admit its installations; a server with an earlier holder needs the wipe all the same (requires --physical-customer-lifecycle)")
 	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
 	flags.StringVar(&f.metricsAddress, "metrics-bind-address", ":8080", "address the manager serves controller-runtime metrics on, over plain HTTP; 0 disables them")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
@@ -83,7 +83,7 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
 	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
 	flags.StringVar(&f.bootstrapDigestKeyFile, "bootstrap-digest-key-file", "", "file holding the coordinator's bootstrap digest key as 64 hexadecimal characters; without it, an installation that names a bootstrap Secret is refused")
-	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission")
+	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission. A customer Installation that sets spec.bootstrapConfigRef is refused either way")
 	flags.StringVar(&f.uuidCompleterKubeconfig, "uuid-completer-kubeconfig", "", "Milo kubeconfig of the UUID completer's own identity; with --uuid-completer-project it copies the system UUID discovery observed into Devices that record none; off when omitted")
 	flags.StringVar(&f.uuidCompleterProject, "uuid-completer-project", "", "provider project whose Devices the UUID completer completes (requires --uuid-completer-kubeconfig)")
 	return f
@@ -220,6 +220,8 @@ func main() {
 			}
 			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
+				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
+				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}

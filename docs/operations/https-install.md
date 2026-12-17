@@ -970,6 +970,24 @@ only check the endpoint and the site make, so an older endpoint or site
 passes a new code through unchanged. The site already refuses an endpoint
 that serves an installer other than the one its build was published with.
 
+### Erase codes
+
+A [release wipe](site-execution.md#release-wipes) ends with one of these codes
+when the installer refuses or stops it. The `wipe-disk-` codes of a disk wipe
+apply too: `wipe-disk-absent` is a planned disk the server does not have, and
+`wipe-disk-changed` a disk that changed during the erase.
+
+| Code | What happened | Was a drive written |
+|---|---|---|
+| `erase-disk-unplanned` | The server has a disk the wipe does not plan | Not at the start. A disk that appears later also stops the erase, and the message then counts the finished drives |
+| `erase-disk-size` | A planned disk has another size than the plan | As above |
+| `erase-not-authorized` | The site did not let the installer write | No |
+| `erase-failed` | A disk could not be written, flushed or read | Yes |
+| `erase-readback-mismatch` | A disk did not read back what was written. Replace it | Yes |
+| `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
+| `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
+| `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
+
 ### Who can order a disk wipe
 
 One Fleet admin with the wipe operator role orders a
@@ -982,6 +1000,22 @@ personal accounts, one per person, and grant impersonation only to those who
 may order wipes. The audit log keeps the real caller beside an impersonated
 one; see the wipe's
 [identity limits](../development/device-custody.md#identity-limits).
+
+### Which boot entry a disk wipe records
+
+A disk wipe records, as a disk's `bootEntry`, the UEFI boot entry the server
+would have started from, if that entry starts from a disk being wiped. The
+installer reads the boot order from the top and stops at the first active
+entry whose GPT partition is on a disk in the server.
+
+It skips an active entry whose partition it cannot find, such as one left by
+a disk that was removed, and goes on to the next. So `bootEntry` is not
+always the first active disk entry in the firmware's list. The installer logs
+nothing about a skipped entry.
+
+When the entry it stops at is on a disk the wipe does not name, or no entry
+matches, no disk has a `bootEntry`. An unreadable boot order or partition
+list does the same. None of these fails the wipe.
 
 ## Configuring a site
 

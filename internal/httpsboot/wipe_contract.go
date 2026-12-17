@@ -201,8 +201,8 @@ func (r OpenRequest) validateWipe(key string) error {
 		return errors.New("httpsboot: a wipe window carries a wipe config")
 	case r.RequireDiskBoot:
 		return errors.New("httpsboot: wipe windows do not boot the installed disk")
-	case r.Config != (InstallConfig{}) || r.BurnIn != nil || r.ImageDigest != "":
-		return errors.New("httpsboot: a wipe window carries no install or burn-in config and no image digest")
+	case r.Config != (InstallConfig{}) || r.BurnIn != nil || r.Erase != nil || r.ImageDigest != "":
+		return errors.New("httpsboot: a wipe window carries no install, erase or burn-in config and no image digest")
 	case !validDigest(r.InstallerDigest):
 		return errors.New("httpsboot: the window installer digest is not sha256:<hex>")
 	case r.Wipe.Operation != key:

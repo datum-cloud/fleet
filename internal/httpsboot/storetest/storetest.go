@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -381,6 +382,13 @@ func same(t *testing.T, what string, got, want httpsboot.Window) {
 				}
 			}
 		}
+		if w.Erase != nil {
+			for _, at := range []**time.Time{&w.Erase.AuthorizedAt, &w.Erase.LastStatusAt} {
+				if *at != nil {
+					*at = stamp((*at).UTC())
+				}
+			}
+		}
 	}
 	got, want = got.Clone(), want.Clone()
 	instants(&got)
@@ -399,7 +407,7 @@ func describe(w httpsboot.Window) string {
 	text += " " + w.Opened.String() + " " + w.FetchExpires.String() + " " + w.ReportExpires.String() + " " + strconv.Quote(string(w.Request[:])) + " " + w.BootSHA256 + " " + w.CapabilitySHA256 + " " + w.TokenSHA256
 	text += " source=" + w.Source.String() + " taken=" + strconv.FormatBool(w.ConfigTaken) + " closed=" + strconv.FormatBool(w.Closed) + "@" + w.ClosedAt.String() + " phase=" + w.ReportPhase
 	text += " served=" + strconv.Quote(string(mustJSON(w.Served))) + " installer=" + string(mustJSON(w.Installer)) + " report=" + string(mustJSON(w.Report))
-	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn))
+	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn)) + " erase=" + string(mustJSON(w.Erase))
 	return text
 }
 
@@ -499,6 +507,34 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Wiped: []httpsboot.WipedDisk{
 		{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"gpt", "PMBR", "btrfs"}, BootEntry: "0003"},
 		{Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 40, Device: "259:8"}}}
+	update(w)
+
+	erase := Window("e", "default/erased", "aa:aa:aa:aa:aa:0c")
+	erase.Kind, erase.Erase = httpsboot.WindowKindErase, &httpsboot.EraseStatus{}
+	if w, err = store.Create(ctx, erase, Secrets("e"), httpsboot.Admission{Now: Now}); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "an erase window", w, erase)
+	planned := []httpsboot.ErasedDisk{{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 42}, {Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 42}}
+	*w.Erase = httpsboot.EraseStatus{Run: "0011223344556677", State: httpsboot.EraseReady, Disks: slices.Clone(planned), LastStatusAt: stamp(Now.Add(time.Minute))}
+	w = update(w)
+	w.Erase.AuthorizedAt = stamp(Now.Add(2 * time.Minute))
+	w = update(w)
+	planned[0].WrittenBytes = 1 << 41
+	w.Erase.State, w.Erase.Disks, w.Erase.LastStatusAt = httpsboot.EraseRunning, slices.Clone(planned), stamp(Now.Add(3*time.Minute))
+	w = update(w)
+	for index := range planned {
+		planned[index].WrittenBytes, planned[index].VerifiedBytes = planned[index].SizeBytes, planned[index].SizeBytes
+	}
+	w.Erase.State, w.Erase.Disks, w.Erase.LastStatusAt = httpsboot.EraseDone, slices.Clone(planned), stamp(Now.Add(90*time.Hour))
+	update(w)
+
+	failedErase := Window("f", "default/erase-failed", "aa:aa:aa:aa:aa:0d")
+	failedErase.Kind, failedErase.Erase = httpsboot.WindowKindErase, &httpsboot.EraseStatus{}
+	if w, err = store.Create(ctx, failedErase, Secrets("f"), httpsboot.Admission{Now: Now}); err != nil {
+		t.Fatal(err)
+	}
+	*w.Erase = httpsboot.EraseStatus{Run: "0011223344556677", State: httpsboot.InstallerFailed, Code: "erase-disk-unplanned", LastStatusAt: stamp(Now.Add(time.Minute))}
 	update(w)
 
 	burnIn := Window("c", "default/three", "aa:aa:aa:aa:aa:04")

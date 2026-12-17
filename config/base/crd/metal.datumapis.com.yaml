@@ -366,17 +366,18 @@ spec:
               initialInstallationRef: {type: object, properties: {name: {type: string}}}
               networkInterfaces:
                 type: array
+                maxItems: 16
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
                 items:
                   type: object
                   required: [name, network]
                   properties:
-                    name: {type: string, minLength: 1}
+                    name: {type: string, minLength: 1, maxLength: 63}
                     network:
                       type: object
                       required: [name]
-                      properties: {namespace: {type: string}, name: {type: string}}
+                      properties: {namespace: {type: string, maxLength: 63}, name: {type: string, maxLength: 253}}
                     ipFamilies:
                       type: array
                       maxItems: 2
@@ -393,7 +394,7 @@ spec:
                           classRef:
                             type: object
                             required: [name]
-                            properties: {name: {type: string, minLength: 1}}
+                            properties: {name: {type: string, minLength: 1, maxLength: 63}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
               powerState: {type: string, enum: ["On", "Off"]}
               # Each new value asks for one restart of the server.
@@ -893,6 +894,15 @@ spec:
             type: object
             properties:
               phase: {type: string}
+              machineUID:
+                type: string
+                description: The first Machine Fleet found under the name in machineRef. Fleet never installs on another Machine of that name for this Installation.
+              predecessorUID:
+                type: string
+                description: The Installation expectedPredecessor named when Fleet first resolved it, or None. Another one created later under that name is not the predecessor.
+              lastRunUID:
+                type: string
+                description: The last Installation that may have changed the Machine's server when Fleet first saw this one, or None.
               resolvedImage:
                 type: object
                 required: [name, digest]

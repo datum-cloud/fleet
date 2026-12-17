@@ -13,7 +13,11 @@
 # and replaces the --cell value with the cell's Karmada member name. The Pod
 # stays ContainerCreating until both exist. Optionally it also supplies:
 #   ConfigMap fleet-site-bmc-proxy   url, one proxy for every BMC connection
-# The site reads the proxy at startup, so adding or changing it needs a
+# and, for the site to reach any BMC at all:
+#   ConfigMap fleet-site-bmc-networks  networks, the comma-separated IPv4
+#                                      CIDRs the site's BMCs live in
+# Without the networks the site starts and refuses every BMC assignment.
+# The site reads both at startup, so adding or changing either needs a
 # restart. See docs/operations/site-execution.md.
 #
 # A site that runs staff OS installs over HTTPS boot also gets, optionally:
@@ -84,12 +88,20 @@ spec:
             - name: FLEET_BMC_PROXY
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-proxy, key: url, optional: true}
+            # The BMC management networks, such as 192.0.2.0/24. Absent, the
+            # site refuses every BMC assignment.
+            - name: FLEET_BMC_NETWORKS
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-bmc-networks, key: networks, optional: true}
             - name: FLEET_BMC_CONTROLLER_RESET
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-controller-reset, key: mode, optional: true}
             - name: FLEET_BMC_IPMI_RESET
               valueFrom:
                 configMapKeyRef: {name: fleet-site-bmc-ipmi-reset, key: mode, optional: true}
+            - name: FLEET_DEVICE_WIPE
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-device-wipe, key: mode, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.

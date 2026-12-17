@@ -81,6 +81,7 @@ jobs:
       with: {python-version: '3.15.3'}
     - uses: imranismail/setup-kustomize@2ba527d4d055ab63514ba50a99456fc35684947f # v2
       with: {kustomize-version: 5.8.1}
+    - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     - name: Install pinned kind, kubectl and task
       run: |
         set -euo pipefail

@@ -254,14 +254,14 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
     return { kind: 'OfferingNotFound', label: 'Offering not found', attention: 'conflict', reason: `No offering is named ${className}.`, next: { text: 'Open Offerings', to: 'offerings' } };
   }
   if (!offering || !assignments) return undefined;
-  // A reserved-only offering needs no assignment: a server reserved for the project grants it.
+  // A reserved-only offering needs no assignment: a server reserved for the project that it can use grants it.
   const reserved = holdsByReservation(offering, project, input.capacities);
   if (reserved === undefined && offering.reservedOnly) return undefined;
   // An assignment Fleet reads as granting nothing (a bad mode or audience) counts as none.
   const applicable = applicableAssignments(assignments, offering.name, project).filter((a) => !a.grantsNothing);
   if (applicable.length === 0 && !reserved) {
     if (offering.reservedOnly) {
-      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and no server in ${offering.capacityPool ?? 'its pool'} is reserved for this project.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
+      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and this project has no reserved server in ${offering.capacityPool ?? 'its pool'} that it can use.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
     }
     return { kind: 'NoGrant', label: 'No access grant for this project', attention: 'conflict', reason: `No access grant opens ${offering.label} to this project or to all consumer projects.`, next: { text: `Grant ${offering.label}`, to: 'offerings', offering: offering.name } };
   }

@@ -69,3 +69,6 @@ fd53::54/128 docs/proposals/
 224.0.0.251/32 hack/local-vm/test-site-runtime.sh
 239.255.255.250/32 hack/local-vm/test-site-runtime.sh
 240.0.0.1/32 hack/local-vm/test-site-runtime.sh
+
+# A Supermicro BMC firmware version that has the shape of an address.
+1.7.5.4/32 docs/troubleshooting/bmc-faults

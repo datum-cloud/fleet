@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,8 @@ const (
 	unreadableReads   = 50
 	wipeReads         = 78
 	burnInReads       = 117
+	releaseWipeReads  = 48
+	unidentifiedReads = 78
 )
 
 const (
@@ -35,6 +38,7 @@ const (
 	burnInTakes   = 30 * time.Minute
 	diskBootTakes = 5 * time.Minute
 	shutdownTakes = 20 * time.Second
+	eraseTakes    = 94 * time.Hour
 )
 
 type timedOperation struct {
@@ -125,6 +129,43 @@ func timedWipe(t *testing.T) timedOperation {
 	return timedOperation{r.bmc, r.runner, &r.work}
 }
 
+func timedReleaseWipe(t *testing.T) timedOperation {
+	r := newReleaseTest(t)
+	productionIntervals(r.worker.Boot)
+	r.worker.OffObserve, r.worker.WindowLookup, r.worker.Follow, r.worker.Silence = 0, 0, 0, 0
+	spec := releaseSpec()
+	for index := range spec.Drives {
+		spec.Drives[index].CapacityBytes = 4 << 40
+		r.eraser.disks[index].SizeBytes = 4 << 40
+	}
+	r.assign(spec)
+	r.bmc.installer = func(l *installLab) {
+		time.Sleep(bootTakes)
+		r.eraser.boot(l)
+	}
+	r.eraser.between = func(index int) {
+		beats := int(eraseTakes / 4 / httpsboot.EraseHeartbeat)
+		for range beats {
+			time.Sleep(httpsboot.EraseHeartbeat)
+			r.bmc.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) {
+				now := time.Now()
+				s.Erase.LastStatusAt = &now
+			})
+		}
+	}
+	r.runner.Kinds["DeviceWipe"] = r.worker
+	return timedOperation{r.bmc, r.runner, &r.work}
+}
+
+func timedUnidentifiedReleaseWipe(t *testing.T) timedOperation {
+	operation := timedReleaseWipe(t)
+	operation.lab.unrendered = func() bool {
+		entries, _ := operation.runner.Store.Journal(device)
+		return slices.ContainsFunc(entries, func(entry site.Entry) bool { return entry.Step == stepReleaseFinalOff && entry.State == site.StepDone })
+	}
+	return operation
+}
+
 func timedBurnIn(t *testing.T) timedOperation {
 	r := newBurnInTest(t)
 	productionIntervals(r.worker.Boot)
@@ -190,7 +231,9 @@ func TestSystemReadsOfAWholeOperation(t *testing.T) {
 		"first install whose BIOS page always fails":        {unreadableReads, timedUnreadable(systemPath + "/Bios"), ops.PhaseFailed},
 		"first install whose certificate page always fails": {unreadableReads, timedUnreadable(systemPath + "/Boot/Certificates"), ops.PhaseFailed},
 		"first install whose System page always fails":      {unreadableReads, timedUnreadable(systemPath), ops.PhaseFailed},
-		"wipe":    {wipeReads, timedWipe, ops.PhaseSucceeded},
+		"wipe":                   {wipeReads, timedWipe, ops.PhaseSucceeded},
+		"release wipe of 16 TiB": {releaseWipeReads, timedReleaseWipe, ops.PhaseSucceeded},
+		"release wipe whose System page fails after the erase": {unidentifiedReads, timedUnidentifiedReleaseWipe, ops.PhaseFailed},
 		"burn-in": {burnInReads, timedBurnIn, ops.PhaseSucceeded},
 	} {
 		t.Run(name, func(t *testing.T) {

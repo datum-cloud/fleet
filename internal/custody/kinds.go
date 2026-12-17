@@ -29,8 +29,6 @@ import (
 const (
 	// InstallationDeadline matches the Redfish executor's install bound.
 	InstallationDeadline = 40 * time.Minute
-	// WipeDeadline matches the Redfish executor's cleanup bound.
-	WipeDeadline = 40 * time.Minute
 )
 
 // Kind-specific refusal reasons.
@@ -170,8 +168,6 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 	return nil
 }
 
-const evidenceLimit = 4096
-
 const installationEvidenceLimit = 8 << 10
 
 var gv = ops.GroupVersion
@@ -268,6 +264,11 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
 				}
 			}
+			if allocationName(installation) != "" {
+				if refusal := checkPredecessor(ctx, admission); refusal != nil {
+					return refusal
+				}
+			}
 			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
 				return refusal
 			}
@@ -331,6 +332,7 @@ func DeviceWipeKind() Kind {
 			return WipeName(allocationName(operation), operation.(*ops.DeviceWipe).Spec.Step)
 		},
 		Deadline:      WipeDeadline,
+		DeadlineFor:   wipeDeadline,
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceWipe).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			wipe := admission.Operation.(*ops.DeviceWipe)
@@ -343,15 +345,14 @@ func DeviceWipeKind() Kind {
 			if refusal := checkWipePlan(ctx, admission); refusal != nil {
 				return refusal
 			}
-			return uncleanableDrive(wipe)
-		},
-		Reasons: append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
-		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.WipeEvidence) error {
-			if len(evidence.WipedDisks) > 16 {
-				return errors.New("evidence records at most 16 disks")
+			if refusal := uncleanableDrive(wipe); refusal != nil {
+				return refusal
 			}
-			return validateSteps(evidence.Steps)
-		}),
+			return checkWipeTime(wipe)
+		},
+		SnapshotExtra: wipeSnapshot,
+		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
+		Evidence:      StrictEvidence(wipeEvidenceLimit, validateWipeEvidence),
 		// A wipe's success frees its server for the next holder, so it
 		// counts only with proof for each drive the wipe was admitted to
 		// clean.
@@ -365,7 +366,9 @@ func DeviceWipeKind() Kind {
 // planned drive by name, compared as sorted lists. A list of the right length
 // is not enough. The CRD already holds the plan to one drive or more and the
 // digest to a sha256 value, so a bare empty plan or digest is not checked
-// here. The clean handoff also refuses an empty plan.
+// here. The clean handoff also refuses an empty plan. Evidence that names
+// drives by serial number, as every wipe of a physical server's does, must
+// prove each of them too.
 func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
 	wipe := operation.(*ops.DeviceWipe)
 	if evidence.PolicyDigest != wipe.Spec.Policy.Digest || len(evidence.Steps) == 0 {
@@ -380,6 +383,9 @@ func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
 	slices.Sort(wiped)
 	if !slices.Equal(names, wiped) {
 		return errors.New("the wipe's evidence does not account for every drive")
+	}
+	if len(evidence.Drives) != 0 {
+		return WipeProvesDrives(wipe, evidence)
 	}
 	return nil
 }

@@ -27,10 +27,53 @@ func PowerAction(state string) (ops.PowerAction, error) {
 	return "", fmt.Errorf("%w: powerState %q is neither On nor Off", ErrUnsupported, state)
 }
 
-// Power creates the DevicePowerOperation that applies a Machine's power
-// intent or its restart request, or returns nil when none is due. Owner is
-// the Machine's identity, whose allocation is the one given. It is
-// create-only: a retry finds the same operation by name.
+// PowerRequest is where a Machine's power request stands after one pass.
+type PowerRequest struct {
+	// Operation is the one this pass created or found under the Machine's
+	// generation, or nil when none was due.
+	Operation *ops.DevicePowerOperation
+	// Operations are the allocation's power operations in any phase,
+	// Operation included.
+	Operations []*ops.DevicePowerOperation
+	// Asked reports that powerState is a request of the Machine's owner.
+	Asked bool
+}
+
+// Pending returns the newest operation that custody has not ended, or nil.
+func (r *PowerRequest) Pending() *ops.DevicePowerOperation { return pendingPower(r.Operations) }
+
+// Newest returns the operation of the latest Machine generation, or nil.
+func (r *PowerRequest) Newest() *ops.DevicePowerOperation {
+	var newest *ops.DevicePowerOperation
+	for _, operation := range r.Operations {
+		if newest == nil || newest.Spec.MachineGeneration < operation.Spec.MachineGeneration {
+			newest = operation
+		}
+	}
+	return newest
+}
+
+func (r *PowerRequest) due(operation *ops.DevicePowerOperation) *PowerRequest {
+	r.Operation = operation
+	if !slices.ContainsFunc(r.Operations, func(existing *ops.DevicePowerOperation) bool { return existing.Name == operation.Name }) {
+		r.Operations = append(r.Operations, operation)
+	}
+	return r
+}
+
+// Power is RequestPower for a caller that needs only the operation.
+func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAllocation, owner Machine, machine *fleetv1.Machine) (*ops.DevicePowerOperation, error) {
+	request, err := a.RequestPower(ctx, allocation, owner, machine)
+	if request == nil {
+		return nil, err
+	}
+	return request.Operation, err
+}
+
+// RequestPower creates the DevicePowerOperation that applies a Machine's
+// power intent or its restart request, when one is due, and returns where the
+// request stands. Owner is the Machine's identity, whose allocation is the
+// one given. It is create-only: a retry finds the same operation by name.
 //
 // An operation is named from the allocation and the Machine generation, so
 // a refused one is not created again until the generation changes, and a
@@ -54,7 +97,9 @@ func PowerAction(state string) (ops.PowerAction, error) {
 // server's state. A request created before powerState was cleared still
 // runs: clearing it creates nothing to replace that request. Power not yet
 // observed, or Unknown, differs from nothing, so a server is not forced to a
-// state before its power is known. Power that drifts after a generation's
+// state before its power is known. Unknown power still lets a newer
+// powerState replace one that has not run, or the older request would undo
+// it once the server is read again. Power that drifts after a generation's
 // operation succeeded, as after a crash, is not corrected until the
 // generation changes. A power operation that failed is not repeated either:
 // the Machine's owner changes powerState to ask again.
@@ -64,7 +109,7 @@ func PowerAction(state string) (ops.PowerAction, error) {
 // workload is never powered to match a value nobody asked for after the
 // bind. A restart, or any later generation that leaves powerState alone,
 // does not make that value a request.
-func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAllocation, owner Machine, machine *fleetv1.Machine) (*ops.DevicePowerOperation, error) {
+func (a *Allocator) RequestPower(ctx context.Context, allocation *fleetv1.MachineAllocation, owner Machine, machine *fleetv1.Machine) (*PowerRequest, error) {
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased
 	}
@@ -87,28 +132,37 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 		allocation = recorded
 	}
 	if machine.Spec.PowerState == "" && machine.Spec.RestartRequest == "" {
-		return nil, nil
+		return &PowerRequest{}, nil
 	}
 	if allocation.Spec.AllocationOnly {
 		return nil, ErrAllocationOnly
 	}
-	operations, err := a.powerOperations(ctx, allocation)
+	operations, err := a.PowerOperations(ctx, allocation)
 	if err != nil {
 		return nil, err
 	}
+	out := &PowerRequest{Operations: operations}
 	if request := machine.Spec.RestartRequest; request != "" && request != allocation.Spec.InitialRestartRequest && request != allocation.Status.LastRestartRequest &&
 		!slices.ContainsFunc(operations, func(operation *ops.DevicePowerOperation) bool { return operation.Spec.RestartRequest == request }) {
-		return a.restart(ctx, allocation, machine)
+		operation, err := a.restart(ctx, allocation, machine)
+		if err != nil {
+			return nil, err
+		}
+		return out.due(operation), nil
 	}
 	if machine.Spec.PowerState == "" {
-		return nil, nil
+		return out, nil
 	}
 	if allocation.Spec.Adopted() {
 		asked, err := a.adoptedPowerAsked(ctx, allocation, machine)
-		if err != nil || !asked {
+		if err != nil {
 			return nil, err
 		}
+		if !asked {
+			return out, nil
+		}
 	}
+	out.Asked = true
 	action, err := PowerAction(machine.Spec.PowerState)
 	if err != nil {
 		return nil, err
@@ -118,21 +172,22 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 	if slices.ContainsFunc(operations, func(existing *ops.DevicePowerOperation) bool {
 		return existing.Name == operation.Name && existing.Spec.RestartRequest != ""
 	}) {
-		return nil, nil
+		return out, nil
 	}
 	observed := machine.Status.Power
-	if observed == nil || (observed.State != "On" && observed.State != "Off") {
-		return nil, nil
-	}
-	if observed.State == machine.Spec.PowerState {
+	known := observed != nil && (observed.State == "On" || observed.State == "Off")
+	if !known || observed.State == machine.Spec.PowerState {
 		// A request for another action that has not run yet would undo the
 		// intent the Machine now states, so a newer one replaces it.
 		pending := pendingPower(operations)
-		if pending == nil || pending.Spec.Action == action {
-			return nil, nil
+		if pending == nil || pending.Spec.Action == action || (!known && pending.Spec.RestartRequest != "") {
+			return out, nil
 		}
 	}
-	return operation, a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{})
+	if err := a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{}); err != nil {
+		return nil, err
+	}
+	return out.due(operation), nil
 }
 
 // AwaitsFirstPowerRead reports an adopted allocation of an earlier build
@@ -267,9 +322,9 @@ func (a *Allocator) powerOperation(allocation *fleetv1.MachineAllocation, machin
 	}
 }
 
-// powerOperations returns every power operation of this allocation, in
+// PowerOperations returns every power operation of this allocation, in
 // any phase.
-func (a *Allocator) powerOperations(ctx context.Context, allocation *fleetv1.MachineAllocation) ([]*ops.DevicePowerOperation, error) {
+func (a *Allocator) PowerOperations(ctx context.Context, allocation *fleetv1.MachineAllocation) ([]*ops.DevicePowerOperation, error) {
 	var list ops.DevicePowerOperationList
 	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
 		return nil, err
