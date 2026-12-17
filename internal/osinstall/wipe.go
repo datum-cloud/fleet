@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"k8s.io/utils/ptr"
 )
 
 func (in *Installer) runWipe(ctx context.Context, client *http.Client, configURL string, body []byte) error {
@@ -73,7 +74,7 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 	limit := httpsboot.WipeSignatureLimit(len(checked))
 	found := make([][]string, len(checked))
 	for i, named := range checked {
-		if found[i], err = in.signatures(ctx, named, limit); err != nil {
+		if found[i], err = in.signatures(ctx, named); err != nil {
 			return nil, err
 		}
 	}
@@ -95,7 +96,7 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		if again != named {
 			return stopped(refuse(CodeWipeDiskChanged, fmt.Errorf("disk %s changed from %+v to %+v before its wipe", named.Serial, named, again)))
 		}
-		removed, err := in.erase(ctx, named, limit)
+		removed, err := in.erase(ctx, named)
 		if err != nil {
 			return stopped(err)
 		}
@@ -104,12 +105,14 @@ func (in *Installer) wipe(ctx context.Context, config httpsboot.WipeConfig) ([]h
 		} else if after != named {
 			return stopped(refuse(CodeWipeFailed, fmt.Errorf("disk %s changed from %+v to %+v during its wipe", named.Serial, named, after)))
 		}
-		if remaining, err := in.signatures(ctx, named, limit); err != nil {
+		if remaining, err := in.signatures(ctx, named); err != nil {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s could not be read back: %w", named.Serial, err)))
 		} else if len(remaining) > 0 {
 			return stopped(refuse(CodeWipeRemaining, fmt.Errorf("disk %s still carries %s after its wipe", named.Serial, strings.Join(remaining, ", "))))
 		}
-		wipedDisk := httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev, Found: found[i], Removed: removed}
+		wipedDisk := httpsboot.WipedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Device: named.Dev}
+		wipedDisk.Found, wipedDisk.FoundDropped = bounded(found[i], limit)
+		wipedDisk.Removed, wipedDisk.RemovedDropped = bounded(removed, limit)
 		if i == bootDisk {
 			wipedDisk.BootEntry = bootEntry
 		}
@@ -193,7 +196,7 @@ func (in *Installer) nodes(named disk) ([]string, error) {
 	return nodes, nil
 }
 
-func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]string, error) {
+func (in *Installer) signatures(ctx context.Context, named disk) ([]string, error) {
 	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeSignatureUnreadable, err)
@@ -225,12 +228,12 @@ func (in *Installer) signatures(ctx context.Context, named disk, limit int) ([]s
 	default:
 		return nil, refuse(CodeSignatureUnreadable, fmt.Errorf("blkid -p %s: %w", nodes[0], err))
 	}
-	return bounded(kinds, limit), nil
+	return distinct(kinds), nil
 }
 
 var erased = regexp.MustCompile(`bytes were erased at offset [0-9a-fx]+ \(([^)]+)\)`)
 
-func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string, error) {
+func (in *Installer) erase(ctx context.Context, named disk) ([]string, error) {
 	nodes, err := in.nodes(named)
 	if err != nil {
 		return nil, refuse(CodeWipeFailed, err)
@@ -261,7 +264,7 @@ func (in *Installer) erase(ctx context.Context, named disk, limit int) ([]string
 	if err := device.RereadPartitions(); err != nil {
 		return nil, refuse(CodeWipeFailed, fmt.Errorf("reread the partitions of %s: %w", diskNode, err))
 	}
-	return bounded(removed, limit), nil
+	return distinct(removed), nil
 }
 
 var bootDisk = regexp.MustCompile(`HD\([0-9]+,GPT,([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})`)
@@ -305,12 +308,9 @@ func (in *Installer) bootDrive(ctx context.Context, checked []disk) (int, string
 
 var signatureChar = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
-func bounded(kinds []string, limit int) []string {
+func distinct(kinds []string) []string {
 	var out []string
 	for _, kind := range kinds {
-		if len(out) == limit {
-			break
-		}
 		kind = signatureChar.ReplaceAllString(kind, "_")
 		if len(kind) > httpsboot.MaxWipeSignatureChars {
 			kind = kind[:httpsboot.MaxWipeSignatureChars]
@@ -320,6 +320,11 @@ func bounded(kinds []string, limit int) []string {
 		}
 	}
 	return out
+}
+
+func bounded(kinds []string, limit int) ([]string, *int32) {
+	kept := kinds[:min(len(kinds), limit)]
+	return kept, ptr.To(int32(len(kinds) - len(kept)))
 }
 
 func openedBy(sys fs.FS, named disk) (string, error) {

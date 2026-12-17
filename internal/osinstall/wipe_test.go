@@ -382,10 +382,39 @@ func TestEightDisksShareTheStatusSignatureCap(t *testing.T) {
 	for kind := range httpsboot.MaxWipeSignatures {
 		kinds = append(kinds, fmt.Sprintf("kind%d", kind))
 	}
-	if got := bounded(kinds, httpsboot.WipeSignatureLimit(1)); len(got) != httpsboot.MaxWipeSignatures {
+	if got, dropped := bounded(kinds, httpsboot.WipeSignatureLimit(1)); len(got) != httpsboot.MaxWipeSignatures || *dropped != 0 {
 		t.Fatalf("one disk keeps %d signatures", len(got))
 	}
-	if got := bounded(kinds, httpsboot.WipeSignatureLimit(httpsboot.MaxWipeDisks)); len(got) != httpsboot.MaxWipeStatusSignatures/(2*httpsboot.MaxWipeDisks) {
-		t.Fatalf("each of eight disks keeps %d signatures", len(got))
+	if got, dropped := bounded(kinds, httpsboot.WipeSignatureLimit(httpsboot.MaxWipeDisks)); len(got) != httpsboot.MaxWipeStatusSignatures/(2*httpsboot.MaxWipeDisks) || int(*dropped) != len(kinds)-len(got) {
+		t.Fatalf("each of eight disks keeps %d signatures and drops %d", len(got), *dropped)
+	}
+}
+
+func TestAWipeCountsTheSignaturesItsRecordDrops(t *testing.T) {
+	for name, test := range map[string]struct {
+		extra   int
+		dropped int32
+	}{
+		"a full list":    {extra: httpsboot.MaxWipeSignatures - 2},
+		"a trimmed list": {extra: httpsboot.MaxWipeSignatures + 3, dropped: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.mirroredOldOS()
+			var kinds strings.Builder
+			for kind := range test.extra {
+				fmt.Fprintf(&kinds, "kind%d\nkind%d\n", kind, kind)
+			}
+			f.runner.wipefs["/dev/nvme1n1p2"] = kinds.String()
+			f.wipeConfig(otherSerial)
+			if err := f.run(); err != nil {
+				t.Fatalf("wipe: %v\n%s", err, f.log.String())
+			}
+			wiped := f.statuses[1].Wiped[0]
+			if len(wiped.Found) != httpsboot.MaxWipeSignatures || len(wiped.Removed) != httpsboot.MaxWipeSignatures ||
+				wiped.FoundDropped == nil || *wiped.FoundDropped != test.dropped || wiped.RemovedDropped == nil || *wiped.RemovedDropped != test.dropped {
+				t.Fatalf("wiped %+v; want %d kinds dropped from each list", wiped, test.dropped)
+			}
+		})
 	}
 }

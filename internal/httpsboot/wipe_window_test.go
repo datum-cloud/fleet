@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/utils/ptr"
 )
 
 const wipeOp = "default/server-wipe/DeviceDiskWipe/wipe-1/5"
@@ -111,6 +113,7 @@ func TestWipeStatusContract(t *testing.T) {
 		"a kernel name":                func(s *InstallerStatus) { s.Wiped[0].Device = "nvme1n1" },
 		"a signature with ;":           func(s *InstallerStatus) { s.Wiped[0].Found = []string{"a;b"} },
 		"a disk twice":                 func(s *InstallerStatus) { s.Wiped = append(s.Wiped, s.Wiped[0]) },
+		"a negative dropped count":     func(s *InstallerStatus) { s.Wiped[0].RemovedDropped = ptr.To[int32](-1) },
 		"a lowercase boot entry":       func(s *InstallerStatus) { s.Wiped[0].BootEntry = "000a" },
 		"two disks with a boot entry": func(s *InstallerStatus) {
 			s.Wiped[0].BootEntry = "0003"
@@ -140,6 +143,21 @@ func TestWipeStatusContract(t *testing.T) {
 	}
 	if _, err := DecodeWipeStatus(strings.NewReader(string(data))); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAStatusWithoutADroppedCountDiffersFromOneThatDroppedNothing(t *testing.T) {
+	uncounted, none, four := wipedStatus(), wipedStatus(), wipedStatus()
+	none.Wiped[0].FoundDropped, four.Wiped[0].FoundDropped = ptr.To[int32](0), ptr.To[int32](4)
+	if uncounted.Equal(none) || none.Equal(four) {
+		t.Fatal("statuses with different dropped counts are equal")
+	}
+	for want, status := range map[string]InstallerStatus{"": uncounted, `"foundDropped":0`: none, `"foundDropped":4`: four} {
+		data, _ := json.Marshal(status)
+		got, err := DecodeWipeStatus(bytes.NewReader(data))
+		if err != nil || !got.Equal(status) || !strings.Contains(string(data), want) || (want == "" && strings.Contains(string(data), "Dropped")) {
+			t.Fatalf("%s decodes to %+v (%v)", data, got, err)
+		}
 	}
 }
 
@@ -187,6 +205,9 @@ func TestTheLargestWipeStatusFitsItsCap(t *testing.T) {
 			status.Wiped = append(status.Wiped, wiped)
 		}
 		status.Wiped[0].BootEntry = "FFFF"
+		for disk := range status.Wiped {
+			status.Wiped[disk].FoundDropped, status.Wiped[disk].RemovedDropped = ptr.To[int32](math.MaxInt32), ptr.To[int32](math.MaxInt32)
+		}
 		data, err := json.Marshal(status)
 		if err != nil {
 			t.Fatal(err)

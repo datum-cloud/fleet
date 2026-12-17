@@ -15,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 const (
@@ -40,7 +41,8 @@ func wipeSpec() ops.DeviceDiskWipeSpec {
 }
 
 func wipedReport() []httpsboot.WipedDisk {
-	return []httpsboot.WipedDisk{{Serial: wipeDisk, SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"btrfs", "gpt", "PMBR"}, BootEntry: "0003"}}
+	return []httpsboot.WipedDisk{{Serial: wipeDisk, SizeBytes: 1 << 40, Device: "259:4", Found: []string{"gpt", "PMBR", "btrfs"}, Removed: []string{"btrfs", "gpt", "PMBR"}, BootEntry: "0003",
+		FoundDropped: ptr.To[int32](4), RemovedDropped: ptr.To[int32](0)}}
 }
 
 func (r *wipeTest) installer(status httpsboot.InstallerStatus) func(*installLab) {
@@ -80,7 +82,7 @@ func (r *wipeTest) reassign(spec ops.DeviceDiskWipeSpec, extra func(map[string]s
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceDiskWipe", "wipe", 1, spec)
 	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice",
-		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted}
+		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted, custody.SnapshotWipeBootEntry: custody.WipeBootEntryAccepted, custody.SnapshotWipeDropped: custody.WipeDroppedAccepted}
 	if extra != nil {
 		extra(r.work.Snapshot.Extra)
 	}
@@ -140,7 +142,8 @@ func TestAWipeBootsTheInstallerAndRecordsWhoOrderedWhatWasRemoved(t *testing.T) 
 		t.Fatalf("evidence people %+v", evidence)
 	}
 	if len(evidence.Disks) != 1 || evidence.Disks[0].Serial != wipeDisk || evidence.Disks[0].Device != "259:4" || strings.Join(evidence.Disks[0].Found, " ") != "gpt PMBR btrfs" ||
-		strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" || evidence.Disks[0].BootEntry != "0003" {
+		strings.Join(evidence.Disks[0].Removed, " ") != "btrfs gpt PMBR" || evidence.Disks[0].BootEntry != "0003" ||
+		!ptr.Equal(evidence.Disks[0].FoundDropped, ptr.To[int32](4)) || !ptr.Equal(evidence.Disks[0].RemovedDropped, ptr.To[int32](0)) {
 		t.Fatalf("evidence disks %+v", evidence.Disks)
 	}
 	if evidence.StartedAt == nil || evidence.CompletedAt == nil || evidence.PowerAfter != "Off" || r.bmc.power() != "Off" {
@@ -391,6 +394,43 @@ func TestAWipeCountsAStagedRemovalAsKeptEvenWhenTheListDropsIt(t *testing.T) {
 	defer r.bmc.diagBMC.mu.Unlock()
 	if !slices.Equal(r.bmc.staged, []string{"earlier-1"}) {
 		t.Fatalf("staged %v", r.bmc.staged)
+	}
+}
+
+func TestAWipeSendsOnlyTheDiskFieldsItsManagerReads(t *testing.T) {
+	stopped := httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: httpsboot.WipeCodeRefusedAfterWipe, Wiped: wipedReport()}
+	for name, test := range map[string]struct {
+		missing   string
+		installer *httpsboot.InstallerStatus
+		phase     ops.Phase
+		absent    []string
+		present   string
+	}{
+		"a wipe without the boot entry":         {missing: custody.SnapshotWipeBootEntry, phase: ops.PhaseSucceeded, absent: []string{"bootEntry"}, present: "foundDropped"},
+		"a wipe without the counts":             {missing: custody.SnapshotWipeDropped, phase: ops.PhaseSucceeded, absent: []string{"foundDropped", "removedDropped"}, present: "bootEntry"},
+		"a stopped wipe without the boot entry": {missing: custody.SnapshotWipeBootEntry, installer: &stopped, phase: ops.PhaseFailed, absent: []string{"bootEntry"}, present: "foundDropped"},
+		"a stopped wipe without the counts":     {missing: custody.SnapshotWipeDropped, installer: &stopped, phase: ops.PhaseFailed, absent: []string{"foundDropped", "removedDropped"}, present: "bootEntry"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWipeTest(t)
+			if test.installer != nil {
+				r.bmc.installer = r.installer(*test.installer)
+			}
+			delete(r.work.Snapshot.Extra, test.missing)
+			result, _ := r.run(t)
+			var evidence ops.DiskWipeEvidence
+			if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != test.phase || len(evidence.Disks) != 1 || len(evidence.Disks[0].Removed) != 3 || !strings.Contains(string(result.Evidence), test.present) {
+				t.Fatalf("%+v", result)
+			}
+			for _, field := range test.absent {
+				if strings.Contains(string(result.Evidence), field) {
+					t.Errorf("the evidence carries %s: %s", field, result.Evidence)
+				}
+			}
+		})
 	}
 }
 

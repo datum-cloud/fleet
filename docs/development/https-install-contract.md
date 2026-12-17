@@ -657,14 +657,15 @@ lists each disk it wiped:
 {
   "state": "written",
   "wiped": [{"serial": "<serial>", "sizeBytes": 1099511627776, "device": "259:4",
-             "found": ["gpt", "PMBR", "btrfs"], "removed": ["btrfs", "gpt", "PMBR"]}]
+             "found": ["gpt", "PMBR", "btrfs"], "removed": ["btrfs", "gpt", "PMBR"],
+             "foundDropped": 0, "removedDropped": 0}]
 }
 ```
 
 | Field | Rule | Refused with |
 |---|---|---|
 | `disks` | 1 to 8 distinct serials of `[A-Za-z0-9][A-Za-z0-9._-]{0,55}`, so never a kernel path, and never `installTarget` | `a wiped disk serial is not [A-Za-z0-9._-]{1,56}`; `a wipe never names the install target`; `a wipe names each disk once`; `a wipe names 1 to 8 disks` |
-| Installer status `wiped` | In a wipe window only. Required on `written`, and allowed on `failed` with `wipe-refused-after-wipe`, `wipe-failed` or `wipe-signatures-remain`, where it lists the disks wiped before the wipe stopped. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}`. `bootEntry`, on at most one disk, is four uppercase hex digits: the number of the first active disk entry in the UEFI boot order, when it starts from that disk. The installer keeps each list to `min(32, 128 / (2 × disks))`, so a status of 8 disks at the longest serial, device number, code and signatures still fits the 8 KiB limit | `only a written status, or a failed wipe that may have changed a disk, lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
+| Installer status `wiped` | In a wipe window only. Required on `written`, and allowed on `failed` with `wipe-refused-after-wipe`, `wipe-failed` or `wipe-signatures-remain`, where it lists the disks wiped before the wipe stopped. `device` is `major:minor`, `sizeBytes` is positive, and `found` and `removed` each hold at most 32 signature kinds of `[A-Za-z0-9_.-]{1,32}`. `bootEntry`, on at most one disk, is four uppercase hex digits: the number of the first active disk entry in the UEFI boot order, when it starts from that disk. The installer keeps each list to `min(32, 128 / (2 × disks))`, so a status of 8 disks at the longest serial, device number, code and signatures still fits the 8 KiB limit. `foundDropped` and `removedDropped` count the kinds each list left out: 0 is a full list, and an absent count is unknown | `only a written status, or a failed wipe that may have changed a disk, lists wiped disks`; `only a wipe window's status lists wiped disks`; `a wiped disk's device number is not major:minor`; `a wiped disk's count of dropped signatures is negative`; at the endpoint, 400 `a wipe's written status lists the disks it wiped` |
 
 A wipe window takes no first-boot report. Its status body is limited to
 8 KiB, and an install or burn-in status that lists wiped disks is refused.

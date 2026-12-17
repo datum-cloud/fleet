@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -102,17 +103,20 @@ func TestOneAdminOrdersADiskWipe(t *testing.T) {
 		if active == nil || active.Kind != diskWipeKind {
 			t.Fatalf("custody = %+v", e.custody(device.Name).Spec)
 		}
-		if extra := active.Snapshot.Extra; extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeRequesterUID] != staffUser+"-uid" || extra[SnapshotWipeBootRoot] != WipeBootRootAccepted {
+		if extra := active.Snapshot.Extra; extra[SnapshotWipeRequester] != staffUser || extra[SnapshotWipeRequesterUID] != staffUser+"-uid" || extra[SnapshotWipeBootRoot] != WipeBootRootAccepted ||
+			extra[SnapshotWipeBootEntry] != WipeBootEntryAccepted || extra[SnapshotWipeDropped] != WipeDroppedAccepted {
 			t.Fatalf("snapshot = %+v", extra)
 		}
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
-		if err := e.result(device.Name, ops.PhaseSucceeded, diskWipeEvidence(spec, e.clock.Now())); err != nil {
+		counted := strings.Replace(diskWipeEvidence(spec, e.clock.Now()), `"found":`, `"foundDropped":4,"found":`, 1)
+		if err := e.result(device.Name, ops.PhaseSucceeded, counted); err != nil {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
 		status := e.requirePhase(operation, ops.PhaseSucceeded, "")
 		var evidence ops.DiskWipeEvidence
-		if err := json.Unmarshal(status.Evidence.Raw, &evidence); err != nil || evidence.Requester.Username != staffUser || len(evidence.Disks) != 1 || len(evidence.Disks[0].Removed) != 3 {
+		if err := json.Unmarshal(status.Evidence.Raw, &evidence); err != nil || evidence.Requester.Username != staffUser || len(evidence.Disks) != 1 || len(evidence.Disks[0].Removed) != 3 ||
+			!ptr.Equal(evidence.Disks[0].FoundDropped, ptr.To[int32](4)) || evidence.Disks[0].RemovedDropped != nil {
 			t.Fatalf("evidence = %s (%v)", status.Evidence.Raw, err)
 		}
 	})
@@ -353,6 +357,10 @@ func TestDiskWipeEvidence(t *testing.T) {
 	if canonical, err = kind.Evidence(operation, data); err != nil || kind.ProvesSuccess(operation, canonical) != nil {
 		t.Fatalf("custody refuses a wipe that records the old boot entry: %v", err)
 	}
+	var old ops.DiskWipeEvidence
+	if err := json.Unmarshal(canonical, &old); err != nil || old.Disks[0].FoundDropped != nil || old.Disks[0].RemovedDropped != nil {
+		t.Fatalf("evidence with no dropped count reads as %+v (%v)", old.Disks, err)
+	}
 	if strings.Contains(good, "approv") {
 		t.Fatalf("the evidence names an approval: %s", good)
 	}
@@ -369,7 +377,8 @@ func TestDiskWipeEvidence(t *testing.T) {
 		"a reason too long": func(e *ops.DiskWipeEvidence) {
 			e.BootRoot, e.BootRootReason = ops.BootRootKept, strings.Repeat("a", maxBootRootReason+1)
 		},
-		"a boot entry not in hex": func(e *ops.DiskWipeEvidence) { e.Disks[0].BootEntry = "Boot0003" },
+		"a negative dropped count": func(e *ops.DiskWipeEvidence) { e.Disks[0].FoundDropped = ptr.To[int32](-1) },
+		"a boot entry not in hex":  func(e *ops.DiskWipeEvidence) { e.Disks[0].BootEntry = "Boot0003" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var evidence ops.DiskWipeEvidence

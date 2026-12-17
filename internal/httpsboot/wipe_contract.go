@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"k8s.io/utils/ptr"
 )
 
 const (
@@ -40,6 +42,11 @@ type WipedDisk struct {
 	Found     []string `json:"found,omitempty"`
 	Removed   []string `json:"removed,omitempty"`
 	BootEntry string   `json:"bootEntry,omitempty"`
+	// FoundDropped and RemovedDropped count the kinds the status signature
+	// limit left out of Found and Removed. Nil means nobody recorded it, so
+	// the list may be trimmed.
+	FoundDropped   *int32 `json:"foundDropped,omitempty"`
+	RemovedDropped *int32 `json:"removedDropped,omitempty"`
 }
 
 var (
@@ -155,6 +162,8 @@ func (d WipedDisk) Validate() error {
 		return errors.New("httpsboot: a wiped disk's boot entry is not four uppercase hex digits")
 	case len(d.Found) > MaxWipeSignatures || len(d.Removed) > MaxWipeSignatures:
 		return fmt.Errorf("httpsboot: a wiped disk lists at most %d signatures found and removed", MaxWipeSignatures)
+	case ptr.Deref(d.FoundDropped, 0) < 0 || ptr.Deref(d.RemovedDropped, 0) < 0:
+		return errors.New("httpsboot: a wiped disk's count of dropped signatures is negative")
 	}
 	for _, kind := range slices.Concat(d.Found, d.Removed) {
 		if !signatureKind.MatchString(kind) {
