@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -45,9 +47,12 @@ type Site interface {
 	RelayEndpoint(ctx context.Context, device string) (string, bool, error)
 }
 
-// Sites is the static routing of Devices to sites. It comes from
-// configuration and never changes while the coordinator runs. One site
-// serves each Device: the site that names it, or else the default site.
+// Sites is the routing of Devices to sites. One site serves each Device:
+// the site that names it, else the site serving its facility, or else the
+// default site. The sites, the Devices they name and the facilities they
+// serve come from configuration and never change while the coordinator
+// runs. Without facilities the routing is static; with them, Locate places
+// each Device again on every pass.
 type Sites struct {
 	Sites map[string]Site
 	// Devices maps a Device name to the name of the site serving it.
@@ -55,6 +60,14 @@ type Sites struct {
 	// Default, when set, is the site serving every Device that Devices
 	// does not name.
 	Default string
+	// Facilities maps a facility name to the site serving the Devices
+	// installed in it.
+	Facilities map[string]string
+
+	locating   sync.Mutex
+	placements map[types.UID]inventory.Placement
+	lock       sync.RWMutex
+	located    map[string]string
 }
 
 // NewSites returns an empty routing.
@@ -88,6 +101,96 @@ func (s *Sites) AttachDefault(name string, remote Site) error {
 	}
 	s.Default = name
 	return nil
+}
+
+// ServeFacility routes the Devices installed in a facility to a site
+// already attached. It refuses a facility another site serves.
+func (s *Sites) ServeFacility(facility, name string) error {
+	if _, ok := s.Sites[name]; !ok {
+		return fmt.Errorf("site %s is not configured", name)
+	}
+	if serving, taken := s.Facilities[facility]; taken && serving != name {
+		return fmt.Errorf("facility %s is routed to site %s and to site %s", facility, serving, name)
+	}
+	if s.Facilities == nil {
+		s.Facilities = map[string]string{}
+	}
+	s.Facilities[facility] = name
+	return nil
+}
+
+// Locate places each Device at a site by the facility its DeviceClaim
+// installs it in, and replaces the previous placement. A Device two sites
+// claim, or whose facility cannot be read, is served by no site. So is a
+// Device Locate has not seen. It does nothing when no site serves a
+// facility.
+func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inventory.Device) error {
+	if s == nil || len(s.Facilities) == 0 {
+		return nil
+	}
+	s.locating.Lock()
+	defer s.locating.Unlock()
+	if s.placements == nil {
+		s.placements = map[types.UID]inventory.Placement{}
+	}
+	racks := map[client.ObjectKey]string{}
+	located := make(map[string]string, len(devices))
+	var failed error
+	for index := range devices {
+		device := &devices[index]
+		facility, err := s.facilityOf(ctx, reader, device, racks)
+		name, routed := s.Devices[device.Name]
+		serving, served := s.Facilities[facility]
+		switch {
+		case routed && served && serving != name:
+			failed = errors.Join(failed, fmt.Errorf("Device %s is routed to site %s and, by facility %s, to site %s", device.Name, name, facility, serving))
+		case routed:
+			located[device.Name] = name
+		case err != nil:
+			failed = errors.Join(failed, fmt.Errorf("locate Device %s: %w", device.Name, err))
+		case served:
+			located[device.Name] = serving
+		default:
+			located[device.Name] = s.Default
+		}
+	}
+	s.lock.Lock()
+	s.located = located
+	s.lock.Unlock()
+	return failed
+}
+
+func (s *Sites) facilityOf(ctx context.Context, reader client.Reader, device *inventory.Device, racks map[client.ObjectKey]string) (string, error) {
+	placement, ok := s.placements[device.UID]
+	if !ok || device.UID == "" {
+		claim := &inventory.DeviceClaim{}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: device.Spec.ClaimRef.Name}, claim); err != nil {
+			return "", fmt.Errorf("DeviceClaim %s: %w", device.Spec.ClaimRef.Name, err)
+		}
+		placement = claim.Spec.Placement
+		if device.UID != "" {
+			s.placements[device.UID] = placement
+		}
+	}
+	switch {
+	case placement.FacilityRef != nil && placement.FacilityRef.Name != "":
+		return placement.FacilityRef.Name, nil
+	case placement.RackRef != nil && placement.RackRef.Name != "":
+		key := client.ObjectKey{Namespace: device.Namespace, Name: placement.RackRef.Name}
+		if facility, ok := racks[key]; ok {
+			return facility, nil
+		}
+		rack := &inventory.Rack{}
+		if err := reader.Get(ctx, key, rack); err != nil {
+			return "", fmt.Errorf("Rack %s: %w", key.Name, err)
+		}
+		if rack.Spec.FacilityRef.Name == "" {
+			return "", fmt.Errorf("Rack %s names no facility", key.Name)
+		}
+		racks[key] = rack.Spec.FacilityRef.Name
+		return rack.Spec.FacilityRef.Name, nil
+	}
+	return "", fmt.Errorf("DeviceClaim %s places it in no facility or rack", device.Spec.ClaimRef.Name)
 }
 
 // Route adds one Device to a site already attached. It refuses a Device
@@ -140,6 +243,14 @@ var (
 // siteOf returns the name of the one site serving the Device, or "".
 func (s *Sites) siteOf(device string) string {
 	name, ok := s.Devices[device]
+	if len(s.Facilities) > 0 {
+		s.lock.RLock()
+		name, ok = s.located[device]
+		s.lock.RUnlock()
+		if !ok {
+			return ""
+		}
+	}
 	if !ok {
 		name = s.Default
 	}
@@ -438,6 +549,10 @@ func (l *Loop) Pass(ctx context.Context) error {
 	for _, device := range devices.Items {
 		names[device.Name] = true
 	}
+	var failed error
+	if err := l.Courier.Sites.Locate(ctx, l.Client, devices.Items); err != nil {
+		failed = errors.Join(failed, err)
+	}
 	var custodies ops.DeviceCustodyList
 	if err := l.Client.List(ctx, &custodies, client.InNamespace(l.Namespace)); err != nil {
 		return err
@@ -450,7 +565,6 @@ func (l *Loop) Pass(ctx context.Context) error {
 		sorted = append(sorted, name)
 	}
 	slices.Sort(sorted)
-	var failed error
 	if l.BMCs != nil {
 		if err := l.BMCs.Recover(ctx, devices.Items); err != nil {
 			failed = errors.Join(failed, err)

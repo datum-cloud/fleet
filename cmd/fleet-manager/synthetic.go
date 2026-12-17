@@ -123,7 +123,9 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
 	if physical != nil {
 		loop.BMCs = &bmcrecovery.Recovery{Reader: coordinatorClient, Writer: releaseClient, Creator: releaseCreator, Namespace: namespace, Policies: physical.BMCRecovery,
-			Serves: func(device *inventory.Device) bool { return slices.Contains(sites.Serving(device), physical.Cell) }}
+			Serves: func(device *inventory.Device) bool {
+				return slices.ContainsFunc(sites.Serving(device), func(cell string) bool { return slices.Contains(physical.cells(), cell) })
+			}}
 	}
 	if !flags.syntheticStaging && !flags.physicalLifecycle {
 		return nil, loop, nil, nil
