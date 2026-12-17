@@ -501,6 +501,31 @@ export const FLEET_OVERVIEW_WORDS = {
   noPlacement: 'Unplaced',
 } as const;
 
+/** Sites › one site: everything recorded at it, servers first. */
+export const SITE_PAGE_WORDS = {
+  back: 'All sites',
+  site: 'Site',
+  facility: (count: number) => (count === 1 ? 'Facility' : 'Facilities'),
+  location: 'Location',
+  racks: 'Racks',
+  noRacks: 'No racks recorded',
+  byFunction: 'Equipment by function',
+  functions: { servers: 'Servers', network: 'Network', power: 'Power', passive: 'Passive', unclassified: 'Unclassified' },
+  unclassifiedHint: 'No function recorded on the Device or its hardware model.',
+  servers: 'Servers',
+  equipment: 'Other equipment',
+  equipmentHint: 'Devices that are not servers, placed here by a reported placement or a planned slot.',
+  none: 'None recorded here',
+  inInventory: 'Open in Inventory',
+  head: { device: 'Device', model: 'Model', facility: 'Facility', rack: 'Rack', position: 'Position', face: 'Face' },
+  notRacked: 'Not in a rack',
+  noPosition: 'Not recorded',
+  notFound: 'No site or facility by this name.',
+  devicesUnread: 'Devices could not be read, so the equipment here is unknown.',
+  modelsUnread: 'Hardware models could not be read, so which Devices are servers is unknown.',
+  open: (name: string) => `Open ${name}`,
+} as const;
+
 /** Group by: the choices above the table. */
 export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';
 

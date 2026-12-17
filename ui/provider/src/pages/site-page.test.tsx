@@ -1,0 +1,144 @@
+// A site's page (sites/:site): the site's header, its equipment counted by
+// function, All servers pinned to its facilities, and every other Device
+// placed there. Against the synthetic fleet-scale fixture, with a few
+// non-server Devices added.
+
+import CapacityList from './capacity-list';
+import * as api from '../lib/api';
+import { fleetScaleFixture, fleetScaleServerStatuses, FLEET_SCALE_PROJECT_LABELS } from '../lib/fleet-scale-fixture';
+import { toMachineCapacity, toMachineOffering } from '../types';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../lib/api', async () => {
+  const actual = await vi.importActual<typeof api>('../lib/api');
+  return { ...actual, useMachineCapacities: vi.fn(), useMachineProfiles: vi.fn(), useMachineOfferings: vi.fn(), useOfferingAssignments: vi.fn(), useDeleteMachineCapacity: vi.fn() };
+});
+
+const fixture = fleetScaleFixture();
+const rackIn = (facility: string) => fixture.physical.find((record) => record.kind === 'Rack' && record.spec.facilityRef?.name === facility)!.metadata.name;
+/** Equipment that is not a server, as an importer writes it: placed by a reported placement, classed by its Device or its model. */
+const gear = (name: string, spec: Partial<Device['spec']>): Device => ({ metadata: { name, namespace: 'default', uid: `uid-${name}`, resourceVersion: '1' }, spec: { identity: { manufacturer: 'Example Maker', model: 'EX-1' }, displayName: name, ...spec } as Device['spec'] });
+const placed = (facility: string, position?: number, face?: 'front' | 'rear') => ({ reportedPlacement: { revision: 1, observedAt: '2026-11-01T00:00:00Z', reason: 'Racked', reference: 'synthetic', facilityRef: { name: facility }, rackRef: { name: rackIn(facility) }, ...(position !== undefined && { position, height: 1 }), ...(face && { face }) } });
+const extra: Device[] = [
+  gear('tor-exb1-a', { function: 'network', ...placed('example-exb1', 41, 'rear') }),
+  gear('pdu-exb2-a', { deviceTypeRef: { name: 'example-pdu' }, ...placed('example-exb2') }),
+  gear('panel-exb1-a', { function: 'passive', ...placed('example-exb1', 40, 'front') }),
+  gear('box-exb1-a', { ...placed('example-exb1', 39) }),
+  // Elsewhere, or placed by nothing but its name: never on the central site's page.
+  gear('tor-exc1-a', { function: 'network', ...placed('example-exc1', 41) }),
+  gear('spare-exb1-switch', { function: 'network' }),
+];
+const pduModel = { kind: 'DeviceType', metadata: { name: 'example-pdu', namespace: 'default' }, spec: { displayName: 'Example PDU', model: 'EX-PDU', class: 'power' } } as PhysicalRecord;
+/** Servers the fixture places in a facility; a server with no recorded placement is in none. */
+const inFacility = (name: string) => fixture.devices.filter((device) => device.spec.reportedPlacement?.facilityRef?.name === name).length;
+const fetcher = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  vi.mocked(api.useMachineCapacities).mockReturnValue({ data: fixture.capacities.map(toMachineCapacity), isLoading: false, error: null, refetch: vi.fn() } as never);
+  vi.mocked(api.useMachineOfferings).mockReturnValue({ data: fixture.offerings.map(toMachineOffering), error: null, isPending: false } as never);
+  vi.mocked(api.useOfferingAssignments).mockReturnValue({ data: [], error: null, isPending: false } as never);
+  vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [], error: null } as never);
+  vi.mocked(api.useDeleteMachineCapacity).mockReturnValue({ mutate: vi.fn(), reset: vi.fn(), isPending: false, error: null } as never);
+  fetcher.mockReset();
+  fetcher.mockImplementation(async (input) => {
+    const url = String(input);
+    const data = (body: unknown) => Response.json({ data: body });
+    const physical = (kind: string) => data({ items: fixture.physical.filter((record) => record.kind === kind) });
+    if (url.includes('/devices?')) return data({ items: [...fixture.devices, ...extra] });
+    if (url.includes('/machineallocations?')) return data({ items: fixture.allocations });
+    if (url.includes('/serverstatuses?')) return data({ items: fleetScaleServerStatuses() });
+    // A Site whose one facility is not recorded: it has no servers and no equipment.
+    if (url.includes('/sites?')) return data({ items: [...fixture.physical.filter((record) => record.kind === 'Site'), { kind: 'Site', metadata: { name: 'example-site-empty', namespace: 'default' }, spec: { code: 'zz-empty-1', facilityRefs: [{ name: 'example-missing' }] } }] });
+    if (url.includes('/facilities?')) return physical('Facility');
+    if (url.includes('/racks?')) return physical('Rack');
+    if (url.includes('/devicetypes?')) return data({ items: [...fixture.physical.filter((record) => record.kind === 'DeviceType'), pduModel] });
+    const project = url.match(/\/resourcemanager\.miloapis\.com\/v1alpha1\/projects\/([^/?]+)$/)?.[1];
+    if (project && FLEET_SCALE_PROJECT_LABELS[project]) {
+      const [organization, own] = FLEET_SCALE_PROJECT_LABELS[project].split(' / ');
+      return data({ metadata: { name: project, annotations: { 'kubernetes.io/display-name': own } }, spec: { ownerRef: { kind: 'Organization', name: organization } } });
+    }
+    const organization = url.match(/\/organizations\/([^/?]+)$/)?.[1];
+    if (organization) return data({ metadata: { name: decodeURIComponent(organization), annotations: { 'kubernetes.io/display-name': decodeURIComponent(organization) } } });
+    return Response.json({ items: [] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+function renderAt(entry: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
+  return { ...view, router };
+}
+
+const BASE = '/plugins/metal-datumapis-com';
+const total = () => Number(screen.getByTestId('fleet-plugin-server-total').textContent!.replace(/[^0-9]/g, ''));
+const summary = () => Object.fromEntries([...screen.getByTestId('fleet-plugin-site-summary').querySelectorAll('[data-key]')].map((item) => [item.getAttribute('data-key'), item.querySelector('[data-count]')?.getAttribute('data-count')]));
+const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').map((row) => row.getAttribute('data-device'));
+
+describe('a site page', () => {
+  it('covers every facility of a Site: header, counts by function, its servers and its other equipment', async () => {
+    renderAt(`${BASE}/sites/example-site-central`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(4), { timeout: 10_000 });
+    const header = screen.getByTestId('fleet-plugin-site-header');
+    expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/Facilities:.*EXB1.*EXB2/);
+    // Too many racks to name: a count per facility.
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks:\s*\d+ · EXB1 \d+, EXB2 \d+$/);
+    // The servers are All servers pinned to both facilities; the pin is not a filter the panel can clear.
+    await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
+    expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
+    expect(document.querySelector('button[data-facet="facility"]')).toBeNull();
+    // Each function's count, Unclassified only because one Device has none; the switch elsewhere and the one placed by its name alone are left out.
+    expect(summary()).toEqual({ servers: String(total()), network: '1', power: '1', passive: '1', unclassified: '1' });
+    expect(shownDevices().sort()).toEqual(['box-exb1-a', 'panel-exb1-a', 'pdu-exb2-a', 'tor-exb1-a']);
+    // Rack, unit and face where a placement records them; a unit that is not recorded says so.
+    const tor = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'tor-exb1-a')!;
+    expect(tor).toHaveTextContent(/U41.*rear/);
+    const pdu = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'pdu-exb2-a')!;
+    expect(pdu).toHaveTextContent('Not recorded');
+    // With two facilities, each row names its facility.
+    expect(pdu).toHaveTextContent('EXB2');
+    expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
+  }, 60_000);
+
+  it('lists nothing for a Site none of whose facilities is recorded, never the whole fleet', async () => {
+    renderAt(`${BASE}/sites/example-site-empty`);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-summary')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(total()).toBe(0), { timeout: 10_000 });
+    expect(summary().servers).toBe('0');
+    expect(screen.getByTestId('fleet-plugin-site-header').querySelector('h1')).toHaveTextContent('zz-empty-1');
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-equipment')).toBeInTheDocument());
+    expect(shownDevices()).toEqual([]);
+  }, 60_000);
+
+  it('opens from a facility card, and a facility the address names reads as its Site', async () => {
+    const view = renderAt(BASE);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-site-link').length).toBeGreaterThan(0), { timeout: 10_000 });
+    const card = screen.getAllByTestId('fleet-plugin-facility-card').find((c) => c.dataset.facility === 'example-exc1')!;
+    expect(within(card).getByTestId('fleet-plugin-facility-site-link')).toHaveAttribute('href', `${BASE}/sites/example-site-east`);
+    await act(() => view.router.navigate(`${BASE}/sites/example-exc1`));
+    await waitFor(() => expect(total()).toBe(inFacility('example-exc1')), { timeout: 10_000 });
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility:.*EXC1/);
+    await waitFor(() => expect(shownDevices()).toEqual(['tor-exc1-a']));
+  }, 60_000);
+
+  it('keeps a facet chosen on the site out of the pin, and says when the address names nothing', async () => {
+    const view = renderAt(`${BASE}/sites/example-site-central?stage=offered`);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-total')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(view.router.state.location.search).toBe('?stage=offered');
+    await act(() => view.router.navigate(`${BASE}/sites/nowhere`));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-not-found')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.queryByTestId('fleet-plugin-server-total')).toBeNull();
+  }, 60_000);
+});

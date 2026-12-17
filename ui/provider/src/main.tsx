@@ -33,6 +33,7 @@ const router = createBrowserRouter([
     element: <PreviewNav />,
     children: [
       { index: true, element: <CapacityList /> },
+      { path: 'sites/:site', element: <CapacityList /> },
       { path: 'machines', element: <MachineList /> },
       { path: 'profiles', element: <MachineProfileList /> },
       { path: 'offerings', element: <MachineOfferingList /> },

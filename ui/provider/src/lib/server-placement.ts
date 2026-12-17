@@ -101,10 +101,12 @@ export interface ServerPlacement {
   via?: PlacementSource;
   rack?: NamedPart;
   position?: number;
+  /** The rack face it is mounted on, front or rear, from the same placement as the rack. */
+  face?: string;
   model?: NamedPart;
 }
 
-const codeOf = (record: PhysicalRecord) =>
+export const codeOf = (record: PhysicalRecord) =>
   record.spec.code || record.spec.identifiers?.find((id) => id.type === 'PremisesCode')?.value || record.spec.displayName || record.metadata.name;
 
 /**
@@ -192,13 +194,14 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
       ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) }, via: reported ? 'reported' as const : guess!.via }),
       ...(rackRef && { rack: { name: rackRef.name, label: (rackRecord?.spec.displayName ?? rackRef.name).replace(/^Rack /, '') } }),
       ...(rackRef && unit !== undefined && { position: unit }),
+      ...(rackRef && (reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face) && { face: reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face }),
       ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
     };
   };
 }
 
 /** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; loaded: boolean; failed: boolean } {
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; records?: PhysicalRecord[]; loaded: boolean; failed: boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -209,5 +212,5 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
   });
   const placementOf = useMemo(() => placementIndex(read.data?.records, read.data?.claims), [read.data]);
   const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
-  return { placementOf, facilities, loaded: !!read.data, failed: read.isError || !!read.data?.failed };
+  return { placementOf, facilities, records: read.data?.records, loaded: !!read.data, failed: read.isError || !!read.data?.failed };
 }

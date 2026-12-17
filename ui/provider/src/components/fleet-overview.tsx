@@ -20,6 +20,7 @@ import { FieldSelect } from './field-select';
 import { CAPACITY_ORDER, CAPACITY_WORDS, FACET_NONE_WORDS, FLEET_OVERVIEW_WORDS as W, HEALTH_WORDS, OPERATION_WORDS, SERVER_LIST_WORDS, STAGES, type OperationKey } from '../../../shared/wording';
 import { applyServerQuery, NO_SALE_RECORD, NONE_KEY, type Faceted, type ServerQuery } from '../lib/server-facets';
 import type { FacilitySummary, ServerPlacement } from '../lib/server-placement';
+import { siteKeyOf } from '../lib/site-scope';
 import { useSearchDraft } from '../lib/use-search-draft';
 import './fleet-overview.css';
 import { CountChipGroup, Panel, Pill, StatStrip, stageKeyTone, type Count, type Tone } from './fleet-ui';
@@ -391,11 +392,12 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
 }
 
 /** A card's head. With no scope (no servers) there is no status to show. */
-function CardHead({ title, tooltip, scope, linked, items, children }: { title: string; tooltip?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
+function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: string; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 border-b px-3 py-1.5">
       <div className="flex items-center gap-2">
-        <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{title}</Text>
+        {/* The title opens the site's page: every server and every other device there. */}
+        <Text as="h3" weight="semibold" className="min-w-0 truncate" title={tooltip}>{href ? <Link to={href} className="fleet-link" data-testid="fleet-plugin-facility-site-link">{title}</Link> : title}</Text>
         {scope && linked && items && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
             <Text size="xs" textColor="muted">{W.card.status}:</Text>
@@ -423,7 +425,7 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "EXC1 · Example EXC": a facility recorded with no code reads by its site's code; one line, the rest in the tooltip. */}
-      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
         <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
@@ -463,7 +465,7 @@ function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; fi
   const base = pluginBase(useLocation().pathname);
   return (
     <Card className="min-w-0 gap-0 rounded-md py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
-      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)}><PowerLine facility={facility} /></CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`}><PowerLine facility={facility} /></CardHead>
       <div className="flex flex-col px-3">
         <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
         <CardRow site={facility.code} label={W.card.racks} value={fmt(facility.racks.length)}>

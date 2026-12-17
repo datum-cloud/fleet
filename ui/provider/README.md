@@ -243,6 +243,25 @@ Machine reads **In use**; API phase names stay in popovers.
   Reserved and running info blue, In use navy on grey, Unknown grey. Lime is
   datum-ui's `--card-tertiary` token, which no datum-ui class uses yet, so
   `fleet-ui.css` carries that one rule.
+- **One site** (`sites/:site`, the same page module) is everything recorded
+  at a site. Fleet records a Site with the facilities it groups
+  (`Site.spec.facilityRefs`), while racks, planned slots and placements name a
+  facility, so the page key is a Site's record name and the page covers all
+  of its facilities; a facility no Site groups is keyed by its own name. A
+  facility card's title links here. The page shows the site's code and name,
+  its facilities, the Location each facility names, and its racks (named up
+  to eight, else counted per facility), then one line counting Servers,
+  Network, Power, Passive and, when any, Unclassified, each a link to its
+  section. **Servers** is All servers pinned to the site's facilities: the
+  pin is not written into the address and the Filter panel has no Facility
+  field there, so every other filter, the selection, bulk actions, grouping
+  and Copy link work as on All servers. **Other equipment** lists every
+  other Device placed at the site by its reported placement or planned slot
+  (never by the name guesses the Servers list uses for a server's facility),
+  one panel per effective function (`lib/site-scope.ts`), with model, rack,
+  unit and face where recorded; with several facilities each row also names
+  its facility. Cabling, ports and power connections are left to the
+  Device's Inventory record, which each row links to.
 - **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
   beside **All servers**. An address that names a list filter, a view or a
   grouping (or `tab=all`) opens All servers; a bare one opens Overview. The

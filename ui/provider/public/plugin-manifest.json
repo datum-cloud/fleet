@@ -40,6 +40,13 @@
     {
       "type": "portal.page/platform",
       "properties": {
+        "path": "sites/:site",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
         "path": "machines",
         "component": { "$codeRef": "MachineList" }
       }
