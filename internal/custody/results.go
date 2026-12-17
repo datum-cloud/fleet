@@ -349,6 +349,29 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 	}))
 }
 
+// TakeOver lets an allocation go on with a claim that it did not make itself,
+// because custody already named it: an earlier attempt, or a deleted allocation
+// of the same name, claimed the Device. uid is the allocation as the API server
+// returned it, so it existed before custody is written here. An Unclaim that
+// looked for the allocation before it existed then fails to write, and looks
+// again. It returns ErrUnavailable once custody no longer names the allocation.
+func (c *Coordinator) TakeOver(ctx context.Context, deviceName, allocation string, uid types.UID) error {
+	return ignoreNoChange(c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
+		holder := custody.Spec.Holder
+		switch {
+		case holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation:
+			return fmt.Errorf("%w: the claim was undone", ErrUnavailable)
+		case custody.Labels[ops.LabelAllocationUID] == string(uid):
+			return errNoChange
+		}
+		if custody.Labels == nil {
+			custody.Labels = map[string]string{}
+		}
+		custody.Labels[ops.LabelAllocationUID] = string(uid)
+		return nil
+	}))
+}
+
 // Unclaim gives back a Device that a claim took for an allocation that was
 // already Released or deleted. free is custody as it was before that claim.
 // Nothing releases the Device otherwise: the allocation's release is over.
@@ -358,6 +381,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 // When custody cannot show that, the Device stays held and Unclaim returns
 // ErrUnavailable. It changes nothing while the allocation still holds the
 // Device, or once custody names another holder.
+//
+// The allocation is read after custody, so one that is created later must write
+// custody before it becomes Active; see TakeOver.
 //
 // The mark of the server's use stays: custody does not show which claim wrote
 // it, and it may name an earlier customer. So it can stay on a server nobody
