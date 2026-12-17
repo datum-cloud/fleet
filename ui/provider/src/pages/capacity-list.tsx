@@ -5,9 +5,10 @@ import { FleetPage } from '../components/fleet-page';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { FieldSelect } from '../components/field-select';
-import { CapacityTable, filterCapacities, noDeviceLinkReason, PlannedCounts, ServerSearch, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
+import { FilterField, FilterPanel } from '../components/filter-panel';
+import { CapacityTable, filterCapacities, noDeviceLinkReason, ServerSearch, type CapacityFilters, type CapacityTableRow, type SlotPlace } from '../components/capacity-table';
 import { AttachServerDialog, MarkCapacityDialog } from '../components/planned-capacity-dialogs';
-import { CopyLinkButton, FacetSidebar, GroupBySelect, ServerViewTabs } from '../components/server-list-controls';
+import { CopyLinkButton, FacetFields, GroupBySelect, ServerViewTabs } from '../components/server-list-controls';
 import { Panel, shortAge, StatStrip } from '../components/fleet-ui';
 import { ResultNote, useResult } from '../components/result-note';
 import { useServerActions } from '../components/server-actions';
@@ -170,13 +171,8 @@ export default function CapacityList() {
   const counts = useMemo(() => faceted && viewCounts(faceted, query.facets), [faceted, query.facets]);
   const groups = useMemo(() => (shown && query.group !== 'none' ? groupServers(shown, query.group) : undefined), [shown, query.group]);
   const setQuery = useCallback((next: Partial<ServerQuery>) => setParams((previous) => writeServerQuery(previous, { ...readServerQuery(previous), ...next }), { replace: true }), [setParams]);
-  const toggleFacet = useCallback(
-    (facet: ServerFacetKey, key: string) => {
-      const values = query.facets[facet] ?? [];
-      setQuery({ facets: { ...query.facets, [facet]: values.includes(key) ? values.filter((value) => value !== key) : [...values, key] } });
-    },
-    [query.facets, setQuery]
-  );
+  // A facet's multi-select in the Filter panel: its options are the facet's values in the address, repeated.
+  const chooseFacet = useCallback((facet: ServerFacetKey, keys: string[]) => setQuery({ facets: { ...query.facets, [facet]: keys } }), [query.facets, setQuery]);
   const plannedPresent = new Set<string>((rows ?? []).flatMap((row) => (row.plannedView ? [row.plannedView.key] : [])));
   const plannedOptions = [...PLANNED_STATE_ORDER, 'unknown' as const, 'retired' as const].filter((key) => plannedPresent.has(key) || key === filters.planned).map((value) => ({ value, label: PLANNED_STATE_LABEL[value] }));
   const hrefFor = useCallback((view: ServerViewKey) => `?${writeServerQuery(params, { ...query, view })}`, [params, query]);
@@ -190,7 +186,8 @@ export default function CapacityList() {
       to: `?${writeServerQuery(params, { view: 'all', facets: { stage: [option.key] }, group: query.group })}`,
     }));
   }, [rows, params, query.group]);
-  const activeFacets = Object.values(query.facets).reduce((sum, values) => sum + (values?.length ?? 0), 0);
+  // One per facet that filters, however many of its options are chosen, as Inventory counts its fields.
+  const activeFacets = Object.values(query.facets).filter((values) => (values?.length ?? 0) > 0).length;
   const deletion = useDeleteMachineCapacity();
   const [marking, setMarking] = useState<CapacityTableRow>();
   const [attaching, setAttaching] = useState<CapacityTableRow>();
@@ -226,6 +223,12 @@ export default function CapacityList() {
     }, { replace: true });
   };
   const filtered = FILTER_KEYS.some((key) => params.get(key)) || !!namespace || activeFacets > 0;
+  // The Filter panel's Clear filters clears its own fields: the facets and the planned-slot state. The search and links from other pages stay.
+  const clearPanel = () => setParams((previous) => {
+    const result = writeServerQuery(previous, { ...readServerQuery(previous), facets: {} });
+    result.delete('planned');
+    return result;
+  }, { replace: true });
 
   // ---- Bulk actions (slice P3, D15 A): a selection that survives filters and grouping, the bar, the dialog and the results. ----
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -337,8 +340,9 @@ export default function CapacityList() {
     <FleetPage testId="fleet-plugin-capacity-list">
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
       <h1 className="sr-only">Servers</h1>
-      {/* The fleet totals first, just under the breadcrumb, as the reference's totals line. */}
+      {/* The totals first, just under the breadcrumb, as the reference's totals line: the fleet's on Overview, servers by stage on All servers. */}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
+      {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
       {/* The tabs, with Register server at the end of the same line. */}
       <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
@@ -399,54 +403,55 @@ export default function CapacityList() {
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (
         <div className="flex flex-col gap-4">
-          <StatStrip label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />
+          {/* Search, then the one Filter button with every facet and the planned-slot state in its panel, as on Inventory. */}
           <div className="inventory-toolbar fleet-capacity-toolbar" data-testid="fleet-plugin-capacity-filter">
             <ServerSearch key={clears} search={cleared !== null && filters.search === cleared ? '' : filters.search} onSearch={(search) => setFilters({ search })} />
-            <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
-            {plannedOptions.length > 0 && <FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} />}
-            <PlannedCounts rows={rows ?? []} state={filters.planned ?? ''} onState={(planned) => setFilters({ planned })} />
-            <CopyLinkButton onResult={show} />
+            <FilterPanel label="Filter servers" active={activeFacets + (filters.planned ? 1 : 0)} onClear={clearPanel} wide>
+              <FacetFields facets={facetLists} onChoose={chooseFacet} />
+              {plannedOptions.length > 0 && <FilterField label="Planned slot"><FieldSelect aria-label="Filter by planned slot" value={filters.planned ?? ''} onValueChange={(planned) => setFilters({ planned })} none="All planned slots" options={plannedOptions} /></FilterField>}
+            </FilterPanel>
             {filtered && (
-              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter" onClick={clear}>
+              <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link fleet-filter fleet-filter-clear" onClick={clear}>
                 Clear filters
               </Button>
             )}
+            <span className="ml-auto inline-flex flex-wrap items-center gap-2">
+              <GroupBySelect value={query.group} onChange={(group) => setQuery({ group })} />
+              <CopyLinkButton onResult={show} />
+            </span>
           </div>
-          <div className="flex flex-col gap-4 md:flex-row md:items-start">
-            <FacetSidebar facets={facetLists} active={activeFacets} onToggle={toggleFacet} onClear={clear} />
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              {bulk.batch && (
-                <BulkResults
-                  batch={bulk.batch}
-                  checking={bulk.checking}
-                  serverHref={(target) => { const row = rowsByKey.get(target.key); return row?.device && row.namespace === INVENTORY_NAMESPACE ? deviceHref(pluginRoot, INVENTORY_NAMESPACE, row.device) : undefined; }}
-                  onRetryFailed={() => openBulk(bulk.batch!.action, failedTargets(bulk.batch!).flatMap((target) => { const row = rowsByKey.get(target.key); return row ? [targetOf(row)] : []; }), bulk.batch!.requestId)}
-                  onSelectFailed={() => setSelected(new Set(failedOrUnknownKeys(bulk.batch!)))}
-                  onCheckUnknown={() => void bulk.checkUnknown()}
-                  onDismiss={bulk.dismiss}
-                />
-              )}
-              <BulkBar
-                count={selectedRows.length}
-                scope={scope}
-                onClear={() => setSelected(new Set())}
-                onAction={(action) => openBulk(action, selectedRows.map(targetOf))}
-                blocks={blocks}
-                groups={bulkGroups}
-                onSelectGroup={(group) => select(group.keys, true)}
+          <div className="flex min-w-0 flex-col gap-2">
+            {bulk.batch && (
+              <BulkResults
+                batch={bulk.batch}
+                checking={bulk.checking}
+                serverHref={(target) => { const row = rowsByKey.get(target.key); return row?.device && row.namespace === INVENTORY_NAMESPACE ? deviceHref(pluginRoot, INVENTORY_NAMESPACE, row.device) : undefined; }}
+                onRetryFailed={() => openBulk(bulk.batch!.action, failedTargets(bulk.batch!).flatMap((target) => { const row = rowsByKey.get(target.key); return row ? [targetOf(row)] : []; }), bulk.batch!.requestId)}
+                onSelectFailed={() => setSelected(new Set(failedOrUnknownKeys(bulk.batch!)))}
+                onCheckUnknown={() => void bulk.checkUnknown()}
+                onDismiss={bulk.dismiss}
               />
-              <Panel
-                flush
-                title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
-                aside={
-                  <Text size="xs" textColor="muted">
-                    <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
-                    {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
-                  </Text>
-                }>
-                <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
-              </Panel>
-            </div>
+            )}
+            <BulkBar
+              count={selectedRows.length}
+              scope={scope}
+              onClear={() => setSelected(new Set())}
+              onAction={(action) => openBulk(action, selectedRows.map(targetOf))}
+              blocks={blocks}
+              groups={bulkGroups}
+              onSelectGroup={(group) => select(group.keys, true)}
+            />
+            <Panel
+              flush
+              title={<ServerViewTabs view={query.view} counts={counts} hrefFor={hrefFor} />}
+              aside={
+                <Text size="xs" textColor="muted">
+                  <span data-testid="fleet-plugin-server-total">{SERVER_LIST_WORDS.servers(shown.length)}</span>
+                  {summaries.dataUpdatedAt > 0 && <> · {SERVER_LIST_WORDS.updated(shortAge(now - summaries.dataUpdatedAt))}</>}
+                </Text>
+              }>
+              <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={{ selected, set: select }} capacities={shown} groups={groups} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>
+            </Panel>
           </div>
         </div>
       )}

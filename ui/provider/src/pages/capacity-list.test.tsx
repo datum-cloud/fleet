@@ -138,9 +138,39 @@ function renderPage(entry = '/plugins/metal-datumapis-com') {
   );
 }
 
-/** A facet in the sidebar, by its key. */
+/** Opens the Filter panel when it is closed. */
+function openFilters() {
+  const button = screen.getByTestId('fleet-plugin-filter-button');
+  if (button.getAttribute('data-state') !== 'open') act(() => fireEvent.click(button));
+}
+/** A facet's multi-select trigger in the Filter panel, by its key. */
 function facet(key: string): HTMLElement {
-  return screen.getAllByTestId('fleet-plugin-server-facet').find((section) => section.dataset.facet === key)!;
+  openFilters();
+  // By attribute, not role: a dialog an earlier test opened can leave the page marked hidden to role queries.
+  return document.querySelector<HTMLElement>(`button[data-facet="${key}"]`)!;
+}
+/** Runs `read` with a facet's option list open, then closes the list. */
+function withFacetOpen<T>(key: string, read: () => T): T {
+  // Found outside act: the Filter panel it opens renders only when that act ends.
+  const trigger = facet(key);
+  act(() => fireEvent.click(trigger));
+  const result = read();
+  // Escape closes only the topmost layer, the option list; the Filter panel stays open.
+  act(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
+  return result;
+}
+/** A facet's options, with the count each label carries: "Offered (2)". */
+function facetOptions(key: string) {
+  return withFacetOpen(key, () => screen.getAllByRole('option').map((o) => ({ value: o.dataset.value!, text: o.textContent ?? '', label: (o.textContent ?? '').replace(/ \([\d,]+\)$/, ''), count: Number(/\(([\d,]+)\)$/.exec(o.textContent ?? '')![1]!.replace(/,/g, '')) })));
+}
+/** Turns one of a facet's options on or off, by its value. */
+function toggleFacet(key: string, value: string) {
+  withFacetOpen(key, () => act(() => fireEvent.click(screen.getAllByRole('option').find((o) => o.dataset.value === value)!)));
+}
+/** Turns a facet's option on or off by its label without the count; All clears the facet. */
+function chooseFacet(key: string, label: string) {
+  if (label === 'All') withFacetOpen(key, () => act(() => fireEvent.click(screen.getAllByRole('button', { name: 'Clear' }).at(-1)!)));
+  else toggleFacet(key, facetOptions(key).find((o) => o.label === label)!.value);
 }
 
 function row(table: HTMLElement, name: string): HTMLElement {
@@ -194,20 +224,72 @@ describe('CapacityList', () => {
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(4));
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: '' } });
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(18));
-    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
+    chooseFacet('health', 'Needs action');
     expect(within(table).getAllByRole('row')).toHaveLength(5);
     // The Stage facet counts against the Health filter.
-    expect(within(facet('stage')).getAllByTestId('fleet-plugin-server-facet-count').map((c) => [c.dataset.value, c.textContent])).toEqual([['reachable', '1'], ['qualified', '2'], ['in-use', '1']]);
-    fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'Qualified' }));
+    expect(facetOptions('stage').map((o) => [o.value, o.count])).toEqual([['reachable', 1], ['qualified', 2], ['in-use', 1]]);
+    chooseFacet('stage', 'Qualified');
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     expect(within(table).getByText('central1-baremetal-05')).toBeInTheDocument();
     expect(within(table).getByText('central1-baremetal-13')).toBeInTheDocument();
-    fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'Qualified' }));
-    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
-    fireEvent.click(within(facet('offering')).getByRole('checkbox', { name: 'edge-metal' }));
+    chooseFacet('stage', 'All');
+    chooseFacet('health', 'All');
+    chooseFacet('offering', 'edge-metal');
     expect(within(table).getAllByRole('row')).toHaveLength(4);
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    // Clear filters beside the search, outside the Filter panel.
+    fireEvent.click(within(screen.getByTestId('fleet-plugin-capacity-filter')).getByRole('button', { name: 'Clear filters' }));
     expect(within(table).getAllByRole('row')).toHaveLength(18);
+  });
+
+  it('puts the stage totals under the breadcrumb and every filter in one Filter panel beside the search', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage();
+    const page = screen.getByTestId('fleet-plugin-capacity-list');
+    const totals = screen.getByTestId('fleet-plugin-server-stage-totals');
+    const button = screen.getByTestId('fleet-plugin-filter-button');
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    const follows = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    // The totals line is the page's first visible element, above the tabs, as the overview's totals sit.
+    expect(page.children[1]).toBe(totals);
+    expect(follows(totals, screen.getByTestId('fleet-plugin-servers-head'))).toBe(true);
+    // One Filter button right after the search box, above a full-width table; no sidebar.
+    expect(follows(screen.getByRole('searchbox', { name: 'Search servers' }), button)).toBe(true);
+    expect(follows(button, table)).toBe(true);
+    expect(screen.queryByRole('complementary')).toBeNull();
+    expect(button).toHaveAccessibleName('Filter');
+    // Its panel holds one labelled dropdown per facet that has options.
+    openFilters();
+    const panel = screen.getByRole('dialog', { name: 'Filter servers' });
+    expect(within(panel).getAllByRole('button').flatMap((button) => (button.dataset.facet ? [button.dataset.facet] : []))).toEqual(['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'model', 'offering', 'held', 'customer', 'operation']);
+    expect(within(panel).getByRole('button', { name: 'Clear filters' })).toBeDisabled();
+    // The button says how many filters apply.
+    chooseFacet('health', 'Needs action');
+    expect(screen.getByTestId('fleet-plugin-filter-button')).toHaveAccessibleName('Filter, 1 active');
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    // The panel's Clear filters clears the panel's fields and leaves the search.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'central1' } });
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search servers' }), { key: 'Enter' });
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    openFilters();
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Filter servers' })).getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByTestId('fleet-plugin-filter-button')).toHaveAccessibleName('Filter');
+    expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('central1');
+    expect(within(table).getAllByRole('row')).toHaveLength(15);
+  });
+
+  it('chooses several options of one facet, OR\'d, and counts the facet once', () => {
+    mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+    renderPage('/plugins/metal-datumapis-com?tab=all&stage=qualified&stage=reachable');
+    const table = screen.getByTestId('fleet-plugin-capacity-table');
+    expect(within(table).getAllByRole('row')).toHaveLength(6);
+    expect(screen.getByTestId('fleet-plugin-filter-button')).toHaveAccessibleName('Filter, 1 active');
+    // Both options show as chosen; turning one off leaves the other.
+    expect(within(facet('stage')).getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Remove Reachable (2)', 'Remove Qualified (3)']);
+    chooseFacet('stage', 'Reachable');
+    expect(within(table).getAllByRole('row')).toHaveLength(4);
+    // Two options of one facet are OR'd.
+    chooseFacet('stage', 'In use');
+    expect(within(table).getAllByRole('row')).toHaveLength(8);
   });
 
   it('keeps a project link from another page, matching its reservations when allocations are unreadable', () => {
@@ -331,8 +413,13 @@ describe('CapacityList', () => {
   it('speaks of Servers, Projects and Pools in its own text, never capacity or Bound', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    // "Capacity" is the staff word for a count of servers (proposal §2): the facet that counts Free, Reserved, In use and Not ready. A server is never "capacity".
-    const text = (screen.getByTestId('fleet-plugin-capacity-list').textContent ?? '').replace(/Capacity(?=Free|Reserved|In use|Not ready|Retired)/g, '');
+    // "Capacity" is the staff word for a count of servers (proposal §2): the facet that counts Free, Reserved, In use and Not ready, named in the Filter panel. A server is never "capacity".
+    // Each facet's labels and options too, read from the Filter panel; the Capacity facet's label is the staff word.
+    openFilters();
+    const keys = screen.getAllByRole('button').flatMap((button) => (button.dataset.facet ? [button.dataset.facet] : []));
+    const options = keys.map((key) => facetOptions(key).map((o) => o.text).join(' ')).join(' ');
+    const panel = (screen.getByRole('dialog', { name: 'Filter servers' }).textContent ?? '').replace(/^(.*?)Capacity/, '$1');
+    const text = `${screen.getByTestId('fleet-plugin-capacity-list').textContent ?? ''} ${options} ${panel}`;
     expect(text).not.toMatch(/\bBound\b|capacity|Class\b/i);
     expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
@@ -2416,7 +2503,7 @@ describe('CapacityList names', () => {
     const host = renderInHost();
     const table = await screen.findByTestId('fleet-plugin-capacity-table');
     await within(table).findByText('Example Org / Edge');
-    fireEvent.click(within(facet('stage')).getAllByRole('checkbox')[0]);
+    toggleFacet('stage', facetOptions('stage')[0]!.value);
     await waitFor(() => expect(new URLSearchParams(host.router.state.location.search).get('stage')).toBeTruthy());
     // The address holds no search yet; the typed text is still waiting for the pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
@@ -2551,7 +2638,7 @@ describe('CapacityList names', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
       await screen.findByRole('link', { name: 'Example server 02' });
       expect(servers()).toHaveLength(3);
-      fireEvent.click(within(facet('stage')).getByRole('checkbox', { name: 'No sale record' }));
+      chooseFacet('stage', 'No sale record');
       expect(servers()).toEqual(['Example server 02']);
     });
 
@@ -2623,7 +2710,7 @@ describe('bulk actions (slice P3)', () => {
     expect(actionsButton()).toBeEnabled();
     expect(actionsButton()).toHaveTextContent('Actions (2)');
     // A filter that hides a selected row keeps it selected.
-    fireEvent.click(within(facet('health')).getByRole('checkbox', { name: 'Needs action' }));
+    chooseFacet('health', 'Needs action');
     expect(bar()).toHaveAttribute('data-count', '2');
     fireEvent.click(within(bar()).getByRole('button', { name: 'Clear' }));
     expect(bar()).toHaveAttribute('data-count', '0');

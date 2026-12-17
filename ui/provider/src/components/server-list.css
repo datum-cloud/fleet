@@ -1,4 +1,5 @@
 /* Servers list at fleet scale. Layout and type use datum-ui components and host utilities; what is left
-   has no datum-ui prop and no utility the host ships. */
-/* Facet rows are 44 px touch targets on a coarse pointer, as every Servers control is (capacity.css). */
-@media (pointer:coarse) { .fleet-facet-option { min-height:44px; } }
+   has no datum-ui prop and no utility the host ships (the host ships only the utilities it uses itself). */
+/* Clear filters beside the toolbar is a 44 px touch target on a coarse pointer, as every Servers control is
+   (capacity.css); datum-ui's link-size Button has no size for that. */
+@media (pointer:coarse) { .fleet-filter-clear { min-height:44px; } }

@@ -662,6 +662,11 @@
 .inventory-filter-panel .inventory-filter-field { display:grid; gap:6px; font-size:13px; }
 .inventory-filter-panel .field-select { width:100%; }
 .inventory-filter-panel > button { justify-self:start; }
+/* Many filters (Servers): two columns where there is room, scrolling inside the space below the button. */
+.inventory-filter-panel-wide { max-height:var(--radix-popover-content-available-height,80vh); overflow-y:auto; }
+/* A multi-select grows with its chosen values; its neighbour's label stays at the top of the row. */
+.inventory-filter-panel-wide .inventory-filter-field { align-content:start; }
+@media (min-width:640px) { .inventory-filter-panel-wide { grid-template-columns:repeat(2,minmax(0,1fr)); width:min(560px,calc(100vw - 32px)); } .inventory-filter-panel-wide > button { grid-column:1 / -1; } }
 
 /* The list table, joined to the toolbar row above it. */
 .inventory-list-table-root { display:flex; flex-direction:column; gap:12px; min-width:0; }

@@ -424,27 +424,35 @@ Machine reads **In use**; API phase names stay in popovers.
   with no answer, reads Unknown, never failed. The action is disabled with
   the reason when a SelfSubjectAccessReview for patching sale records is
   denied, and a project's pages do not offer it.
-- **Servers at fleet scale** (asset-clarity slice P1). A sidebar of facets
-  with counts sits beside the table: Stage (with **No sale record** for a
-  server Device nobody registered), Health, Reason, Site › Facility, Rack,
-  Hardware model, Offering, Held by and Customer (the organization). Each
-  option's count is the number of servers it would show given every other
-  active filter; options within one facet are OR'd, facets are AND'd. Built-in
-  view tabs (All, Needs attention, For sale, In use, Retiring) carry their
-  counts; Group by (Facility, Rack, Stage, Offering, Customer) uses datum-ui
-  `GroupedTable`, each group headed by its server and stage counts; groups
-  over 200 servers start closed. Ungrouped, the table pages 50 rows at a time.
-  Columns: Server, Stage, Health (with the reason's short word), Where (Site
-  or Facility · Rack · U), Operation, Customer, Offering, Model, Next step (a
-  link to the Device page where the step is done). Everything lives in the
-  URL: `view`, `group`, and one repeated parameter per facet value (`stage`,
-  `health`, `reason`, `facility`, `rack`, `model`, `offering`, `held`,
-  `customer`), so **Copy link** reproduces the list. The verdict comes from
-  one function, `serverVerdict` (`lib/server-facets.ts`), which only names the
-  summary's values by the shared wording keys; all words are in
-  `ui/shared/wording.ts`. Placement reads Sites, Facilities, Racks and Device
-  types once; when some cannot be read the page says the placement facets are
-  incomplete. On a phone the facets fold behind a Filters button.
+- **Servers at fleet scale** (asset-clarity slice P1). One **Filter** button
+  beside the search box, the same `FilterPanel` the Inventory toolbar uses,
+  shows how many filters apply and opens a panel with one labelled datum-ui
+  multi-select per facet, each option carrying its count ("Offered (2)"),
+  where Inventory's fields stay single-select: Stage (with **No sale record**
+  for a server Device nobody registered), Health, Reason, Capacity, Site ›
+  Facility, Rack, Hardware model, Offering, Held by, Customer (the
+  organization), Running now, then Planned slot, and **Clear filters**, which
+  clears those fields and keeps the search. The button counts each field that
+  filters once. The table takes the full width. Each option's count is the
+  number of servers it would show given every other active filter; options
+  chosen within one facet are OR'd, facets are AND'd, and each chosen option
+  is one repeated parameter in the address. Built-in view tabs (All, Needs
+  attention, For sale, In use, Retiring) carry their counts; Group by
+  (Facility, Rack, Stage, Offering, Customer) uses datum-ui `GroupedTable`,
+  each group headed by its server and stage counts; groups over 200 servers
+  start closed. Ungrouped, the table pages 50 rows at a time. Columns: Server,
+  Stage, Health (with the reason's short word), Where (Site or Facility · Rack
+  · U), Operation, Customer, Offering, Model, Next step (a link to the Device
+  page where the step is done). Everything lives in the URL: `view`, `group`,
+  and one repeated parameter per facet value (`stage`, `health`, `reason`,
+  `facility`, `rack`, `model`, `offering`, `held`, `customer`), so **Copy
+  link** reproduces the list. The verdict comes from one function,
+  `serverVerdict` (`lib/server-facets.ts`), which only names the summary's
+  values by the shared wording keys; all words are in `ui/shared/wording.ts`.
+  Placement reads Sites, Facilities, Racks and Device types once; when some
+  cannot be read the page says the placement facets are incomplete. The
+  **Servers by stage** totals sit at the top, under the breadcrumb, where the
+  overview's totals line sits.
 - **Machines** (`machines`) lists every Machine in every consumer project,
   bound or not: its project ("organization / project"), one state in staff
   words from the shared wording table (an installed binding reads **Ready**,

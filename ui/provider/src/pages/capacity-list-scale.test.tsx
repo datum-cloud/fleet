@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chooseValue } from '../test/field-select';
+import { chooseValue, selectOptions } from '../test/field-select';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -68,9 +68,41 @@ function renderAt(entry: string) {
 
 const BASE = '/plugins/metal-datumapis-com';
 const total = () => Number(screen.getByTestId('fleet-plugin-server-total').textContent!.replace(/[^0-9]/g, ''));
-const facet = (key: string) => screen.getAllByTestId('fleet-plugin-server-facet').find((section) => section.dataset.facet === key)!;
-const options = (key: string) =>
-  within(facet(key)).getAllByTestId('fleet-plugin-server-facet-count').map((count) => ({ value: count.dataset.value!, count: Number(count.textContent!.replace(/[^0-9]/g, '')) }));
+/** Opens the Filter panel when it is closed. */
+function openFilters() {
+  const button = screen.getByTestId('fleet-plugin-filter-button');
+  if (button.getAttribute('data-state') !== 'open') act(() => fireEvent.click(button));
+}
+/** A facet's multi-select trigger in the Filter panel, by its key. */
+function facet(key: string): HTMLElement {
+  openFilters();
+  // By attribute, not role: a dialog an earlier test opened can leave the page marked hidden to role queries.
+  return document.querySelector<HTMLElement>(`button[data-facet="${key}"]`)!;
+}
+/** Runs `read` with a facet's option list open, then closes the list. */
+function withFacetOpen<T>(key: string, read: () => T): T {
+  // Found outside act: the Filter panel it opens renders only when that act ends.
+  const trigger = facet(key);
+  act(() => fireEvent.click(trigger));
+  const result = read();
+  // Escape closes only the topmost layer, the option list; the Filter panel stays open.
+  act(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
+  return result;
+}
+/** A facet's options, with the count each label carries: "Offered (2)". */
+function facetOptions(key: string) {
+  return withFacetOpen(key, () => screen.getAllByRole('option').map((o) => ({ value: o.dataset.value!, text: o.textContent ?? '', label: (o.textContent ?? '').replace(/ \([\d,]+\)$/, ''), count: Number(/\(([\d,]+)\)$/.exec(o.textContent ?? '')![1]!.replace(/,/g, '')) })));
+}
+/** Turns one of a facet's options on or off, by its value. */
+function toggleFacet(key: string, value: string) {
+  withFacetOpen(key, () => act(() => fireEvent.click(screen.getAllByRole('option').find((o) => o.dataset.value === value)!)));
+}
+/** Turns a facet's option on or off by its label without the count; All clears the facet. */
+function chooseFacet(key: string, label: string) {
+  if (label === 'All') withFacetOpen(key, () => act(() => fireEvent.click(screen.getAllByRole('button', { name: 'Clear' }).at(-1)!)));
+  else toggleFacet(key, facetOptions(key).find((o) => o.label === label)!.value);
+}
+const options = facetOptions;
 const shownNames = () => within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByTestId('fleet-plugin-capacity-name').map((cell) => cell.textContent);
 const groupCounts = () => screen.getAllByTestId('fleet-plugin-server-group-meta').map((meta) => Number(meta.dataset.count));
 
@@ -79,12 +111,6 @@ async function loaded(expected = 2000) {
   await waitFor(() => expect(total()).toBe(expected), { timeout: 5000 });
   await waitFor(() => expect(options('facility')).toHaveLength(5), { timeout: 5000 });
   await waitFor(() => expect(options('customer').map((o) => o.value)).toContain('Example Acme'), { timeout: 5000 });
-}
-
-/** Shows every option of a facet, past "Show more". */
-function expand(key: string) {
-  const more = within(facet(key)).queryByRole('button', { name: /^Show \d+ more$/ });
-  if (more) fireEvent.click(more);
 }
 
 describe('Servers list at fleet scale', () => {
@@ -102,17 +128,15 @@ describe('Servers list at fleet scale', () => {
     renderAt(`${BASE}?tab=all`);
     await loaded();
     for (const key of ['stage', 'health', 'reason', 'facility', 'model', 'offering', 'held', 'customer']) {
-      expand(key);
       const listed = options(key);
       // Every server has one value under each facet but Reason, which only servers that need action or read Unknown carry.
       const sum = listed.reduce((acc, o) => acc + o.count, 0);
       if (key === 'reason') expect(sum).toBe(options('health').filter((o) => o.value !== 'ok').reduce((acc, o) => acc + o.count, 0));
       else expect(sum).toBe(2000);
       for (const option of listed) {
-        const box = within(facet(key)).getAllByRole('checkbox').find((input) => input.dataset.value === option.value)!;
-        act(() => fireEvent.click(box));
+        toggleFacet(key, option.value);
         expect(total(), `${key}=${option.value}`).toBe(option.count);
-        act(() => fireEvent.click(box));
+        toggleFacet(key, option.value);
       }
     }
     expect(total()).toBe(2000);
@@ -152,7 +176,6 @@ describe('Servers list at fleet scale', () => {
     if (group === 'stage') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(options('stage').map((o) => ({ received: 'Received', racked: 'Racked', reachable: 'Reachable', qualified: 'Qualified', offered: 'Offered', 'in-use': 'In use', releasing: 'Releasing', retired: 'Retired', planned: 'Planned', 'not-capacity': 'No sale record' } as Record<string, string>)[o.value]));
     // Group sizes match the facet counts for the same values.
     if (group === 'facility' || group === 'stage' || group === 'offering' || group === 'customer') {
-      expand(group);
       expect([...counts].sort((a, b) => a - b)).toEqual(options(group).map((o) => o.count).sort((a, b) => a - b));
     }
     view.unmount();
@@ -186,8 +209,8 @@ describe('Servers list at fleet scale', () => {
     // Build a view by hand: a tab, two facets, a search and a grouping.
     act(() => fireEvent.click(within(screen.getByTestId('fleet-plugin-server-views')).getAllByRole('tab').find((tab) => tab.dataset.view === 'needs-attention')!));
     await waitFor(() => expect(first.router.state.location.search).toContain('view=needs-attention'));
-    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-exb1')!));
-    act(() => fireEvent.click(within(facet('facility')).getAllByRole('checkbox').find((box) => box.dataset.value === 'example-exa1')!));
+    toggleFacet('facility', 'example-exb1');
+    toggleFacet('facility', 'example-exa1');
     chooseValue(screen.getByRole('combobox', { name: 'Group by' }), 'stage');
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'a0' } });
     fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search servers' }), { key: 'Enter' });

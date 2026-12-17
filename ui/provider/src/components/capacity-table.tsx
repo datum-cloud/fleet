@@ -1,7 +1,7 @@
 import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { ServerStateBadge, StatePopover } from './state-popover';
-import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, type PlannedStateKey, type PlannedStateView } from '../lib/capacity-state';
+import { type PlannedStateKey, type PlannedStateView } from '../lib/capacity-state';
 import type { ServerStateView } from '../lib/server-status';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
@@ -79,7 +79,7 @@ export interface CapacityTableRow extends CapacityRow {
   usableTarget?: MachineTarget;
   /** Stage, health, held by, operation and next step (serverVerdict). */
   verdict?: ServerVerdict;
-  /** The facet values the sidebar counts it under. */
+  /** The facet values the filter row counts it under. */
   facets?: FacetValues;
   /** Site › Facility › Rack › U and model, from the Device and the placement records. */
   placement?: ServerPlacement;
@@ -647,24 +647,5 @@ export function ServerSearch({ search, onSearch }: { search: string; onSearch: (
       <Search size={18} aria-hidden="true" />
       <Input type="search" aria-label="Search servers" placeholder="Search servers…" value={draft} onChange={(event) => change(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') flush(); }} />
     </Label>
-  );
-}
-
-/** How many planned servers are outstanding, arrived or mismatched, in the order staff act on them; each count filters the table to its state. */
-export function plannedCounts(rows: Pick<CapacityTableRow, 'plannedView'>[]): { key: PlannedStateKey; label: string; count: number }[] {
-  return PLANNED_STATE_ORDER.map((key) => ({ key, label: PLANNED_STATE_LABEL[key], count: rows.filter((row) => row.plannedView?.key === key).length })).filter((entry) => entry.count > 0);
-}
-
-export function PlannedCounts({ rows, state, onState }: { rows: CapacityTableRow[]; state: string; onState: (state: string) => void }) {
-  const counts = plannedCounts(rows);
-  if (!counts.length) return null;
-  return (
-    <span className="fleet-planned-counts" data-testid="fleet-plugin-planned-counts">
-      {counts.map(({ key, label, count }) => (
-        <Button key={key} type="secondary" theme={state === key ? 'solid' : 'outline'} size="small" htmlType="button" aria-pressed={state === key} data-state-key={key} onClick={() => onState(state === key ? '' : key)}>
-          {label} {count}
-        </Button>
-      ))}
-    </span>
   );
 }

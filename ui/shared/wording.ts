@@ -379,7 +379,7 @@ export const OPERATION_WORDS = {
 } as const;
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
-/** The facets in the sidebar, in order, with their headings. */
+/** The facets in the Filter panel, in order, with their labels. */
 export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
@@ -529,13 +529,12 @@ export const SERVER_LIST_WORDS = {
   model: 'Model',
   next: 'Next step',
   groupBy: 'Group by',
-  filters: 'Filters',
   copyLink: 'Copy link',
   copied: 'Link copied',
   copyFailed: "Couldn't copy the link",
   servers: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'server' : 'servers'}`,
-  showMore: (count: number) => `Show ${count.toLocaleString('en-US')} more`,
-  clear: 'Clear',
+  /** A facet's dropdown with no option chosen. */
+  allOptions: 'All',
   stageTotals: 'Servers by stage',
   /** When the summaries were last read: "Updated 40 s ago". */
   updated: (age: string) => `Updated ${age} ago`,

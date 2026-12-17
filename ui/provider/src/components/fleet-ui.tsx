@@ -100,18 +100,27 @@ export interface Stat {
   label: string;
   value: ReactNode;
   to?: string;
+  /** The number behind the value, as data-count on it. */
+  count?: number;
 }
 
-/** "Label: value" totals divided by rules, as the breadcrumb row and the overview strip show them. */
-export function StatStrip({ items, label, testId }: { items: Stat[]; label: string; testId?: string }) {
+/**
+ * "Label: value" totals divided by rules, as the breadcrumb row and the overview strip show them.
+ * At the page's top edge (`top`) it sits just under the host's breadcrumb, right-aligned on a wide
+ * screen with `lead` at its left end: the Servers overview's totals and All servers' stage totals.
+ */
+export function StatStrip({ items, label, testId, top, lead, valueTestId }: { items: Stat[]; label: string; testId?: string; top?: boolean; lead?: ReactNode; valueTestId?: string }) {
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap items-center gap-x-4 gap-y-1" data-testid={testId}>
+    <div role="group" aria-label={label} className={top ? '-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 lg:justify-end' : 'flex flex-wrap items-center gap-x-4 gap-y-1'} data-testid={testId}>
+      {lead && <Text size="xs" textColor="muted" className="lg:mr-auto">{lead}</Text>}
       {items.map((item, index) => (
         <Fragment key={item.key}>
           {index > 0 && <Separator orientation="vertical" className="h-4" />}
           <Text size="sm" textColor="muted" data-key={item.key}>
             {item.label}:{' '}
-            {item.to ? <Link to={item.to} className="font-semibold text-foreground">{item.value}</Link> : <span className="font-semibold text-foreground">{item.value}</span>}
+            {item.to
+              ? <Link to={item.to} className="font-semibold text-foreground" data-testid={valueTestId} data-count={item.count}>{item.value}</Link>
+              : <span className="font-semibold text-foreground" data-count={item.count}>{item.value}</span>}
           </Text>
         </Fragment>
       ))}
