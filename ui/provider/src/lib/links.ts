@@ -11,8 +11,8 @@ export const projectHref = (base: string, project: string) => `${base}/machines?
 export const machineHref = (base: string, project: string, namespace: string, name: string) =>
   `${projectHref(base, project)}&namespace=${encodeURIComponent(namespace)}&machine=${encodeURIComponent(name)}`;
 
-/** The Servers page, optionally narrowed to one pool. */
-export const capacityHref = (base: string, pool?: string) => (pool ? `${base}?pool=${encodeURIComponent(pool)}` : base);
+/** All servers, optionally narrowed to one pool. */
+export const capacityHref = (base: string, pool?: string) => `${base}/servers${pool ? `?pool=${encodeURIComponent(pool)}` : ''}`;
 
 /**
  * The key the Servers page's `server` filter matches: a typed, namespaced
@@ -25,8 +25,8 @@ export const capacityServerKey = (namespace: string, name: string) => `capacity:
 /** A planned slot with no capacity, by its DeviceClaim. */
 export const slotServerKey = (namespace: string, name: string) => `slot:${namespace}/${name}`;
 
-/** The Servers page narrowed to one server, by its key (deviceServerKey or capacityServerKey). */
-export const serverHref = (base: string, key: string) => `${base}?server=${encodeURIComponent(key)}`;
+/** All servers narrowed to one server, by its key (deviceServerKey or capacityServerKey). */
+export const serverHref = (base: string, key: string) => `${base}/servers?server=${encodeURIComponent(key)}`;
 
 /** A Device's inventory record. */
 export const deviceHref = (base: string, namespace: string, name: string) =>

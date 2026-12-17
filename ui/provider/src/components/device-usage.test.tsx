@@ -118,7 +118,7 @@ describe('Device page: capacity strip', () => {
     expect(fact('Sale').querySelector('[data-stage]')).toHaveAttribute('data-stage', 'InUse');
     // Fleet's summary as written: in use, needing action, with the cause the projector read from this Device.
     expect(fact('Sale').querySelector('[data-stage]')!.getAttribute('aria-label')).toBe('In use · Needs action: Used by web-01 in example-project-alpha; discovery has not matched the hardware to this version of the record. Next: Retry discovery');
-    expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal?pool=example-dc1-metal');
+    expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal/servers?pool=example-dc1-metal');
     expect(within(fact('Machine')).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha&namespace=default&machine=web-01');
     expect(fact('Machine')).toHaveTextContent('web-01 · example-project-alpha');
     expect(fact('Offerings')).toHaveTextContent('Example DC1 metal');
@@ -269,7 +269,7 @@ describe('Devices list: capacity column and filter', () => {
     show('?kind=Device');
     const link = await within(cell('Compute a02-02', 'Sale')).findByRole('link', { name: 'Open on Servers' });
     const target = new URL(link.getAttribute('href')!, 'https://inventory.test');
-    expect(target.pathname).toBe('/plugins/metal');
+    expect(target.pathname).toBe('/plugins/metal/servers');
     expect(target.searchParams.get('server')).toBe(`device:default/${inventoryFixture.devices.find(item => item.spec.displayName === 'Compute a02-02')?.metadata.name}`);
     expect(within(cell('Compute a01-05', 'Sale')).getByRole('link', { name: 'Open on Servers' })).toBeInTheDocument();
     expect(within(row('Leaf a01')).queryByRole('link', { name: 'Open on Servers' })).toBeNull();

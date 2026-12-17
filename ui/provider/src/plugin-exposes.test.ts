@@ -38,7 +38,8 @@ describe('plugin container', () => {
 // Icons must be names the host's icon map resolves.
 describe('Infrastructure nav entry', () => {
   type Item = { id: string; title: string; icon?: string; order?: number; path: string };
-  const HOST_ICONS = ['server', 'cpu', 'boxes', 'layers', 'settings', 'package'];
+  // Names staff-portal's plugin icon map resolves (an unknown name falls back to a generic icon).
+  const HOST_ICONS = ['server', 'hard-drive', 'activity', 'cpu', 'boxes', 'layers', 'settings', 'package'];
   const navs = manifest.extensions.filter((extension) => extension.type === 'portal.nav/platform');
   const nav = navs[0]?.properties as { id: string; title: string; icon: string; path: string; items: Item[] };
   const pagePaths = manifest.extensions.filter((extension) => extension.type === 'portal.page/platform').map((extension) => extension.properties.path);
@@ -49,10 +50,13 @@ describe('Infrastructure nav entry', () => {
   });
 
   // Sites, the mount root, comes first: a host that opens an entry at its first item opens the same page as the entry's own path.
-  it('lists Sites first, then the pages in lifecycle order, as flat leaves', () => {
+  // All servers and Operations follow it: they were tabs on Sites and are pages of their own now.
+  it('lists Sites first, then All servers and Operations, then the pages in lifecycle order, as flat leaves', () => {
     expect(nav.items[0]).toEqual({ id: 'sites', title: 'Sites', icon: 'server', path: nav.path });
     expect(nav.items).toEqual([
       { id: 'sites', title: 'Sites', icon: 'server', path: '' },
+      { id: 'servers', title: 'All servers', icon: 'hard-drive', path: 'servers' },
+      { id: 'operations', title: 'Operations', icon: 'activity', path: 'operations' },
       { id: 'inventory', title: 'Inventory', icon: 'boxes', path: 'inventory' },
       { id: 'offerings', title: 'Offerings', icon: 'package', path: 'offerings' },
       { id: 'machines', title: 'Machines', icon: 'cpu', path: 'machines' },

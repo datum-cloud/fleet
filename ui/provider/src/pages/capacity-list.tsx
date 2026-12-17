@@ -1,5 +1,4 @@
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
-import { CreateCapacityDialog } from '../components/create-capacity-dialog';
 import { DeleteDialog } from '../components/delete-dialog';
 import { FleetPage } from '../components/fleet-page';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -40,8 +39,7 @@ import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router';
-import { Tabs, TabsLinkTrigger, TabsList } from '@datum-cloud/datum-ui/tabs';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
 import { capacityRowKey, OperationsContext } from '../components/capacity-table';
@@ -51,7 +49,7 @@ import { useSalePermissions } from '../components/sale-dialog';
 import { failedOrUnknownKeys, failedTargets, type BulkAction, type BulkTarget } from '../lib/bulk';
 import { usePowerPermission } from '../lib/device-power';
 import { deviceHref } from '../lib/links';
-import { BULK_WORDS, OPERATIONS_WORDS } from '../../../shared/wording';
+import { BULK_WORDS } from '../../../shared/wording';
 import { useQueryClient } from '@tanstack/react-query';
 
 // Filters other pages link here with, and the search box. Facets, the view and grouping are the rest of the address (server-facets.ts).
@@ -315,9 +313,15 @@ export default function CapacityList() {
   const bulkGroups: BulkGroup[] | undefined = groups?.map((group) => ({ id: group.id, title: group.title, keys: group.rows.map(capacityRowKey) }));
   const pluginRoot = useLocation().pathname.match(/^\/plugins\/[^/]+/)?.[0] ?? '';
 
-  // Overview is the first tab (decision D14). An address that names a list filter, a view or a grouping opens All servers.
+  // Sites (the overview) is the plugin's root; All servers and Operations are pages of their own in the rail,
+  // at `servers` and `operations`. An old address at the root that names a list filter, a view or a grouping
+  // (or `tab=all`) is sent to All servers, and `tab=operations` to Operations, so links made before still open.
   const { pathname } = useLocation();
-  const tab: 'overview' | 'all' | 'operations' = siteKey ? 'all' : params.get('tab') === 'operations' ? 'operations' : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'all' : 'overview';
+  const route = pathname.slice(pluginRoot.length).replace(/^\/+|\/+$/g, '');
+  const tab: 'overview' | 'all' | 'operations' = siteKey || route === 'servers' ? 'all' : route === 'operations' ? 'operations' : 'overview';
+  const movedTo = siteKey || route !== '' ? undefined
+    : params.get('tab') === 'operations' ? 'operations'
+      : params.get('tab') === 'all' || LIST_KEYS.some((key) => params.has(key)) ? 'servers' : undefined;
   // The overview's controls, in the address so a copied link keeps them. Defaults are left out.
   const overviewChoice = useMemo(() => readOverviewChoice(params), [params]);
   // Other parameters (the preview's fixture choice, for one) ride along on every link.
@@ -326,19 +330,15 @@ export default function CapacityList() {
     for (const key of [...LIST_KEYS, ...OVERVIEW_KEYS]) next.delete(key);
     return next;
   }, [params]);
-  const tabHref = useCallback((to: 'overview' | 'all') => {
-    const next = carried();
-    if (to === 'all') next.set('tab', 'all');
-    const query = next.toString();
-    return query ? `${pathname}?${query}` : pathname;
-  }, [carried, pathname]);
-  // ---- Operations (slice P4): one read of every operation, for the tab, the row and its count. ----
-  const operationsHref = `${pathname}?tab=operations`;
+  const allServersHref = useMemo(() => {
+    const query = carried().toString();
+    return `${pluginRoot}/servers${query ? `?${query}` : ''}`;
+  }, [carried, pluginRoot]);
+  // ---- Operations (slice P4): one read of every operation, for its page, the row and its count. ----
   // The rows and the tab's count read custody (one record per Device); the four operation histories only while the tab is open.
   const uidOf = useCallback((device: string) => devices.get(device)?.metadata.uid, [devices]);
   const running = useRunningOperations(!!capacities, uidOf);
   const operations = useOperations(tab === 'operations');
-  const runningCount = running.byDevice.size;
   const rowOperations = useMemo(() => ({ runningOn: (device: string) => running.byDevice.get(device), now, unknown: running.failed }), [running.byDevice, running.failed, now]);
   const rowsByDevice = useMemo(() => new Map((rows ?? []).flatMap((row) => row.device && row.namespace === INVENTORY_NAMESPACE ? [[row.device, row] as const] : [])), [rows]);
   const serverOf = useCallback((device: string): OperationServer | undefined => {
@@ -350,10 +350,8 @@ export default function CapacityList() {
     return { label, href: deviceHref(pluginRoot, INVENTORY_NAMESPACE, device), ...(facility && { facility: { key: facility.name, label: facility.label } }) };
   }, [rowsByDevice, devices, pluginRoot]);
   const listHref = useCallback((facets: ServerQuery['facets'], group: ServerQuery['group'] = 'none') => {
-    const next = carried();
-    next.set('tab', 'all');
-    return `${pathname}?${writeServerQuery(next, { view: 'all', facets, group })}`;
-  }, [carried, pathname]);
+    return `${pluginRoot}/servers?${writeServerQuery(carried(), { view: 'all', facets, group })}`;
+  }, [carried, pluginRoot]);
   const chooseOverview = useCallback((change: Partial<OverviewChoice>) => setParams((previous) => {
     const next = new URLSearchParams(previous);
     // From the address being changed, not this render's copy, so two changes in one tick both land.
@@ -402,9 +400,9 @@ export default function CapacityList() {
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
-  // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Register server,
-  // Copy link, grouping by facility or the Operation column; All servers keeps them all.
-  const listFeatures = { bulk: !siteKey, register: !siteKey, copyLink: !siteKey, groups: siteKey ? SITE_GROUPS_OMITTED : NONE, columns: siteKey ? SITE_COLUMNS_OMITTED : NONE };
+  // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Copy link,
+  // grouping by facility or the Operation, Model and Next step columns; All servers keeps them all.
+  const listFeatures = { bulk: !siteKey, copyLink: !siteKey, groups: siteKey ? SITE_GROUPS_OMITTED : NONE, columns: siteKey ? SITE_COLUMNS_OMITTED : NONE };
 
   // The servers list's controls and table, shared by All servers and a site's card. Search, then the one Filter
   // button with every facet and the planned-slot state in its panel, as on Inventory, then Group by.
@@ -435,10 +433,17 @@ export default function CapacityList() {
   );
   const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
+  if (movedTo) {
+    const next = new URLSearchParams(params);
+    next.delete('tab');
+    const query = next.toString();
+    return <Navigate replace to={`${pluginRoot}/${movedTo}${query ? `?${query}` : ''}`} />;
+  }
+
   return (
     <FleetPage testId="fleet-plugin-capacity-list" className={siteKey ? 'fleet-site-surface' : undefined}>
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
-      {!siteKey && <h1 className="sr-only">Servers</h1>}
+      {!siteKey && <h1 className="sr-only">{FLEET_OVERVIEW_WORDS.pages[tab]}</h1>}
       {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} elevationsHref={siteElevationsHref || undefined} />}
       {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
       {siteKey && !site && (placement.loaded || placement.failed) && (
@@ -448,19 +453,6 @@ export default function CapacityList() {
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && !siteKey && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
-      {/* The tabs, with Register server at the end of the same line. */}
-      {!siteKey && <div className="flex flex-wrap items-center gap-2" data-testid="fleet-plugin-servers-head">
-        {!siteKey && !isLoading && !error && rows && rows.length > 0 && (
-          <Tabs value={tab} activationMode="manual">
-            <TabsList className="fleet-segmented" aria-label={FLEET_OVERVIEW_WORDS.tabs.label} data-testid="fleet-plugin-servers-tabs">
-              <TabsLinkTrigger value="overview" href={tabHref('overview')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.overview}</TabsLinkTrigger>
-              <TabsLinkTrigger value="all" href={tabHref('all')} linkComponent={Link} aria-controls={undefined}>{FLEET_OVERVIEW_WORDS.tabs.all}</TabsLinkTrigger>
-              <TabsLinkTrigger value="operations" href={operationsHref} linkComponent={Link} aria-controls={undefined} data-testid="fleet-plugin-operations-tab">{OPERATIONS_WORDS.tab}{running.failed ? <span className="inventory-count" title={OPERATIONS_WORDS.unknown}> ?</span> : runningCount > 0 && <span className="inventory-count"> {runningCount}</span>}</TabsLinkTrigger>
-            </TabsList>
-          </Tabs>
-        )}
-        {listFeatures.register && <span className="ml-auto"><CreateCapacityDialog onRegistered={() => { show('Registered. The server is not for sale until it is put up for sale.'); void refetch(); }} /></span>}
-      </div>}
 
       {isLoading && <LoadingState />}
 
@@ -487,7 +479,7 @@ export default function CapacityList() {
       )}
 
       {isEmpty && (
-        // One line; Register server, at the end of the tab line above, is the action.
+        // One line. A server is registered from its Device's record in Inventory.
         <p className="fleet-empty-line" data-testid="fleet-plugin-capacity-empty">{namespace ? 'No servers in this pool' : 'No servers registered yet'}</p>
       )}
 
@@ -498,7 +490,7 @@ export default function CapacityList() {
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'operations' && (
-        <OperationsTab read={operations.data} serverOf={serverOf} allServersHref={tabHref('all')} />
+        <OperationsTab read={operations.data} serverOf={serverOf} allServersHref={allServersHref} />
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (

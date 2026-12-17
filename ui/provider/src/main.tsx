@@ -34,6 +34,8 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: <CapacityList /> },
       { path: 'sites/:site', element: <CapacityList /> },
+      { path: 'servers', element: <CapacityList /> },
+      { path: 'operations', element: <CapacityList /> },
       { path: 'machines', element: <MachineList /> },
       { path: 'profiles', element: <MachineProfileList /> },
       { path: 'offerings', element: <MachineOfferingList /> },

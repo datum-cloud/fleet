@@ -76,7 +76,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function renderAt(entry: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/servers', element: <CapacityList /> }, { path: '/plugins/:slug/operations', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -258,12 +258,26 @@ describe('a site page', () => {
     expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
   }, 60_000);
 
-  it('keeps view tabs and bulk actions on All servers', async () => {
-    renderAt(`${BASE}?tab=all`);
+  it('opens Operations as its own page, where an old ?tab=operations address lands, and Sites has no tab line', async () => {
+    const view = renderAt(`${BASE}?tab=operations`);
+    await waitFor(() => expect(view.router.state.location.pathname).toBe(`${BASE}/operations`));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-operations')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.getByRole('heading', { level: 1, name: 'Operations' })).toHaveClass('sr-only');
+    await act(() => view.router.navigate(BASE));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.getByRole('heading', { level: 1, name: 'Sites' })).toHaveClass('sr-only');
+    expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-operations')).toBeNull();
+  }, 60_000);
+
+  it('keeps view tabs and bulk actions on All servers, its own page, where an old ?tab=all address lands', async () => {
+    const view = renderAt(`${BASE}?tab=all`);
+    await waitFor(() => expect(view.router.state.location.pathname).toBe(`${BASE}/servers`));
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-views')).toBeInTheDocument(), { timeout: 10_000 });
     expect(screen.getByTestId('fleet-plugin-bulk-bar')).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
-    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    // Register server is gone from the lists; a server is registered from its Device in Inventory.
+    expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-server-stage-totals')).toBeInTheDocument();
     for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(screen.getByRole('columnheader', { name })).toBeInTheDocument();

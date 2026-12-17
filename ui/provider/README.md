@@ -18,8 +18,9 @@ mounted and redirect to
 `inventory?kind=Manufacturer` (keeping a given `kind`, record and filters) and
 `offerings?tab=profiles`. Offerings and Machines show their name as a
 visible page heading with the page's action at the right end of the same row.
-Servers keeps its heading for screen readers only, since the host's breadcrumb
-names it, and puts Register server at the end of its tab line. Inventory keeps
+Sites, All servers and Operations keep their headings for screen readers only,
+since the host's breadcrumb names them; they have no tab line and no Register
+server button. Inventory keeps
 its own category heading and category switcher. Page copy
 follows the staff vocabulary in the asset-clarity proposal (§2): Planned slot,
 Site, Hardware model, Hardware profile, Access grant, Qualify, Put up for sale
@@ -90,12 +91,13 @@ Machine reads **In use**; API phase names stay in popovers.
   Locations (one: a one-click confirm; several: one select; none: one blocked
   line), written as a merge patch guarded by the `resourceVersion` read. The
   Device page's Location fact opens the same dialog as Change. With no server
-  registered yet the page shows one line, "No servers registered yet", under
-  the tab line whose **Register server** is the action. A table that scrolls
+  registered yet the page shows one line, "No servers registered yet"; a
+  server is registered from its Device's record in Inventory. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
-  **Register server**: one existing `default` Device as capacity named for its DeviceClaim, the slot.
+  **Register server** from a Device's record in Inventory (its Usage facts,
+  for a server no sale record names yet): one existing `default` Device as capacity named for its DeviceClaim, the slot.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
   model; the rest say what to fix. With nothing to pick it shows one line in
@@ -285,14 +287,14 @@ Machine reads **In use**; API phase names stay in popovers.
   unit and face where recorded; with several facilities each row also names
   its facility. Cabling, ports and power connections are left to the
   Device's Inventory record, which each row links to.
-- **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
-  beside **All servers**. An address that names a list filter, a view or a
-  grouping (or `tab=all`) opens All servers; a bare one opens Overview. The
-  Servers page draws no visible heading (the host's breadcrumb names it; an
-  `sr-only` h1 stays for screen readers), and **Register server** sits at the
-  end of the tab line. The tabs are a segmented switch (`fleet-segmented`,
-  the same as Other equipment's on the site page), the open one on the card's
-  colour. Overview puts the fleet totals first, on a card of their own with
+- **Sites** (slice P2; decision D14) is the plugin's root and its first rail
+  item; **All servers** (`servers`) and **Operations** (`operations`) are rail
+  items of their own after it, each the same page component. Sites has no tab
+  line and no Register server button. An old address at the root that names
+  a list filter, a view or a grouping (or `tab=all`) is sent to All servers,
+  and `tab=operations` to Operations, so links made before still open. The
+  pages draw no visible heading (the host's breadcrumb names them; an
+  `sr-only` h1 stays for screen readers). Sites puts the fleet totals first, on a card of their own with
   when they were read at its right, then one control row: View, Sort and Status as compact
   selects and a plain datum-ui search input, kept in the address as
   `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
@@ -381,25 +383,25 @@ Machine reads **In use**; API phase names stay in popovers.
   and create; until it does (and on a 404), the composer is hidden and the tab
   says notes are coming. `ServerHistory` in `components/server-history.tsx` is
   where the host's `<ActivityTimeline>` goes when slice 22 lands.
-- **Long-running operations** (slice P4). Servers has an **Operations** tab
-  (third, after Overview and All servers, its tab counting those running):
+- **Long-running operations** (slice P4). **Operations** is a rail item of its
+  own, after Sites and All servers:
   every power operation, qualification (`DeviceCommissioning`), wipe
   (`DeviceWipe`, from a release) and install (`DeviceInstallation`) that is
   running or ended in the last 24 h, newest first, filtered by kind, facility
   and request ID. A bulk batch running in this tab is one group above them,
   and its power operations carry its request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
-  the Server page's Running now tile and the tab: "Qualifying · Sent to the
+  the Server page's Running now tile and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
   the coordinator recorded at admission (`status.deadline`, the same in
   custody) it reads **Needs action**. Fleet records no expected duration apart
   from that deadline (a qualification's deadline is its burn-in plus the
   method's overhead), so nothing says "taking longer than expected";
   `operationView` shows that state only for an operation that records an
-  expected duration, and none does yet. The rows and the tab's count read the
+  expected duration, and none does yet. The rows read the
   custody collection, one record per Device naming its active operation, every
   10 s with one clock for every row; the four operation histories are read
-  only while the Operations tab is open. The Server page reads its Device's
+  only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.
 - **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox

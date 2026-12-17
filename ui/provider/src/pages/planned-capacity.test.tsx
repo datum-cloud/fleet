@@ -95,6 +95,8 @@ function renderPage() {
       <MemoryRouter initialEntries={['/plugins/metal-datumapis-com?tab=all']}>
         <Routes>
           <Route path="/plugins/:slug" element={<CapacityList />} />
+          <Route path="/plugins/:slug/servers" element={<CapacityList />} />
+          <Route path="/plugins/:slug/operations" element={<CapacityList />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>

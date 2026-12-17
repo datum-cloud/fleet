@@ -440,7 +440,8 @@ export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
 
 /** Servers › Overview (proposal §3a, slice P2). */
 export const FLEET_OVERVIEW_WORDS = {
-  tabs: { label: 'Servers', overview: 'Overview', all: 'All servers' },
+  /** The three pages the rail lists under Infrastructure, as their headings read. */
+  pages: { overview: 'Sites', all: 'All servers', operations: 'Operations' },
   totals: 'Fleet totals',
   servers: 'Servers',
   inUse: 'In use',

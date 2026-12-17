@@ -1186,7 +1186,7 @@ and `server-page-more`.
   list's Operation column and Servers › Operations: kind, phase and time since
   admission, and Needs action past the deadline the coordinator recorded at
   admission. Custody is already read for the page's power section, so the tile
-  adds no read. The Servers list and its Operations tab are described in
+  adds no read. All servers and the Operations page are described in
   `ui/provider/README.md`.
 
 ### Names
@@ -1700,7 +1700,7 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Servers | Its own: a visually hidden "Servers" heading; the host's breadcrumb names the page | Register server, at the end of the Overview / All servers / Operations tab line |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb and rail name each page | None: the rail opens each page, and a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |
