@@ -2739,13 +2739,25 @@ the BMC again.
 - It orders none while another operation runs, and discovery must have seen
   the hang after the last reset ended.
 - It orders one at most an hour after the last, and two in 24 hours. It counts
-  the reset records, staff resets included, so the limit holds across a
+  the reset records, staff resets included, so both limits hold across a
   restart. Deleting a Device's reset records clears its count.
 - The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
   the site sends nothing and the reset ends `Failed` with `BMCAnswered`. If
   discovery reads the BMC before custody admits the reset, it ends `Failed`
-  with `BMCNotHung`. The limit counts neither, nor a reset cancelled before
-  custody admitted it.
+  with `BMCNotHung`.
+- Both limits count only the reset records whose
+  `fleet.datumapis.com/device-uid` label holds the Device's UID. Custody ends a
+  reset without that UID `Failed` with `DeviceIdentityMismatch`, and neither
+  limit counts it. A reset with the UID can end with the same reason, for
+  example when the BMC reports another system. Both limits count such a reset.
+- For the limit of one reset an hour, the hour starts when the last reset
+  ends, whatever its outcome. For example, a reset that ends `BMCAnswered`, or
+  one that expired before custody admitted it, starts the hour again.
+- The limit of two resets in 24 hours does not count a cancelled reset, or one
+  that ends `BMCAnswered` or `BMCNotHung`. It counts each other reset that
+  ended in the last 24 hours, also one that sent nothing to the BMC. Examples
+  are a staff reset that custody refused with `SystemUUIDMismatch`, and one
+  that the site refused with `BMCBusy`.
 - Custody checks the hang itself, so the release controller's credential cannot
   reset a healthy BMC. It does not check the model: only the manager reads
   `bmcRecovery`.
