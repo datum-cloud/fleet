@@ -122,7 +122,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 			return manager.Outcome{RetryError: err}
 		}
 	}
-	if done, outcome := h.record(ctx, &installation, &machine, history); done {
+	if done, outcome := h.record(ctx, &installation, &machine, history, named); done {
 		return outcome
 	}
 	if held == nil {
@@ -192,14 +192,14 @@ var errMachineNotRecorded = errors.New("the Installation API does not store stat
 // an installation that outdates it ended is refused here. It reports whether
 // the event is settled, with its outcome. An Installation whose operation
 // exists has no history, and records its Machine alone.
-func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, history *allocation.History) (bool, manager.Outcome) {
+func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, history *allocation.History, named string) (bool, manager.Outcome) {
 	recorded := installation.DeepCopyObject().(*fleetv1.Installation)
 	recorded.Status.MachineUID = string(machine.UID)
 	if history != nil {
 		later := false
 		if recorded.Status.PredecessorUID == "" {
 			var err error
-			if recorded.Status.PredecessorUID, later, err = h.predecessor(ctx, installation, history.Current); err != nil {
+			if recorded.Status.PredecessorUID, later, err = h.predecessor(ctx, installation, machine, history.Current, named); err != nil {
 				return true, manager.Outcome{RetryError: err}
 			}
 		}
@@ -245,44 +245,59 @@ func installationUID(operation *ops.DeviceInstallation) string {
 }
 
 // predecessor resolves the Installation that expectedPredecessor names to its
-// UID, None, or "" when there is none of that name. A name can be used again:
-// one that was the Machine's current installation when this request was
-// created means that one, not another created since. later reports that the
-// one found was created after this request and has already run.
-func (h InstallationHandler) predecessor(ctx context.Context, installation *fleetv1.Installation, current *ops.DeviceInstallation) (uid string, later bool, err error) {
+// UID, None, or "" when there is none of that name. named is the name of the
+// server's current installation, or "" when it is not known. A name can be
+// used again: the Machine's current installation keeps its name, so it is
+// meant rather than another created since, or one that can never run on this
+// Machine. later reports that the one found was created after this request
+// and has already run.
+func (h InstallationHandler) predecessor(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, current *ops.DeviceInstallation, named string) (uid string, later bool, err error) {
 	expected := installation.Spec.ExpectedPredecessor
 	if expected.Type != "Installation" {
 		return custody.NoPredecessor, false, nil
 	}
-	running := ""
-	if current != nil && current.Annotations[ops.AnnotationInstallationName] == expected.Name {
-		running = installationUID(current)
+	running, holds := "", false
+	switch ref := machine.Status.CurrentInstallationRef; {
+	case current == nil:
+	case named != "":
+		if holds = named == expected.Name; holds {
+			running = installationUID(current)
+		}
+	default:
+		// The Machine's reference may name one that ran before, so the times
+		// decide. None never matches a current installation.
+		holds = ref != nil && ref.Name == expected.Name
+		running = custody.NoPredecessor
+		if custody.FinishedBefore(current.Status, installation.CreationTimestamp.Time, h.Allocator.SkewMargin()) {
+			running = installationUID(current)
+		}
 	}
 	if expected.Name == installation.Name {
 		return running, false, nil
 	}
-	var named fleetv1.Installation
-	if err := h.consumerReader().Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: expected.Name}, &named); apierrors.IsNotFound(err) {
+	var found fleetv1.Installation
+	if err := h.consumerReader().Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: expected.Name}, &found); apierrors.IsNotFound(err) {
 		return running, false, nil
 	} else if err != nil {
 		return "", false, err
 	}
-	if string(named.UID) == installationUID(current) {
-		return string(named.UID), named.CreationTimestamp.After(installation.CreationTimestamp.Time), nil
+	if string(found.UID) == installationUID(current) {
+		return string(found.UID), found.CreationTimestamp.After(installation.CreationTimestamp.Time), nil
 	}
-	if running != "" && !named.CreationTimestamp.Before(&installation.CreationTimestamp) {
+	unusable := found.Status.Phase == InstallationFailed || found.DeletionTimestamp != nil || found.Spec.MachineRef.Name != installation.Spec.MachineRef.Name
+	if holds && (unusable || !found.CreationTimestamp.Before(&installation.CreationTimestamp)) {
 		return running, false, nil
 	}
-	return string(named.UID), false, nil
+	return string(found.UID), false, nil
 }
 
 // overtaken refuses an Installation because last, which may have changed the
 // server, ended after it was asked for.
 func (h InstallationHandler) overtaken(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, last *ops.DeviceInstallation) manager.Outcome {
 	if last.Status.Phase != ops.PhaseSucceeded {
-		return h.refused(ctx, installation, custody.ReasonPredecessorUnknown, "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was already waiting, so it did not run. To overwrite the server, "+successor(machine))
+		return h.refused(ctx, installation, custody.ReasonPredecessorUnknown, "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was created before that one ended, or at about the same time, so it did not run. To overwrite the server, "+successor(machine))
 	}
-	return h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine after this one was asked for, so this one did not run. To replace it, "+successor(machine))
+	return h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine after this one was asked for, or at about the same time, so this one did not run. To replace it, "+successor(machine))
 }
 
 // successor tells a customer how to ask for the Machine's next installation.
