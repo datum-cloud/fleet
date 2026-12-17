@@ -134,10 +134,17 @@ project is then all the project needs to create a Machine on it.
   reports `Bound` false with reason `InsufficientCapacity` and the message
   "The server reserved for this project is not available now.", before and
   after the class is pruned, and binds once the server is back on sale.
-  Fleet records acceptance in `status.acceptedProfileRef`. A new Machine is
-  refused, and a waiting one reports `Accepted` false with reason `AccessNotGranted` once the
-  reservation is cleared or moved, or the capacity's deletion starts. It is
-  not deleted.
+  A new Machine is refused, and a waiting one reports `Accepted` false with
+  reason `AccessNotGranted` once the reservation is cleared or moved, or the
+  capacity's deletion starts. It is not deleted.
+- **What says a Machine was accepted.** Fleet records it in
+  `status.acceptedProfileRef`. That is a record, not proof: Milo lets anyone
+  who may update a Machine write its status, so a customer who edits it can
+  learn whether the provider has an offering of the name the Machine asks
+  for, but is granted nothing by it. After a rollback, an older manager
+  erases the record on its next write of a waiting Machine's status, and an
+  accepted Machine that then reports `MachineClassPending` counts as new
+  again.
 - **A server taken off sale under a Machine.** A project keeps the offering
   while an allocation of one of its Machines, made through that offering and
   not yet `Released`, holds capacity within the selector that is still

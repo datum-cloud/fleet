@@ -139,7 +139,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if pinned := claim.Status.RequestedHardware; pinned != nil && !controller.SameRequestedHardware(pinned, accepted.profile.Spec) {
 			return h.rejected(ctx, &claim, "RequestedHardwareConflict", "The current MachineProfile no longer requests the pinned CPU and memory.")
 		}
-		// Recorded once, before anything can withdraw the grant again.
+		// Recorded before anything can withdraw the grant again.
 		if claim.Status.AcceptedProfileRef == nil {
 			claim.Status.AcceptedProfileRef = &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name}
 			if err := h.Public.Status().Update(ctx, &claim); err != nil {
@@ -300,7 +300,9 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 			// is pending, and one refused while the class was listed keeps
 			// its refusal. A Machine never accepted under it otherwise keeps
 			// MachineClassPending, so naming a class the project does not
-			// have reveals nothing about the provider's offerings.
+			// have reveals nothing about the provider's offerings, unless
+			// the customer edits their own Machine's status: see
+			// acceptedBefore.
 			withdrawn, readErr := h.withdrawn(ctx, claim.Spec.MachineClassRef.Name)
 			if readErr != nil {
 				return nil, manager.Outcome{RetryError: readErr}
@@ -376,10 +378,13 @@ func (h Handler) acquire(ctx context.Context, claim *fleetv1.Machine) (*accepted
 	return &acceptedRequest{class: class, offering: offered, profile: profile}, manager.Outcome{}
 }
 
-// acceptedBefore reports whether an earlier pass accepted the Machine: it
-// recorded the accepted profile, or, under a release that did not record it
-// before binding, gave a Bound reason written only to an accepted Machine.
-// The finalizer is no evidence: admission adds it to every Machine.
+// acceptedBefore reports whether the Machine's status says an earlier pass
+// accepted it: the accepted profile Fleet records, or, under a release that
+// did not record it before binding, a Bound reason Fleet gives only to an
+// accepted Machine. Neither is proof: Milo lets whoever may update a Machine
+// write its status. One that forges them can learn whether the provider has
+// an offering of the class's name, but is still granted nothing. The
+// finalizer says nothing: admission adds it to every Machine.
 func acceptedBefore(claim *fleetv1.Machine) bool {
 	reason := unbound(claim)
 	return claim.Status.AcceptedProfileRef != nil || reason == fleetv1.ReasonAwaitingDelivery || reason == "InsufficientCapacity"

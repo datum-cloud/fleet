@@ -10,7 +10,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -44,61 +43,54 @@ func TestProviderMachineEventWakesEveryConsumerClaimWithoutPolling(t *testing.T)
 }
 
 // A Machine can wait for a reserved server that is off sale, so every change
-// that ends the wait passes the provider watch and requests the capacity: the
-// server returns to sale, its reservation is cleared or moved, its deletion
-// starts, or it is gone.
+// that ends the wait passes the provider watch the manager sets up and wakes
+// the consumer's Machine: the server returns to sale, its reservation is
+// cleared or moved, its deletion starts, or it is gone.
 func TestCapacityChangesThatEndAWaitPassTheProviderWatch(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := fleetv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	provider := controller.ProjectIdentity{AuthorityID: "staging", RouteName: "provider-example", UID: "provider-uid"}
-	cluster := multiclustertest.NewProject(t, provider.RouteName, multiclustertest.ProjectOptions{Scheme: scheme}).NewCluster()
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ProviderEventRequest]())
-	t.Cleanup(queue.ShutDown)
-	if err := watchProvider(SetupOptions{ProviderCluster: cluster, ProviderProject: provider}, &fleetv1.MachineCapacity{}).Start(t.Context(), queue); err != nil {
-		t.Fatal(err)
-	}
+	consumer := newConsumer(t, "consumer-a", mcNamespace("consumer-a-ns"), mcMachine("m", "a-uid", "general"), mcProfile("general", 1, 16, "64Gi"))
+	root := newMilo(t, map[string]types.UID{"provider": "provider-project", "consumer-a": "consumer-a-project"})
+	provider := root.identity(t, "provider")
+	cluster := multiclustertest.NewProject(t, "provider", multiclustertest.ProjectOptions{Scheme: fleetScheme(t)}).NewCluster()
+	recorded := newRecordingHandlers()
+	discovery := multiclustertest.NewProvider()
+	startFleet(t, discovery, root, SetupOptions{HandlersFor: recorded.factory, ProviderProject: provider, ProviderCluster: cluster, ProviderVerifier: root.verifierFor(provider)})
+	discovery.Engage(t, t.Context(), consumer)
+	eventually(t, "the consumer replays its Machine", func() bool { return recorded.count("consumer-a") > 0 })
 	informer, err := cluster.FakeCache.InformerFor(fleetv1.GroupVersion.WithKind("MachineCapacity"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the watch is started", func() bool { return informer.HandlerCount() == 1 })
+	eventually(t, "the manager watches MachineCapacities", func() bool { return informer.HandlerCount() == 1 })
+
 	waited := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "capacity-1", UID: "capacity-uid"},
 		Spec: fleetv1.MachineCapacitySpec{AllocationPolicy: "Disabled", ReservedFor: &fleetv1.TypedReference{Name: "consumer-a"}}}
-	want := ProviderEventRequest{AuthorityID: provider.AuthorityID, ProjectUID: provider.UID, Namespace: waited.Namespace, Name: waited.Name, UID: waited.UID}
-	woken := func(what string, requests int) {
+	edited := func(edit func(*fleetv1.MachineCapacity)) *fleetv1.MachineCapacity {
+		changed := waited.DeepCopyObject().(*fleetv1.MachineCapacity)
+		edit(changed)
+		return changed
+	}
+	informer.EmitUpdate(waited, edited(func(c *fleetv1.MachineCapacity) { c.ResourceVersion = "2" }))
+	consistently(t, "a new resourceVersion alone wakes nothing", func() bool { return recorded.providerEvents("consumer-a") == 0 })
+	wakes := 0
+	woken := func(what string) {
 		t.Helper()
-		if queue.Len() != requests {
-			t.Fatalf("%s queued %d requests, want %d", what, queue.Len(), requests)
-		}
-		if requests == 0 {
-			return
-		}
-		got, _ := queue.Get()
-		queue.Done(got)
-		if got != want {
-			t.Fatalf("%s requested %v, want %v", what, got, want)
-		}
+		wakes++
+		eventually(t, what+" wakes the Machine", func() bool { return recorded.providerEvents("consumer-a") == wakes })
 	}
 	for _, tc := range []struct {
-		name     string
-		edit     func(*fleetv1.MachineCapacity)
-		requests int
+		name string
+		edit func(*fleetv1.MachineCapacity)
 	}{
-		{"nothing but a resourceVersion", func(c *fleetv1.MachineCapacity) { c.ResourceVersion = "2" }, 0},
-		{"a return to sale", func(c *fleetv1.MachineCapacity) { c.Spec.AllocationPolicy = "Enabled" }, 1},
-		{"a cleared reservation", func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = nil }, 1},
-		{"a moved reservation", func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = &fleetv1.TypedReference{Name: "consumer-b"} }, 1},
-		{"a started deletion", func(c *fleetv1.MachineCapacity) { c.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)} }, 1},
+		{"a return to sale", func(c *fleetv1.MachineCapacity) { c.Spec.AllocationPolicy = "Enabled" }},
+		{"a cleared reservation", func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = nil }},
+		{"a moved reservation", func(c *fleetv1.MachineCapacity) { c.Spec.ReservedFor = &fleetv1.TypedReference{Name: "consumer-b"} }},
+		{"a started deletion", func(c *fleetv1.MachineCapacity) { c.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)} }},
 	} {
-		changed := waited.DeepCopyObject().(*fleetv1.MachineCapacity)
-		tc.edit(changed)
-		informer.EmitUpdate(waited, changed)
-		woken(tc.name, tc.requests)
+		informer.EmitUpdate(waited, edited(tc.edit))
+		woken(tc.name)
 	}
 	informer.EmitDelete(waited)
-	woken("a delete", 1)
+	woken("a delete")
 }
 
 func TestProviderEventWakesEveryConsumerInstallationAfterItsMachines(t *testing.T) {

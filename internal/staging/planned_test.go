@@ -231,8 +231,9 @@ func TestClearingAPlannedReservationWithdrawsAccessAndKeepsTheMachine(t *testing
 // granted the reserved-only offering create a Machine naming a class of
 // that name. The class is not in its catalog, so the Machine reports the
 // class pending, on every pass, exactly as for a name no provider offering
-// has: it cannot learn that the offering exists. The Machine carries the
-// finalizer admission adds to every Machine.
+// has: unless the customer edits the Machine's status, it does not show
+// that the offering exists. The Machine carries the finalizer admission adds
+// to every Machine.
 func TestNamingAnUngrantedOfferingRevealsNothing(t *testing.T) {
 	s := startStack(t)
 	s.dedicatedOffering()
