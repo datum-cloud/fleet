@@ -10,6 +10,11 @@ import (
 // Each code belongs to one side of the write: the first group is decided
 // before the target disk is written, the second only once writing may have
 // begun. MayHaveWritten tells them apart.
+//
+// The manager tells a customer that the install disk was not written from a
+// code of the first group, and an installer can be newer or older than it. So
+// a code never moves to after the first write under the same name: a failure
+// there gets a new code, which an older manager reads as unknown.
 const (
 	CodeStatusUnreachable   = "status-unreachable"
 	CodeTrustMismatch       = "trust-root-mismatch"

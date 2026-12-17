@@ -57,12 +57,17 @@ func TestEveryInstallationReasonHasACustomerSentence(t *testing.T) {
 // Only what proves the disks unchanged says so.
 func TestAFailedInstallationSaysWhatIsKnownOfTheDisks(t *testing.T) {
 	for reason := range failures {
-		proven := reason == custody.ReasonWithdrawn || reason == custody.ReasonStale
+		proven := reason == custody.ReasonWithdrawn
 		if got := failureMessage(ended(reason, rawFailure)); strings.Contains(got, nothingRan) != proven || strings.Contains(got, mayHaveErased) == proven || strings.Contains(got, notWritten) {
 			t.Errorf("%s after admission: %q", reason, got)
 		}
+		// Either field shows that custody admitted it.
+		admission := ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason, Message: rawFailure, Admission: &ops.OperationAdmission{}}
+		if got := failureMessage(admission); got != failureMessage(ended(reason, rawFailure)) {
+			t.Errorf("%s with only its admission recorded: %q", reason, got)
+		}
 		refused := ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason, Message: rawFailure}
-		if got := failureMessage(refused); !strings.Contains(got, nothingRan) || strings.Contains(got, mayHaveErased) {
+		if got := failureMessage(refused); strings.Contains(got, nothingRan) == (reason == custody.ReasonStale) || strings.Contains(got, mayHaveErased) != (reason == custody.ReasonStale) {
 			t.Errorf("%s before admission: %q", reason, got)
 		}
 	}
@@ -82,6 +87,8 @@ func TestAFailedInstallationNamesTheFaultOfTheImage(t *testing.T) {
 	for name, test := range map[string]struct{ reason, message, want string }{
 		"a checksum mismatch":          {custody.ReasonStepFailed, installer + "image-digest-mismatch", "The downloaded image did not match its checksum. " + notWritten + " " + chooseImage},
 		"with what the worker did":     {custody.ReasonStepFailed, installer + "image-layout; the worker " + rawFailure, "The image does not have a disk layout Fleet can install. " + notWritten + " " + chooseImage},
+		"a fault of the server":        {custody.ReasonStepFailed, installer + osinstall.CodeDiskAbsent, "Fleet could not finish the installation. " + notWritten + " " + tryAgain},
+		"no code":                      {custody.ReasonStepFailed, installer, general},
 		"a failed write":               {custody.ReasonStepFailed, installer + osinstall.CodeWrite, general},
 		"a code of a newer site":       {custody.ReasonStepFailed, installer + "image-new-fault", general},
 		"a code in other words":        {custody.ReasonStepFailed, "image-digest-mismatch: " + rawFailure, general},

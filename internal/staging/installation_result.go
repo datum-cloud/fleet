@@ -5,6 +5,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/osinstall"
 	"go.datum.net/fleet/internal/sealed"
 )
 
@@ -17,9 +18,9 @@ const (
 	tryAgain      = "Create a new Installation to try again. If that fails too, ask the provider to check the server."
 	askProvider   = "Ask the provider to check the server, then create a new Installation."
 	chooseImage   = "Create a new Installation with another image, or ask the provider to check this one."
-	withoutData   = "Create a new Installation without spec.bootstrapConfigRef."
+	checkData     = "Check the first-boot data you named in spec.bootstrapConfigRef, then create a new Installation."
 	nothingRan    = "Nothing was installed."
-	notWritten    = "The install disk was not written."
+	notWritten    = "This installation did not write the install disk."
 	mayHaveErased = "Fleet cannot rule out that the server's disks were changed."
 )
 
@@ -31,7 +32,8 @@ var (
 	failedConnection = failure{"Fleet could not make the trusted connection it needs to this Machine's server or site.", askProvider}
 	failedController = failure{"Fleet could not reach the management controller of this Machine's server.", tryAgain}
 	failedDelivery   = failure{"Fleet has no working way to send this installation to this Machine's server.", askProvider}
-	failedData       = failure{"Fleet could not use the first-boot data for this installation.", withoutData}
+	failedData       = failure{"Fleet could not find or use the first-boot data that this installation names.", checkData}
+	failedDataCheck  = failure{"Fleet could not read or confirm the first-boot data for this installation.", "Ask the provider to check it, then create a new Installation."}
 	failedDownload   = failure{"This Machine's server could not download the image.", "Create a new Installation to try again. If that fails too, choose another image or ask the provider."}
 )
 
@@ -43,14 +45,14 @@ var failures = map[string]failure{
 	custody.ReasonUndeclared:       failedUnknown,
 
 	custody.ReasonWithdrawn:     {"Fleet withdrew this installation before it was sent to the server.", tryAgain},
-	custody.ReasonStale:         {"No site started this installation before its time ran out.", tryAgain},
+	custody.ReasonStale:         {"The time for this installation ran out, and Fleet has no record that a site started it.", tryAgain},
 	custody.ReasonExpired:       {"The installation did not start in time.", tryAgain},
-	custody.ReasonSuperseded:    {"Newer work on this Machine's server replaced this installation.", tryAgain},
-	custody.ReasonStopped:       {"The installation was stopped.", tryAgain},
+	custody.ReasonSuperseded:    {"Newer work on this Machine's server replaced this installation. It may be a newer Installation of yours.", "Check the Machine's other Installations before you create a new Installation."},
+	custody.ReasonStopped:       {"The installation was stopped.", "Ask the provider why, then create a new Installation."},
 	custody.ReasonWorkerRunning: {"Earlier work on this Machine's server did not stop in time.", tryAgain},
 
 	custody.ReasonOperationInProgress: {"Other work was running on this Machine's server.", tryAgain},
-	custody.ReasonHolderMismatch:      {"Fleet could not confirm that this Machine holds its server.", "Check that the Machine is bound, then create a new Installation."},
+	custody.ReasonHolderMismatch:      {"Fleet could not confirm that this Machine holds its server.", "Check that the Machine is bound, then create a new Installation, or ask the provider."},
 	custody.ReasonAdoptedDevice:       {"This Machine's server is protected because it may run an existing workload.", askProvider},
 	custody.ReasonDeviceNotActive:     {"This Machine's server is not in service.", askProvider},
 
@@ -93,9 +95,9 @@ var failures = map[string]failure{
 	custody.ReasonMediaTLSUnverified:  failedDelivery,
 	custody.ReasonMediaWindowRefused:  failedDelivery,
 
-	custody.ReasonBootstrapUnsupported:   failedData,
-	custody.ReasonBootstrapUnavailable:   failedData,
-	custody.ReasonBootstrapUnverified:    failedData,
+	custody.ReasonBootstrapUnsupported:   {"Fleet cannot deliver first-boot data to this Machine's server.", "Create a new Installation without spec.bootstrapConfigRef."},
+	custody.ReasonBootstrapUnavailable:   failedDataCheck,
+	custody.ReasonBootstrapUnverified:    failedDataCheck,
 	sealed.ReasonBootstrapNotFound:       failedData,
 	sealed.ReasonBootstrapInvalid:        failedData,
 	sealed.ReasonBootstrapDigestMismatch: failedData,
@@ -111,19 +113,17 @@ var complete = map[string]string{
 // uncleanServers has the refusals of a server that may hold another's data,
 // by the fixed message custody writes for each.
 var uncleanServers = map[string]failure{
-	custody.UncleanServer: {"No wipe shows that this server is clean of earlier data, so it must be wiped before anything is installed.", askProvider},
-	custody.UncleanDrive:  {"A drive of this server was used elsewhere after its wipe, so the server must be wiped again before anything is installed.", askProvider},
+	custody.UncleanServer: {"No wipe shows that this server is clean of earlier data, so it must be wiped first.", askProvider},
+	custody.UncleanDrive:  {"A drive of this server was used elsewhere after its wipe, so the server must be wiped again first.", askProvider},
 }
 
-// installerFailures has the codes an installer fails with before it writes
-// the install disk, where the customer's choice of image is the cause or the
-// customer can tell it from a fault of the server. Any other code reads as
-// StepFailed.
+// installerFailures has the installer codes whose cause a customer can act on.
+// Any other code reads as StepFailed.
 var installerFailures = map[string]failure{
 	"image-digest-mismatch": {"The downloaded image did not match its checksum.", chooseImage},
 	"image-layout":          {"The image does not have a disk layout Fleet can install.", chooseImage},
 	"image-too-large":       {"The image is too large to install on this Machine's server.", chooseImage},
-	"insufficient-memory":   {"This Machine's server could not set aside the memory this image needs to install.", chooseImage},
+	"insufficient-memory":   {"This Machine's server could not set aside the memory that this installation needs.", "Create a new Installation with a smaller image, or create a Machine with more memory. If neither helps, ask the provider."},
 
 	"image-size-unknown":            failedDownload,
 	"image-dns-no-resolver":         failedDownload,
@@ -153,7 +153,9 @@ func failureMessage(status ops.OperationStatus) string {
 		found = failedUnknown
 	}
 	disks := mayHaveErased
-	if !custody.MayHaveRun(status) {
+	// Stale rests on the site's begun record, which an older site may lack
+	// although it ran something.
+	if !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale {
 		disks = nothingRan
 	}
 	switch status.Reason {
@@ -165,7 +167,10 @@ func failureMessage(status ops.OperationStatus) string {
 		if rest, ok := strings.CutPrefix(status.Message, custody.InstallerFailedPrefix); ok {
 			code, _, _ := strings.Cut(rest, ";")
 			if failed, ok := installerFailures[code]; ok {
-				found, disks = failed, notWritten
+				found = failed
+			}
+			if !osinstall.MayHaveWritten(code) {
+				disks = notWritten
 			}
 		}
 	}
