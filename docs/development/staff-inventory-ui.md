@@ -1669,7 +1669,7 @@ whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 > [!IMPORTANT]
 > The nested entries are proposed staff-portal behaviour, not implemented. The
 > plugin ships its side first. A host without `items` support strips the
-> field, shows only the one **Infrastructure** entry (which opens Servers),
+> field, shows only the one **Infrastructure** entry (which opens Sites),
 > and leaves the other pages reachable only by URL.
 
 The plugin's `portal.nav/platform` entry is one item, **Infrastructure**, in
@@ -1700,7 +1700,7 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites, in-page links open All servers and Operations, and a server is registered from its Device's record in Inventory |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens only at its own address or from an old `tab=operations` link; a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |
