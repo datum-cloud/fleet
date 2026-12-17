@@ -188,6 +188,18 @@ it('says where servers come from when inventory has none, in one line, with noth
   expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });
 
+it('does not offer registration without a verified host session', async () => {
+  serve({ devices: [] });
+  // No host layout route, so no staff session: the trigger is disabled, says why, and opens nothing.
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CreateCapacityDialog /> }], { initialEntries: ['/plugins/metal-datumapis-com'] });
+  render(<RouterProvider router={router} />);
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
+  expect(trigger).toBeDisabled();
+  expect(trigger).toHaveAccessibleDescription('Registration unavailable: a verified staff session is required.');
+  fireEvent.click(trigger);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('links Inventory to adding a server on a plugin page', async () => {
   serve({ devices: [] });
   const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CreateCapacityDialog /> }] }], { initialEntries: ['/plugins/metal-datumapis-com'] });
