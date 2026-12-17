@@ -853,8 +853,8 @@ Each DeviceClaim is an observational installation claim with typed, immutable
 placement, and Cable records are the only topology authority; no move or
 replacement handover is automated. Records live in the provider project in
 Milo. `config/components/inventory` holds their CRDs, ProtectedResources, and
-the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`
-and `-discoverer` roles. `config/milo` and `config/milo-synthetic` include it;
+the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`,
+`-discoverer` and `-host-reporter` roles. `config/milo` and `config/milo-synthetic` include it;
 `config/inventory` and `config/standalone` install the CRDs only.
 
 Records carry no attribution fields: resource audit logs record who changed a

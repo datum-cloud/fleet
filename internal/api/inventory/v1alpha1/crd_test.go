@@ -65,8 +65,8 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 
 func TestInventoryCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
-	if len(crds) != 10 || crds["PowerPanel"] == nil || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
-		t.Fatalf("got %d CRDs, want seven physical kinds, Site and two catalog kinds", len(crds))
+	if len(crds) != 11 || crds["DeviceHostReport"] == nil || crds["PowerPanel"] == nil || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
+		t.Fatalf("got %d CRDs, want seven physical kinds, Site, two catalog kinds and DeviceHostReport", len(crds))
 	}
 	for kind, crd := range crds {
 		if crd.Spec.Group != GroupVersion.Group || crd.Name != crd.Spec.Names.Plural+"."+GroupVersion.Group || crd.Spec.Scope != extensionsv1.NamespaceScoped {

@@ -55,7 +55,8 @@ assert site["env"] == [
     {"name": "FLEET_BMC_NETWORKS", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-networks", "key": "networks", "optional": True}}},
     {"name": "FLEET_BMC_CONTROLLER_RESET", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-controller-reset", "key": "mode", "optional": True}}},
     {"name": "FLEET_BMC_IPMI_RESET", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-ipmi-reset", "key": "mode", "optional": True}}},
-], "the site names no Device and no BMC route but one optional proxy, the BMC networks and two optional BMC reset settings for all of them: %s" % site["env"]
+    {"name": "FLEET_DEVICE_WIPE", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-device-wipe", "key": "mode", "optional": True}}},
+], "the site names no Device and no BMC route but one optional proxy, the BMC networks, two optional BMC reset settings and an optional erase setting, off when absent, for all of them: %s" % site["env"]
 restricted = site["securityContext"]
 assert not restricted.get("privileged") and restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyRootFilesystem"] is True, restricted
 assert restricted["capabilities"] == {"drop": ["ALL"]}, restricted

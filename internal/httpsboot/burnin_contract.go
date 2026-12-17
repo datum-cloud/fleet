@@ -313,7 +313,7 @@ func (r OpenRequest) reportToken() string {
 	switch {
 	case r.BurnIn != nil:
 		return r.BurnIn.Report.Token
-	case r.Wipe != nil:
+	case r.Wipe != nil || r.Erase != nil:
 		return ""
 	}
 	return r.Config.Report.Token
@@ -323,8 +323,8 @@ func (r OpenRequest) validateBurnIn(key string) error {
 	switch {
 	case r.BurnIn == nil:
 		return errors.New("httpsboot: a burn-in window carries a burn-in config")
-	case r.Config != (InstallConfig{}) || r.InstallerDigest != "" || r.Wipe != nil:
-		return errors.New("httpsboot: a burn-in window carries no install or wipe config and no installer digest")
+	case r.Config != (InstallConfig{}) || r.InstallerDigest != "" || r.Wipe != nil || r.Erase != nil:
+		return errors.New("httpsboot: a burn-in window carries no install, wipe or erase config and no installer digest")
 	case !validDigest(r.ImageDigest):
 		return errors.New("httpsboot: the window burn-in image digest is not sha256:<hex>")
 	case r.BurnIn.Operation != key:
@@ -539,7 +539,9 @@ func (s WindowStatus) VerifyBurnIn(want BurnInExpectation) (BurnInVerdict, error
 
 func (s WindowStatus) validateBurnIn() error {
 	switch {
-	case (s.Kind == "" || s.Kind == WindowKindWipe) && s.BurnIn == nil:
+	case (s.Kind == WindowKindErase) != (s.Erase != nil):
+		return errors.New("httpsboot: the window status names a kind without its state")
+	case (s.Kind == "" || s.Kind == WindowKindWipe || s.Kind == WindowKindErase) && s.BurnIn == nil:
 		return nil
 	case s.Kind != WindowKindBurnIn || s.BurnIn == nil:
 		return errors.New("httpsboot: the window status names a kind without its state")

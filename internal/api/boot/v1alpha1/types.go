@@ -47,6 +47,7 @@ const (
 	PurposeInstall Purpose = "Install"
 	PurposeBurnIn  Purpose = "BurnIn"
 	PurposeWipe    Purpose = "Wipe"
+	PurposeErase   Purpose = "Erase"
 )
 
 // Device reference constants: the only object a window names.
@@ -147,6 +148,8 @@ type BootWindowStatus struct {
 	Installer *InstallerStatus `json:"installer,omitempty"`
 	// BurnIn is set for a burn-in window only.
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
+	// Erase is set for an erase window only, once its installer posted.
+	Erase *EraseStatus `json:"erase,omitempty"`
 	// ReportPhase is set only on a window that requires a disk boot, and
 	// never goes backwards. Empty on such a window reads as
 	// AwaitingDiskBoot. DiskBootObserved records that the worker confirmed
@@ -225,6 +228,39 @@ type DiskConflict struct {
 	Serial string `json:"serial,omitempty"`
 	UUID   string `json:"uuid,omitempty"`
 	Type   string `json:"type,omitempty"`
+}
+
+// EraseState is the last state the installer posted in an erase window.
+type EraseState string
+
+const (
+	EraseReady   EraseState = "Ready"
+	EraseRunning EraseState = "Erasing"
+	EraseDone    EraseState = "Erased"
+	EraseFailed  EraseState = "Failed"
+)
+
+// EraseStatus is the erase part of a window's status. Erased and Failed are
+// final. Its times are the endpoint's clock.
+type EraseStatus struct {
+	// Run names the one start of the installer the window takes posts from.
+	Run   string       `json:"run"`
+	State EraseState   `json:"state"`
+	Code  string       `json:"code,omitempty"`
+	Disks []ErasedDisk `json:"disks,omitempty"`
+	// AuthorizedAt is when the site worker let the installer write. No disk
+	// is written before it.
+	AuthorizedAt *metav1.Time `json:"authorizedAt,omitempty"`
+	// LastStatusAt is when the latest accepted post arrived: the heartbeat.
+	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
+}
+
+// ErasedDisk is how far the erase of one planned disk has come.
+type ErasedDisk struct {
+	Serial        string `json:"serial"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	WrittenBytes  int64  `json:"writtenBytes"`
+	VerifiedBytes int64  `json:"verifiedBytes"`
 }
 
 // BurnInState is the last state the burn-in image posted.

@@ -178,7 +178,7 @@ func TestLifecycle(t *testing.T) {
 		}
 		e.settle(device.Name)
 		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(custody), &ops.DeviceCustody{}); !apierrors.IsNotFound(err) {
-			t.Fatalf("custody survived its retired Device: %v", err)
+			t.Fatalf("custody of a server nobody held survived its retired Device: %v", err)
 		}
 	})
 

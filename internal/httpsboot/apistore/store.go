@@ -617,7 +617,9 @@ func admit(objects []*bootv1.BootWindow, opening httpsboot.Window, admission htt
 		if object.Status.Closed || !admission.Now.Before(object.Spec.ReportExpires.Time) {
 			continue
 		}
-		live++
+		if object.Spec.Purpose != bootv1.PurposeErase || object.Status.Erase == nil {
+			live++
+		}
 		device := object.Spec.DeviceRef.Namespace + "/" + object.Spec.DeviceRef.Name
 		held = held || device == opening.Device || slices.ContainsFunc(opening.MACs, func(mac string) bool { return slices.Contains(object.Spec.MACs, mac) })
 	}
