@@ -96,9 +96,12 @@ describe('a site page', () => {
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(5), { timeout: 10_000 });
     const header = screen.getByTestId('fleet-plugin-site-header');
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/Facilities:.*EXB1.*EXB2/);
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facilities.*EXB1.*EXB2/);
+    // One line per facility.
+    expect(screen.getByTestId('fleet-plugin-site-facilities').querySelectorAll('li[data-facility]')).toHaveLength(2);
+    expect(screen.getByTestId('fleet-plugin-site-inventory')).toHaveAttribute('href', `${BASE}/inventory?kind=Site&record=example-site-central&namespace=default`);
     // Too many racks to name: a count per facility.
-    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks:\s*\d+ · EXB1 \d+, EXB2 \d+$/);
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks\s*\d+ racks\s*EXB1 \d+, EXB2 \d+$/);
     // The servers are All servers pinned to both facilities; the pin is not a filter the panel can clear.
     await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
     expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
@@ -161,7 +164,7 @@ describe('a site page', () => {
     expect(within(card).getByTestId('fleet-plugin-facility-site-link')).toHaveAttribute('href', `${BASE}/sites/example-site-east`);
     await act(() => view.router.navigate(`${BASE}/sites/example-exc1`));
     await waitFor(() => expect(total()).toBe(inFacility('example-exc1')), { timeout: 10_000 });
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility:.*EXC1/);
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility.*EXC1/);
     await waitFor(() => expect(shownDevices()).toEqual(['tor-exc1-a']));
   }, 60_000);
 

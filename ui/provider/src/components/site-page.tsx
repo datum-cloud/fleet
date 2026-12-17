@@ -4,7 +4,8 @@
 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { Button } from '@datum-cloud/datum-ui/button';
+import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
+import { Card } from '@datum-cloud/datum-ui/card';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { Link } from 'react-router';
@@ -27,37 +28,50 @@ const RACKS_NAMED = 8;
 /** The site's name, then one line of facts: its facilities, Location and racks. */
 export function SiteHeader({ scope, backHref, inventoryHref }: { scope: SiteScope; backHref: string; inventoryHref: string }) {
   const several = scope.facilities.length > 1;
-  // A few racks by name; more, by count per facility, so the line stays one line. The elevations are in Inventory.
+  // A few racks by name; more, by count per facility. The elevations are in Inventory.
   const codeOf = new Map(scope.facilities.map((facility) => [facility.name, facility.code]));
   const named = (rack: SiteScope['racks'][number]) => `${several ? `${codeOf.get(rack.facility)} ` : ''}${rack.label}${rack.units ? ` (${rack.units}U)` : ''}`;
-  const racks = !scope.racks.length ? W.noRacks
-    : scope.racks.length <= RACKS_NAMED ? `${scope.racks.length} · ${scope.racks.map(named).join(', ')}`
-      : several ? `${scope.racks.length} · ${scope.facilities.map((facility) => `${facility.code} ${scope.racks.filter((rack) => rack.facility === facility.name).length}`).join(', ')}`
-        : String(scope.racks.length);
+  const rackDetail = scope.racks.length <= RACKS_NAMED ? scope.racks.map(named).join(', ')
+    : several ? scope.facilities.map((facility) => `${facility.code} ${scope.racks.filter((rack) => rack.facility === facility.name).length}`).join(', ')
+      : undefined;
   return (
-    <div className="flex flex-col gap-1" data-testid="fleet-plugin-site-header">
+    <div className="flex flex-col gap-2" data-testid="fleet-plugin-site-header">
       <Link to={backHref} className="fleet-link inline-flex w-fit items-center gap-1 text-sm"><ChevronLeft size={14} aria-hidden="true" />{W.back}</Link>
-      <div className="flex flex-wrap items-baseline gap-x-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Text as="h1" size="xl" weight="semibold">{scope.title}</Text>
         {scope.subtitle && <Text textColor="muted">{scope.subtitle}</Text>}
+        <LinkButton as={Link} href={inventoryHref} type="secondary" theme="outline" size="small" className="ml-auto" data-testid="fleet-plugin-site-inventory">{W.inInventory}</LinkButton>
       </div>
-      <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-        <Fact label={W.facility(scope.facilities.length)} testId="fleet-plugin-site-facilities">
-          {scope.facilities.map((facility) => [facility.code, facility.title].filter(Boolean).join(' · ')).join(several ? '; ' : '')}
-        </Fact>
-        {scope.locations.length > 0 && <Fact label={W.location} testId="fleet-plugin-site-location">{scope.locations.join(', ')}</Fact>}
-        <Fact label={W.racks} testId="fleet-plugin-site-racks">{racks}</Fact>
-        <span><Link to={inventoryHref} className="fleet-link">{W.inInventory}</Link></span>
-      </dl>
+      {/* One labelled row per fact, one line per facility: datum-ui has no description list, so a Card holds a two-column grid. */}
+      <Card className="gap-0 rounded-md px-3 py-2 shadow-none">
+        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
+          <Fact label={W.facility(scope.facilities.length)} testId="fleet-plugin-site-facilities">
+            <ul className="flex flex-col gap-1">
+              {scope.facilities.map((facility) => (
+                <li key={facility.name} className="flex flex-wrap items-baseline gap-x-2" data-facility={facility.name}>
+                  <span className="font-medium">{facility.code}</span>
+                  {facility.title && facility.title !== facility.code && <Text size="sm" textColor="muted">{facility.title}</Text>}
+                </li>
+              ))}
+            </ul>
+          </Fact>
+          {scope.locations.length > 0 && <Fact label={W.location} testId="fleet-plugin-site-location">{scope.locations.join(', ')}</Fact>}
+          <Fact label={W.racks} testId="fleet-plugin-site-racks">
+            {scope.racks.length
+              ? <span className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{W.rackCount(scope.racks.length)}</span>{rackDetail && <Text size="sm" textColor="muted">{rackDetail}</Text>}</span>
+              : <Text size="sm" textColor="muted">{W.noRacks}</Text>}
+          </Fact>
+        </dl>
+      </Card>
     </div>
   );
 }
 
 function Fact({ label, testId, children }: { label: string; testId: string; children: ReactNode }) {
   return (
-    <div className="flex gap-1" data-testid={testId}>
-      <dt className="text-muted-foreground">{label}:</dt>
-      <dd>{children}</dd>
+    <div className="contents" data-testid={testId}>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="min-w-0">{children}</dd>
     </div>
   );
 }

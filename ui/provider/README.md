@@ -248,9 +248,11 @@ Machine reads **In use**; API phase names stay in popovers.
   (`Site.spec.facilityRefs`), while racks, planned slots and placements name a
   facility, so the page key is a Site's record name and the page covers all
   of its facilities; a facility no Site groups is keyed by its own name. A
-  facility card's title links here. The page shows the site's code and name,
-  its facilities, the Location each facility names, and its racks (named up
-  to eight, else counted per facility), then one line counting Servers,
+  facility card's title links here. The page shows the site's code and name
+  with an **Open in Inventory** button, then a card of labelled rows: each
+  facility on its own line (code, then its name), the Location each
+  facility names, and its racks (named up to eight, else counted per
+  facility). Then one line counting Servers,
   Network, Power, Passive and, when any, Unclassified, each a link to its
   section. **Racks** comes next and reads Site > Facility > Rack > Device
   (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
