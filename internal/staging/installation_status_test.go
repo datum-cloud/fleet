@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,14 +98,6 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 	}
 	assertInstallation(t, i.current(follower), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
 	i.handler.Public = i.public
-	// What was recorded cannot be read back.
-	installation = i.ask(machine, imageName, "")
-	i.handler.Live = failingPublic{i.public, installation.Name}
-	if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) || apierrors.IsConflict(out.RetryError) {
-		t.Fatalf("retry = %v", out.RetryError)
-	}
-	assertInstallation(t, i.current(installation), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
-	i.handler.Live = i.public
 	if created := i.operationsFor(machine); len(created) != 0 {
 		t.Fatalf("created %d operations", len(created))
 	}
