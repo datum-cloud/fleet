@@ -40,7 +40,7 @@ func CurrentInstallation(installations []ops.DeviceInstallation, allocation stri
 // LastRun returns the last admitted of an allocation's ended installations
 // that may have changed its server, or nil.
 func LastRun(installations []ops.DeviceInstallation, allocation string) *ops.DeviceInstallation {
-	return lastAdmitted(installations, allocation, func(status ops.OperationStatus) bool { return status.Phase.Ended() && mayHaveRun(status) })
+	return lastAdmitted(installations, allocation, func(status ops.OperationStatus) bool { return status.Phase.Ended() && MayHaveRun(status) })
 }
 
 func lastAdmitted(installations []ops.DeviceInstallation, allocation string, counts func(ops.OperationStatus) bool) *ops.DeviceInstallation {
@@ -57,12 +57,12 @@ func lastAdmitted(installations []ops.DeviceInstallation, allocation string, cou
 	return last
 }
 
-// mayHaveRun reports whether an ended installation may have changed its
+// MayHaveRun reports whether an ended installation may have changed its
 // server. Only three ends show that it did not: custody never admitted it,
 // custody withdrew it before it was delivered, or no site process began it.
 // Any other failure after admission can follow the write of the disk, such as
 // a BMC that stops answering, whatever its reason says.
-func mayHaveRun(status ops.OperationStatus) bool {
+func MayHaveRun(status ops.OperationStatus) bool {
 	if status.Phase == ops.PhaseSucceeded {
 		return true
 	}

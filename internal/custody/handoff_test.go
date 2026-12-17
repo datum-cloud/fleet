@@ -456,7 +456,7 @@ func TestAnEndedProofOutlivesLaterOperations(t *testing.T) {
 			read("EXAMPLE-ITS-OWN", wipe.Status.FinishedAt.Add(time.Hour))
 			operate("once it is back")
 			for gate, refusal := range gates() {
-				if refusal == nil || refusal.Retry || refusal.Reason != ReasonTargetDisks || refusal.Message != uncleanDrive || !strings.Contains(refusal.Detail, "was read in server "+other.Name) {
+				if refusal == nil || refusal.Retry || refusal.Reason != ReasonTargetDisks || refusal.Message != UncleanDrive || !strings.Contains(refusal.Detail, "was read in server "+other.Name) {
 					t.Errorf("%s = %+v", gate, refusal)
 				}
 			}

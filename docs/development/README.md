@@ -704,6 +704,18 @@ sentence written for the customer; the operation's status says why. A refusal as
 `UnsupportedInstallation` says whether another image would help, or the provider
 must act first, and the manager logs the error.
 
+When an installation fails, the Installation has a fixed sentence for the
+operation's reason, never the operation's own message. It says what happened,
+what is known of the server's disks, and what the customer can do. "Nothing was
+installed" appears only under the same proof that lets a later installation run:
+custody never admitted the operation, withdrew it before delivery, or no site
+process began it. A few installer codes about the image, such as a checksum
+mismatch, have their own sentence, and those prove that the install disk was not
+written. A reason or code that the manager does not know gets a general sentence.
+A test fails when a reason has none. An Installation that failed under an earlier
+manager keeps its old text. Staff
+[read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
+
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
 coordinator is the only writer of custody and operation status. Provider health,

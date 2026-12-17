@@ -251,19 +251,24 @@ func TestInstallationReportsAnEndedOperationsReason(t *testing.T) {
 		t.Fatalf("phase = %q", got.Status.Phase)
 	}
 
-	// The operation ends before the coordinator runs: the result is what
-	// the operation says.
+	// The operation ends before the coordinator runs. The customer reads the
+	// sentence for its reason, and the operation keeps its own for staff.
 	operation := i.operations()[0]
 	finished := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
-	operation.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: "InvalidEvidence", Message: "the installed OS reported another disk", FinishedAt: &finished}
+	const internal = "the first-boot report names disk EXAMPLE-DISK-1: " + `Get "https://192.0.2.77:8443": connection refused`
+	operation.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: "InvalidEvidence", Message: internal, FinishedAt: &finished, AdmittedAt: &finished}
 	if err := s.admin.Status().Update(s.ctx, &operation); err != nil {
 		t.Fatal(err)
 	}
 	i.reconcile(installation)
 	failed := i.current(installation)
 	assertInstallation(t, failed, InstallationFailed, "InstallationAdmitted", "InvalidEvidence", metav1.ConditionTrue)
-	if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); ready.Status != metav1.ConditionFalse || ready.Message != "the installed OS reported another disk" || failed.Status.CompletedAt == nil {
+	const want = "Fleet could not confirm the result of the installation. Fleet cannot rule out that the server's disks were changed. Create a new Installation to try again. If that fails too, ask the provider to check the server."
+	if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); ready.Status != metav1.ConditionFalse || ready.Message != want || failed.Status.CompletedAt == nil {
 		t.Fatalf("failed status = %+v", failed.Status)
+	}
+	if kept := i.operations()[0].Status.Message; kept != internal {
+		t.Fatalf("the operation no longer says why: %q", kept)
 	}
 	if got := i.getIn(i.public, machine).Status.CurrentInstallationRef; got != nil {
 		t.Fatalf("a failed installation became the Machine's current one: %v", got)
