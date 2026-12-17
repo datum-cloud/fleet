@@ -252,10 +252,19 @@ Machine reads **In use**; API phase names stay in popovers.
   its facilities, the Location each facility names, and its racks (named up
   to eight, else counted per facility), then one line counting Servers,
   Network, Power, Passive and, when any, Unclassified, each a link to its
-  section. **Servers** is All servers pinned to the site's facilities: the
-  pin is not written into the address and the Filter panel has no Facility
-  field there, so every other filter, the selection, bulk actions, grouping
-  and Copy link work as on All servers. **Other equipment** lists every
+  section. **Racks** comes next and reads Site > Facility > Rack > Device
+  (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
+  and its units used, planned and not recorded (the Rack page's own counts,
+  `lib/rack-units.ts`; a unit no record names is never called free), its
+  Devices by function, and a link to the Rack page in Inventory for the
+  elevation. A rack's row opens to its Devices, top of the rack first, with
+  unit and face; Devices placed at the facility in no rack listed are the
+  last row, **Unracked**. **Servers** is All servers pinned to the site's
+  facilities: the pin is not written into the address and the Filter panel
+  has no Facility field there, so every other filter, the selection, bulk
+  actions, grouping and Copy link work as on All servers. A Site none of
+  whose facilities is recorded pins a facility no server has, so its page
+  lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot
   (never by the name guesses the Servers list uses for a server's facility),
   one panel per effective function (`lib/site-scope.ts`), with model, rack,

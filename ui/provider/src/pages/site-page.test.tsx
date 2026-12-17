@@ -21,13 +21,15 @@ vi.mock('../lib/api', async () => {
 const fixture = fleetScaleFixture();
 const rackIn = (facility: string) => fixture.physical.find((record) => record.kind === 'Rack' && record.spec.facilityRef?.name === facility)!.metadata.name;
 /** Equipment that is not a server, as an importer writes it: placed by a reported placement, classed by its Device or its model. */
-const gear = (name: string, spec: Partial<Device['spec']>): Device => ({ metadata: { name, namespace: 'default', uid: `uid-${name}`, resourceVersion: '1' }, spec: { identity: { manufacturer: 'Example Maker', model: 'EX-1' }, displayName: name, ...spec } as Device['spec'] });
+const gear = (name: string, spec: Partial<Device['spec']>): Device => ({ metadata: { name, namespace: 'default', uid: `uid-${name}`, resourceVersion: '1' }, spec: { claimRef: { name: `claim-${name}` }, identity: { manufacturer: 'Example Maker', model: 'EX-1' }, displayName: name, ...spec } as Device['spec'] });
 const placed = (facility: string, position?: number, face?: 'front' | 'rear') => ({ reportedPlacement: { revision: 1, observedAt: '2026-11-01T00:00:00Z', reason: 'Racked', reference: 'synthetic', facilityRef: { name: facility }, rackRef: { name: rackIn(facility) }, ...(position !== undefined && { position, height: 1 }), ...(face && { face }) } });
 const extra: Device[] = [
   gear('tor-exb1-a', { function: 'network', ...placed('example-exb1', 41, 'rear') }),
   gear('pdu-exb2-a', { deviceTypeRef: { name: 'example-pdu' }, ...placed('example-exb2') }),
   gear('panel-exb1-a', { function: 'passive', ...placed('example-exb1', 40, 'front') }),
   gear('box-exb1-a', { ...placed('example-exb1', 39) }),
+  // At the facility, in no rack.
+  gear('kvm-exb1-a', { function: 'network', reportedPlacement: { revision: 1, observedAt: '2026-11-01T00:00:00Z', reason: 'On a shelf', reference: 'synthetic', facilityRef: { name: 'example-exb1' } } }),
   // Elsewhere, or placed by nothing but its name: never on the central site's page.
   gear('tor-exc1-a', { function: 'network', ...placed('example-exc1', 41) }),
   gear('spare-exb1-switch', { function: 'network' }),
@@ -51,6 +53,7 @@ beforeEach(() => {
     if (url.includes('/devices?')) return data({ items: [...fixture.devices, ...extra] });
     if (url.includes('/machineallocations?')) return data({ items: fixture.allocations });
     if (url.includes('/serverstatuses?')) return data({ items: fleetScaleServerStatuses() });
+    if (url.includes('/deviceclaims?')) return data({ items: [] });
     // A Site whose one facility is not recorded: it has no servers and no equipment.
     if (url.includes('/sites?')) return data({ items: [...fixture.physical.filter((record) => record.kind === 'Site'), { kind: 'Site', metadata: { name: 'example-site-empty', namespace: 'default' }, spec: { code: 'zz-empty-1', facilityRefs: [{ name: 'example-missing' }] } }] });
     if (url.includes('/facilities?')) return physical('Facility');
@@ -89,7 +92,7 @@ const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').m
 describe('a site page', () => {
   it('covers every facility of a Site: header, counts by function, its servers and its other equipment', async () => {
     renderAt(`${BASE}/sites/example-site-central`);
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(4), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(5), { timeout: 10_000 });
     const header = screen.getByTestId('fleet-plugin-site-header');
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
     expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/Facilities:.*EXB1.*EXB2/);
@@ -100,8 +103,8 @@ describe('a site page', () => {
     expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
     expect(document.querySelector('button[data-facet="facility"]')).toBeNull();
     // Each function's count, Unclassified only because one Device has none; the switch elsewhere and the one placed by its name alone are left out.
-    expect(summary()).toEqual({ servers: String(total()), network: '1', power: '1', passive: '1', unclassified: '1' });
-    expect(shownDevices().sort()).toEqual(['box-exb1-a', 'panel-exb1-a', 'pdu-exb2-a', 'tor-exb1-a']);
+    expect(summary()).toEqual({ racks: String(fixture.physical.filter((r) => r.kind === 'Rack' && ['example-exb1', 'example-exb2'].includes(r.spec.facilityRef?.name ?? '')).length), servers: String(total()), network: '2', power: '1', passive: '1', unclassified: '1' });
+    expect(shownDevices().sort()).toEqual(['box-exb1-a', 'kvm-exb1-a', 'panel-exb1-a', 'pdu-exb2-a', 'tor-exb1-a']);
     // Rack, unit and face where a placement records them; a unit that is not recorded says so.
     const tor = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'tor-exb1-a')!;
     expect(tor).toHaveTextContent(/U41.*rear/);
@@ -110,6 +113,34 @@ describe('a site page', () => {
     // With two facilities, each row names its facility.
     expect(pdu).toHaveTextContent('EXB2');
     expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
+  }, 60_000);
+
+  it('reads Site > Facility > Rack > Device: racks per facility, units, devices by function, top first, and Unracked', async () => {
+    renderAt(`${BASE}/sites/example-site-central`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-facility-racks')).toHaveLength(2), { timeout: 10_000 });
+    const [exb1] = screen.getAllByTestId('fleet-plugin-site-facility-racks');
+    expect(exb1).toHaveTextContent(/^EXB1/);
+    const rack = within(exb1).getAllByTestId('fleet-plugin-site-rack').find((row) => row.getAttribute('data-rack') === rackIn('example-exb1'))!;
+    expect(rack.querySelector('[data-function="network"]')).toHaveTextContent('1');
+    expect(rack.querySelector('[data-function="passive"]')).toHaveTextContent('1');
+    expect(rack.querySelector('[data-function="unclassified"]')).toHaveTextContent('1');
+    // Used counts the recorded units, the Rack page's own count; its elevation is the Rack page.
+    expect(rack.querySelector('[data-units="used"]')!.textContent).toMatch(/^\d+U$/);
+    // Without a recorded height or readable placements a rack's units read "?" or "Height not recorded", never 0U.
+    expect(rack.querySelector('[data-units="unrecorded"]')!.textContent).toMatch(/^\d+U$/);
+    expect(within(rack).getByRole('link', { name: /^Elevation of/ })).toHaveAttribute('href', `${BASE}/inventory?kind=Rack&record=${rackIn('example-exb1')}&namespace=default`);
+    act(() => within(rack).getByRole('button', { name: /^Show devices in/ }).click());
+    const devices = screen.getAllByTestId('fleet-plugin-site-rack-device');
+    // Top of the rack first: units never rise down the list, and the rack's own gear sits among its servers by unit.
+    const unitsDown = devices.map((row) => Number(row.textContent!.match(/^U(\d+)/)?.[1] ?? -1));
+    expect(unitsDown).toEqual([...unitsDown].sort((a, b) => b - a));
+    const order = devices.map((row) => row.getAttribute('data-device')).filter((name) => /-exb1-a$/.test(name!));
+    expect(order).toEqual(['tor-exb1-a', 'panel-exb1-a', 'box-exb1-a']);
+    expect(devices[0]).toHaveTextContent(/^U41\s*rear/i);
+    // The Device at the facility in no rack is the last row, Unracked.
+    const unracked = within(exb1).getAllByTestId('fleet-plugin-site-rack').at(-1)!;
+    expect(unracked).toHaveAttribute('data-rack', 'unracked');
+    expect(unracked.querySelector('[data-function="network"]')).toHaveTextContent('1');
   }, 60_000);
 
   it('lists nothing for a Site none of whose facilities is recorded, never the whole fleet', async () => {

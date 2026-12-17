@@ -28,8 +28,12 @@ import { indexServerStatuses, missingFrom, plannedRowState, serverState, summary
 import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
 import { useServerPlacement } from '../lib/server-placement';
 import { siteEquipment, siteScope } from '../lib/site-scope';
+import { siteRacks, type RackFunction } from '../lib/site-racks';
+import { effectiveFunction } from '../lib/hardware-catalog';
+import { equipmentPlacements } from '../lib/device-placement';
+import { toInventory } from '../inventory';
 import { serverDevice } from '../lib/device-capacity';
-import { SiteEquipment, SiteHeader, siteSectionId, SiteSummary } from '../components/site-page';
+import { SiteEquipment, SiteHeader, SiteRacks, siteSectionId, SiteSummary } from '../components/site-page';
 import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
@@ -365,6 +369,21 @@ export default function CapacityList() {
       : undefined),
     [site, devicesRead.list, modelsRead.types, placement.loaded, placement.failed, placement.placementOf, namedDevices],
   );
+  // Site > Facility > Rack > Device. Units come from Inventory's placements; without the planned slots or the Devices they stay unknown.
+  const racksByFacility = useMemo(() => {
+    if (!site || !devicesRead.list || !modelsRead.types || !placement.records) return undefined;
+    const isServer = (device: Device) => !!serverDevice(device, modelsRead.types, namedDevices.has(device.metadata.name));
+    const fnOf = (device: Device): RackFunction => {
+      if (isServer(device)) return 'server';
+      const fn = effectiveFunction(device, modelsRead.types);
+      return fn === 'network' || fn === 'power' || fn === 'passive' ? fn : 'unclassified';
+    };
+    const listed = devicesRead.list.filter((device) => device.metadata.namespace === INVENTORY_NAMESPACE);
+    // Every Device names its planned slot; one that does not is counted by its reported placement alone rather than breaking the page.
+    const bound = listed.map((device) => (device.spec.claimRef ? device : { ...device, spec: { ...device.spec, claimRef: { name: '' } } }));
+    const slots = slotsRead.records ? equipmentPlacements(toInventory(slotsRead.records.claims, bound, placement.records)) : undefined;
+    return siteRacks(site, placement.records, listed, slots, placement.placementOf, fnOf, isServer);
+  }, [site, devicesRead.list, modelsRead.types, placement.records, placement.placementOf, slotsRead.records, namedDevices]);
   const siteInventoryHref = site && (site.facilities.length === 1
     ? `${pluginRoot}/inventory?kind=Device&location=${encodeURIComponent(slotKey(INVENTORY_NAMESPACE, site.facilities[0].name))}`
     : `${pluginRoot}/inventory?kind=Site&record=${encodeURIComponent(site.key)}&namespace=${INVENTORY_NAMESPACE}`);
@@ -378,7 +397,8 @@ export default function CapacityList() {
       {/* No visible heading: the host's breadcrumb and rail name the page. Screen readers still get one. */}
       {!siteKey && <h1 className="sr-only">Servers</h1>}
       {siteKey && site && <SiteHeader scope={site} backHref={pluginRoot} inventoryHref={siteInventoryHref!} />}
-      {siteKey && site && ready && <SiteSummary servers={siteRows.length} equipment={equipment} />}
+      {siteKey && site && ready && <SiteSummary racks={site.racks.length} servers={siteRows.length} equipment={equipment} />}
+      {siteKey && site && ready && racksByFacility && <SiteRacks facilities={racksByFacility} base={pluginRoot} />}
       {siteKey && !site && (placement.loaded || placement.failed) && (
         <p className="fleet-empty-line" data-testid="fleet-plugin-site-not-found">{SITE_PAGE_WORDS.notFound} <Link to={pluginRoot} className="fleet-link">{SITE_PAGE_WORDS.back}</Link></p>
       )}

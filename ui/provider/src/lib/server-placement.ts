@@ -101,6 +101,8 @@ export interface ServerPlacement {
   via?: PlacementSource;
   rack?: NamedPart;
   position?: number;
+  /** Units it spans from `position` up, from the same placement as the rack. */
+  height?: number;
   /** The rack face it is mounted on, front or rear, from the same placement as the rack. */
   face?: string;
   model?: NamedPart;
@@ -194,6 +196,7 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
       ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) }, via: reported ? 'reported' as const : guess!.via }),
       ...(rackRef && { rack: { name: rackRef.name, label: (rackRecord?.spec.displayName ?? rackRef.name).replace(/^Rack /, '') } }),
       ...(rackRef && unit !== undefined && { position: unit }),
+      ...(rackRef && unit !== undefined && (reportedPlace?.rackRef ? reportedPlace.height : planPlace?.height) && { height: reportedPlace?.rackRef ? reportedPlace.height : planPlace?.height }),
       ...(rackRef && (reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face) && { face: reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face }),
       ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
     };
