@@ -35,7 +35,7 @@ func TestTheWidestInstallationEvidenceFitsItsLimit(t *testing.T) {
 	if len(data) > installationEvidenceLimit {
 		t.Fatalf("the widest evidence is %d bytes, over %d", len(data), installationEvidenceLimit)
 	}
-	if len(data) <= evidenceLimit {
+	if len(data) <= 4096 {
 		t.Fatalf("the widest evidence is %d bytes; the old limit already held it", len(data))
 	}
 }

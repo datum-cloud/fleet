@@ -125,8 +125,8 @@ func TestInventoryRolesSplitReadFromWrite(t *testing.T) {
 		"fleet.datumapis.com-inventory-manager":  {"create", "update", "patch"},
 		"fleet.datumapis.com-inventory-importer": {"create", "patch"},
 	}
-	if len(roles) != len(wantVerbs)+1 {
-		t.Fatalf("want exactly viewer, editor, manager, importer and discoverer roles, got %v", roles)
+	if len(roles) != len(wantVerbs)+2 {
+		t.Fatalf("want exactly viewer, editor, manager, importer, discoverer and host reporter roles, got %v", roles)
 	}
 	t.Run("fleet.datumapis.com-inventory-discoverer", func(t *testing.T) {
 		current, ok := roles["fleet.datumapis.com-inventory-discoverer"]
@@ -151,6 +151,27 @@ func TestInventoryRolesSplitReadFromWrite(t *testing.T) {
 			}
 		}
 	})
+	t.Run("fleet.datumapis.com-inventory-host-reporter", func(t *testing.T) {
+		current := roles["fleet.datumapis.com-inventory-host-reporter"]
+		// Fleet trusts Device status for identity, so this role reads Devices
+		// and writes only the reports.
+		var expected []string
+		for _, permission := range []string{"devices.get", "devices.list", "devices.watch", "devicehostreports.get", "devicehostreports.list", "devicehostreports.watch",
+			"devicehostreports.create", "devicehostreports.update", "devicehostreports.patch", "devicehostreports.delete"} {
+			expected = append(expected, GroupVersion.Group+"/"+permission)
+		}
+		actual := slices.Clone(current.Spec.Included)
+		slices.Sort(expected)
+		slices.Sort(actual)
+		if !slices.Equal(actual, expected) || len(current.Spec.Inherited) != 0 {
+			t.Fatalf("host reporter permissions = %v inherited %v, want exactly %v", actual, current.Spec.Inherited, expected)
+		}
+		for _, permission := range actual {
+			if !declared[permission] {
+				t.Fatalf("role permission %s has no ProtectedResource", permission)
+			}
+		}
+	})
 	for name, verbs := range wantVerbs {
 		t.Run(name, func(t *testing.T) {
 			current, ok := roles[name]
@@ -161,6 +182,11 @@ func TestInventoryRolesSplitReadFromWrite(t *testing.T) {
 			for _, resource := range []string{"manufacturers", "devicetypes", "sites", "deviceclaims", "devices", "facilities", "racks", "cables", "powerfeeds", "powerpanels"} {
 				for _, verb := range verbs {
 					expected = append(expected, GroupVersion.Group+"/"+resource+"."+verb)
+				}
+			}
+			if name == "fleet.datumapis.com-inventory-viewer" {
+				for _, verb := range verbs {
+					expected = append(expected, GroupVersion.Group+"/devicehostreports."+verb)
 				}
 			}
 			actual := slices.Clone(current.Spec.Included)

@@ -23,6 +23,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P4 | The UI | **Proposed** |
 | Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 | BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
+| Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
 
@@ -34,9 +35,10 @@ marked **implemented and verified**, **implemented and inert**, or
   `TestComponentRoots` pins this, and no root ships the test-only kinds.
 - **Custody.** One `DeviceCustody` per Device, with the same name. Its fields
   are in `spec`, like a Lease, and it has no status. The finalizer
-  `fleet.datumapis.com/custody` stays until the holder is `Retired`. CEL keeps
-  the fence from decreasing, keeps `Retired` terminal, and requires the active
-  operation to carry the current fence.
+  `fleet.datumapis.com/custody` stays until the holder is `Retired`, and for
+  good on custody of [a server an allocation held](#a-used-server-is-remembered).
+  CEL keeps the fence from decreasing, keeps `Retired` terminal except on that
+  custody, and requires the active operation to carry the current fence.
 - **Operations.** Every kind starts with one envelope: `creator`, `deviceRef`
   (the Device's name) and `authority` (exactly one of `allocationRef` and
   `serviceRequest`). The spec is immutable after create. Status phases move
@@ -174,6 +176,14 @@ journal that outlives the process.
 - **Deadlines and shutdown.** A worker stops at its deadline exactly and
   reports `Failed`. A worker stopped from outside, such as a site process
   being shut down, stores no result.
+- **Runs that go on without the site.** The effect of some kinds goes on at
+  the server while no site process watches, such as an erase that takes days.
+  Such a kind implements `site.Resumer`. A site process that is asked to stop
+  leaves the run going and stores no result, so a rollout does not wait for
+  it. The next process finds the begun record and follows the run to its end
+  instead of recovering it as lost. A BMC that does not answer then is asked
+  again, first after a minute and then less and less often, up to every 30
+  minutes, until the deadline. Only the release wipe works this way.
 - **One worker per assignment.** A redelivered assignment that already has a
   result returns it. One that finds a worker for the same assignment holding
   the run lock stores nothing and leaves the result to that worker. A copy
@@ -1214,7 +1224,7 @@ no sealed store call, no snapshot field and no status field.
 | Kind | Deadline |
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
-| `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
+| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation of the outcome, and a minute of margin. A graceful restart gets 15 minutes, because the site observes it for ten |
 | `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
@@ -1402,20 +1412,26 @@ lab's targets each have one emulated NVMe drive.
   not reused. Staff replace or remove the drive, and release continues when
   discovery reports a drive the plan covers.
 - **Sites.** Every site cleans only by overwriting each planned drive and
-  reading it back, and refuses any other plan before sending anything. Sites
-  match planned drives to their enrolled disks by name, and fixture drives'
-  serial numbers sort in enrollment order so the names agree. Matching by
-  serial number on the server comes with the wipe environment.
+  reading it back, and refuses any other plan before sending anything. A
+  hardware site matches each planned drive on the server by its serial number
+  and size; see [the release wipe worker](#the-release-wipe-worker). VM and
+  virtual media sites match planned drives to their enrolled disks by name,
+  and fixture drives' serial numbers sort in enrollment order so the names
+  agree.
 - **Evidence.** A wipe's success counts only with evidence that names the
   pinned policy's digest, at least one step, and each planned drive by name.
   A success without that proof ends `Failed` with `InvalidEvidence`, and the
-  release starts the next step. The clean handoff makes the same check. Two
-  limits: the release does not read the evidence again, because it trusts the
-  `Succeeded` phase that carries the proof; and each worker echoes the plan's
-  drive names, so the proof is by name, not by serial number.
+  release starts the next step. The clean handoff makes the same check. A
+  list of names only repeats the plan, so a physical server needs more: its
+  evidence lists each planned drive in `drives` by name, serial number and
+  size, with as many bytes overwritten and read back as the drive holds. The
+  coordinator refuses a success whose `drives` do not match the plan exactly.
+  The release reads the evidence of a physical server's wipe again and keeps
+  the server held without it, and so do the bind and the check before an
+  installation.
 
-Not implemented yet: drive inventory from commissioning, the in-band methods
-other than overwrite and their evidence, and the plan-derived deadline.
+Not implemented yet: drive inventory from commissioning, and the in-band
+methods other than overwrite and their evidence.
 
 ### Cutover decisions
 
@@ -1459,6 +1475,9 @@ person.
   releasing. The server is not offered again until that release wiped it.
   `TestCustodyLostUnderAnActiveAllocationStaysHeld` and
   `TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate` cover it.
+- **A used server stays marked.** The claim that gives a server to an
+  allocation marks it in the same write. See
+  [a used server is remembered](#a-used-server-is-remembered).
 - **Release gates.** Access closes at once, because no mode provisions it.
   Network and Address close on the absence of every interface claim, because
   the network owner keeps a claim until it detached the port.
@@ -2256,6 +2275,257 @@ A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
 named an approval, and it is refused. Let running wipes finish, or delete
 them, before upgrading, and order them again after.
+
+### A used server is remembered
+
+Under the [unverified handoff](../../config/README.md#unverified-handoff)
+setting, a server that nobody has held is bound without a wipe. A used server
+taken for a new one would show one customer's data to the next, so custody
+keeps a mark of its own, `DeviceCustody.spec.held`: the first allocation known
+to have held the server, and every system UUID, serial number and drive serial
+number it had while it was held.
+
+**What can remove the other records.** No retention, garbage collection or
+owner reference removes a `MachineAllocation`, `DeviceInstallation` or
+`DeviceWipe`. The allocator deletes an allocation only when it never held its
+server. Its release also deletes one that a crash left before its claim, and
+only when custody shows that no claim was made: custody is of the same Device,
+older than the allocation and without a mark, and no operation was admitted
+under the allocation. Any other such allocation stays as `Released`, which
+counts as use. No shipped role may delete an installation or a wipe, and only the
+Metal controller's role may delete an allocation. A cluster or project
+administrator can delete any of them, and so does deleting the namespace or the
+project. A `Device` that is `Retired` can be deleted by inventory editors and
+registered again, under its old name or a new one.
+
+**The mark.**
+
+- The claim writes it in the same update that names the holder.
+- Discovery adds what it learns while the allocation holds the server, such as
+  a replaced drive.
+- Nothing Fleet does removes it, not even a verified wipe. A server with a
+  verified wipe is bound with that wipe as proof, and the mark is not read.
+- Custody with a mark outlives its Device. The coordinator no longer deletes
+  it, and deleting it by hand leaves it `Terminating`. A Device registered again
+  under the same name takes it over, out of `Retired` if it was there. Custody
+  that is `Terminating` with a mark works like any other, so the name stays
+  usable. It goes only when a person removes its finalizer, and the mark goes
+  with it.
+
+**The check.** A server counts as used when a mark, an allocation, an
+installation or a wipe names its Device. It also counts when one of them shares
+its system UUID, its serial number or a drive, compared without regard to case.
+So registering it under another name does not hide it. A placeholder, such as
+`Default string` or a serial number of zeros only, identifies nothing: it
+matches no other server and counts as missing. A Device that lacks a
+system UUID or a serial number, or whose drives discovery has not read with a
+serial number each, counts as unknown. It is not bound, and an installation of
+an allocation that already has it waits.
+
+**Upgrading.** The coordinator marks servers that were used before this build
+from the records that still exist, at its first pass over each Device. A server
+whose records were all deleted before that cannot be recognized.
+
+**Rolling out.** Roll out the `DeviceCustody` definition before the manager.
+With an older definition the API server drops the mark, and the coordinator
+reports an error on every pass over such a Device until the definition is
+there. It still delivers that Device's operations, so customers who have a
+server are served. No physical server is claimed for an installation meanwhile,
+with a wipe or without: such a claim first asks the API server whether it would
+keep the mark and the [wipe's proof](#a-wipes-proof-follows-its-drives).
+
+**Rolling back.** Roll back the manager first, and the definition after it, so
+this manager never runs with a definition that drops marks. An earlier manager
+drops the mark from custody it writes, and deletes custody whose Device is gone.
+So delete no records or Devices while the manager is rolled back. The next
+manager marks the servers again from the records. It cannot restore a wipe's
+proof that was dropped, so it refuses new installations on a server that was
+claimed on that wipe until its next release.
+
+**Servers claimed before the upgrade.** The same refusal meets a server that an
+earlier manager claimed on a wipe, because that manager never recorded the
+proof. During a rolling upgrade an earlier manager that still leads also drops
+the proof from custody it writes. In both cases new installations on the server
+are refused until its next release.
+
+**Allocation-only customers are not covered.** An allocation-only customer
+reaches the server outside Fleet, and neither its bind nor its release wipes
+anything or looks for an earlier holder. So it can read what an earlier holder
+left on the drives. That is how
+[allocation-only binding](#reserved-capacity-and-allocation-only-binding)
+works: the provider reserves such a server for a project by hand, and must
+clean it first. An adopted server is not looked up either, because its disks
+hold its own consumer's data.
+
+**Limits.** The check covers one provider namespace. A server moved to another
+provider project starts there with no record. Deleting the provider namespace or
+project removes the marks with everything else, and waits until a person removes
+the finalizers of marked custody.
+
+**A server that is refused by mistake** needs a person. Someone who may write
+`DeviceCustody` checks the server's drives, and then removes the mark that the
+message names, and the old record if there is one.
+
+`TestAUsedServerIsRememberedWhenItsRecordsAreDeleted`,
+`TestTheClaimItselfMarksTheServer`,
+`TestAnUpgradeMarksServersThatWereUsedBefore`,
+`TestAnOlderDefinitionThatDropsTheMarkIsReported`,
+`TestACurrentCustomerIsServedWhileMarksAreDropped`,
+`TestAServerThatIsNotIdentifiedIsNeverTakenAsNew`,
+`TestAServerIsLookedUpAgainOnceItsDrivesAreRead`,
+`TestAMarkedServersNameStaysUsable`,
+`TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain`,
+`TestAnAllocationThatNeverHeldItsDeviceIsDeleted` and
+`TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord` cover it.
+
+### A wipe's proof follows its drives
+
+A wipe proves a server clean only while its drives stay put. A drive can be
+moved into a server that a customer holds and back again, and the drive list
+then matches the wipe once more.
+
+- A claim on a wipe records that wipe in custody, as `spec.wipeProof`: its name
+  and fence, when it began and the serial number of each drive. No operation
+  replaces the record.
+- On each pass the coordinator looks up the drives of every such record, and of
+  every wipe that is a server's last result, in what discovery last read in the
+  servers that allocations hold. When one was read there after the wipe began,
+  it writes why to `spec.wipeProof.ended`. A wipe that is the last result also
+  turns into `Failed` there with reason `DriveMoved`. The `DeviceWipe` itself
+  keeps its status.
+- This is final, also when the drive is back and whatever runs on the server
+  later. Only a later wipe proves the server clean again.
+- A claim on a wipe, and the admission and dispatch of an installation, read the
+  record and make the same comparison with what is stored at that moment. An
+  installation is also refused when custody does not record the wipe that the
+  allocation names: after custody was lost and created again, after an earlier
+  manager wrote it, and on a server claimed on a wipe before the upgrade.
+- A refused operation's status says only that the server must be wiped, because
+  the customer reads it. What names another server, allocation, wipe or drive is
+  the refusal's `Detail`: the manager logs it, and custody keeps why a proof
+  ended.
+- A read from before the wipe changes nothing, so a drive that moved and was
+  then wiped in its new place passes.
+- With a `DeviceCustody` definition that drops the record, no server is claimed
+  on a wipe, no installation that rests on one is admitted, and the coordinator
+  reports an ended proof it could not keep.
+
+**The way back.**
+
+- **A server that a customer holds.** Its installations are refused, and its
+  power still works. Delete the Machine. Its release wipes the server again, and
+  that wipe replaces the ended proof.
+- **A free server.** There is no safe way back today. Only a release makes a
+  wipe that counts, and a server nobody holds has none. It stays out of use: its
+  capacity reads `Available` `False` with reason `WipeProofEnded`, and the
+  server status says the same. Do not edit custody to revive the proof. That
+  would hand the next customer a server nothing shows to be clean.
+- **Different hardware under the same name.** Custody, and so the ended proof,
+  follows the Device's name. A server registered under the name of a retired
+  Device whose proof ended reads `WipeProofEnded` although it never had that
+  drive. Give different hardware a new Device name.
+
+**What it cannot see.** Discovery reads each server every hour and keeps only
+its last read. These are not detected:
+
+- a drive that went into another server and left it between two reads of that
+  server;
+- a read that showed the drive, and was replaced by a later one while no
+  manager ran;
+- a drive in a held server whose storage discovery has not read, or whose
+  discovered system UUID differs from the one its Device records: the comparison
+  skips that server;
+- a drive that was used in a server Fleet does not know, or in another provider
+  namespace;
+- a drive that a BMC does not report, or reports with no serial number or a
+  placeholder.
+
+Whoever moves a drive out of a customer's server must wipe it before it goes
+into another one.
+
+`TestAnEndedProofOutlivesLaterOperations`,
+`TestTheNextReleaseReplacesAnEndedProof`,
+`TestAnOlderDefinitionThatDropsAWipesProofIsReported`,
+`TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere`,
+`TestARefusedInstallationNamesNoOtherCustomersServer` and
+`TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive` cover it.
+
+### The release wipe worker
+
+A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
+nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
+[release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
+each wipe with `UnsupportedKind`, as a site with no worker does.
+
+The worker boots the installer once in an
+[erase window](https-install-contract.md#erase-windows), with the steps it
+shares with the install worker under `devicewipe-` names. It refuses a plan
+before it sends anything when a drive has no serial number or size, shares its
+serial number with another, is not NVMe, or has any plan but overwrite with a
+full read back. The window serves only the boot MAC the snapshot records.
+
+**The installer writes nothing until it is let.** It finds each planned disk
+by serial number, refuses a server with a missing, extra, duplicated or
+resized disk, and posts `ready` with the disks it found under a random run
+name. The worker then checks, in this order, that:
+
+- the operation's fence is still the Device's highest, and it clears its own
+  boot override;
+- the BMC, over the connection pinned to the admitted key, still reports the
+  admitted system UUID and serial number, and the server on;
+- the window is still the one this operation opened, under its fence and boot
+  secret, and the installer still waits in it;
+- the disks the installer reported are exactly the planned ones, by serial
+  number and size.
+
+Only then does it authorize the erase. The authorization names the operation,
+the fence, the boot secret's digest and the run, and the endpoint takes it for
+no other. A report from another run, or from an earlier window, is refused.
+
+**The erase.** The installer overwrites one disk at a time with random data,
+flushes it, reads all of it back and compares. It checks the server's whole
+disk set again before each disk. Any difference or mismatch ends the erase.
+It posts its progress every minute, and starts no write later than five minutes
+after the last post the endpoint took. Data it wrote before that may still go
+from the server's memory to the drive, because it flushes a disk only once it
+wrote all of it. After the five minutes it pauses, and after 30 minutes without
+an accepted post it gives up. It also gives up 10 minutes before the operation's
+deadline, however long the server took to boot: the endpoint tells it the time
+left when it serves the config.
+
+**What the worker watches.** It reads the endpoint every 30 seconds and the
+BMC not at all, because some BMCs stop answering after about 780 reads of the
+System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see
+[how often Fleet reads the System](../operations/site-execution.md#how-often-fleet-reads-the-system).
+It gives up when the installer has posted nothing for 35 minutes.
+
+**The end.** On `erased` the worker shows the server off, reads its identity
+once more, closes the window and records each drive. While the BMC does not
+answer that identity read, the worker repeats it every 30 seconds for up to 10
+minutes, because a failure there throws away a finished erase. It also repeats
+an answer with no system UUID or no serial number. An identity
+other than the admitted one fails the wipe at once. Any failure closes the
+window first, which stops an installer that is still writing, then clears the
+boot override and forces the server off. There are three exceptions. When the
+erase window was requested and never shown open, nothing was sent to the server,
+so its power is left as it is. When a newer
+operation holds the Device, the worker closes only its own window and sends the
+server nothing. When a site process that takes over a begun wipe refuses it,
+because the setting is off or the BMC's key differs, it also closes only the
+window.
+The result is `Failed`, its message says how many drives were finished and
+names the others by serial number, and the server stays held.
+
+**Restarts.** The next site process follows an erase that
+runs. One that finds the installer ready and not yet authorized makes every
+check above and then authorizes it. One that finds the server still booting
+ends the wipe as failed with no drive erased. That uses one of the release's
+three steps, and the release starts the next. One that finds no window reports the outcome unknown.
+
+A site sends its evidence only under an admission whose snapshot sets
+`wipeEvidenceDrives` to `accepted`, which shows that the coordinator reads
+`drives` and gave the wipe a deadline from its plan. It refuses any other wipe
+before it sends anything.
 
 ### The disk wipe worker
 

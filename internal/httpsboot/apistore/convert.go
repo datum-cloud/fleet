@@ -62,6 +62,7 @@ var (
 		httpsboot.WindowKindInstall: bootv1.PurposeInstall,
 		httpsboot.WindowKindBurnIn:  bootv1.PurposeBurnIn,
 		httpsboot.WindowKindWipe:    bootv1.PurposeWipe,
+		httpsboot.WindowKindErase:   bootv1.PurposeErase,
 	})
 	installerStates = newEnum("installer state", map[string]bootv1.InstallerState{
 		httpsboot.InstallerStarted: bootv1.InstallerStarted,
@@ -72,6 +73,12 @@ var (
 		httpsboot.InstallerStarted: bootv1.BurnInStarted,
 		httpsboot.BurnInRunning:    bootv1.BurnInRunning,
 		httpsboot.InstallerFailed:  bootv1.BurnInFailed,
+	})
+	eraseStates = newEnum("erase state", map[string]bootv1.EraseState{
+		httpsboot.EraseReady:      bootv1.EraseReady,
+		httpsboot.EraseRunning:    bootv1.EraseRunning,
+		httpsboot.EraseDone:       bootv1.EraseDone,
+		httpsboot.InstallerFailed: bootv1.EraseFailed,
 	})
 	burnInResults = newEnum("burn-in result", map[string]bootv1.BurnInResult{
 		httpsboot.BurnInPassed: bootv1.BurnInResultPassed,
@@ -233,6 +240,16 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		}
 		status.BurnIn = converted
 	}
+	if erase := window.Erase; erase != nil && erase.State != "" {
+		state, err := eraseStates.kind(erase.State)
+		if err != nil {
+			return bootv1.BootWindowStatus{}, err
+		}
+		status.Erase = &bootv1.EraseStatus{Run: erase.Run, State: state, Code: erase.Code, AuthorizedAt: kindTimePointer(erase.AuthorizedAt), LastStatusAt: kindTimePointer(erase.LastStatusAt)}
+		for _, disk := range erase.Disks {
+			status.Erase.Disks = append(status.Erase.Disks, bootv1.ErasedDisk(disk))
+		}
+	}
 	return status, nil
 }
 
@@ -337,6 +354,19 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 			converted.Report = &httpsboot.BurnInVerdict{Result: result, Code: verdict.Code, SystemUUID: verdict.SystemUUID, CPUs: int(verdict.CPUs), TestedBytes: verdict.TestedBytes, Passes: verdict.Passes}
 		}
 		window.BurnIn = converted
+	}
+	if spec.Purpose == bootv1.PurposeErase {
+		window.Erase = &httpsboot.EraseStatus{}
+	}
+	if erase := status.Erase; erase != nil {
+		state, err := eraseStates.wire(erase.State)
+		if err != nil {
+			return httpsboot.Window{}, err
+		}
+		window.Erase = &httpsboot.EraseStatus{Run: erase.Run, State: state, Code: erase.Code, AuthorizedAt: wireTimePointer(erase.AuthorizedAt), LastStatusAt: wireTimePointer(erase.LastStatusAt)}
+		for _, disk := range erase.Disks {
+			window.Erase.Disks = append(window.Erase.Disks, httpsboot.ErasedDisk(disk))
+		}
 	}
 	return window, nil
 }

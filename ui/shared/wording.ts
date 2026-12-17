@@ -357,6 +357,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   DiscoveryNotCurrent: 'Discovery stale',
   IdentityChanged: 'Identity changed',
   CustodyMissing: 'No custody record',
+  WipeProofEnded: 'Keep out of use',
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',

@@ -197,6 +197,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "CustodyMissing", "the Device has no custody")
 	case custody.Holder.Type != ops.HolderNone || custody.ActiveOperation != nil:
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
+	case unproven(custody) != "":
+		available = no(ConditionAvailable, "WipeProofEnded", unproven(custody))
 	case !in.AllocationPolicyEnabled:
 		available = no(ConditionAvailable, "AllocationDisabled", "the allocation policy is not enabled")
 	case !in.DeviceActive:

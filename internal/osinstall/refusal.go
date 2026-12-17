@@ -58,9 +58,19 @@ const (
 	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
 	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
 
+	CodeEraseUnplanned    = "erase-disk-unplanned"
+	CodeEraseDiskSize     = "erase-disk-size"
+	CodeEraseUnauthorized = "erase-not-authorized"
+
 	CodeWipeFailed           = httpsboot.WipeCodeFailed
 	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
 	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
+
+	CodeEraseFailed   = "erase-failed"
+	CodeEraseReadback = "erase-readback-mismatch"
+	CodeEraseRevoked  = "erase-revoked"
+	CodeEraseSilent   = "erase-endpoint-silent"
+	CodeEraseLimit    = "erase-time-limit"
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -145,9 +155,19 @@ var mayHaveWritten = map[string]bool{
 	CodeWipeDiskReadOnly:   false,
 	CodeWipeDiskUnreadable: false,
 
+	CodeEraseUnplanned:    false,
+	CodeEraseDiskSize:     false,
+	CodeEraseUnauthorized: false,
+
 	CodeWipeFailed:           true,
 	CodeWipeRemaining:        true,
 	CodeWipeRefusedAfterWipe: true,
+
+	CodeEraseFailed:   true,
+	CodeEraseReadback: true,
+	CodeEraseRevoked:  true,
+	CodeEraseSilent:   true,
+	CodeEraseLimit:    true,
 
 	CodeWrite:              true,
 	CodeReadback:           true,

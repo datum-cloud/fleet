@@ -123,6 +123,7 @@ var healthy = map[string]finding{
 // Available=False and Unknown reasons other than Held and NotHealthy.
 var available = map[string]finding{
 	"CustodyMissing":           {state: stateNotReady, message: "Fleet holds no custody record for the server yet."},
+	"WipeProofEnded":           {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
 	"AllocationDisabled":       {state: stateDisabled, message: "The server is not for sale.", next: "Put up for sale"},
 	"DeviceNotActive":          {state: stateRetired, message: "Its Device is being decommissioned or is retired."},
 	"IdentityConflict":         {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},

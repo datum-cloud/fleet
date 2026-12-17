@@ -172,18 +172,20 @@ func digestOf(b []byte) string {
 
 // memTarget is a disk in memory.
 type memTarget struct {
-	mu       sync.Mutex
-	data     []byte
-	writes   int
-	synced   bool
-	flushed  bool
-	reread   bool
-	closed   bool
-	tamperAt int
-	dev      string
-	size     int64
-	writeErr error
-	onReread func()
+	mu         sync.Mutex
+	data       []byte
+	writes     int
+	synced     bool
+	flushed    bool
+	reread     bool
+	closed     bool
+	tamperAt   int
+	dev        string
+	size       int64
+	writeErr   error
+	onReread   func()
+	onWrite    func(offset int64)
+	dropWrites bool
 }
 
 func (m *memTarget) ReadAt(p []byte, off int64) (int, error) {
@@ -203,8 +205,14 @@ func (m *memTarget) WriteAt(p []byte, off int64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes++
+	if m.onWrite != nil {
+		m.onWrite(off)
+	}
 	if m.writeErr != nil {
 		return 0, m.writeErr
+	}
+	if m.dropWrites {
+		return len(p), nil
 	}
 	n := copy(m.data[off:], p)
 	if m.tamperAt > 0 && off <= int64(m.tamperAt) && int64(m.tamperAt) < off+int64(n) {
@@ -503,6 +511,7 @@ type fixture struct {
 	runErr        string
 	statusAnswers []int
 	window        *windowModel
+	erase         func(w http.ResponseWriter, body []byte)
 	hangWritten   bool
 	hungPosts     atomic.Int32
 	t             *testing.T
@@ -511,6 +520,7 @@ type fixture struct {
 	image         []byte
 	config        httpsboot.InstallConfig
 	rawConfig     []byte
+	onConfig      func()
 	sys           fstest.MapFS
 	runner        *fakeRunner
 	host          *fakeHost
@@ -641,6 +651,9 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		// As the endpoint does, the config is served again until the
 		// installer's first status and is gone after it.
 		f.configGets++
+		if f.onConfig != nil {
+			f.onConfig()
+		}
 		if f.refusedConfigs > 0 {
 			f.refusedConfigs--
 			w.Header().Set("Connection", "close")
@@ -667,6 +680,10 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		f.windowGets++
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.windowImage))
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
+		if f.erase != nil {
+			f.erase(w, sent)
+			return
+		}
 		decode := httpsboot.DecodeInstallerStatus
 		if f.rawConfig != nil {
 			if version, _ := httpsboot.ConfigVersion(f.rawConfig); version == httpsboot.WipeConfigVersion {

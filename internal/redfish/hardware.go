@@ -34,6 +34,7 @@ var ErrTooManyMembers = errors.New("redfish: collection reaches the commissionin
 // read, with DisksReported false.
 type Hardware struct {
 	SerialNumber string
+	SKU          string
 	UUID         string
 	// Healthy is false when the System or any present component reports
 	// Warning or Critical health. Redfish allows a component to omit its
@@ -86,6 +87,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	}
 	var doc struct {
 		SerialNumber       string
+		SKU                string
 		UUID               string
 		Status             status
 		Processors         link
@@ -98,7 +100,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	if err := getJSON(api, sys.Path, &doc); err != nil {
 		return Hardware{}, err
 	}
-	hw := Hardware{SerialNumber: strings.TrimSpace(doc.SerialNumber), UUID: canonicalUUID(doc.UUID), Healthy: true}
+	hw := Hardware{SerialNumber: strings.TrimSpace(doc.SerialNumber), SKU: strings.TrimSpace(doc.SKU), UUID: canonicalUUID(doc.UUID), Healthy: true}
 	// Two Storage controllers may link the same drive; it counts once.
 	seen := map[string]bool{}
 	check := func(name string, s status) {

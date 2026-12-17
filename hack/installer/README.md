@@ -241,6 +241,34 @@ endpoint never records a success it was not told about. No report can be
 accepted for that disk while the installer runs, since the token is only
 on that disk and the server is running the installer.
 
+## What the installer does for a release wipe
+
+When the config is an
+[erase config](../../docs/development/https-install-contract.md#erase-windows),
+the installer installs nothing. It erases the disks a release planned:
+
+1. Check the boot root and the system UUID.
+2. Find each planned disk by its NVMe serial number. Refuse a server that
+   lacks one, has any other disk with a capacity, shows a serial number twice,
+   or reports another size. Refuse a disk that is mounted, held, removable or
+   read-only.
+3. Post `ready` and wait, for at most 30 minutes, until the site authorizes
+   this start of the installer. Nothing is written before that.
+4. For each disk in turn: check the whole set of disks again, open the disk
+   exclusively, overwrite it with a random stream made for this disk, flush it,
+   drop the kernel's copy, read every byte back and compare.
+5. Check the set of disks once more, post `erased` and power off.
+
+It posts its progress every minute. It stops writing five minutes after the
+last post the endpoint accepted and goes on when one is accepted again. It ends
+for good when the endpoint refuses a post, after 30 minutes without an accepted
+one, or at the time limit in the config, counted from when it asked for the
+config. A disk counts as finished only once
+all of it was read back.
+
+It overwrites the space each disk exposes. It does not reach blocks a disk has
+retired or keeps in reserve.
+
 ## The first-boot report
 
 The installed Debian runs `fleet-first-boot-report` with its own

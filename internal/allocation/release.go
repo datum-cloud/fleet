@@ -77,19 +77,19 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
-			// An adopted allocation that never held its server is deleted
-			// instead of Released: a Released adopted allocation is the
-			// record that the server was adopted and wiped, and it would
-			// block adopting a server that was never touched.
-			if allocation.Spec.Adopted() {
+			// It is deleted instead of Released when custody shows that: a
+			// Released allocation is a record that the server was used.
+			if allocation.Spec.Adopted() || a.neverClaimed(ctx, state, allocation) {
 				if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 					return false, err
 				}
 				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 					return false, err
 				}
-				uid := allocation.UID
-				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+				uid, version := allocation.UID, allocation.ResourceVersion
+				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); apierrors.IsConflict(err) {
+					return false, nil
+				} else if err != nil && !apierrors.IsNotFound(err) {
 					return false, err
 				}
 				return true, nil
@@ -371,6 +371,11 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	}
 	switch wipe.Status.Phase {
 	case ops.PhaseSucceeded:
+		if allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted()) {
+			if err := custody.PhysicalWipeProven(wipe, wipe.Status.Evidence); err != nil {
+				return false, fmt.Errorf("%w: %v", ErrWipeFailed, err)
+			}
+		}
 		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
 		failed, err := a.failedSteps(ctx, allocation.Name, current.Step)
@@ -384,6 +389,19 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
 	}
 	return false, nil
+}
+
+// neverClaimed reports whether custody shows that the allocation never held
+// its Device. A claim writes its mark with the holder, so custody that has no
+// mark, is for the same Device incarnation and is no newer than the
+// allocation was never claimed by it. Anything unread or unclear counts as a
+// claim.
+func (a *Allocator) neverClaimed(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) bool {
+	if state.UID == "" || state.Spec.Held != nil || state.Labels[ops.LabelDeviceUID] != allocation.Labels[fleetv1.LabelDeviceUID] || state.CreationTimestamp.After(allocation.CreationTimestamp.Time) {
+		return false
+	}
+	_, err := a.untouched(ctx, state, allocation)
+	return err == nil
 }
 
 // untouched reports whether nothing ran on an allocation-only allocation's
@@ -442,10 +460,10 @@ func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, all
 func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) (bool, error) {
 	err := a.wipe(ctx, allocation, reference)
 	if errors.Is(err, errNothingToClean) {
-		// An adopted allocation pinned at least one drive, so a plan that
-		// covers none proves nothing was wiped.
-		if allocation.Spec.Adopted() {
-			return false, fmt.Errorf("%w: the plan for the adopted server covers no drive", ErrCleaningBlocked)
+		// An adopted or physical allocation pinned at least one drive, so a
+		// plan that covers none proves nothing was wiped.
+		if allocation.Spec.Adopted() || allocation.Spec.HTTPSInstall != nil {
+			return false, fmt.Errorf("%w: the plan for the server covers no drive", ErrCleaningBlocked)
 		}
 		return true, nil
 	}

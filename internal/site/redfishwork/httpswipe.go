@@ -82,20 +82,38 @@ func wipeInputs(message string) *custody.Refusal {
 	return &custody.Refusal{Reason: custody.ReasonDiskWipeInputs, Message: message}
 }
 
+func wipeBoots(boot *HTTPSInstall) *custody.Refusal {
+	if boot != nil && boot.Refuse != "" {
+		return notRun(boot.Refuse)
+	}
+	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || boot.InstallerDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
+		return notRun("this site has no HTTPS boot settings, so it wipes no disks")
+	}
+	if fingerprint, err := redfish.BootCertificateSHA256(boot.RootPEM); err != nil || fingerprint != boot.RootSHA256 {
+		return notRun("this site's boot root is not one PEM certificate with the configured fingerprint")
+	}
+	return nil
+}
+
+func wipeBootOffered(system redfish.System) *custody.Refusal {
+	switch {
+	case !system.OffersUEFIOverride():
+		return unsupported("the server does not boot in UEFI mode")
+	case !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
+		return unsupported("the system does not offer a one-time UEFI HTTP boot")
+	case !contains(system.ResetTypes, "On") || !contains(system.ResetTypes, "ForceOff"):
+		return unsupported("the system does not offer power on and ForceOff")
+	}
+	return nil
+}
+
 func (k HTTPSWipe) plan(assignment site.Assignment) (wipePlan, *custody.Refusal) {
 	var spec ops.DeviceDiskWipeSpec
 	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
 		return wipePlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceDiskWipe spec"}
 	}
-	boot := k.Boot
-	if boot != nil && boot.Refuse != "" {
-		return wipePlan{}, notRun(boot.Refuse)
-	}
-	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || boot.InstallerDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
-		return wipePlan{}, notRun("this site has no HTTPS boot settings, so it wipes no disks")
-	}
-	if fingerprint, err := redfish.BootCertificateSHA256(boot.RootPEM); err != nil || fingerprint != boot.RootSHA256 {
-		return wipePlan{}, notRun("this site's boot root is not one PEM certificate with the configured fingerprint")
+	if refusal := wipeBoots(k.Boot); refusal != nil {
+		return wipePlan{}, refusal
 	}
 	if spec.Authority.ServiceRequest == nil {
 		return wipePlan{}, notRun("this site wipes disks only for staff")
@@ -137,16 +155,7 @@ func (k HTTPSWipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if _, refusal := k.plan(work.Assignment); refusal != nil {
 		return refusal
 	}
-	system := connection.System
-	switch {
-	case !system.OffersUEFIOverride():
-		return unsupported("the server does not boot in UEFI mode")
-	case !contains(system.BootTargets, "UefiHttp") || !system.OffersOnce():
-		return unsupported("the system does not offer a one-time UEFI HTTP boot")
-	case !contains(system.ResetTypes, "On") || !contains(system.ResetTypes, "ForceOff"):
-		return unsupported("the system does not offer power on and ForceOff")
-	}
-	return nil
+	return wipeBootOffered(connection.System)
 }
 
 func (k HTTPSWipe) RecoverWithin() time.Duration {
@@ -434,11 +443,15 @@ func (k HTTPSWipe) wiped(plan wipePlan, disks []httpsboot.WipedDisk) error {
 }
 
 func (k HTTPSWipe) forceOff(ctx context.Context, work *site.Work, core HTTPSInstall) error {
-	if off, err := core.awaitOff(ctx, work, 0); off || ctx.Err() != nil || errors.Is(err, redfish.ErrIdentity) {
+	return core.forceOff(ctx, work, 0, k.offObserve())
+}
+
+func (k HTTPSInstall) forceOff(ctx context.Context, work *site.Work, first, within time.Duration) error {
+	if off, err := k.awaitOff(ctx, work, first); off || ctx.Err() != nil || errors.Is(err, redfish.ErrIdentity) {
 		return err
 	}
 	sent := conn(work).Reset(ctx, "ForceOff")
-	off, err := core.awaitOff(ctx, work, k.offObserve())
+	off, err := k.awaitOff(ctx, work, within)
 	switch {
 	case off:
 		return nil

@@ -178,7 +178,7 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	}
 	state := &ops.DeviceCustody{}
 	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(device), state); err == nil {
-		if state.Labels[ops.LabelDeviceUID] == string(device.UID) && state.DeletionTimestamp.IsZero() {
+		if state.Labels[ops.LabelDeviceUID] == string(device.UID) && !custody.Ending(state) {
 			in.Custody = &state.Spec
 		}
 	} else if !apierrors.IsNotFound(err) {

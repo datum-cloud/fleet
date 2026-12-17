@@ -1651,6 +1651,10 @@ func (p patientEndpoint) ConfirmDiskBoot(ctx context.Context, key string, confir
 	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.ConfirmDiskBoot(ctx, key, confirmation) })
 }
 
+func (p patientEndpoint) AuthorizeErase(ctx context.Context, key string, authorization httpsboot.EraseAuthorization) error {
+	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.AuthorizeErase(ctx, key, authorization) })
+}
+
 func (p patientEndpoint) CloseWindow(ctx context.Context, key string) error {
 	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.CloseWindow(ctx, key) })
 }

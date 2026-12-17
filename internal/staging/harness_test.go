@@ -73,6 +73,7 @@ type stack struct {
 	public    client.Client
 	machines  int
 	projector *capacity.Projector
+	kinds     map[string]site.Kind
 	plan      *ops.DeviceCommissioningPlan
 }
 
@@ -164,6 +165,7 @@ func startStack(t *testing.T) *stack {
 	}
 	s.create(approval)
 	s.servers = enrollment
+	s.kinds = runner.Kinds
 	s.sites = sites
 	s.offering = exampleOffering()
 	s.create(s.offering)

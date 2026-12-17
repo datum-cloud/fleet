@@ -57,7 +57,8 @@ type Window struct {
 	Device    string
 	Operation string
 	Fence     int64
-	// Kind is WindowKindInstall, WindowKindBurnIn or WindowKindWipe.
+	// Kind is WindowKindInstall, WindowKindBurnIn, WindowKindWipe or
+	// WindowKindErase.
 	Kind string
 	MACs []string
 	// LoaderDigest is sha256:<hex> of the loader the window was opened for:
@@ -102,6 +103,8 @@ type Window struct {
 	Rejected    int
 	// BurnIn is set for a burn-in window only.
 	BurnIn *BurnInStatus
+	// Erase is set for an erase window only.
+	Erase *EraseStatus
 }
 
 // WindowSecrets is the plaintext a window needs while it serves: the boot
@@ -219,6 +222,13 @@ func (w Window) ReportOpen(now time.Time) bool { return !w.Closed && now.Before(
 // Live windows hold their Device, their MACs and a slot.
 func (w Window) Live(now time.Time) bool { return w.ReportOpen(now) }
 
+// HoldsSlot reports whether a live window counts against MaxLive. An erase
+// runs for hours or days, serves no file once its installer has posted, and
+// then leaves its slot to the installs.
+func (w Window) HoldsSlot(now time.Time) bool {
+	return w.Live(now) && (w.Erase == nil || w.Erase.State == "")
+}
+
 // PinnedTo reports whether the window is pinned to from. An unpinned window
 // is pinned to nobody.
 func (w Window) PinnedTo(from netip.Addr) bool { return w.Source.IsValid() && w.Source == from }
@@ -256,6 +266,10 @@ func (w Window) Clone() Window {
 			burnIn.Report = &verdict
 		}
 		w.BurnIn = &burnIn
+	}
+	if w.Erase != nil {
+		erase := w.Erase.Clone()
+		w.Erase = &erase
 	}
 	return w
 }

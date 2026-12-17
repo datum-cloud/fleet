@@ -517,13 +517,16 @@ func (i *installs) status(w Window, now time.Time) WindowStatus {
 	if w.Kind == WindowKindWipe {
 		status.Kind = WindowKindWipe
 	}
+	if w.Erase != nil {
+		status.Kind, status.Erase = WindowKindErase, w.Erase
+	}
 	return status
 }
 
 // begun reports whether what the window booted has posted a status: the
 // installer, or the burn-in image. It has its config by then.
 func begun(w Window) bool {
-	return w.Installer.State != "" || (w.BurnIn != nil && w.BurnIn.State != "")
+	return w.Installer.State != "" || (w.BurnIn != nil && w.BurnIn.State != "") || (w.Erase != nil && w.Erase.State != "")
 }
 
 // sweep drops the config, which carries the report token, once the installer
@@ -590,6 +593,12 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 	if path, confirm := strings.CutSuffix(r.URL.Path, EvidenceDiskBootSuffix); confirm && r.Method == http.MethodPost {
 		if key, closing, ok := ParseEvidenceWindowPath(path); ok && !closing {
 			i.confirmDiskBoot(w, r, arrived, key)
+			return
+		}
+	}
+	if path, authorize := strings.CutSuffix(r.URL.Path, EvidenceAuthorizeEraseSuffix); authorize && r.Method == http.MethodPost {
+		if key, closing, ok := ParseEvidenceWindowPath(path); ok && !closing {
+			i.authorizeErase(w, r, arrived, key)
 			return
 		}
 	}
@@ -667,7 +676,9 @@ func lifetime(request OpenRequest, now time.Time) error {
 		return errors.New("the window's report ends before its fetch")
 	case request.FetchExpires.After(now.Add(InstallFetchWindow + WindowClockSkew)):
 		return errors.New("the window's fetch is longer than the install fetch window")
-	case request.ReportExpires.After(now.Add(MaxReportWindow + WindowClockSkew)):
+	case request.Erase != nil && request.ReportExpires.After(now.Add(MaxEraseWindow+WindowClockSkew)):
+		return errors.New("the window's report is longer than the longest erase")
+	case request.Erase == nil && request.ReportExpires.After(now.Add(MaxReportWindow+WindowClockSkew)):
 		return errors.New("the window's report is longer than a staff installation")
 	case request.BurnIn != nil && request.ReportExpires.Before(now.Add(request.BurnIn.Duration()+BurnInWindowMargin)):
 		return errors.New("the window's report ends before the burn-in could deliver its verdict")
@@ -820,6 +831,9 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 	if kind == WindowKindWipe {
 		trust = request.Wipe.TrustPEM
 	}
+	if kind == WindowKindErase {
+		trust = request.Erase.TrustPEM
+	}
 	if kind == WindowKindBurnIn {
 		if wanted, trust = request.ImageDigest, request.BurnIn.TrustPEM; i.options.BurnIn == nil {
 			w.Header().Set(RefusalHeader, RefusalNoBurnInImage)
@@ -870,6 +884,8 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		served = request.BurnIn.WithStatus(i.options.BootAddress, capability)
 	case WindowKindWipe:
 		served = request.Wipe.WithStatus(i.options.BootAddress, capability)
+	case WindowKindErase:
+		served = request.Erase.WithStatus(i.options.BootAddress, capability)
 	}
 	if err := served.Validate(); err != nil {
 		http.Error(w, "the window config does not name this endpoint", http.StatusBadRequest)
@@ -885,6 +901,9 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 		BootSHA256: SecretSHA256(boot), CapabilitySHA256: SecretSHA256(capability), TokenSHA256: SecretSHA256(request.reportToken())}
 	if kind == WindowKindBurnIn {
 		opening.BurnIn = &BurnInStatus{}
+	}
+	if kind == WindowKindErase {
+		opening.Erase = &EraseStatus{}
 	}
 	if request.RequireDiskBoot {
 		opening.ReportPhase = ReportPhasePending
@@ -1302,6 +1321,11 @@ func (i *installs) file(ctx context.Context, arrived time.Time, w http.ResponseW
 			return Delivery{}, false
 		}
 		config = kept.Config
+		if found.Kind == WindowKindErase {
+			if config, err = eraseConfigAt(kept.Config, found.ReportExpires, i.server.now()); err != nil {
+				return Delivery{}, false
+			}
+		}
 		event := map[string]string{"event": "config-served", "window": found.Key}
 		if again {
 			event["again"] = "true"
@@ -1474,6 +1498,9 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 	if found.Kind == WindowKindBurnIn {
 		route, decide = RouteBurnInStatus, decideBurnInStatus
 	}
+	if found.Kind == WindowKindErase {
+		decide = decideEraseStatus
+	}
 	var open bool
 	var answer statusAnswer
 	_, err = i.settle(ctx, arrived, found.Key, func(w *Window) bool {
@@ -1492,7 +1519,7 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 	if answer.event != nil {
 		i.options.Event(answer.event)
 	}
-	if answer.code != http.StatusNoContent {
+	if answer.code != http.StatusNoContent && answer.code != http.StatusAccepted {
 		http.Error(w, answer.message, answer.code)
 		return Delivery{Route: route, Source: from.String()}, true
 	}
@@ -1500,7 +1527,7 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 	// arrived: its plaintext, which carries the report token, is dropped now
 	// and never served again. A drop that fails is finished by sweep.
 	_ = i.store.DropSecrets(ctx, found.Key, found.BootSHA256, SecretConfig)
-	w.WriteHeader(http.StatusNoContent)
+	w.WriteHeader(answer.code)
 	return Delivery{Route: route, Source: from.String(), Complete: true}, true
 }
 
@@ -1608,7 +1635,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, arrived time.T
 			write = counted
 		}
 		switch {
-		case invalid != nil || found.Kind == WindowKindWipe || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.TokenSHA256)) != 1:
+		case invalid != nil || found.Kind == WindowKindWipe || found.Kind == WindowKindErase || subtle.ConstantTimeCompare([]byte(SecretSHA256(token)), []byte(found.TokenSHA256)) != 1:
 			outcome, code = ReportRejectedToken, http.StatusForbidden
 			reject()
 		case !found.ReportOpen(now):

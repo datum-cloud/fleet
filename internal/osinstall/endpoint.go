@@ -121,14 +121,16 @@ func newClient(pool *x509.CertPool, dial DialFunc, timeout time.Duration) *http.
 // config answers 410, and once the window's fetch has ended it answers 404,
 // which bounds the fetches by the fetch window. The config's status URL
 // must be on the same endpoint and capability as the config URL.
-func (in *Installer) fetchConfigBody(ctx context.Context, client *http.Client, configURL string) ([]byte, error) {
+func (in *Installer) fetchConfigBody(ctx context.Context, client *http.Client, configURL string) ([]byte, time.Time, error) {
 	var body []byte
+	var asked time.Time
 	pauses := configPauses()
 	for attempt := 1; ; attempt++ {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 		if err != nil {
-			return nil, err
+			return nil, asked, err
 		}
+		asked = in.now()
 		response, err := client.Do(request)
 		if err == nil {
 			code := response.StatusCode
@@ -141,7 +143,7 @@ func (in *Installer) fetchConfigBody(ctx context.Context, client *http.Client, c
 			case retry:
 				err = fmt.Errorf("the endpoint answered %s", response.Status)
 			case code != http.StatusOK:
-				return nil, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
+				return nil, asked, fmt.Errorf("fetch config: the endpoint answered %s", response.Status)
 			case err != nil:
 				err = fmt.Errorf("the endpoint's answer was cut: %w", err)
 			}
@@ -150,14 +152,14 @@ func (in *Installer) fetchConfigBody(ctx context.Context, client *http.Client, c
 			}
 		}
 		if attempt > len(pauses) {
-			return nil, fmt.Errorf("fetch config: %w", err)
+			return nil, asked, fmt.Errorf("fetch config: %w", err)
 		}
 		in.logf("fetch config: %v; retrying", err)
 		if err := in.sleep(ctx, time.Duration(pauses[attempt-1])*time.Second); err != nil {
-			return nil, err
+			return nil, asked, err
 		}
 	}
-	return body, nil
+	return body, asked, nil
 }
 
 func sameWindow(configURL, statusURL string) (*url.URL, error) {
