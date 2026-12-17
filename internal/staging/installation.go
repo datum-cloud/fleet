@@ -237,16 +237,8 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 		return true, manager.Outcome{RetryError: err}
 	}
 	// An API server whose Installation schema is older than this manager
-	// drops a field without an error, and the update's response does not
-	// clear it here, so what it stored is read back.
-	var stored fleetv1.Installation
-	if err := h.consumerReader().Get(ctx, client.ObjectKeyFromObject(installation), &stored); err != nil {
-		return true, h.retrying(ctx, recorded, err)
-	}
-	if stored.UID != installation.UID {
-		return true, manager.Outcome{}
-	}
-	*installation = stored
+	// drops the fields without an error, and its response clears them here.
+	*installation = *recorded
 	return false, manager.Outcome{}
 }
 
@@ -509,7 +501,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {
 	expected := installation.Spec.ExpectedPredecessor
 	mismatch := func() manager.Outcome {
-		return h.refused(ctx, installation, "PredecessorMismatch", "expectedPredecessor is not the Machine's current installation, so this Installation did not run. To replace what the server runs, "+successor(machine))
+		return h.refused(ctx, installation, "PredecessorMismatch", "expectedPredecessor is not the Machine's current installation, so this Installation did not run. To install on this Machine, "+successor(machine))
 	}
 	if expected.Type != "Installation" || expected.Name == "" || expected.Name == installation.Name {
 		return mismatch()
