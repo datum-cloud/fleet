@@ -23,10 +23,11 @@ The API server refuses a new Machine outside these limits:
 | Address class name | 63 characters | The limit of the `NetworkInterfaceClaim` |
 
 The `NetworkInterfaceClaim` accepts an interface name of at most 15 characters.
-The API server takes a Machine with a longer name, but its claim is then
-refused and the Machine does not get its interface.
+The API server takes a Machine with a longer name, but the Machine then stays
+`Pending` with the reason `InterfaceNameTooLong` and reserves no capacity. Its
+interfaces cannot change, so create another Machine with a shorter name.
 
-A Machine stored before these limits that exceeds one can still be read and
+A Machine stored before these limits that exceeds one can still be
 deleted, and it accepts every update that leaves its interfaces unchanged,
 through CRD validation ratcheting, which needs Kubernetes 1.33 or later. Its
 interfaces are immutable, so no update is refused that was allowed before.
@@ -35,7 +36,7 @@ interfaces are immutable, so no update is refused that was allowed before.
 
 The Metal provider checks each interface before it reserves capacity:
 
-- the name is unique;
+- the name is unique and at most 15 characters;
 - the Network is in the Machine's namespace, exists, is `Ready` at its
   generation, and carries each requested address family; and
 - the principal the Machine was admitted for may use the Network.
@@ -47,6 +48,7 @@ one of these reasons:
 | --- | --- |
 | `NetworkAttachmentUnsupported` | No network owner is configured, or NSO has no physical attachment mode |
 | `NetworkUseNotAuthorized` | The principal may not use a Network, or no network-use check is configured |
+| `InterfaceNameTooLong` | An interface name is longer than the 15 characters a claim accepts |
 | `NetworkNotReady` | A Network is missing, not ready, or does not carry a requested family |
 
 ## Attachment

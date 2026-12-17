@@ -399,7 +399,8 @@ type NamespacedReference struct {
 // NetworkInterfaceRequest asks for one interface on a customer Network.
 type NetworkInterfaceRequest struct {
 	// Name is the profile slot and the Device inventory interface it names,
-	// at most 63 characters, the limit of both.
+	// at most 63 characters, the limit of that interface and of the
+	// MachineAllocation's record. A network owner may take fewer.
 	Name string `json:"name"`
 	// Network is at most 63 characters of namespace and 253 of name, as
 	// Kubernetes allows.
