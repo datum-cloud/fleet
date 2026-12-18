@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
@@ -350,6 +351,18 @@ func TestStaleArrayIsOverwrittenOnlyWhenOneGenerationHoldsEveryRole(t *testing.T
 const otherArrayUUID = "0c9f8e7d-1111-4222-8333-944455556666"
 
 func (f *fixture) otherSignature(name, kinds string) { f.runner.wipefs["/dev/"+name] = kinds + "\n" }
+
+const (
+	sataPath = "pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0"
+	usbPath  = "pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/host7/target7:0:0/7:0:0:0"
+)
+
+func (f *fixture) emptyDevice(name, bus, removable string) {
+	device := "devices/" + bus + "/block/" + name
+	f.sys["sys/block/"+name] = &fstest.MapFile{Data: []byte("../" + device), Mode: fs.ModeSymlink}
+	f.sys["sys/"+device+"/size"] = &fstest.MapFile{Data: []byte("0\n")}
+	f.sys["sys/"+device+"/removable"] = &fstest.MapFile{Data: []byte(removable + "\n")}
+}
 
 func luksBytes() []byte {
 	device := make([]byte, partBytes)
@@ -806,6 +819,49 @@ func TestAnotherDiskThatCannotBeProbedRefusesOnlyTheOptIn(t *testing.T) {
 				}
 				if err != nil {
 					t.Fatalf("an install without the opt-in: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEmptyDeviceRefusesTheOptInOnlyWhenItIsAFixedDisk(t *testing.T) {
+	for _, tc := range []struct {
+		name, device, bus, removable string
+		refused                      bool
+	}{
+		{"a fixed disk", "sda", sataPath, "0", true},
+		{"a removable disk", "sda", sataPath, "1", false},
+		{"a USB disk that does not say it is removable", "sda", usbPath, "0", false},
+		{"BMC virtual media", "sda", usbPath, "1", false},
+		{"an optical drive", "sr0", sataPath, "1", false},
+		{"an unused loop device", "loop0", "virtual", "0", false},
+		{"an unused network block device", "nbd0", "virtual", "0", false},
+		{"an unused compressed RAM disk", "zram0", "virtual", "0", false},
+	} {
+		for _, optIn := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, opted in %v", tc.name, optIn), func(t *testing.T) {
+				f := newFixture(t)
+				f.config.TargetDisk.OverwriteMembersWithAbsentPartners = optIn
+				f.emptyDevice(tc.device, tc.bus, tc.removable)
+				members := []string{f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))}
+				if !optIn {
+					members = append(members, f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 1)))
+				}
+				if !optIn || !tc.refused {
+					f.seedTarget(members...)
+				}
+				err := f.run()
+				if optIn && tc.refused {
+					f.assertFailed(err, CodeDiskMember)
+					f.assertNoWrite()
+					if !strings.Contains(err.Error(), tc.device+" reports no capacity") {
+						t.Fatalf("%v does not name the empty disk", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("install: %v", err)
 				}
 			})
 		}

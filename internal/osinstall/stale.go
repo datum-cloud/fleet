@@ -578,8 +578,11 @@ func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned
 	}
 	for _, d := range p.disks {
 		if d.Name != p.target.Name && d.SizeBytes == 0 {
-			return p.mayHide(d.Name, "", "", "reports no capacity, so the installer cannot read it")
+			return p.noCapacity(d.Name)
 		}
+	}
+	if err := p.checkSCSICapacity(); err != nil {
+		return err
 	}
 	orphans := map[string]bool{}
 	for _, other := range p.others {
@@ -609,6 +612,43 @@ func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned
 		}
 	}
 	return nil
+}
+
+var (
+	scsiDisk = regexp.MustCompile(`^sd[a-z]+$`)
+	usbBus   = regexp.MustCompile(`/usb[0-9]+/`)
+)
+
+func (p *stalePlan) checkSCSICapacity() error {
+	entries, err := fs.ReadDir(p.sys, "sys/block")
+	if err != nil {
+		return refuse(CodeDiskProbe, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !scsiDisk.MatchString(name) {
+			continue
+		}
+		dir := path.Join("sys/block", name)
+		if size, err := readInt(p.sys, path.Join(dir, "size")); err == nil && size > 0 {
+			continue
+		}
+		if removable, err := readTrimmed(p.sys, path.Join(dir, "removable")); err == nil && removable == "1" {
+			continue
+		}
+		device, err := fs.ReadLink(p.sys, dir)
+		if err != nil {
+			return refuse(CodeDiskProbe, fmt.Errorf("find the bus of %s, which reports no capacity: %w", name, err))
+		}
+		if !usbBus.MatchString(device) {
+			return p.noCapacity(name)
+		}
+	}
+	return nil
+}
+
+func (p *stalePlan) noCapacity(name string) error {
+	return p.mayHide(name, "", "", "reports no capacity, so the installer cannot read it")
 }
 
 func plainContent(kind string, orphan bool) bool {

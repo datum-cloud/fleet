@@ -934,19 +934,21 @@ the device: an md member, LUKS, ZFS, btrfs, firmware RAID, a multipath
 component, or any type the installer does not know. An LVM physical volume
 on another disk is refused too, unless its own metadata shows that it
 belongs to no volume group. So are a partition table whose partitions the
-kernel does not show, and an NVMe namespace that reports no capacity.
+kernel does not show, and an NVMe namespace or a fixed SATA or SAS disk
+that reports no capacity. An empty removable or USB disk, such as BMC
+virtual media, is not refused.
 
-The installer cannot recognise everything. It accepts a disk or partition
-with no signature, because a wiped disk looks like that, and so do plain
-dm-crypt, a LUKS volume with a detached header and a partly wiped disk. It
-does not look for image files inside a filesystem, for partitions deleted
+The installer cannot recognise everything. A disk or partition with no
+signature, such as plain dm-crypt, a LUKS volume with a detached header
+or a partly wiped disk, looks the same as a wiped one and is accepted,
+so staff must know that the other disks hold no partner. It also does
+not look for image files inside a filesystem, for partitions deleted
 from a table or that the kernel left out while showing others, or for
-disks behind a controller that shows none. Before setting the opt-in,
-staff check that the other members are really gone.
+disks behind a controller that shows none.
 
-Only a staff installation that
-uses network boot can set it; an allocation's installation and a virtual
-media installation are refused. The installation's evidence records
+Only a staff installation that uses network boot can set the opt-in; an
+allocation's installation and a virtual media installation are refused.
+The installation's evidence records
 `overwriteMembersWithAbsentPartners`.
 
 Roll out custody, in the manager, before the sites, and set the opt-in
