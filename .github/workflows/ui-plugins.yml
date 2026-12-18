@@ -10,10 +10,7 @@ on:
     paths:
       - 'ui/**'
       - '.github/workflows/ui-plugins.yml'
-  pull_request:
-    paths:
-      - 'ui/**'
-      - '.github/workflows/ui-plugins.yml'
+  workflow_call:
 
 concurrency:
   group: ui-plugins-${{ github.ref }}
