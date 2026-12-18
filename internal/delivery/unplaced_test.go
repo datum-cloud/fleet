@@ -43,16 +43,26 @@ func TestOnlyFacilityRoutingLeavesADeviceUnplaced(t *testing.T) {
 	}
 }
 
-// A restarted coordinator knows no placement. Its first pass cannot read the
-// claim, so a BMC reset waits, and the next pass admits and delivers it.
-func TestAnOperationWaitsOutAnUnreadableFirstPass(t *testing.T) {
+// waitingReset is a BMC reset for a Device in facility-b, whose claim cannot
+// be read while unreadable is set, nor BMC resets be listed while unlisted is.
+type waitingReset struct {
+	*move
+	api        client.WithWatch
+	loop       *Loop
+	device     inventory.Device
+	reset      *ops.DeviceBMCReset
+	unreadable bool
+	unlisted   bool
+}
+
+func newWaitingReset(t *testing.T, now metav1.Time) *waitingReset {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
 	}
-	now := metav1.Now()
 	const systemUUID, endpoint = "00000000-0000-4000-8000-000000000001", "https://192.0.2.10:443"
 	device := placedDevice("server-1", "slot-1")
 	device.Generation = 1
@@ -66,20 +76,33 @@ func TestAnOperationWaitsOutAnUnreadableFirstPass(t *testing.T) {
 	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1-bmcreset-1", GenerateName: "server-1-bmcreset-", CreationTimestamp: now, UID: "uid-reset", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 		Spec: ops.DeviceBMCResetSpec{OperationEnvelope: ops.OperationEnvelope{Creator: ops.Creator{Username: "staff@example.com"}, DeviceRef: ops.DeviceReference{Name: "server-1"},
 			Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "example"}}}, ExpectedSystemUUID: systemUUID}}
-	unreadable := true
+	w := &waitingReset{move: newMove(t, hubAPI(), hubAPI(), nil), reset: reset, unreadable: true}
 	api := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&ops.DeviceBMCReset{}, &inventory.Device{}).
 		WithObjects(&device, reset, facility("facility-b"), claimIn("slot-1", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-b"}})).
 		WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
-			if _, claim := object.(*inventory.DeviceClaim); claim && unreadable {
+			if _, claim := object.(*inventory.DeviceClaim); claim && w.unreadable {
 				return apierrors.NewServiceUnavailable("the API server is unavailable")
 			}
 			return inner.Get(ctx, key, object, options...)
+		}, List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if _, resets := list.(*ops.DeviceBMCResetList); resets && w.unlisted {
+				return apierrors.NewServiceUnavailable("the API server is unavailable")
+			}
+			return inner.List(ctx, list, options...)
 		}}).Build()
-	m := newMove(t, hubAPI(), hubAPI(), nil)
-	registry := m.courier.Registry
-	coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: m.courier.Sites, Config: custody.Config{Namespace: "default"}}
-	m.courier.Client, m.courier.Coordinator = api, coordinator
-	loop := Loop{Client: api, Coordinator: coordinator, Courier: m.courier, Namespace: "default"}
+	registry := w.courier.Registry
+	coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: w.courier.Sites, Config: custody.Config{Namespace: "default"}}
+	w.courier.Client, w.courier.Coordinator = api, coordinator
+	w.api, w.device = api, device
+	w.loop = &Loop{Client: api, Coordinator: coordinator, Courier: w.courier, Namespace: "default"}
+	return w
+}
+
+// A restarted coordinator knows no placement. Its first pass cannot read the
+// claim, so a BMC reset waits, and the next pass admits and delivers it.
+func TestAnOperationWaitsOutAnUnreadableFirstPass(t *testing.T) {
+	w := newWaitingReset(t, metav1.Now())
+	m, api, loop, device, reset := w.move, w.api, w.loop, w.device, w.reset
 
 	if err := loop.Pass(m.ctx); err == nil {
 		t.Fatal("the pass that could not read the placement reported no error")
@@ -91,7 +114,7 @@ func TestAnOperationWaitsOutAnUnreadableFirstPass(t *testing.T) {
 		t.Fatalf("after an unreadable first pass: %+v, active %+v", reset.Status, m.active())
 	}
 
-	unreadable = false
+	w.unreadable = false
 	if err := loop.Pass(m.ctx); err != nil {
 		t.Fatal(err)
 	}

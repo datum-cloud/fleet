@@ -83,10 +83,17 @@ func TestAnOperationWaitsUntilASiteServesTheDevice(t *testing.T) {
 			if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
 				t.Fatalf("admitted with no site: %+v", active)
 			}
+			outcome, err := e.coord.Reconcile(e.ctx, device.Name)
+			if err != nil || outcome.WaitingForSite != 1 || outcome.WaitingSince.Before(operation.GetCreationTimestamp().Time) {
+				t.Fatalf("waiting outcome = %+v, %v", outcome, err)
+			}
 			e.sites.serve(device.Name, true, "cell-a")
 			e.settle(device.Name)
 			if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != operation.GetName() || active.Site != "cell-a" {
 				t.Fatalf("active = %+v, want %s at cell-a", active, operation.GetName())
+			}
+			if outcome, err := e.coord.Reconcile(e.ctx, device.Name); err != nil || outcome.WaitingForSite != 0 || !outcome.WaitingSince.IsZero() {
+				t.Fatalf("placed outcome = %+v, %v", outcome, err)
 			}
 		})
 	}

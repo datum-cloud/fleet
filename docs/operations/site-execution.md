@@ -165,7 +165,7 @@ the payload of every active operation it delivered, including one for a
 Device no site serves, and deletes the rest at every cell. While custody names
 an operation active, its payload is kept even if the operation's object was
 deleted, because the cell may still be running it. A pass that cannot
-reconcile or deliver a Device deletes no payload. Two gauges let operators
+reconcile or deliver a Device deletes no payload. These gauges let operators
 alert on these states:
 
 | Metric | Meaning |
@@ -173,6 +173,39 @@ alert on these states:
 | `fleet_delivery_devices_unplaced{reason="Unroutable"}` | Devices whose DeviceClaim, Rack or Facility is missing, or that two sites claim. They stay unserved until the inventory is fixed. |
 | `fleet_delivery_devices_unplaced{reason="Unreadable"}` | Devices whose placement could not be read in the last pass. |
 | `fleet_delivery_payload_sweep_held` | 1 when the last pass deleted no payload, because it could not reconcile or deliver a Device. |
+| `fleet_delivery_operations_waiting_for_site` | Operations that are `Pending` with reason `DeviceUnplaced`: installs, wipes, power changes and other work that starts once a cell serves the Device. An operation queued behind one of them on the same Device is not counted. |
+| `fleet_delivery_oldest_waiting_for_site_timestamp_seconds` | Unix time since which the oldest of those could have been admitted, or 0 when none waits: its creation, or the end of the last operation on its Device if that is later. |
+
+Both waiting gauges read 0 once the Devices are placed or the operations end,
+when no `facilitySites` are set, and on a manager that does not lead. A manager
+that restarts reports the same time again, because it comes from the API
+objects. The time can include an earlier wait for something else, such as
+discovery. If a Device cannot be reconciled in a pass, its last count stays. A
+time is exported instead of an age, so the age still grows if passes fail. To
+get the age in seconds across replicas:
+
+```promql
+time() - (max(fleet_delivery_oldest_waiting_for_site_timestamp_seconds) > 0)
+```
+
+A placed Device's operation stops waiting within a pass or two, so any wait that
+lasts minutes needs attention. A staff operation ends `Expired` 5 minutes
+after its creation, so alert sooner than that. When the count or the age grows:
+
+1. Read `fleet_delivery_devices_unplaced`. `Unroutable` means the inventory or
+   the routing is wrong. `Unreadable` means the manager cannot read
+   DeviceClaims, Racks or Facilities: check its access to the provider
+   project's API.
+2. Read the manager's log. Each pass names every Device it could not place, and
+   the DeviceClaim, Rack or Facility at fault.
+3. For `Unroutable`, check that the Device's DeviceClaim exists and names a
+   Facility, or a Rack that names one, and that the Facility exists. Then check
+   that the Device and its facility are not routed to two cells in
+   `facilitySites`.
+4. If both reasons read 0 and the count does not fall, passes are failing
+   before they place Devices. The manager's log has the error.
+
+The operations start by themselves once the cause is fixed.
 
 A cell can still hold results for a Device it no longer serves: the Device was
 deleted, or its facility moved to another cell. The coordinator never records
