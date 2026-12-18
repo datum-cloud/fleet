@@ -149,13 +149,21 @@ facilitySites:
 ```
 
 With `facilitySites` set, the coordinator places every Device again on each
-pass, so a Device registered later reaches its site without a restart. It
-reads the DeviceClaim's placement, which is immutable, and never the Device's
-reported placement, which a manager may correct. A Device serves no site until
-the first pass that places it. A Device whose facility cannot be read, or that
-the routing would give to two sites, is served by no site, and the pass reports
-an error naming it. A cell or a facility named twice stops the manager at
-startup. BMC recovery policies apply to the Devices of every cell.
+pass, so a Device registered later, or whose DeviceClaim is recreated with
+another placement, reaches its site without a restart. It reads the
+DeviceClaim's placement, its Rack and its Facility on every pass, and never the
+Device's reported placement, which a manager may correct. A Device serves no
+site until the first pass that places it. A Device whose DeviceClaim, Rack or
+Facility does not exist, or that the routing would give to two sites, is
+served by no site, and the pass reports an error naming it. A Device whose
+placement cannot be read in a pass keeps the site it had, and the pass reports
+the error and deletes no payload. A cell or a facility named twice stops the
+manager at startup. BMC recovery policies apply to the Devices of every cell.
+
+A cell can still hold results for a Device it no longer serves: the Device was
+deleted, or its facility moved to another cell. The coordinator never records
+such a result. It tells the cell to forget it once custody shows it is stale,
+and reports it as outside the cell's enrollment until then.
 
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,

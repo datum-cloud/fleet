@@ -130,7 +130,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		}
 		// A stopping operation accepts only a result at the stop's fence, so
 		// nothing the stopped worker reports under the old fence counts.
-		if active == nil || active.OperationReference != result.Operation || active.CurrentFence() != result.Fence || kind == nil {
+		if staleFor(active, result, kind) {
 			stale = true
 			return errNoChange
 		}
@@ -213,6 +213,23 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		return ErrStaleFence
 	}
 	return nil
+}
+
+// ResultStale reports whether AcceptResult would refuse the result as
+// stale, and reads custody without changing it. A result for a Device with
+// no custody is stale.
+func (c *Coordinator) ResultStale(ctx context.Context, result SiteResult) (bool, error) {
+	state := &ops.DeviceCustody{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.config().Namespace, Name: result.Device}, state); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return staleFor(state.Spec.ActiveOperation, result, c.Registry.Kind(result.Operation.Kind)), nil
+}
+
+func staleFor(active *ops.ActiveOperation, result SiteResult, kind *Kind) bool {
+	return active == nil || active.OperationReference != result.Operation || active.CurrentFence() != result.Fence || kind == nil
 }
 
 // asFinished is the operation a proof of success checks: a copy whose

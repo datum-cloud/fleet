@@ -80,20 +80,14 @@ type siteWith struct {
 	carries bool
 }
 
-type foreignResultSite struct {
-	Site
-	held site.Stored
-}
-
-func (remote foreignResultSite) Results(context.Context) ([]site.Stored, error) {
-	return []site.Stored{remote.held}, nil
-}
-
 func TestForeignResultsNeverReachCustodyOrGetAcknowledged(t *testing.T) {
-	for _, held := range []site.Stored{{Device: "default/physical", Result: custody.SiteResult{Device: "physical"}}, {Device: "elsewhere/fixture", Result: custody.SiteResult{Device: "fixture"}}, {Device: "default/fixture", Result: custody.SiteResult{Device: "physical"}}} {
-		courier := Courier{Namespace: "default", Sites: &Sites{Devices: map[string]string{"physical": "cell", "fixture": "sim"}, Sites: map[string]Site{"sim": foreignResultSite{held: held}}}}
-		if err := courier.Collect(context.Background()); err == nil {
-			t.Fatal("accepted foreign result")
+	for _, device := range []struct{ stored, result string }{{"default/physical", "physical"}, {"elsewhere/fixture", "fixture"}, {"default/fixture", "physical"}} {
+		var forgot []site.Stored
+		held := heldResult(device.result)
+		held.Device = device.stored
+		courier := Courier{Namespace: "default", Coordinator: coordinator(t, runningCustody("physical"), runningCustody("fixture")), Sites: &Sites{Devices: map[string]string{"physical": "cell", "fixture": "sim"}, Sites: map[string]Site{"sim": holdingSite{held: []site.Stored{held}, forgot: &forgot}}}}
+		if err := courier.Collect(context.Background()); err == nil || len(forgot) != 0 {
+			t.Fatalf("accepted foreign result %s: %v, forgot %v", device.stored, err, forgot)
 		}
 	}
 }
