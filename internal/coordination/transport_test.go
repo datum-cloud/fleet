@@ -66,7 +66,7 @@ func (f federation) sync() {
 	f.t.Helper()
 	ctx := context.Background()
 	hub := f.hub.Resource(Resource).Namespace(namespace)
-	list, err := hub.List(ctx, metav1.ListOptions{})
+	list, err := hub.List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + f.clusterFor})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -148,8 +148,11 @@ type rig struct {
 	snapshot ops.DeviceSnapshot
 }
 
-func newFixture(t *testing.T) *rig {
-	hubAPI, cellAPI := hubClient(), cellClient(t)
+func newFixture(t *testing.T) *rig { return newCell(t, hubClient(), cellName) }
+
+// newCell is one cell of a hub, which other cells can share.
+func newCell(t *testing.T, hubAPI dynamic.Interface, cellName string) *rig {
+	cellAPI := cellClient(t)
 	store := site.NewStore(nil)
 	snapshot := ops.DeviceSnapshot{BMCEndpoint: "https://[2001:db8::1]", SystemUUID: "00000000-0000-4000-8000-000000000001", BootMACAddress: "02:00:00:00:00:01", BMCPublicKeySHA256: keyDigest}
 	enrollment := fixture.Enrollment{device: {BMCEndpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, BootMACAddress: snapshot.BootMACAddress, BMCPublicKeySHA256: keyDigest, Disks: []string{"disk-0"}}}

@@ -804,11 +804,13 @@ exercises it.
 ### Delivery and the coordinator loop
 
 `internal/delivery` builds each assignment from custody's active operation and
-the operation spec exactly as admitted. It delivers the assignment to the sites
-serving the Device once the admission is copied to operation status. It collects
-results and accepts them by fence. The coordinator loop runs reconcile, deliver
-and collect. The coordinator configuration names the sites
-that serve each Device.
+the operation spec exactly as admitted. Custody records the site that served the
+Device at admission, and the assignment is delivered only to that site, once the
+admission is copied to operation status. It collects results and accepts them by
+fence. A Device can
+[move to another site](../operations/site-execution.md#moving-a-device-to-another-cell).
+The coordinator loop runs reconcile, deliver and collect. The coordinator
+configuration names the sites that serve each Device.
 
 ### Identities
 
@@ -1218,6 +1220,7 @@ no sealed store call, no snapshot field and no status field.
   | `DeviceIdentityMismatch` | Rule 5: discovery reports `IdentityMatched` false at the Device's current generation, or the Device records no BMC endpoint or system UUID |
   | `DiscoveryNotCurrent` | Rule 5, waiting: discovery has not matched identity at the current generation, its last complete read is too old (the message then quotes the reason and message of the read that failed), or it has not recorded the BMC key at the current endpoint |
   | `SharedPublicKey` | Rule 6 |
+  | `DeviceUnplaced` | No rule of #174, waiting: facilities place the Devices and no site serves this one, such as when its DeviceClaim, Rack or Facility is missing or cannot be read. The operation is admitted, and its deadline starts, once one does |
 
   Rule 7 is a kind's own checks of its inputs, with its own reasons. They run
   before the shared identity and key checks of rules 5 and 6, so a kind's more

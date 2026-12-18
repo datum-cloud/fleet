@@ -51,6 +51,7 @@ var failures = map[string]failure{
 	custody.ReasonStopped:       {"The installation was stopped.", "Ask the provider why, then create a new Installation."},
 	custody.ReasonWorkerRunning: {"Earlier work on this Machine's server did not stop in time.", tryAgain},
 
+	custody.ReasonDeviceUnplaced:      {"No site was ready to run the installation on this Machine's server.", tryAgain},
 	custody.ReasonOperationInProgress: {"Other work was running on this Machine's server.", tryAgain},
 	custody.ReasonHolderMismatch:      {"Fleet could not confirm that this Machine holds its server.", "Check that the Machine is bound, then create a new Installation, or ask the provider."},
 	custody.ReasonAdoptedDevice:       {"This Machine's server is protected because it may run an existing workload.", askProvider},

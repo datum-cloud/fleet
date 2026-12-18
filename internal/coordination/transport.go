@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -174,8 +175,13 @@ var PayloadResource = schema.GroupVersionResource{Group: Resource.Group, Version
 // PayloadKind is the kind of PayloadResource.
 const PayloadKind = "MachineAllocationPayload"
 
-// ReportName is the only name a Device's report handoff may have.
+// ReportName is the name of a Device's report handoff at the first cell of a
+// hub that serves the Device.
 func ReportName(device string) string { return "fence-" + digest(device)[:40] }
+
+// MovedReportName is the name of a Device's report handoff at a cell that
+// serves the Device after another cell of the same hub.
+func MovedReportName(cell, device string) string { return ReportName(cell + "/" + device) }
 
 func digest(value string) string {
 	sum := sha256.Sum256([]byte(value))
@@ -356,11 +362,23 @@ func (h *Hub) reflected(object *unstructured.Unstructured) (Spec, Observation, e
 	return spec, observation, nil
 }
 
+// report returns the Device's report handoff at this cell, creating it on
+// first use. When another cell of the hub has the report under ReportName,
+// this cell's report has its own name.
+func (h *Hub) report(ctx context.Context, device string) (*unstructured.Unstructured, error) {
+	spec := Spec{Cell: h.Cell, Device: device}
+	object, err := h.ensure(ctx, ReportName(device), RoleReport, spec)
+	if errors.Is(err, ErrConflict) {
+		return h.ensure(ctx, MovedReportName(h.Cell, device), RoleReport, spec)
+	}
+	return object, err
+}
+
 // Fence reads the Device's fence report, creating its report handoff on
 // first use. A missing or foreign report is not a report. A report has no
 // age limit: the site writes it when its contents change.
 func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool, error) {
-	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	object, err := h.report(ctx, device)
 	if err != nil {
 		return custody.SiteFence{}, false, err
 	}
@@ -375,7 +393,7 @@ func (h *Hub) Fence(ctx context.Context, device string) (custody.SiteFence, bool
 // report handoff. A missing or foreign report, or one with no valid
 // declaration, is no declaration: the coordinator then decides nothing.
 func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.OfferedMethod, bool, error) {
-	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	object, err := h.report(ctx, device)
 	if err != nil {
 		return nil, false, err
 	}
@@ -394,7 +412,7 @@ func (h *Hub) DeliveryMethods(ctx context.Context, device string) ([]custody.Off
 // handoff. A missing or foreign report, or one with no valid endpoint,
 // reports none.
 func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, error) {
-	object, err := h.ensure(ctx, ReportName(device), RoleReport, Spec{Cell: h.Cell, Device: device})
+	object, err := h.report(ctx, device)
 	if err != nil {
 		return "", false, err
 	}
@@ -437,6 +455,29 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 			continue
 		}
 		out = append(out, site.Stored{Device: spec.Device, Result: result})
+	}
+	return out, nil
+}
+
+// Unanswered returns the operation and the fence of each assignment of this
+// cell that has no answer, whether or not the site reported a result.
+func (h *Hub) Unanswered(ctx context.Context) ([]site.Stored, error) {
+	list, err := h.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + h.Cell + "," + RoleLabel + "=" + RoleAssignment + "," + AnsweredLabel + "!=true"})
+	if err != nil {
+		return nil, err
+	}
+	var out []site.Stored
+	for index := range list.Items {
+		spec, err := decode(&list.Items[index], nil)
+		if err != nil {
+			continue
+		}
+		var assignment site.Assignment
+		if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || list.Items[index].GetName() != AssignmentName(assignment) {
+			continue
+		}
+		device := strings.TrimPrefix(spec.Device, namespaceOf(spec.Device)+"/")
+		out = append(out, site.Stored{Device: spec.Device, Result: custody.SiteResult{Device: device, Operation: assignment.Operation, Fence: assignment.Fence}})
 	}
 	return out, nil
 }

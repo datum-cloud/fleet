@@ -95,7 +95,7 @@ it reconciles the session:
 
 | Field | Source |
 | --- | --- |
-| `relayURLs` | The relay endpoint the serving site reports for the Device, over the site API or the handoff. It is read when needed and never stored. |
+| `relayURLs` | The relay endpoint that the site running the session reports for the Device, over the site API or the handoff. It is read when needed and never stored. |
 | `routeID`, `gatewayPin` | `status.evidence.connection` on the `DeviceManagementSession`. The site's gateway publishes it as progress once the relay holds its route, and custody copies it to the operation's status. |
 
 A session is `Ready` only while its operation runs, its status evidence holds a

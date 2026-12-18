@@ -170,6 +170,11 @@ type ActiveOperation struct {
 	InputDigest        string         `json:"inputDigest"`
 	Snapshot           DeviceSnapshot `json:"snapshot"`
 	Creator            Creator        `json:"creator"`
+	// Site is the site that served the Device at admission. Only that site
+	// runs the operation and reports its result, also after the Device moves
+	// to another site. It is empty when an earlier coordinator
+	// admitted it, or when no configured site serves the Device.
+	Site string `json:"site,omitempty"`
 	// Stop is set once the coordinator stops the operation. It is set once
 	// and never removed while the operation is active.
 	Stop *OperationStop `json:"stop,omitempty"`

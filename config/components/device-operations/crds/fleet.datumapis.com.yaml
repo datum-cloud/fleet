@@ -160,6 +160,9 @@ spec:
                         maxLength: 512
                     required:
                     - username
+                  site:
+                    type: string
+                    maxLength: 253
                   stop:
                     type: object
                     properties:

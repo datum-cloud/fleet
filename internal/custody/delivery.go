@@ -214,14 +214,16 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 
 // Offered returns the methods every site serving the Device declares, in
 // the first site's order, and whether every serving site reported a current
-// declaration. A Device no site serves is offered nothing.
+// declaration. A Device no site serves is offered nothing, unless a site can
+// still be found for it. What that site offers is not known yet.
 func Offered(ctx context.Context, sites Sites, device *inventory.Device) ([]OfferedMethod, bool, error) {
 	if sites == nil || device == nil {
 		return nil, true, nil
 	}
 	serving := sites.Serving(device)
 	if len(serving) == 0 {
-		return nil, true, nil
+		placed, ok := sites.(PlacedSites)
+		return nil, !ok || !placed.Unplaced(device), nil
 	}
 	declared := make([][]OfferedMethod, len(serving))
 	for index, site := range serving {

@@ -77,6 +77,7 @@ var endedPower = map[string]powerAnswer{
 
 	custody.ReasonOperationInProgress: powerExpired,
 	custody.ReasonDiscoveryNotCurrent: powerExpired,
+	custody.ReasonDeviceUnplaced:      powerExpired,
 	custody.ReasonWorkerRunning:       powerExpired,
 	custody.ReasonStale:               powerExpired,
 	custody.ReasonExpired:             powerExpired,

@@ -228,7 +228,7 @@ func main() {
 				// A session's route and pin come from its operation; its relay
 				// URL is the endpoint the serving site reports.
 				template.ServeSessions = flags.managementSessions
-				template.Gateways = staging.SiteGateways{Sites: loop.Courier.Sites}
+				template.Gateways = staging.SiteGateways{Sites: loop.Courier}
 				if flags.physicalLifecycle {
 					// A physical site runs the power worker.
 					template.ServePower = true
