@@ -724,6 +724,8 @@ type decision struct {
 	message string
 	row     Rule
 	extra   map[string]string
+	// site is the one site that serves the Device and runs the operation.
+	site string
 	// retry means a check could not decide; the operation waits and is
 	// checked again.
 	retry bool
@@ -985,7 +987,13 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 			return fail(ReasonSnapshotInvalid, "%s", err.Error())
 		}
 	}
-	return decision{row: row, extra: extra}
+	// Only the site recorded at admission runs the operation, so it waits
+	// until one serves the Device.
+	serving := c.Sites.Serving(device)
+	if len(serving) != 1 {
+		return decision{phase: ops.PhasePending, reason: ReasonDeviceUnplaced, message: "waiting for one site to serve the Device", retry: true}
+	}
+	return decision{row: row, extra: extra, site: serving[0]}
 }
 
 // unlogged reports whether the refusal is not the one last logged for the
@@ -1130,9 +1138,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		InputDigest:        digest,
 		Snapshot:           snapshot(kind, operation, device, d.extra),
 		Creator:            operation.Envelope().Creator,
-	}
-	if serving := c.Sites.Serving(device); len(serving) == 1 {
-		active.Site = serving[0]
+		Site:               d.site,
 	}
 	spec.ActiveOperation = active
 	// The sealed copy exists before custody names the operation, so the

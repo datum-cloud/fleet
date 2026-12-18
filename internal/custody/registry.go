@@ -202,6 +202,7 @@ const (
 	ReasonOperationInProgress    = "OperationInProgress"    // rule 4
 	ReasonDeviceIdentityMismatch = "DeviceIdentityMismatch" // rule 5
 	ReasonSharedPublicKey        = "SharedPublicKey"
+	ReasonDeviceUnplaced         = "DeviceUnplaced"
 	ReasonNameMismatch           = "NameMismatch"
 	ReasonExpired                = "Expired"
 	ReasonSuperseded             = "Superseded"
@@ -254,7 +255,7 @@ func Unproven(status ops.OperationStatus) bool {
 // sharedReasons are the reasons every kind may raise.
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
 	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonBMCSystemUnanswered, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
-	ReasonSharedPublicKey, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
+	ReasonSharedPublicKey, ReasonDeviceUnplaced, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
 	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid, ReasonStopped, ReasonAdoptedDevice}
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)

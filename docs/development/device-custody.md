@@ -1220,6 +1220,7 @@ no sealed store call, no snapshot field and no status field.
   | `DeviceIdentityMismatch` | Rule 5: discovery reports `IdentityMatched` false at the Device's current generation, or the Device records no BMC endpoint or system UUID |
   | `DiscoveryNotCurrent` | Rule 5, waiting: discovery has not matched identity at the current generation, its last complete read is too old (the message then quotes the reason and message of the read that failed), or it has not recorded the BMC key at the current endpoint |
   | `SharedPublicKey` | Rule 6 |
+  | `DeviceUnplaced` | No rule of #174, waiting: no site serves the Device, such as when its DeviceClaim, Rack or Facility is missing or cannot be read. The operation is admitted, and its deadline starts, once one does |
 
   Rule 7 is a kind's own checks of its inputs, with its own reasons. They run
   before the shared identity and key checks of rules 5 and 6, so a kind's more

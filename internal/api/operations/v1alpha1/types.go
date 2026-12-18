@@ -172,7 +172,7 @@ type ActiveOperation struct {
 	Creator            Creator        `json:"creator"`
 	// Site is the site that served the Device at admission. Only that site
 	// runs the operation and reports its result, also after the Device moves
-	// to another site. It is empty when no one site served the Device.
+	// to another site. It is empty when an earlier coordinator admitted it.
 	Site string `json:"site,omitempty"`
 	// Stop is set once the coordinator stops the operation. It is set once
 	// and never removed while the operation is active.

@@ -31,3 +31,25 @@ func TestAdmissionRecordsTheSiteAndRaisesTheFenceAcrossAMove(t *testing.T) {
 		e.settle(device.Name)
 	}
 }
+
+func TestAnOperationWaitsUntilASiteServesTheDevice(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-unplaced", uid(788), fmt.Sprintf("%064x", 788))
+	serve := func(cells ...string) {
+		e.sites.mu.Lock()
+		defer e.sites.mu.Unlock()
+		e.sites.serving[device.Name] = cells
+	}
+	serve()
+	operation := e.staffOp(device, "waits")
+	e.settle(device.Name)
+	e.requirePhase(operation, ops.PhasePending, ReasonDeviceUnplaced)
+	if state := e.custody(device.Name).Spec; state.ActiveOperation != nil {
+		t.Fatalf("admitted with no site: %+v", state.ActiveOperation)
+	}
+	serve("cell-a")
+	e.settle(device.Name)
+	if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != operation.Name || active.Site != "cell-a" {
+		t.Fatalf("after a site serves the Device, the active operation = %+v", active)
+	}
+}
