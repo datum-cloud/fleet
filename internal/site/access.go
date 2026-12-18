@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -274,43 +273,10 @@ func (a RedfishAccess) inNetworks(endpoint string) *custody.Refusal {
 		}
 		return nil
 	}
-	address, ok := endpointAddress(endpoint)
-	if ok && slices.ContainsFunc(a.Networks, func(network netip.Prefix) bool { return network.Contains(address) }) {
+	if redfish.Networks(a.Networks).Contains(endpoint) {
 		return nil
 	}
 	return &custody.Refusal{Reason: ReasonNotEnrolled, Message: "the BMC endpoint is outside this site's management networks"}
-}
-
-func endpointAddress(endpoint string) (netip.Addr, bool) {
-	canonical, err := redfish.ParseEndpoint(endpoint)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	u, err := url.Parse(canonical)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	address, err := netip.ParseAddr(u.Hostname())
-	return address, err == nil
-}
-
-// ParseNetworks reads a comma-separated list of management networks in CIDR
-// form, such as "192.0.2.0/24,198.51.100.0/25". Each must be an IPv4 network
-// written with its host bits zero, and none may span every address.
-func ParseNetworks(value string) ([]netip.Prefix, error) {
-	var networks []netip.Prefix
-	for _, field := range strings.Split(value, ",") {
-		field = strings.TrimSpace(field)
-		if field == "" {
-			continue
-		}
-		network, err := netip.ParsePrefix(field)
-		if err != nil || !network.Addr().Is4() || network != network.Masked() || network.Bits() == 0 {
-			return nil, fmt.Errorf("%q is not an IPv4 network in CIDR form, such as 192.0.2.0/24", field)
-		}
-		networks = append(networks, network)
-	}
-	return networks, nil
 }
 
 // snapshotTarget refuses a target the admitted snapshot does not fully name,

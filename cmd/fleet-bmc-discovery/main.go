@@ -48,6 +48,9 @@ func run(ctx context.Context, configPath, capture string, once bool) error {
 	if err != nil {
 		return err
 	}
+	if len(config.BMCNetworks) == 0 {
+		ctrl.Log.Info("bmcNetworks is unset: discovery is unrestricted and connects to any BMC address a Device names")
+	}
 	milo, err := clientcmd.BuildConfigFromFlags("", config.MiloKubeconfig)
 	if err != nil {
 		return fmt.Errorf("Milo project kubeconfig: %w", err)

@@ -44,9 +44,40 @@ func (b RedfishBMC) Inventory(ctx context.Context, endpoint, user, password, pin
 	return c.Inventory(ctx)
 }
 
+// limited is a BMC that connects to no endpoint outside networks.
+type limited struct {
+	BMC
+	networks redfish.Networks
+}
+
+func (l limited) Probe(ctx context.Context, endpoint string) (redfish.Certificate, redfish.ServiceRoot, error) {
+	if !l.networks.Contains(endpoint) {
+		return redfish.Certificate{}, redfish.ServiceRoot{}, redfish.ErrOutsideNetworks
+	}
+	return l.BMC.Probe(ctx, endpoint)
+}
+
+func (l limited) Inventory(ctx context.Context, endpoint, user, password, pin string) (redfish.Inventory, error) {
+	if !l.networks.Contains(endpoint) {
+		return redfish.Inventory{}, redfish.ErrOutsideNetworks
+	}
+	return l.BMC.Inventory(ctx, endpoint, user, password, pin)
+}
+
+// limit keeps bmc inside the configured management networks. Without any, bmc
+// connects to every endpoint.
+func limit(c Config, bmc BMC) (BMC, error) {
+	networks, err := c.networks()
+	if err != nil || networks == nil {
+		return bmc, err
+	}
+	return limited{BMC: bmc, networks: networks}, nil
+}
+
 // Condition reasons.
 const (
 	ReasonEndpointInvalid       = "EndpointInvalid"
+	ReasonOutsideNetworks       = "OutsideManagementNetworks"
 	ReasonConnectFailed         = "ConnectFailed"
 	ReasonServiceRootRead       = "ServiceRootRead"
 	ReasonServiceRootUnreadable = "ServiceRootUnreadable"
@@ -127,6 +158,11 @@ func contact(ctx context.Context, bmc BMC, endpoint string, cred Credential, cre
 			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonEndpointInvalid, msg))
 	}
 	cert, root, err := bmc.Probe(ctx, canonical)
+	if errors.Is(err, redfish.ErrOutsideNetworks) {
+		msg := "spec.bmc.endpoint is outside the management networks configured for discovery; the BMC was not contacted"
+		return set(cond(inventory.ConditionReachable, metav1.ConditionFalse, ReasonOutsideNetworks, msg), notAttempted,
+			cond(inventory.ConditionDiscovered, metav1.ConditionFalse, ReasonOutsideNetworks, msg+"; earlier observations are retained"))
+	}
 	if errors.Is(err, redfish.ErrNoHandshake) || (err != nil && cert.PublicKeySHA256 == "") {
 		a.uncertain = true
 		return set(cond(inventory.ConditionReachable, metav1.ConditionFalse, ReasonConnectFailed, "no TLS handshake completed with the BMC endpoint"), notAttempted,

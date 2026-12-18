@@ -37,6 +37,13 @@ func Capture(ctx context.Context, c Config, devices, secrets client.Reader, devi
 	if index < 0 || list.Items[index].Spec.BMC == nil {
 		return fmt.Errorf("Device %s does not exist or has no BMC", device)
 	}
+	networks, err := c.networks()
+	if err != nil {
+		return err
+	}
+	if networks != nil && !networks.Contains(list.Items[index].Spec.BMC.Endpoint) {
+		return fmt.Errorf("Device %s: %w", device, redfish.ErrOutsideNetworks)
+	}
 	var secretList corev1.SecretList
 	if err := secrets.List(ctx, &secretList, client.InNamespace(c.CredentialNamespace), client.MatchingLabels{CredentialLabel: "true"}); err != nil {
 		return fmt.Errorf("list credential Secrets: %w", err)

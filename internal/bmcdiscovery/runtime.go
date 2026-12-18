@@ -54,6 +54,10 @@ func NewScheme() (*runtime.Scheme, error) {
 // namespace. There is no leader election: run exactly one replica. Each option
 // edits the manager's options last.
 func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc BMC, options ...func(*manager.Options)) (manager.Manager, error) {
+	bmc, err := limit(c, bmc)
+	if err != nil {
+		return nil, err
+	}
 	namespaces := map[string]cache.Config{}
 	for _, ns := range c.DeviceNamespaces {
 		namespaces[ns] = cache.Config{}
@@ -210,6 +214,10 @@ type OnceResult struct {
 // Config.Concurrency, and writes the statuses it would have written to out as
 // JSON. It writes nothing to Milo: the Device client is used for reads only.
 func RunOnce(ctx context.Context, c Config, devices, secrets client.Reader, bmc BMC, out io.Writer) error {
+	bmc, err := limit(c, bmc)
+	if err != nil {
+		return err
+	}
 	var all []inventory.Device
 	for _, ns := range c.DeviceNamespaces {
 		var list inventory.DeviceList
