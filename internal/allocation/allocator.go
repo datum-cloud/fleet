@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -55,6 +56,9 @@ var (
 	ErrCustodyLost = errors.New("the allocation no longer holds its Device")
 	// ErrPredecessor means an Installation does not follow the current one.
 	ErrPredecessor = errors.New("the installation does not name the current installation as its predecessor")
+	// ErrInstalling means another installation for the same allocation has
+	// not ended, so no new one is created yet.
+	ErrInstalling = errors.New("another installation for the allocation has not finished")
 	// ErrUnsupported means a request Fleet cannot act on, such as an
 	// Installation whose image or bootstrap data the caller did not resolve.
 	ErrUnsupported = errors.New("unsupported request")
@@ -158,6 +162,22 @@ type Request struct {
 	// server stays with its Machine when its capacity's Location changes.
 	Location  string
 	Authority fleetv1.AllocationAuthority
+	// MachineGeneration, RestartRequest and PowerState are the Machine's
+	// generation, spec.restartRequest and spec.powerState as the caller read
+	// them. A new allocation records them, so the restart and power requests
+	// the Machine already carried when it was bound cause nothing on an
+	// adopted server. Adopted capacity binds only a request that names the
+	// generation.
+	MachineGeneration int64
+	RestartRequest    string
+	PowerState        string
+	// Installations are the names of the Installations that name the Machine,
+	// read from the consumer project past any cache just before the bind
+	// (see ListInstallations). A new adopted allocation records them, and
+	// installs none of them. Adopted capacity binds only a request that
+	// carries them; nil is not an empty list. One created after this read is
+	// covered by RecordInstallationsAfterBind.
+	Installations *[]string
 }
 
 func (r Request) accepted() bool {
@@ -190,10 +210,11 @@ type Allocator struct {
 	BootInterface string
 	TargetDisks   []string
 	PhysicalHTTPS bool
-	// UnverifiedHandoff binds a physical server without a verified wipe.
-	// The site has no worker that wipes physical drives yet, so no server
-	// can show one. The allocation then records no clean handoff, and the
-	// coordinator admits its installations only under the same setting.
+	// UnverifiedHandoff binds a physical server that nobody has held yet
+	// without a verified wipe: only a release makes one, so a new server
+	// can show none. The allocation then records no clean handoff, and the
+	// coordinator admits its installations only under the same setting. A
+	// server with an earlier holder needs the wipe whatever this says.
 	UnverifiedHandoff bool
 	// AllocationOnly names the Devices this allocator binds without boot
 	// or install inputs. Their allocations pin neither, so no installation
@@ -241,6 +262,10 @@ var ErrNoWipeMethod = errors.New("allocation: the site offers no network boot, t
 // delivery declaration, so no method is selected yet.
 var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported its delivery methods")
 
+// ErrSiteUnreachable means a serving site could not be asked for its delivery
+// declaration. It wraps the cause, which can name the site's address.
+var ErrSiteUnreachable = errors.New("allocation: a serving site could not be reached")
+
 // selectDelivery reads the Device and its custody and selects the method an
 // installation records.
 func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
@@ -251,7 +276,7 @@ func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.Mach
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	if err != nil {
-		return ops.DeliveryInput{}, err
+		return ops.DeliveryInput{}, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
 	}
 	if !known {
 		return ops.DeliveryInput{}, ErrDeliveryUnknown
@@ -334,16 +359,30 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 		if !request.accepted() {
 			return nil, ErrNotAccepted
 		}
-		candidate, device, hardware, err := a.candidate(ctx, request, tried)
-		if errors.Is(err, ErrInsufficientCapacity) && uncovered != nil {
-			return nil, fmt.Errorf("%w; skipped: %w", err, uncovered)
-		}
+		// A reserved-only Machine binds its project's adopted capacity
+		// first, skipping the offer; nothing else ever binds it.
+		candidate, device, hardware, adoptionSkipped, err := a.adoptedCandidate(ctx, request, tried)
 		if err != nil {
 			return nil, err
 		}
+		if candidate == nil && len(AdoptionWaits(adoptionSkipped)) > 0 {
+			// The project's adopted server is only temporarily blocked.
+			// The Machine waits for it rather than binding another
+			// reserved server in its place.
+			return nil, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, errors.Join(uncovered, adoptionSkipped))
+		}
+		if candidate == nil {
+			candidate, device, hardware, err = a.candidate(ctx, request, tried)
+			if skipped := errors.Join(uncovered, adoptionSkipped); errors.Is(err, ErrInsufficientCapacity) && skipped != nil {
+				return nil, fmt.Errorf("%w; skipped: %w", err, skipped)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
 		tried[candidate.Name] = true
 		allocation, err = a.newAllocation(ctx, request, candidate, device, hardware, claim)
-		if errors.Is(err, ErrCleaningUncovered) || errors.Is(err, ErrPhysicalInputs) {
+		if errors.Is(err, ErrCleaningUncovered) || errors.Is(err, ErrPhysicalInputs) || errors.Is(err, ErrAdoptionBlocked) {
 			// Capacity without a usable cleaning policy is not eligible.
 			// Nothing was claimed; try the next candidate, and report why
 			// if none is left.
@@ -362,6 +401,10 @@ func (a *Allocator) Allocate(ctx context.Context, request Request) (*fleetv1.Mac
 // claim claims custody for an existing allocation. It returns true when the
 // allocation holds its Device. An allocation that never held it is deleted
 // when another holder took the Device, so the caller selects again.
+//
+// A claim that returns an error may still have been stored, with only its
+// answer lost. It is undone at once if the allocation is over, because a retry
+// finds the Device already held and cannot tell that nothing ran.
 func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	switch allocation.Status.Phase {
 	case fleetv1.AllocationReleasing, fleetv1.AllocationReleased:
@@ -373,39 +416,118 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	// races an allocation onto it and a recreated Device inherits nothing.
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		usable, err := a.capacityUsable(ctx, allocation)
-		if err != nil {
+		if err != nil && !errors.Is(err, errStorageUnread) {
 			return false, err
 		}
 		if !usable && !a.holds(ctx, allocation) {
+			if err != nil {
+				return false, err
+			}
 			return false, a.withdraw(ctx, allocation)
 		}
 	}
 	uid := types.UID(allocation.Labels[fleetv1.LabelDeviceUID])
+	var free *ops.DeviceCustody
+	took := func(before *ops.DeviceCustody) { free = before }
 	var err error
-	if allocation.Spec.HTTPSInstall != nil {
+	// An adopted server is claimed with no clean handoff: its disks hold
+	// its own consumer's workload, not another tenant's.
+	if allocation.Spec.HTTPSInstall != nil && !allocation.Spec.Adopted() {
 		proof := allocation.Spec.CleanHandoff
 		switch {
 		case proof != nil:
-			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence)
+			err = a.Custody.ClaimAfterWipe(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, proof.Wipe, proof.Fence, took)
 		case a.UnverifiedHandoff:
-			err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+			err = a.Custody.ClaimNeverHeld(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 		default:
 			return false, ErrPhysicalInputs
 		}
 	} else {
-		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name)
+		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 	}
 	switch {
 	case err == nil:
-		return true, a.setPhase(ctx, allocation, fleetv1.AllocationActive)
+		err := a.activate(ctx, allocation, free)
+		return err == nil, err
 	case !errors.Is(err, custody.ErrUnavailable):
+		if free != nil {
+			err = errors.Join(err, a.Custody.Unclaim(ctx, free, allocation.Name))
+		}
 		return false, err
 	case allocation.Status.Phase == fleetv1.AllocationActive:
 		return false, ErrCustodyLost
 	}
+	log.FromContext(ctx).Info("custody refused the claim", "allocation", allocation.Name, "device", allocation.Spec.DeviceRef.Name, "error", err.Error())
 	// No effect ran under this allocation: it never held the Device.
 	return false, a.withdraw(ctx, allocation)
 }
+
+// activate makes an allocation that custody now names Active. The claim rests
+// on the allocation as it was read, and another manager, or a reclaim, may
+// have released it since. So the allocation is read again after the claim: a
+// claim made for an allocation that is already Released or deleted is undone,
+// because nothing else would free the server. One that is still Releasing is
+// left to its release, which looks at custody again when it ends. The name of
+// a deleted allocation can be in use again for another Device, and that
+// allocation is not the one claimed for. In use again for the same Device, it
+// takes the claim over first, so an undo that is still running leaves the
+// Device to it.
+//
+// The quota of a Released allocation is returned here, because this pass may
+// have reserved it again after the release returned it. The quota of a deleted
+// allocation stays: a withdrawn allocation is deleted too, while its Machine is
+// live. ReleaseMachine returns it once the Machine is not.
+//
+// free is custody as the claim found it, or nil when the allocation already
+// held the Device.
+func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAllocation, free *ops.DeviceCustody) error {
+	if free == nil && allocation.Status.Phase == fleetv1.AllocationActive {
+		return nil
+	}
+	var err error
+	for range maxActivations {
+		current := &fleetv1.MachineAllocation{}
+		err = a.Provider.Get(ctx, client.ObjectKeyFromObject(allocation), current)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		released := current.Status.Phase == fleetv1.AllocationReleased
+		if err != nil || released || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
+			if free != nil {
+				if err := a.Custody.Unclaim(ctx, free, allocation.Name); err != nil {
+					return err
+				}
+			}
+			if released {
+				if err := a.releaseQuota(ctx, allocation, Owner(allocation)); err != nil {
+					return err
+				}
+			}
+			return ErrReleased
+		}
+		if current.Status.Phase == fleetv1.AllocationReleasing {
+			return ErrReleased
+		}
+		if current.Status.Phase != fleetv1.AllocationActive && (free == nil || current.UID != allocation.UID) {
+			if err := a.Custody.TakeOver(ctx, current.Spec.DeviceRef.Name, current.Name, current.UID); err != nil {
+				return err
+			}
+		}
+		if err = a.setPhase(ctx, current, fleetv1.AllocationActive); err == nil {
+			*allocation = *current
+			return nil
+		} else if !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// maxActivations bounds how often activate reads an allocation that keeps
+// changing. The caller retries after that.
+const maxActivations = 5
+
+var errStorageUnread = errors.New("waiting for discovery to read the server's storage")
 
 // withdraw deletes an allocation that never held its Device.
 func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAllocation) error {
@@ -430,7 +552,17 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
-	if machine.Spec.AllocationPolicy != "Enabled" || !machine.DeletionTimestamp.IsZero() || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly || allocation.Spec.ReservedOnly) {
+	if !machine.Spec.HasDevice() || machine.Spec.DeviceName() != allocation.Spec.DeviceRef.Name || !machine.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	// An adopted allocation needs the capacity to adopt exactly what it
+	// pinned. Any other allocation needs Enabled capacity that adopts
+	// nobody: adopted capacity is never offered.
+	if allocation.Spec.Adopted() {
+		if !adoptionUsable(machine, allocation) {
+			return false, nil
+		}
+	} else if machine.Spec.AllocationPolicy != "Enabled" || machine.Spec.Adoption != nil || !reservedFor(machine, allocation.Spec.ConsumerRef, allocation.Spec.AllocationOnly || allocation.Spec.ReservedOnly) {
 		return false, nil
 	}
 	device := &inventory.Device{}
@@ -441,8 +573,11 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	}
 	if allocation.Spec.HTTPSInstall != nil {
 		target := machine.Spec.HTTPSInstall
-		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceRef.Name != device.Name {
+		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceName() != device.Name {
 			return false, nil
+		}
+		if read := cleaning.StorageUnread(device); read != nil {
+			return false, fmt.Errorf("%w: %s", errStorageUnread, read.Message)
 		}
 		drives, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 		if err != nil || !slices.Equal(drives, allocation.Spec.Drives) {
@@ -477,7 +612,7 @@ func reservedFor(machine *fleetv1.MachineCapacity, consumer fleetv1.TypedReferen
 }
 
 func (a *Allocator) allocationOnly(capacity *fleetv1.MachineCapacity) bool {
-	return (a.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (a.AllocationOnly != nil && a.AllocationOnly(capacity.Spec.DeviceRef.Name))
+	return (a.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (a.AllocationOnly != nil && capacity.Spec.HasDevice() && a.AllocationOnly(capacity.Spec.DeviceName()))
 }
 
 // holds reports whether custody already names the allocation, as after a
@@ -534,7 +669,11 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 	var uncovered error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
-		if tried[capacity.Name] || capacity.Spec.AllocationPolicy != "Enabled" || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
+		// Planned capacity, with no Device attached, is never a candidate, and
+		// neither is capacity that predates the slot model.
+		// Adopted capacity binds only a reserved-only Machine of its
+		// project, never through the search.
+		if tried[capacity.Name] || !capacity.Spec.HasSlot() || !capacity.Spec.HasDevice() || capacity.Spec.AllocationPolicy != "Enabled" || capacity.Spec.Adoption != nil || !capacity.DeletionTimestamp.IsZero() || !selector.Matches(labels.Set(capacity.Labels)) {
 			continue
 		}
 		if !inLocation(capacity, request.Location) {
@@ -544,7 +683,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 			continue
 		}
 		device := &inventory.Device{}
-		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: capacity.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+		if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: capacity.Spec.DeviceName()}, device); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
@@ -611,7 +750,7 @@ func inLocation(capacity *fleetv1.MachineCapacity, location string) bool {
 // incarnation, holder None and no active operation.
 func Free(state *ops.DeviceCustody, device *inventory.Device) bool {
 	spec := state.Spec
-	return state.DeletionTimestamp.IsZero() && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
+	return !custody.Ending(state) && state.Labels[ops.LabelDeviceUID] == string(device.UID) && spec.Holder.Type == ops.HolderNone &&
 		spec.ActiveOperation == nil && inventory.LifecycleOf(device) == inventory.DeviceActive
 }
 
@@ -625,12 +764,36 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	// accounts for none of its drives.
 	bootInterface, targetDisks := a.BootInterface, slices.Clone(a.TargetDisks)
 	drives := []ops.ManifestDrive{}
-	allocationOnly := a.allocationOnly(capacity)
+	// An adopted allocation is never allocation-only: it pins the cleaning
+	// policy, the drive manifest and a boot interface, so its release
+	// always wipes. It pins an install target only from the HTTPS install
+	// target staff declared for the server, never from the allocator's
+	// global target disks, which name disks of servers Fleet provisioned.
+	// It pins no clean handoff.
+	var adoption *fleetv1.MachineAdoption
+	if capacity.Spec.Adoption != nil {
+		pinned := *capacity.Spec.Adoption
+		adoption = &pinned
+	}
+	allocationOnly := adoption == nil && a.allocationOnly(capacity)
 	var physical *ops.HTTPSInstallInput
 	var handoff *fleetv1.CleanHandoff
-	if allocationOnly {
+	switch {
+	case adoption != nil:
+		drives, err = cleaning.Manifest(policy.Spec, cleaning.StorageOf(device))
+		if err != nil {
+			return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
+		}
+		if len(drives) == 0 {
+			return nil, fmt.Errorf("%w: capacity %s: discovery reports no drive to wipe at release", ErrCleaningUncovered, capacity.Name)
+		}
+		if bootInterface, err = a.adoptedBoot(capacity); err != nil {
+			return nil, err
+		}
+		targetDisks = nil
+	case allocationOnly:
 		bootInterface, targetDisks = "", nil
-	} else {
+	default:
 		// The manifest pins every drive the server has now. A server with a
 		// drive the policy cannot clean, or storage discovery has not
 		// reported, is not covered.
@@ -639,20 +802,28 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			return nil, fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
 		}
 	}
-	if !allocationOnly && a.PhysicalHTTPS {
+	switch {
+	case allocationOnly:
+	case a.PhysicalHTTPS:
 		physical, err = pinPhysicalTarget(capacity.Spec.HTTPSInstall, device, drives)
 		if err != nil {
 			return nil, fmt.Errorf("%w: capacity %s: %v", ErrPhysicalInputs, capacity.Name, err)
 		}
 		bootInterface = capacity.Spec.HTTPSInstall.BootInterface
-		if !a.UnverifiedHandoff {
+		// A clean handoff proves a server was wiped of the last tenant's
+		// data. An adopted server holds its own consumer's workload, and
+		// wiping it would destroy that workload.
+		if adoption == nil {
 			handoff, err = a.cleanHandoff(ctx, device, policy, drives)
+			if errors.Is(err, ErrPhysicalInputs) && a.UnverifiedHandoff {
+				err = a.neverHeld(ctx, device, err)
+			}
 			if err != nil {
 				return nil, err
 			}
 		}
 		targetDisks = []string{httpsboot.TargetDisk(capacity.Spec.HTTPSInstall.TargetDiskSerial)}
-	} else {
+	default:
 		for _, disk := range targetDisks {
 			if !slices.ContainsFunc(drives, func(d ops.ManifestDrive) bool { return d.Name == disk }) {
 				return nil, fmt.Errorf("%w: capacity %s has no drive %s to install on", ErrCleaningUncovered, capacity.Name, disk)
@@ -673,6 +844,12 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 	}
 	labels := request.Machine.labels()
 	labels[fleetv1.LabelDeviceUID] = string(device.UID)
+	// Only an adopted server may already run what the Machine's powerState
+	// would change.
+	initialPower := ""
+	if adoption != nil {
+		initialPower = request.PowerState
+	}
 	allocation := &fleetv1.MachineAllocation{
 		ObjectMeta: metav1.ObjectMeta{Name: Name(request.Machine), Namespace: a.Namespace, Labels: labels},
 		Spec: fleetv1.MachineAllocationSpec{
@@ -686,6 +863,7 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 				MachineProfileRef:  fleetv1.ContentReference{Name: request.Profile.Name, Generation: request.Profile.Generation, Digest: profileDigest},
 				CPU:                request.Profile.Spec.CPU,
 				Memory:             request.Profile.Spec.Memory,
+				Access:             request.Offering.Spec.Access,
 			},
 			Hardware:       hardware,
 			HTTPSInstall:   physical,
@@ -696,10 +874,19 @@ func (a *Allocator) newAllocation(ctx context.Context, request Request, capacity
 			BootInterface:  bootInterface,
 			TargetDisks:    targetDisks,
 			AllocationOnly: allocationOnly,
+			Adoption:       adoption,
+			// What the Machine asked for when it was bound: an adopted
+			// server serves only what it asks for afterwards.
+			MachineGeneration:     request.MachineGeneration,
+			InitialRestartRequest: request.RestartRequest,
+			InitialPowerState:     initialPower,
 			// Recorded so that the claim checks the reservation again from
 			// the allocation alone, whatever the offering says by then.
 			ReservedOnly: request.Offering.Spec.Capacity.ReservedOnly,
 		},
+	}
+	if adoption != nil {
+		allocation.Spec.InstallationsAtBind = request.Installations
 	}
 	if claim != "" {
 		allocation.Spec.QuotaClaimRef = &fleetv1.LocalReference{Name: claim}
@@ -723,8 +910,15 @@ type Installation struct {
 	// set exactly when the Installation names one.
 	Bootstrap    *sealed.Payload
 	Installation *fleetv1.Installation
+	// Consumer reads the consumer project past any cache. An adopted
+	// allocation that has not recorded the Installations seen after its bind
+	// lists them through it. Without it such an allocation installs nothing.
+	Consumer client.Reader
 	// Current is the Machine's current installation, or empty.
 	Current string
+	// History is the allocation's other installations, as History returned
+	// them. Nil makes Install read them.
+	History *History
 	// Image is the provider image the catalog resolved for the
 	// Installation. Install checks it against the allocation's hardware
 	// and retains its digest on the operation.
@@ -738,8 +932,16 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if allocation.Spec.AllocationOnly {
 		return nil, ErrAllocationOnly
 	}
+	if allocation.Spec.Adopted() && len(allocation.Spec.TargetDisks) == 0 {
+		return nil, ErrAdoptedNoTarget
+	}
 	if allocation.Status.Phase != fleetv1.AllocationActive {
 		return nil, ErrReleased
+	}
+	if allocation.Spec.Adopted() {
+		if err := a.checkCreatedAfterBind(ctx, allocation, request); err != nil {
+			return nil, err
+		}
 	}
 	if (installation.Spec.BootstrapConfigRef != nil) != (request.Bootstrap != nil) {
 		return nil, fmt.Errorf("%w: the bootstrap data is not read", ErrUnsupported)
@@ -750,7 +952,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	image := request.Image
 	if image.Name == "" || image.Definition.Digest == "" {
-		return nil, fmt.Errorf("%w: the image is not resolved", ErrUnsupported)
+		return nil, fmt.Errorf("%w: %w: the image is not resolved", ErrUnsupported, ErrImageUnusable)
 	}
 	hardware := allocation.Spec.Hardware
 	if allocation.Spec.HTTPSInstall != nil && hardware.Firmware == nil {
@@ -780,13 +982,32 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	// An existing installation keeps the delivery and boot address it was
 	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
-	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing); err == nil {
+	err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing)
+	if err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
 		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	history := request.History
+	if history == nil {
+		if history, err = a.History(ctx, allocation, name); err != nil {
+			return nil, err
+		}
+	}
+	if history.Unended != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInstalling, history.Unended.Name)
+	}
+	// Current is what the caller read on the Machine, which can be behind
+	// what the server runs. An installation made before its Installation's
+	// name was recorded is not compared here.
+	if history.Current != nil {
+		if recorded := history.Current.Annotations[ops.AnnotationInstallationName]; recorded != "" && recorded != request.Current {
+			return nil, ErrPredecessor
+		}
+	}
+	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(history.Last)}
 	delivery, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
@@ -837,6 +1058,47 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return nil, err
 	}
 	return operation, nil
+}
+
+// History is what an allocation's installations did to its server.
+type History struct {
+	// Current is the installation the server runs, or nil.
+	Current *ops.DeviceInstallation
+	// Last is the last that ended and may have changed the server, or nil.
+	// It is Current unless a later one failed.
+	Last *ops.DeviceInstallation
+	// Unended is one that has not ended, or nil.
+	Unended *ops.DeviceInstallation
+}
+
+// History reads the allocation's installations. It leaves out the one named
+// except, which a concurrent request for the same Installation may have
+// created since the caller looked it up. A list cannot keep two callers from
+// both creating an installation; custody admission, which checks the
+// predecessor each records, decides between them.
+func (a *Allocator) History(ctx context.Context, allocation *fleetv1.MachineAllocation, except string) (*History, error) {
+	var list ops.DeviceInstallationList
+	if err := a.Provider.List(ctx, &list, client.InNamespace(a.Namespace), client.MatchingLabels(operationLabels(allocation))); err != nil {
+		return nil, err
+	}
+	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
+	history := &History{Current: custody.CurrentInstallation(list.Items, allocation.Name), Last: custody.LastRun(list.Items, allocation.Name)}
+	for index := range list.Items {
+		operation := &list.Items[index]
+		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {
+			history.Unended = operation
+		}
+	}
+	return history, nil
+}
+
+// SkewMargin is how far apart the API server's clock and the coordinator's
+// may be.
+func (a *Allocator) SkewMargin() time.Duration {
+	if a.Custody == nil {
+		return custody.DefaultSkewMargin
+	}
+	return a.Custody.SkewMargin()
 }
 
 // sameInstallation returns an existing installation only if it is the one

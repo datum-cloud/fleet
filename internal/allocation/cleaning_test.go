@@ -1,6 +1,7 @@
 package allocation
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -216,11 +218,93 @@ func TestReleaseWaitsWhileADriveCannotBeCleaned(t *testing.T) {
 	if err := e.admin.List(e.ctx, wipes); err != nil || len(wipes.Items) != 0 {
 		t.Fatalf("no wipe may exist while a drive cannot be cleaned: %d, %v", len(wipes.Items), err)
 	}
+	// Each cause replaces the one before, and goes once the drive can be wiped,
+	// also while what the site offers is not known, when no wipe is made.
+	sites := e.allocator.Sites
+	stops := func(reason string, want error) {
+		t.Helper()
+		if _, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); !errors.Is(err, want) {
+			t.Fatalf("release = %v, want %v", err, want)
+		}
+		e.requireStopped(allocation, reason, "")
+	}
+	e.allocator.Sites = undeclared{sites}
+	stops(custody.ReasonDriveMissing, ErrCleaningBlocked)
 	setDrives(saved)
+	stops("", ErrDeliveryUnknown)
+	another := slices.Clone(saved)
+	another[0].Model = "another model"
+	setDrives(another)
+	stops(custody.ReasonDriveUncovered, ErrCleaningBlocked)
+	setDrives(saved)
+	stops("", ErrDeliveryUnknown)
+	// Without a way to boot a wipe, a missing drive is not what stops it.
+	setDrives(nil)
+	e.allocator.Sites = offering{Sites: sites, methods: []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia, Addresses: ops.AddressesDataNetwork, MediaService: "https://192.0.2.10:8443"}}}
+	stops(custody.ReasonNoWipeMethod, ErrNoWipeMethod)
+	version := allocation.ResourceVersion
+	e.allocator.Sites = undeclared{sites}
+	stops(custody.ReasonNoWipeMethod, ErrDeliveryUnknown)
+	if allocation.ResourceVersion != version {
+		t.Fatal("an unknown declaration changed the condition")
+	}
+	// The grace starts once a wipe could be made.
+	later := time.Now().Add(time.Hour)
+	e.allocator.Now = func() time.Time { return later }
+	e.allocator.Sites = sites
+	stops(custody.ReasonDriveMissing, ErrCleaningBlocked)
+	if since := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning).LastTransitionTime; !since.Time.Equal(later.Truncate(time.Second)) {
+		t.Fatalf("the grace runs from %s, want %s", since, later)
+	}
+	// A plan that covers no drive proves nothing for a physical server.
+	for range 2 {
+		version = allocation.ResourceVersion
+		bare := *allocation
+		bare.Spec.Drives, bare.Spec.HTTPSInstall = nil, &ops.HTTPSInstallInput{}
+		if cleaned, err := e.allocator.startWipe(e.ctx, &bare, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, 1), Step: 1}); cleaned || !errors.Is(err, ErrCleaningBlocked) {
+			t.Fatalf("start wipe = %v, %v", cleaned, err)
+		}
+		e.requireStopped(allocation, custody.ReasonNoDriveToWipe, "no drive")
+	}
+	if allocation.ResourceVersion != version {
+		t.Fatal("a retry that changes nothing wrote the allocation")
+	}
+	e.allocator.Sites = undeclared{sites}
+	setDrives(saved)
+	stops("", ErrDeliveryUnknown)
+	// Nor does a wipe whose evidence names no serial number.
+	weak := *allocation
+	weak.Spec.HTTPSInstall, weak.Status.Wipe = &ops.HTTPSInstallInput{}, &fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, 1), Step: 1}
+	releaser := e.allocator.Releaser
+	e.allocator.Releaser = weakWipe{releaser}
+	if cleaned, err := e.allocator.clean(e.ctx, e.custody(device.Name), &weak); cleaned || !errors.Is(err, ErrWipeFailed) {
+		t.Fatalf("clean = %v, %v", cleaned, err)
+	}
+	e.allocator.Releaser = releaser
+	e.requireStopped(allocation, custody.ReasonWipeUnproven, "")
+	allocation.Status.Wipe = nil
+	if err := e.admin.Status().Update(e.ctx, allocation); err != nil {
+		t.Fatal(err)
+	}
+	e.allocator.Sites = sites
 	e.release(allocation, machine(1))
 	if apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning) != nil {
 		t.Fatal("the Cleaning condition must clear once a wipe is planned")
 	}
+}
+
+// weakWipe answers every read of a wipe with one that succeeded and names its
+// drive, but no serial number.
+type weakWipe struct{ client.Client }
+
+func (c weakWipe) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	wipe, ok := object.(*ops.DeviceWipe)
+	if !ok {
+		return c.Client.Get(ctx, key, object, options...)
+	}
+	wipe.Name, wipe.Status.Phase = key.Name, ops.PhaseSucceeded
+	wipe.Status.Evidence = &runtime.RawExtension{Raw: []byte(`{"wipedDisks":["disk-0"]}`)}
+	return nil
 }
 
 // TestPlanMismatchSpendsNoWipeStep counts only failures that are not plan
@@ -314,6 +398,21 @@ func TestAWipeIsNeverPlannedForARecreatedDevice(t *testing.T) {
 	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: reference.Name}, &ops.DeviceWipe{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("no wipe may be created for a recreated Device: %v", err)
 	}
+	// Every retry of the release reaches the same stop, and writes nothing.
+	e.until("the release stops at the recreated Device", func() bool {
+		_, err := e.allocator.ReleaseMachine(e.ctx, machine(1))
+		return errors.Is(err, ErrCustodyLost)
+	})
+	e.requireStopped(allocation, custody.ReasonDeviceRecreated, "recorded again")
+	stopped := allocation.ResourceVersion
+	for range 3 {
+		if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); released || !errors.Is(err, ErrCustodyLost) {
+			t.Fatalf("release = %v, %v, want %v", released, err, ErrCustodyLost)
+		}
+	}
+	if e.requireStopped(allocation, custody.ReasonDeviceRecreated, "recorded again"); allocation.ResourceVersion != stopped {
+		t.Fatal("a retry that changes nothing wrote the allocation")
+	}
 }
 
 // TestADriveThatStaysMissingFailsTheWipeAndBlocksReuse creates the wipe once
@@ -333,18 +432,6 @@ func TestADriveThatStaysMissingFailsTheWipeAndBlocksReuse(t *testing.T) {
 	if err := e.admin.Status().Update(e.ctx, pulled); err != nil {
 		t.Fatal(err)
 	}
-	e.until("every wipe step fails for the missing drive", func() bool {
-		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
-			t.Fatal(err)
-		}
-		done, err := e.allocator.Release(e.ctx, allocation, machine(1))
-		if done {
-			t.Fatal("release finished with a drive that was never cleaned")
-		}
-		return errors.Is(err, ErrWipeFailed)
-	})
-	state := e.custody(device.Name)
-	if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) {
-		t.Fatalf("custody after the failed wipes: %+v", state.Spec)
-	}
+	e.releaseUntilWipeFails(allocation, machine(1), "release finished with a drive that was never cleaned")
+	e.requireReleaseStillOpen(device, allocation)
 }

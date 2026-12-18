@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -121,11 +124,11 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 	e.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
 
 	e.store = site.NewStore(nil)
-	runner := &site.Runner{Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
+	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Payloads: site.StorePayloads{Store: e.store}, Poll: 20 * time.Millisecond}
 	e.runner = runner
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, custody.NetworkBootOnly, func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {
@@ -208,7 +211,7 @@ func (e *env) server(n int) *inventory.Device {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"fleet.datumapis.com/hardware-model": "example"}}, Spec: inventory.DeviceSpec{
 		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://[2001:db8::%x]", n)},
+		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	e.create(device)
@@ -217,7 +220,7 @@ func (e *env) server(n int) *inventory.Device {
 		Hardware: &ops.InspectedHardware{BootMode: fleetv1.FirmwareUEFI, CPU: ops.InspectedCPU{Architecture: "amd64", Cores: 2}, Memory: "2Gi", Disks: []ops.InspectedDisk{{Name: "disk-0", Capacity: "2Gi"}}, Interfaces: []ops.InspectedInterface{{Name: "primary", MACAddress: mac}}}}
 	e.loop.Courier.Sites.Devices[name] = siteName
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
-		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+		Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: name}, DeviceRef: &fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	e.create(capacity)
 	if err := fixture.Discover(e.ctx, e.admin, fixture.Enrollment{namespace + "/" + name: e.enrollment[namespace+"/"+name]}, time.Now()); err != nil {
 		e.t.Fatal(err)
@@ -303,6 +306,67 @@ func (e *env) release(allocation *fleetv1.MachineAllocation, owner Machine) {
 		}
 		return released
 	})
+}
+
+// releaseUntilWipeFails repeats Release while the coordinator runs, until the
+// release stops at its last wipe step. A release that frees the server fails
+// the test with freed.
+func (e *env) releaseUntilWipeFails(allocation *fleetv1.MachineAllocation, owner Machine, freed string) {
+	e.t.Helper()
+	e.until("the release stops at the last wipe step", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+			e.t.Fatal(err)
+		}
+		released, err := e.allocator.Release(e.ctx, allocation, owner)
+		if released {
+			e.t.Fatal(freed)
+		}
+		if err != nil && !errors.Is(err, ErrWipeFailed) {
+			e.t.Logf("release: %v", err)
+		}
+		return errors.Is(err, ErrWipeFailed)
+	})
+}
+
+// requireEveryWipeStepFailed checks that each wipe step up to the bound ended
+// Failed for reason.
+func (e *env) requireEveryWipeStepFailed(allocation *fleetv1.MachineAllocation, reason string) {
+	e.t.Helper()
+	for step := int32(1); step <= maxWipeSteps; step++ {
+		wipe := &ops.DeviceWipe{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(allocation.Name, step)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Reason != reason {
+			e.t.Fatalf("wipe step %d = %+v, %v", step, wipe.Status, err)
+		}
+	}
+}
+
+// requireReleaseStillOpen checks that the Device is in Release with the
+// Cleaning gate open and the allocation Releasing.
+func (e *env) requireReleaseStillOpen(device *inventory.Device, allocation *fleetv1.MachineAllocation) {
+	e.t.Helper()
+	state := e.custody(device.Name)
+	if state.Spec.Holder.Type != ops.HolderRelease || !slices.Contains(state.Spec.Holder.OpenGates, ops.GateCleaning) || allocation.Status.Phase != fleetv1.AllocationReleasing {
+		e.t.Fatalf("holder = %+v, allocation %s", state.Spec.Holder, allocation.Status.Phase)
+	}
+}
+
+// requireStopped reads the allocation again and checks that its release says it
+// stopped for reason, or, with none, that it says nothing.
+func (e *env) requireStopped(allocation *fleetv1.MachineAllocation, reason, message string) {
+	e.t.Helper()
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil {
+		e.t.Fatal(err)
+	}
+	condition := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
+	if reason == "" {
+		if condition != nil {
+			e.t.Fatalf("condition = %+v, want none", condition)
+		}
+		return
+	}
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != reason || !strings.Contains(condition.Message, message) {
+		e.t.Fatalf("condition = %+v, want %s", condition, reason)
+	}
 }
 
 // sweepingSite is the simulator site's API, also keeping payloads the way

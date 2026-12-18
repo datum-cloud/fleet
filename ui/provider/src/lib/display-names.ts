@@ -22,7 +22,7 @@ export function displayLabel(record: Named): string {
   return recordedName(record) || record.metadata.name;
 }
 
-// Resource names that importers generate (`netbox-ca213d185ea9153b853f295e`),
+// Resource names that importers generate (`netbox-00000000000000000000295e`),
 // and UIDs. They identify a record but mean nothing to a reader. The test
 // applies to resource names only: a recorded display name is someone's choice
 // (a twelve-digit asset number) and is used as given. One that merely repeats
@@ -49,7 +49,8 @@ function chosenName(record: Named): string | undefined {
 
 /**
  * A MachineCapacity as people read it. Capacity records no name of its own,
- * and registered capacity is named from its Device's UID, so the server it
+ * and registered capacity is named from its slot, often an importer's
+ * generated DeviceClaim name, so the server it
  * stands for names it: the Device's display name when the capacity records the
  * Device incarnation it was registered for and this Device is it. Otherwise
  * the capacity's own name when it reads as human, then the Device's, then the

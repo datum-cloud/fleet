@@ -8,7 +8,7 @@ import { CircleDashed, Info } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Link, useLocation } from 'react-router';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { deviceUsage, offeringsFor, useDeviceCapacity, type DeviceCapacityRead, type Usage } from '../lib/device-capacity';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { capacityHref, machineHref, offeringHref, projectHref } from '../lib/links';
@@ -18,7 +18,10 @@ import { CreateCapacityDialog } from './create-capacity-dialog';
 import { SetLocationDialog } from './set-location-dialog';
 import { displayLabel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
-import { CapacityStateBadge, StatePopover } from './state-popover';
+import { ServerStateBadge, StatePopover } from './state-popover';
+import { recordView } from '../lib/server-page';
+import { STAGE_LABEL } from '../lib/server-status';
+import { SERVER_PAGE } from '../../../shared/wording';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
 export function pluginBase(pathname: string): string {
@@ -36,13 +39,21 @@ function Reasoned({ text, reason, className }: { text: ReactNode; reason?: strin
 }
 
 /**
- * The Servers page's own state badge for capacity, whose next step opens this
+ * Fleet's summary as the Servers page shows it, for capacity, whose next step opens this
  * page's Hardware & management tab; a server not registered as capacity gets
  * a badge of its own.
  */
-export function UsageBadge({ usage }: { usage: Usage }) {
+export function UsageBadge({ usage, records }: { usage: Usage; records?: { stage: keyof typeof STAGE_LABEL } }) {
   const tabHref = useTabHref();
-  if (usage.state) return <span className="inventory-usage-badge"><CapacityStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
+  // Without a current summary, the stage the records imply, marked as such, as the Server page's ladder shows it.
+  if (usage.state && !usage.state.current && records) {
+    const state = { ...usage.state, stage: records.stage, stageLabel: STAGE_LABEL[records.stage] };
+    return <span className="inventory-usage-badge" data-from="records">
+      <ServerStateBadge state={state} />
+      <span className="inventory-muted"> · {SERVER_PAGE.records.hint}</span>
+    </span>;
+  }
+  if (usage.state) return <span className="inventory-usage-badge"><ServerStateBadge state={usage.state} nextTo={usage.state.next ? tabHref('hardware') : undefined} /></span>;
   return (
     <span className="inventory-usage-badge">
       <StatePopover label={usage.label} badge={usage.tone} reason={usage.reason ?? usage.label} next={usage.next ? { text: usage.next } : undefined} testId="fleet-plugin-usage-state" data={{ state: usage.key }} />
@@ -95,19 +106,19 @@ function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapa
  * The capacity strip. `devices` is every listed Device, so a shared hardware
  * identity is found as the registration form finds it.
  */
-export function DeviceUsage({ device, devices }: { device: Device; devices: Device[] }) {
+export function DeviceUsage({ device, devices, types }: { device: Device; devices: Device[]; types: PhysicalRecord[] | undefined }) {
   const read = useDeviceCapacity(true);
   const { pathname } = useLocation();
   const base = pluginBase(pathname);
-  const own = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name)?.[0] : undefined;
+  const own = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name)?.[0] ?? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
   const projectLabel = useProjectLabels([own?.reservedFor, own?.machineProject]);
-  const entry = deviceUsage(device, read, devices, { projectLabel });
+  const entry = deviceUsage(device, read, devices, { projectLabel }, types);
   if (!entry) return null;
   return <dl className="inventory-fact-strip inventory-usage" aria-label="Sale" data-testid="fleet-plugin-device-usage">
     {entry.kind === 'pending' && <Fact label="Sale"><span className="inventory-muted" aria-busy="true">Checking…</span></Fact>}
     {entry.kind === 'unreadable' && <Fact label="Sale"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
-      <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>
+      <Fact label="Sale"><UsageBadge usage={entry.usage} records={recordView(device, entry.capacity)} /></Fact>
       <CapacityFacts capacity={entry.capacity} read={read} base={base} server={displayLabel(device)} />
     </>}
     {entry.kind === 'none' && <>

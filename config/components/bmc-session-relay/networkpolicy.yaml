@@ -1,0 +1,14 @@
+# The relay accepts connections on its one port and opens none: sites dial
+# out to it and connectors dial in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleet-bmc-session-relay
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: fleet-bmc-session-relay}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: 7443}
+  egress: []

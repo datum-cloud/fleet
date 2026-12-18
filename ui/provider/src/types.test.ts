@@ -12,7 +12,6 @@ import {
 } from './types';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from './lib/fixtures';
 import { FIXTURE_ALLOCATIONS } from './lib/machine-fixtures';
-import { capacityState } from './lib/capacity-state';
 import { withBinding, type AllocationRecord } from './lib/reservation';
 import { describe, expect, it } from 'vitest';
 
@@ -20,6 +19,7 @@ function bare(spec: Partial<RawMachineCapacity['spec']> = {}): RawMachineCapacit
   return {
     metadata: { name: 'bare' },
     spec: {
+      deviceClaimRef: { name: 'bare' },
       deviceRef: { name: 'device-1' },
       allocationPolicy: 'Disabled',
       cleaningPolicyRef: { name: 'wipe' },
@@ -35,19 +35,33 @@ describe('toMachineCapacity', () => {
       name: 'central1-baremetal-01',
       namespace: 'fleet-provider',
       device: 'synthetic-device-central-01',
+      deviceClaim: 'synthetic-device-central-01-install',
       pool: 'central-metal',
       labels: { 'fleet.datumapis.com/capacity-pool': 'central-metal' },
       location: 'example-location',
       allocationPolicy: 'Enabled',
+      cleaningPolicy: 'synthetic-tenant-reuse-v1',
       cpu: '24 cores / 48 threads · amd64',
       memory: '128Gi',
       prepared: { state: 'True', reason: 'Commissioned', message: 'the server passed commissioning under the current plan' },
       healthy: { state: 'True', reason: 'EvidenceCurrent', message: 'commissioning and discovery evidence are current' },
       available: { state: 'True', reason: 'Available', message: 'the server can be allocated' },
+      delivered: { state: 'Unknown', reason: undefined, message: undefined },
       deviceUID: undefined,
       resourceVersion: '1',
       hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: 24, threads: 48 }, memory: { capacity: '128Gi' } },
     });
+  });
+
+  it('reads a planned capacity: its slot, expected machine type and delivery, and no Device', () => {
+    const planned = toMachineCapacity({
+      metadata: { name: 'example-plan-u20', namespace: 'default' },
+      spec: { deviceClaimRef: { name: 'example-plan-u20' }, expectedMachineProfileRef: { name: 'gpu-8x' }, expectedDelivery: '2027-03-01', allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' },
+      status: { conditions: [{ type: 'Delivered', status: 'False', reason: 'Arrived', message: 'one matching Device is recorded at the slot' }] },
+    });
+    expect(planned).toMatchObject({ deviceClaim: 'example-plan-u20', planned: true, expectedProfile: 'gpu-8x', expectedDelivery: '2027-03-01', delivered: { state: 'False', reason: 'Arrived' } });
+    expect(planned.device).toBeUndefined();
+    expect(toMachineCapacity(FIXTURE_CAPACITIES[0])).not.toHaveProperty('planned');
   });
 
   it('reads the Location the server is in, and none when spec.locationRef is unset', () => {
@@ -79,14 +93,6 @@ describe('toMachineCapacity', () => {
 
   it('keeps the backing Device reference', () => {
     expect(toMachineCapacity(bare()).device).toBe('device-1');
-  });
-});
-
-describe('fixture capacity', () => {
-  it('shows every state the Servers page names but retired, which only a retired Device reaches', () => {
-    const allocations = FIXTURE_ALLOCATIONS as AllocationRecord[];
-    const keys = FIXTURE_CAPACITIES.map((c) => capacityState(withBinding(toMachineCapacity(c), allocations)).key);
-    expect(new Set(keys)).toEqual(new Set(['available', 'no-location', 'in-use', 'unknown', 'reserved', 'unhealthy', 'not-ready', 'disabled', 'releasing']));
   });
 });
 

@@ -1,6 +1,8 @@
 **
 !go.mod
 !go.sum
+!NOTICE
+!build/boot-https.Dockerfile
 !cmd/
 !cmd/**
 !internal/
@@ -10,6 +12,9 @@
 !build/installer/
 !build/installer/**
 !hack/boot-https/lint-diag-script
+!hack/boot-https/carry-generations
+!hack/boot-https/check-boot-notices
+!hack/boot-https/collect-licenses
 !build/burnin/
 !build/burnin/**
 !hack/burnin/check-no-storage

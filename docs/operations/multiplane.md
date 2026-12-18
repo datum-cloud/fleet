@@ -451,9 +451,11 @@ The phases are then:
     custody holding the Device for release with the installation still active
     and no wipe. `deadline-failed` requires the hook to have denied at least
     one boot request, the installation to end `Failed` with
-    `DeadlineExceeded`, custody to raise its fence above the installation's
-    and keep the Device for release, and the site to have stopped the work.
-    The hook is then cleared. `deadline-released` requires the release's wipe
+    `DeadlineExceeded`, custody to keep the Device for release, and the site
+    to have stopped the work. It accepts an unchanged custody fence: when the
+    site reports the deadline before the coordinator expires the
+    installation, the next admission raises the fence. The hook is then
+    cleared. `deadline-released` requires the release's wipe
     to be admitted above the failed fence and succeed, the Device to be free,
     and the deleted Machine to be gone.
 12. **Wrong location.** With capacity free, the consumer A customer recreates its
@@ -636,9 +638,10 @@ name is derived from its assignment, and that the assignment is valid. While
 dispatch is on it starts each unanswered assignment that has no stored
 result, through the site runner, which fences and checks every step. An
 assignment below the Device's stored fence is refused. It publishes the
-fence it has seen for the Device and, for an assignment, its stored result,
-and it forgets a result once the coordinator has labelled the handoff
-answered. It writes a report only when its contents change, and the
+fence it has seen for the Device. For an assignment, it publishes the result
+that the handoff already carries, or else its stored result. It forgets a
+result once the coordinator has labelled the handoff answered. It writes a
+report only when its contents change, and the
 coordinator reads the last report written, with no age limit. See
 [site execution](site-execution.md#the-site-process).
 

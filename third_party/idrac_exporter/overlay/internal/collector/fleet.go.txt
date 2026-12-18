@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mrlhansen/idrac_exporter/internal/hardwaretelemetryadmission"
@@ -24,6 +23,12 @@ import (
 const fleetMaxBody = 2 << 20
 const fleetMaxRequests = 128
 const fleetMaxMembers = 1024
+
+// fleetSystemInterval is how long one read of the selected System serves every
+// scrape of its target. Some BMC firmware stops serving that resource after a
+// fixed number of reads since the BMC last restarted, about 780 on one AMI
+// MegaRAC build, so a read in each scrape hangs it within hours.
+const fleetSystemInterval = time.Hour
 
 var errFleetRead = errors.New("hardware collection unavailable")
 
@@ -47,9 +52,13 @@ type FleetCollector struct {
 	client      *http.Client
 	metrics     *Collector
 	gate        chan struct{}
-	mu          sync.Mutex
-	authBlocked bool
 	timeout     time.Duration
+	now         func() time.Time
+
+	// system is the last System read and systemAt when it was made, zero when
+	// none may be used. Only the holder of gate touches them.
+	system   fleetSystem
+	systemAt time.Time
 }
 
 func (collector *FleetCollector) SetAdmission(store *hardwaretelemetryadmission.Store) error {
@@ -90,7 +99,7 @@ func NewFleetCollector(target FleetTarget, roots *x509.CertPool, timeout time.Du
 		return nil
 	}
 	collector := &FleetCollector{
-		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(),
+		target: target, base: base, timeout: timeout, gate: make(chan struct{}, 1), metrics: NewCollector(), now: time.Now,
 		client: &http.Client{
 			Timeout:       timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errFleetRead },
@@ -146,11 +155,6 @@ func (read *fleetRead) get(from *url.URL, link string, result any) (*url.URL, er
 		return nil, errFleetRead
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		read.collector.mu.Lock()
-		read.collector.authBlocked = true
-		read.collector.mu.Unlock()
-	}
 	if response.StatusCode != http.StatusOK {
 		return nil, errFleetRead
 	}
@@ -236,7 +240,6 @@ type fleetChassis struct {
 }
 
 type fleetBatch struct {
-	system     fleetSystem
 	thermal    fleetThermal
 	thermalURL string
 	observedAt time.Time
@@ -245,7 +248,15 @@ type fleetBatch struct {
 	requests   int
 }
 
-func (collector *FleetCollector) observe(ctx context.Context) (fleetBatch, error) {
+// observe reads everything but the System. Any failure also drops the kept
+// System read: the BMC, and so the server behind it, may have changed while it
+// could not be read.
+func (collector *FleetCollector) observe(ctx context.Context) (batch fleetBatch, err error) {
+	defer func() {
+		if err != nil {
+			collector.systemAt = time.Time{}
+		}
+	}()
 	read := fleetRead{collector: collector, ctx: ctx}
 	var root V1Response
 	rootURL, err := read.get(collector.base, "/redfish/v1/", &root)
@@ -278,10 +289,6 @@ func (collector *FleetCollector) observe(ctx context.Context) (fleetBatch, error
 			return fleetBatch{}, errFleetRead
 		}
 	}
-	var system fleetSystem
-	if _, err := read.get(collector.base, collector.target.SystemPath, &system); err != nil {
-		return fleetBatch{}, err
-	}
 	var enclosure fleetChassis
 	chassisURL, err := read.get(collector.base, collector.target.ChassisPath, &enclosure)
 	if err != nil {
@@ -298,7 +305,26 @@ func (collector *FleetCollector) observe(ctx context.Context) (fleetBatch, error
 	if thermal.FansNext != "" || thermal.TemperaturesNext != "" || (thermal.FansCount != nil && *thermal.FansCount != len(thermal.Fans)) || (thermal.TemperaturesCount != nil && *thermal.TemperaturesCount != len(thermal.Temperatures)) {
 		return fleetBatch{}, errFleetRead
 	}
-	return fleetBatch{system: system, chassis: enclosure, thermal: thermal, thermalURL: thermalURL.String(), observedAt: time.Now(), systems: len(systems), requests: read.requests}, nil
+	return fleetBatch{chassis: enclosure, thermal: thermal, thermalURL: thermalURL.String(), observedAt: time.Now(), systems: len(systems), requests: read.requests}, nil
+}
+
+// readSystem returns the selected System, read at most once per
+// fleetSystemInterval. Callers call it after observe, so a new read follows the
+// readings it vouches for, and a target whose other resources fail is not read
+// here at all.
+func (collector *FleetCollector) readSystem(ctx context.Context, batch fleetBatch) (fleetSystem, error) {
+	now := collector.now()
+	if !collector.systemAt.IsZero() && now.Sub(collector.systemAt) < fleetSystemInterval {
+		return collector.system, nil
+	}
+	collector.systemAt = time.Time{}
+	var system fleetSystem
+	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
+	if _, err := read.get(collector.base, collector.target.SystemPath, &system); err != nil {
+		return fleetSystem{}, err
+	}
+	collector.system, collector.systemAt = system, now
+	return system, nil
 }
 
 func (collector *FleetCollector) collect(ctx context.Context) ([]prometheus.Metric, bool, error) {
@@ -306,7 +332,11 @@ func (collector *FleetCollector) collect(ctx context.Context) ([]prometheus.Metr
 	if err != nil {
 		return nil, false, err
 	}
-	system, thermal := batch.system.SystemResponse, batch.thermal
+	selected, err := collector.readSystem(ctx, batch)
+	if err != nil {
+		return nil, false, err
+	}
+	system, thermal := selected.SystemResponse, batch.thermal
 	metrics := make(chan prometheus.Metric, 2*fleetMaxMembers+1)
 	complete := fleetHealthKnown(system.Status.Health) && len(thermal.Fans) > 0 && len(thermal.Temperatures) > 0
 	if fleetHealthKnown(system.Status.Health) {
@@ -371,7 +401,7 @@ func (collector *FleetCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- collector.metrics.SensorsFanSpeed
 	ch <- collector.metrics.SensorsFanHealth
 	ch <- collector.metrics.SensorsTemperature
-	for _, name := range []string{"collection_success", "coverage_complete", "collection_started_timestamp_seconds"} {
+	for _, name := range []string{"collection_success", "coverage_complete", "collection_started_timestamp_seconds", "system_read_timestamp_seconds"} {
 		ch <- fleetDiagnostic(name)
 	}
 }
@@ -393,18 +423,13 @@ func (collector *FleetCollector) Collect(ch chan<- prometheus.Metric) {
 	default:
 		return
 	}
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), collector.timeout)
 	defer cancel()
 	metrics, covered, err := collector.collect(ctx)
 	if err != nil || ctx.Err() != nil {
 		return
 	}
+	ch <- prometheus.MustNewConstMetric(fleetDiagnostic("system_read_timestamp_seconds"), prometheus.GaugeValue, float64(collector.systemAt.UnixNano())/1e9)
 	success = 1
 	if covered {
 		complete = 1

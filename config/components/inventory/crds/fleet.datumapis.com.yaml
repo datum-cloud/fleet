@@ -31,9 +31,9 @@ spec:
     - name: Position
       type: integer
       jsonPath: .spec.placement.position
-    - name: Model
+    - name: Device Type
       type: string
-      jsonPath: .spec.expectedIdentity.model
+      jsonPath: .spec.deviceTypeRef.name
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
@@ -53,28 +53,26 @@ spec:
             type: object
             required:
             - lifecycle
-            - expectedIdentity
+            - deviceTypeRef
             - placement
             x-kubernetes-validations:
             - rule: self.placement == oldSelf.placement
               message: installation placement is immutable; migration requires an explicit handover
             properties:
-              expectedIdentity:
+              deviceTypeRef:
                 type: object
                 required:
-                - model
+                - name
                 properties:
-                  manufacturer:
-                    type: string
-                    maxLength: 253
-                  model:
+                  name:
                     type: string
                     minLength: 1
                     maxLength: 253
-                  serial:
-                    type: string
-                    minLength: 1
-                    maxLength: 253
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+              expectedSerial:
+                type: string
+                minLength: 1
+                maxLength: 253
               placement:
                 type: object
                 required:
@@ -175,9 +173,9 @@ spec:
     - name: Lifecycle
       type: string
       jsonPath: .spec.lifecycle
-    - name: Role
+    - name: Function
       type: string
-      jsonPath: .spec.role
+      jsonPath: .spec.function
     - name: System UUID
       type: string
       priority: 1
@@ -198,7 +196,7 @@ spec:
       type: date
       jsonPath: .metadata.creationTimestamp
     selectableFields:
-    - jsonPath: .spec.role
+    - jsonPath: .spec.function
     schema:
       openAPIV3Schema:
         type: object
@@ -267,9 +265,15 @@ spec:
                 type: string
                 enum: [Active, Decommissioning, Retired]
                 default: Active
-              role:
+              function:
                 type: string
                 enum: [server, network, power, passive]
+                description: >-
+                  What this box is deployed as. Unset means the device is deployed as its
+                  DeviceType's class. Set it only when this box is used differently from its
+                  model. A Device with neither a function nor a DeviceType with a class has no
+                  function, and consumers such as the registration picker treat it as not
+                  offerable.
               deviceTypeRef:
                 type: object
                 required:
@@ -397,6 +401,9 @@ spec:
                     x-kubernetes-validations:
                     - rule: isURL(self) && self.matches('^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?/?$') && url(self).getHostname() != ''
                       message: bmc.endpoint must be an https host and optional port, with no credentials, path, query, or fragment
+                    - rule: (oldSelf.hasValue() && oldSelf.value() == self) || (self.matches('^https://(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}:[1-9][0-9]{0,4}/?$') && int(url(self).getPort()) <= 65535)
+                      optionalOldSelf: true
+                      message: bmc.endpoint must be https://IPv4:port, the only form BMC discovery contacts
               interfaces:
                 type: array
                 maxItems: 32
@@ -615,6 +622,14 @@ spec:
                 properties:
                   lastAttemptAt: {type: string, format: date-time}
                   lastAttemptEndpoint: {type: string, maxLength: 2048}
+                  lastCredential:
+                    type: object
+                    required: [sentAt, endpoint, secretVersionSHA256]
+                    properties:
+                      sentAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      secretVersionSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      accepted: {type: boolean}
                   tls:
                     type: object
                     required: [observedAt, endpoint, publicKeySHA256]
@@ -710,6 +725,15 @@ spec:
                                       capacityBytes: {type: integer, minimum: 0}
                                       encryptionStatus: {type: string, maxLength: 63}
                                       inVolume: {type: boolean}
+                                      absent: {type: boolean}
+                            processors:
+                              type: object
+                              properties:
+                                model: {type: string, maxLength: 253}
+                                sockets: {type: integer, format: int32, minimum: 0, maximum: 64}
+                                cores: {type: integer, format: int32, minimum: 0, maximum: 8192}
+                                threads: {type: integer, format: int32, minimum: 0, maximum: 16384}
+                            memoryMiB: {type: integer, format: int64, minimum: 0, maximum: 67108864}
               conditions:
                 type: array
                 maxItems: 8
@@ -1377,6 +1401,21 @@ spec:
     storage: true
     subresources:
       status: {}
+    additionalPrinterColumns:
+    - name: Manufacturer
+      type: string
+      jsonPath: .spec.manufacturerRef.name
+    - name: Model
+      type: string
+      jsonPath: .spec.model
+    - name: Class
+      type: string
+      jsonPath: .spec.class
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.class
     schema:
       openAPIV3Schema:
         type: object
@@ -1415,6 +1454,13 @@ spec:
                 minLength: 1
                 maxLength: 253
                 pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+              class:
+                type: string
+                enum: [server, network, power, passive]
+                description: >-
+                  What kind of hardware this model is. It is the default function of every
+                  Device of this model that sets no spec.function; read a Device's effective
+                  function, never the class alone.
               modelShape:
                 type: object
                 properties:
@@ -1590,3 +1636,144 @@ spec:
                 is mutable
           status:
             type: object
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicehostreports.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceHostReport
+    listKind: DeviceHostReportList
+    plural: devicehostreports
+    singular: devicehostreport
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Source
+      type: string
+      jsonPath: .spec.source
+    - name: Observed
+      type: date
+      jsonPath: .spec.observedAt
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: What a server's own operating system last reported about its hardware. Evidence for staff, never proof of identity.
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                required:
+                - name
+                - uid
+                x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: a report stays with its Device
+              systemUUID:
+                type: string
+                description: SMBIOS UUID the host read, lowercase.
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              source:
+                type: string
+                enum:
+                - RunningOS
+                - BootImage
+              observedAt:
+                type: string
+                format: date-time
+              networkPorts:
+                type: array
+                description: Physical ports the host sees. Absent means they were not read.
+                maxItems: 64
+                items:
+                  type: object
+                  description: One physical port. An absent value was not reported and is unknown.
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    macAddress:
+                      type: string
+                      description: Permanent address, lowercase and colon-separated.
+                      maxLength: 17
+                      pattern: ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$
+                    pciAddress:
+                      type: string
+                      description: Domain, bus, device and function. Linux numbers the domains behind some controllers with more than four digits.
+                      pattern: ^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$
+                    vendorID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    deviceID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    model:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    driver:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    firmware:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    speedMbps:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                      maximum: 100000000
+                    linkUp:
+                      type: boolean
+                  required:
+                  - name
+                  - macAddress
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-validations:
+                - rule: self.all(p, self.exists_one(q, q.macAddress == p.macAddress))
+                  message: each port has its own MAC address
+            required:
+            - deviceRef
+            - systemUUID
+            - source
+            - observedAt
+            x-kubernetes-validations:
+            - rule: self.observedAt >= oldSelf.observedAt
+              message: an older report cannot replace a newer one
+          status:
+            type: object
+        required:
+        - spec
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.deviceRef.name
+          message: a report is named after its Device

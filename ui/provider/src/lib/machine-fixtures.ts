@@ -161,7 +161,7 @@ const PROVIDER = 'fleet-provider';
  * server is taken back, and Released for reserved-04.
  */
 export const FIXTURE_ALLOCATIONS: AllocationRecord[] = [
-  allocation('web-01', 'example-project-alpha', { namespace: 'default', name: 'device-synthetic-example-srv-a01-01' }, 'example-srv-a01-01', '2026-11-20T09:00:04Z', 'synthetic-example-srv-a01-01'),
+  allocation('web-01', 'example-project-alpha', { namespace: 'default', name: 'example-srv-a01-01-install' }, 'example-srv-a01-01', '2026-11-20T09:00:04Z', 'synthetic-example-srv-a01-01'),
   allocation('app-01', 'example-project-bravo', { namespace: 'fleet-provider', name: 'central1-baremetal-02' }, 'synthetic-device-central-02', '2026-11-24T10:00:03Z'),
   allocation('old-01', 'example-project-alpha', { namespace: 'fleet-provider', name: 'central1-baremetal-08' }, 'synthetic-device-central-08', '2026-11-10T09:00:04Z', undefined, 'Releasing'),
   allocation('reserved-01', 'example-project-bravo', { namespace: PROVIDER, name: 'central1-baremetal-09' }, 'synthetic-device-central-09', '2026-11-27T09:00:03Z'),

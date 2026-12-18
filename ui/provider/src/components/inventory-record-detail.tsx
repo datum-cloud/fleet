@@ -10,7 +10,7 @@ import { modelLabel, slotKey, type Inventory, type InventorySlot, type RawDevice
 import type { CableEndpoint, PhysicalRecord } from '../../../shared/fleet-api';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
 import { devicePlacement, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
-import { deviceCatalog, deviceModelLabel } from '../lib/hardware-catalog';
+import { claimCatalog, claimModelLabel, deviceCatalog, deviceModelLabel, FUNCTION_LABEL, listedTypes } from '../lib/hardware-catalog';
 import { depthLabel, deviceDepth } from '../lib/device-depth';
 import { interfaceAddresses, typeTitle } from '../lib/device-connections';
 import { facilityIdentifiers, facilitySites } from '../lib/site-membership';
@@ -28,6 +28,7 @@ import { CapacityBar, useTelemetry } from './power-telemetry';
 import { BmcChip, BmcComparison, DiscoveryHealth, IdentityComparison, NicComparison } from './device-discovery';
 import { discovered, identityRows } from '../lib/device-discovery';
 import { DevicePowerFact, DevicePowerHistory } from './device-power';
+import { HostNetworkPorts } from './host-network-ports';
 import { DeviceUsage } from './device-usage';
 
 export type DetailKind = 'Site' | 'Device' | 'Facility' | 'Rack' | 'DeviceClaim' | 'Cable' | 'PowerFeed' | 'Manufacturer' | 'DeviceType';
@@ -52,6 +53,8 @@ export interface DetailView {
   primary: ReactNode;
   tabs: RecordTab[];
   about?: FactItem[];
+  /** Parts of a Device page the Server page lays out as its own cards. */
+  parts?: { management: ReactNode };
 }
 
 const recordLabel = displayLabel;
@@ -125,7 +128,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       <DevicePowerFact device={device} />
       <BmcChip device={device} />
     </dl>
-    <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} />
+    <DeviceUsage device={device} devices={helpers.entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : [])} types={listedTypes(inventory)} />
     <TabLink tab="hardware">Installed hardware &amp; MAC addresses</TabLink>
   </>;
 
@@ -149,6 +152,37 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const observed = discovered(device);
   const compared = identityRows(device).length > 0;
   const nicsObserved = !!device.status?.discovery?.inventory;
+  // Discovery's identity, NIC and BMC comparisons and the management facts: the Hardware & management tab
+  // here, and the Server page's BMC and discovery card.
+  const management = <>
+    <FactSection title="Device identity & network interfaces">
+      <Facts items={[
+        { label: 'Reported model', value: !compared && catalog && modelLabel(device.spec.identity) },
+        { label: 'System UUID', value: !compared && device.spec.identity.systemUUID },
+        { label: 'Recorded MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
+      ]} />
+      <IdentityComparison device={device} />
+      {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
+      {nicsObserved ? <NicComparison device={device} />
+        : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
+      {!!device.spec.bmc && <HostNetworkPorts device={device} />}
+    </FactSection>
+    {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
+      <Facts items={[
+        { label: 'Management endpoint', value: device.spec.bmc?.endpoint },
+        { label: 'Provider host', value: device.spec.providerHostRef && `${device.spec.providerHostRef.system}/${device.spec.providerHostRef.type}/${device.spec.providerHostRef.id}` },
+        { label: 'Discovery', value: !observed && device.spec.bmc && <span className="inventory-muted">Not discovered</span> },
+      ]} />
+      {observed && <DiscoveryHealth device={device} now={Date.now()} />}
+      <BmcComparison device={device} />
+    </FactSection>}
+    {!!device.spec.internalMappings?.length && <FactSection title="Internal paths">
+      <SmallTable label="Internal paths" head={['From', 'To']} rows={device.spec.internalMappings.map(mapping => [`${mapping.from.componentID}:${mapping.from.position}`, `${mapping.to.componentID}:${mapping.to.position}`])} />
+    </FactSection>}
+    {!!device.spec.serviceAssociations?.length && <FactSection title="Service references">
+      <SmallTable label="Service references" head={['Component', 'Service']} rows={device.spec.serviceAssociations.map(association => [association.componentID, `${association.serviceRef.system}/${association.serviceRef.type}/${association.serviceRef.id}`])} />
+    </FactSection>}
+  </>;
   const tabs: RecordTab[] = [
     {
       id: 'location', label: 'Location', content: <>
@@ -167,38 +201,12 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
       id: 'hardware', label: 'Hardware & management', content: <>
         <InstalledHardware device={device} />
         <ObservedDrives device={device} />
-        <FactSection title="Device identity & network interfaces">
-          <Facts items={[
-            // The identity table states the recorded model and system UUID once discovery has read a System.
-            { label: 'Reported model', value: !compared && catalog && modelLabel(device.spec.identity) },
-            { label: 'System UUID', value: !compared && device.spec.identity.systemUUID },
-            { label: 'Recorded MAC addresses without an interface', value: device.spec.unmappedMACAddresses?.join(', ') },
-          ]} />
-          <IdentityComparison device={device} />
-          {/* Interfaces that match a component show their MAC in the component table; the NIC comparison lists every spec interface. */}
-          {nicsObserved ? <NicComparison device={device} />
-            : !!unplaced.length && <><h5>Recorded interfaces without chassis components</h5><SmallTable label="Interfaces not in the component list" head={['Interface', 'MAC address']} rows={unplaced.map(iface => [iface.name, iface.macAddress ?? 'Not recorded'])} /></>}
-        </FactSection>
-        {(device.spec.bmc || device.spec.providerHostRef || observed) && <FactSection title="Management">
-          <Facts items={[
-            { label: 'Management endpoint', value: device.spec.bmc?.endpoint },
-            { label: 'Provider host', value: device.spec.providerHostRef && `${device.spec.providerHostRef.system}/${device.spec.providerHostRef.type}/${device.spec.providerHostRef.id}` },
-            { label: 'Discovery', value: !observed && device.spec.bmc && <span className="inventory-muted">Not discovered</span> },
-          ]} />
-          {observed && <DiscoveryHealth device={device} now={Date.now()} />}
-          <BmcComparison device={device} />
-        </FactSection>}
-        {!!device.spec.internalMappings?.length && <FactSection title="Internal paths">
-          <SmallTable label="Internal paths" head={['From', 'To']} rows={device.spec.internalMappings.map(mapping => [`${mapping.from.componentID}:${mapping.from.position}`, `${mapping.to.componentID}:${mapping.to.position}`])} />
-        </FactSection>}
-        {!!device.spec.serviceAssociations?.length && <FactSection title="Service references">
-          <SmallTable label="Service references" head={['Component', 'Service']} rows={device.spec.serviceAssociations.map(association => [association.componentID, `${association.serviceRef.system}/${association.serviceRef.type}/${association.serviceRef.id}`])} />
-        </FactSection>}
+        {management}
       </>,
     },
     { id: 'operations', label: 'Operations', ...power, content: <DevicePowerHistory device={device} /> },
   ];
-  return { summary, issues, primary, tabs };
+  return { summary, issues, primary, tabs, parts: { management } };
 }
 
 // ---- Cable ----
@@ -461,11 +469,12 @@ export function deviceTypeDetail(model: PhysicalRecord, helpers: DetailHelpers):
   const { inventory, reference } = helpers;
   const namespace = model.metadata.namespace;
   const shape = model.spec.modelShape;
-  // One facts strip: manufacturer · model key · size. A zero-U strip has no rack depth.
+  // One facts strip: manufacturer · model key · class · size. A zero-U strip has no rack depth.
   const zeroU = shape?.heightUnits === 0;
   const summary = <RecordSummary><SummaryParts parts={[
     model.spec.manufacturerRef && reference('Manufacturer', namespace, model.spec.manufacturerRef.name),
     model.spec.model && <span title="Model key">{model.spec.model}</span>,
+    <span title="Class">{model.spec.class ? FUNCTION_LABEL[model.spec.class] : 'Class unknown'}</span>,
     zeroU ? 'Zero-U' : shape?.heightUnits === undefined ? 'Height unknown' : `${shape.heightUnits}U`,
     !zeroU && (shape?.fullDepth === false ? 'Half depth' : shape?.fullDepth ? 'Full depth' : 'Depth unknown'),
   ]} /></RecordSummary>;
@@ -478,22 +487,11 @@ export function deviceTypeDetail(model: PhysicalRecord, helpers: DetailHelpers):
 
 // ---- DeviceClaim ----
 
-const same = (one?: string, other?: string) => (one ?? '').trim().toLowerCase() === (other ?? '').trim().toLowerCase();
-
-/** The one readable DeviceType whose manufacturer and model key match a plan's expected identity, if any. */
-function expectedModel(identity: RawDeviceClaim['spec']['expectedIdentity'], namespace: string | undefined, inventory: Inventory) {
-  if (inventory.issues?.DeviceType || inventory.issues?.Manufacturer) return undefined;
-  const records = inventory.physical.filter(record => record.metadata.namespace === namespace && !record.metadata.deletionTimestamp);
-  const makers = new Set(records.filter(record => record.kind === 'Manufacturer' && (!identity.manufacturer || [record.metadata.name, record.spec.canonicalName, ...(record.spec.aliases ?? [])].some(name => same(name, identity.manufacturer)))).map(record => record.metadata.name));
-  const matches = records.filter(record => record.kind === 'DeviceType' && same(record.spec.model, identity.model) && makers.has(record.spec.manufacturerRef?.name ?? ''));
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 /**
- * An installation plan: where the equipment goes, what hardware is expected
- * (linked to its model when the catalog resolves it), and the devices
- * registered against it. A registered device whose reported model differs
- * from the expected one is red, with the reason in its tooltip.
+ * An installation plan: where the equipment goes, the hardware model expected
+ * (linked when the catalog resolves it), and the devices registered against
+ * it. A registered device of another hardware model, or of none, is red, with
+ * the reason in its tooltip.
  */
 export function claimDetail(claim: RawDeviceClaim, helpers: DetailHelpers): DetailView {
   const { inventory, reference } = helpers;
@@ -505,18 +503,17 @@ export function claimDetail(claim: RawDeviceClaim, helpers: DetailHelpers): Deta
   const planned = <PlacementLinks placement={location} namespace={namespace} helpers={helpers} />;
   const scopeNote = location.scope === 'Facility' ? 'rack not recorded' : location.scope === 'RackMembership' ? 'no reserved units' : undefined;
   const devices = slot?.devices ?? [];
-  const expected = claim.spec.expectedIdentity;
-  const model = expectedModel(expected, namespace, inventory);
-  const differs = (device: RawDevice) => !same(device.spec.identity.model, expected.model) || (!!expected.manufacturer && !!device.spec.identity.manufacturer && !same(device.spec.identity.manufacturer, expected.manufacturer));
+  const expected = claimModelLabel(claim, inventory);
+  const plannedModel = claim.spec.deviceTypeRef?.name;
   const registered = (device: RawDevice) => {
-    if (!differs(device)) return reference('Device', namespace, device.metadata.name);
-    const reason = `Reports ${modelLabel(device.spec.identity)}; the plan expects ${modelLabel(expected)}`;
-    return <span className="inventory-claim-mismatch" data-state="conflict" title={reason}><span aria-hidden="true">! </span>{reference('Device', namespace, device.metadata.name)} · {modelLabel(device.spec.identity)}<span className="inventory-visually-hidden">. Records disagree: {reason}.</span></span>;
+    if (plannedModel && device.spec.deviceTypeRef?.name === plannedModel) return reference('Device', namespace, device.metadata.name);
+    const reason = device.spec.deviceTypeRef ? `Is ${deviceModelLabel(device, inventory)}; the plan expects ${expected}` : `Names no hardware model; the plan expects ${expected}`;
+    return <span className="inventory-claim-mismatch" data-state="conflict" title={reason}><span aria-hidden="true">! </span>{reference('Device', namespace, device.metadata.name)} · {deviceModelLabel(device, inventory)}<span className="inventory-visually-hidden">. Records disagree: {reason}.</span></span>;
   };
   const primary = <Facts label="Target and status" items={[
     { label: 'Placement', value: <>{planned}{scopeNote && ` · ${scopeNote}`}</>, always: true },
-    { label: 'Expected hardware', value: model ? reference('DeviceType', namespace, model.metadata.name) : modelLabel(expected), always: true },
-    { label: 'Expected serial', value: expected.serial },
+    { label: 'Expected hardware', value: claimCatalog(claim, inventory) ? reference('DeviceType', namespace, plannedModel ?? '') : expected, always: true },
+    { label: 'Expected serial', value: claim.spec.expectedSerial },
     { label: 'Devices', always: true, value: inventory.issues?.Device ? 'Device details unavailable' : devices.length ? <ul className="inventory-link-list">{devices.map(device => <li key={device.metadata.name}>{registered(device)}</li>)}</ul> : 'No device recorded' },
   ]} />;
   const cableRefs = claim.spec.cableRefs ?? [];

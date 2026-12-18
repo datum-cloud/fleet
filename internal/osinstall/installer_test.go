@@ -2,16 +2,20 @@ package osinstall
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 func TestInstallWritesSeedsAndBootsTheTargetOnly(t *testing.T) {
@@ -398,6 +402,54 @@ func TestCommandLineRefusal(t *testing.T) {
 	}
 }
 
+// A config whose answer is cut on the way is fetched again, and the install
+// goes on with the config the second answer carried.
+func TestAConfigWhoseAnswerWasCutIsFetchedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.cutConfigs = 2
+	if err := f.run(); err != nil {
+		t.Fatal(err)
+	}
+	if f.configGets != 3 || len(f.statuses) == 0 || f.statuses[len(f.statuses)-1].State != httpsboot.InstallerWritten {
+		t.Fatalf("the config was fetched %d times and the statuses are %+v", f.configGets, f.statuses)
+	}
+}
+
+// During a rollout an endpoint process that does not hold the window's
+// installer answers 503 for the config for as long as it stays in service.
+// The installer asks for longer than that, 40 times with 185 seconds of
+// pauses, and then gives up without writing anything.
+func TestTheConfigIsFetchedForLongerThanARolloutKeepsAnOlderProcess(t *testing.T) {
+	run := func(refused int) (*fixture, time.Duration, error) {
+		f := newFixture(t)
+		f.refusedConfigs = refused
+		in := f.installer()
+		var waited time.Duration
+		in.Sleep = func(_ context.Context, d time.Duration) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.statuses) == 0 {
+				waited += d
+			}
+			return nil
+		}
+		err := in.Install(context.Background(), f.cmdline())
+		return f, waited, err
+	}
+	f, waited, err := run(39)
+	if err != nil || f.configGets != 40 || waited != 185*time.Second || waited <= httpsboot.RolloutSkew {
+		t.Fatalf("a config refused 39 times: %v after %d fetches and %s of pauses; the fetches must outlast a rollout's %s", err, f.configGets, waited, httpsboot.RolloutSkew)
+	}
+	if f.statuses[len(f.statuses)-1].State != httpsboot.InstallerWritten {
+		t.Fatalf("the statuses are %+v", f.statuses)
+	}
+	f, waited, err = run(40)
+	if err == nil || f.configGets != 40 || waited != 185*time.Second || len(f.statuses) != 0 {
+		t.Fatalf("a config refused 40 times: %v after %d fetches, %s of pauses and %d statuses", err, f.configGets, waited, len(f.statuses))
+	}
+	f.assertNoWrite()
+}
+
 func TestStartedStatusUnreachableWritesNothing(t *testing.T) {
 	f := newFixture(t)
 	f.statusAnswers = []int{503, 503, 503, 503, 503}
@@ -433,7 +485,7 @@ func TestBootEntryFallsBackToGRUBThenRemovablePath(t *testing.T) {
 
 func TestBootEntryVerification(t *testing.T) {
 	good := "BootNext: 0004\nBootOrder: 0004,0001\nBoot0001* Other\tHD(1,GPT,x)\nBoot0004* " + BootLabel + "\tHD(15,GPT," + strings.ToUpper(espGUID) + ",0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)\n"
-	if err := verifyBootEntry(parseEFI([]byte(good)), "0004", espGUID, `\EFI\debian\shimx64.efi`); err != nil {
+	if err := verifyBootEntry(parseEFI([]byte(good)), "0004", espGUID, `\EFI\debian\shimx64.efi`, BootLabel); err != nil {
 		t.Fatal(err)
 	}
 	bad := map[string]string{
@@ -445,7 +497,7 @@ func TestBootEntryVerification(t *testing.T) {
 		"other label":  strings.Replace(good, BootLabel, "debian", 1),
 	}
 	for name, out := range bad {
-		if err := verifyBootEntry(parseEFI([]byte(out)), "0004", espGUID, `\EFI\debian\shimx64.efi`); RefusalCode(err) != CodeBootEntry {
+		if err := verifyBootEntry(parseEFI([]byte(out)), "0004", espGUID, `\EFI\debian\shimx64.efi`, BootLabel); RefusalCode(err) != CodeBootEntry {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -508,4 +560,40 @@ func TestTargetReplacedDuringDownloadWritesNothing(t *testing.T) {
 	err := f.run()
 	f.assertFailed(err, CodeDiskChanged)
 	f.assertNoWrite()
+}
+
+// The installer of one generation is served by endpoints of later builds,
+// for as many generations as an image carries. This pins every request an
+// installer and the first-boot report it leaves on the disk send. The
+// endpoint's own test answers exactly these.
+func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
+	passing := newFixture(t)
+	if err := passing.run(); err != nil {
+		t.Fatal(err)
+	}
+	failing := newFixture(t)
+	failing.sys["proc/meminfo"] = &fstest.MapFile{Data: []byte("MemTotal: 1000000 kB\nMemAvailable: 500000 kB\n")}
+	if err := failing.run(); err == nil {
+		t.Fatal("the install that was to fail succeeded")
+	}
+	conflicting := newFixture(t)
+	conflicting.runner.blkid += "\nDEVNAME=/dev/nvme1n1p15\nUUID=" + espSerial + "\nTYPE=vfat\n"
+	if err := conflicting.run(); RefusalCode(err) != CodeFSUUIDCollision {
+		t.Fatalf("the install that was to collide: %v", err)
+	}
+	stale := newFixture(t)
+	stale.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA)))
+	if err := stale.run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runReportScript(t, []int{http.StatusOK}); err != nil {
+		t.Fatal(err)
+	}
+	protocoltest.Compare(t, filepath.Join("testdata", "requests.golden"), protocoltest.Format([]protocoltest.Section{
+		{Name: "an install that succeeds", Lines: passing.requests},
+		{Name: "an install that fails before it writes", Lines: failing.requests},
+		{Name: "an install refused for a disk that conflicts with the target", Lines: conflicting.requests},
+		{Name: "an install that overwrites stale members on the target", Lines: stale.requests},
+		{Name: "the installed OS reports its first boot", Lines: []string{reportRequest}},
+	}))
 }

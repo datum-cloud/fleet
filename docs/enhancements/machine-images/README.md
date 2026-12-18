@@ -307,12 +307,13 @@ reasons:
 
 | Reason | Refused by |
 | --- | --- |
-| `ImageNotFound` | No MachineImage of that name in the namespace |
-| `ImageNotEntitled` | Publication record, provider project, a recreated image, digest, or `machineimages.use` |
-| `ImageWithdrawn` | The provider image is `Withdrawn` |
+| `ImageNotFound` | No MachineImage of that name in the namespace, or the one there is being deleted |
+| `ImageNotEntitled` | Publication record missing or being deleted, provider project, a recreated image, digest, or `machineimages.use` |
+| `ImageWithdrawn` | The provider image is `Withdrawn` or being deleted |
 | `ImageIncompatible` | Architecture, firmware mode, or bootstrap format |
 | `BootstrapNotFound` | No readable bootstrap Secret of that name |
 | `BootstrapInvalid` | Wrong Secret type, no keys, unknown keys, or over 64 KiB |
+| `BootstrapUnsupported` | The Installation names bootstrap data. The Fleet manager refuses every such Installation today, before it reads the Secret, so it never reports the two reasons above |
 | `AuthorizationUnavailable` | An authorization check could not complete |
 
 Fleet evaluates a refused Installation again while it exists, because a missing

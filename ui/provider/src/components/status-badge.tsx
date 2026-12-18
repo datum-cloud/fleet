@@ -1,16 +1,18 @@
 import type { CapacityTone } from '../lib/capacity-state';
 import { Badge } from '@datum-cloud/datum-ui/badge';
+import './fleet-ui.css';
 
 export type BadgeType = 'success' | 'warning' | 'danger' | 'muted';
 
 // Matches staff-portal's own status badges (STATUS_BADGE_CLASS and the
 // BadgeState / BadgeCondition colors in app/components/badge). A plugin has no
 // CSS build, so it may only use classes the host already ships; these are.
-const STATUS_BADGE_CLASS = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase';
+// whitespace-nowrap keeps a two-word state ("Needs action") on one line inside the fixed-height badge when the cell wraps.
+const STATUS_BADGE_CLASS = 'h-4 px-[5px] text-4xs leading-4 font-medium tracking-[0.3px] uppercase whitespace-nowrap';
 
 const TONE_CLASS: Record<BadgeType, string> = {
-  success:
-    'bg-green-100 text-green-800 border-green-200 dark:bg-green-900/20 dark:text-green-400 dark:border-green-800',
+  // OK and Free are lime on every Fleet page (proposal "Design system notes"); see fleet-ui.css.
+  success: 'fleet-lime',
   danger:
     'bg-red-100 text-red-800 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800',
   warning:

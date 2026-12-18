@@ -12,6 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/multiclustertest"
@@ -27,7 +29,7 @@ func providerProject(t *testing.T, capacityStatusWrites *atomic.Int64) *multiclu
 			capacityStatusWrites.Add(1)
 		}
 	}
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "capacity-uid", Labels: map[string]string{"pool": "central"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: "metal-01"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "reuse"}, ReclaimPolicy: "Retain"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "capacity-uid", Labels: map[string]string{"pool": "central"}}, Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: "metal-01"}, DeviceRef: &fleetv1.LocalReference{Name: "metal-01"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "reuse"}, ReclaimPolicy: "Retain"}}
 	offering := &providerv1.MachineOffering{ObjectMeta: metav1.ObjectMeta{Name: "standard", UID: "offering-uid"}, Spec: providerv1.MachineOfferingSpec{Capacity: providerv1.CapacityPolicy{MachineCapacities: providerv1.MachineSelector{Namespace: "default"}}}}
 	return multiclustertest.NewProject(t, "provider", multiclustertest.ProjectOptions{
 		Scheme:             fleetScheme(t),
@@ -105,7 +107,9 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 	recorded := newRecordingHandlers()
 	discovery := multiclustertest.NewProvider()
 	providerCluster := provider.NewCluster()
+	expiry := NewPowerExpiry()
 	startFleet(t, discovery, root, SetupOptions{
+		PowerExpiry:      expiry,
 		HandlersFor:      recorded.factory,
 		ProviderProject:  providerIdentity,
 		ProviderCluster:  providerCluster,
@@ -124,8 +128,9 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 	for _, name := range []string{"consumer-a", "consumer-b"} {
 		before[name] = recorded.providerEvents(multicluster.ClusterName(name))
 	}
-	gvks := map[string]schema.GroupVersionKind{"MachineCapacity": fleetv1.GroupVersion.WithKind("MachineCapacity"), "MachineOffering": providerv1.GroupVersion.WithKind("MachineOffering")}
-	for kind, object := range map[string]client.Object{"MachineCapacity": getCapacity(t, provider), "MachineOffering": getOffering(t, provider)} {
+	gvks := map[string]schema.GroupVersionKind{"MachineCapacity": fleetv1.GroupVersion.WithKind("MachineCapacity"), "MachineOffering": providerv1.GroupVersion.WithKind("MachineOffering"), "DevicePowerOperation": ops.GroupVersion.WithKind("DevicePowerOperation")}
+	for kind, object := range map[string]client.Object{"MachineCapacity": getCapacity(t, provider), "MachineOffering": getOffering(t, provider),
+		"DevicePowerOperation": &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "power", UID: "power-uid"}}} {
 		informer, err := providerCluster.FakeCache.InformerFor(gvks[kind])
 		if err != nil {
 			t.Fatal(err)
@@ -135,6 +140,12 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 			eventually(t, kind+" event wakes "+name, func() bool { return recorded.providerEvents(multicluster.ClusterName(name)) > before[name] })
 			before[name] = recorded.providerEvents(multicluster.ClusterName(name))
 		}
+	}
+	stale := inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "device-uid"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: "system-uuid"}},
+		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{UUID: "system-uuid", PowerState: "On"}}}}}}
+	expiry.Expire([]inventory.Device{stale}, []ops.DeviceCustody{{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01"}}})
+	for _, name := range []string{"consumer-a", "consumer-b"} {
+		eventually(t, "a stale power reading wakes "+name, func() bool { return recorded.providerEvents(multicluster.ClusterName(name)) > before[name] })
 	}
 	consistently(t, "the provider project is never woken by provider events", func() bool {
 		return recorded.providerEvents("provider") == 0

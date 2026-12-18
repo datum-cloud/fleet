@@ -69,6 +69,16 @@ type Kind struct {
 	// Supersedes means a newer pending operation of this kind for the same
 	// authority cancels an older pending one.
 	Supersedes bool
+	// Stoppable means the coordinator stops a running operation of this
+	// kind when its requester asks or when the holder no longer matches its
+	// authority. Its objects implement ops.Stoppable, and its digest covers
+	// only their InputSpec. See Coordinator.stopActive.
+	Stoppable bool
+	BMCOnly   bool
+	// AdmitWithin, when positive, is how long after its create an operation
+	// of this kind may wait for admission. One still pending then is
+	// cancelled with Expired.
+	AdmitWithin time.Duration
 	// BootInterface names the Device interface whose MAC the snapshot
 	// captures, if the kind boots the server.
 	BootInterface func(ops.Operation) string
@@ -131,6 +141,8 @@ type Admission struct {
 	Now time.Time
 	// DiscoveryInterval is how often BMC discovery reads each BMC.
 	DiscoveryInterval time.Duration
+	// SkewMargin is the coordinator's Config.SkewMargin.
+	SkewMargin time.Duration
 	// Offered is the boot delivery methods every site serving the Device
 	// offers, in the first site's order of preference. OfferedKnown is
 	// false while a serving site has not reported a current declaration.
@@ -166,6 +178,11 @@ type Refusal struct {
 	// it reads is unreachable. The operation stays Pending and is checked
 	// again; it is never admitted on an undecided check.
 	Retry bool
+	Cause error
+	// Detail is what staff need that the operation's status must not say,
+	// because a customer can read it: whatever names another server,
+	// allocation, operation or drive. Custody logs it.
+	Detail string
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -185,6 +202,7 @@ const (
 	ReasonOperationInProgress    = "OperationInProgress"    // rule 4
 	ReasonDeviceIdentityMismatch = "DeviceIdentityMismatch" // rule 5
 	ReasonSharedPublicKey        = "SharedPublicKey"
+	ReasonDeviceUnplaced         = "DeviceUnplaced"
 	ReasonNameMismatch           = "NameMismatch"
 	ReasonExpired                = "Expired"
 	ReasonSuperseded             = "Superseded"
@@ -193,6 +211,12 @@ const (
 	ReasonInvalidEvidence        = "InvalidEvidence"
 	ReasonUndeclared             = "UndeclaredReason"
 	ReasonSnapshotInvalid        = "SnapshotInvalid"
+	// ReasonStopped ends a stoppable operation that was stopped: cancelled
+	// while pending, or settled by the site after the stop.
+	ReasonStopped = "Stopped"
+	// ReasonStopping is the status reason of an operation the coordinator
+	// is stopping. It is never a result reason.
+	ReasonStopping = "Stopping"
 )
 
 // Reasons the site framework raises for any kind.
@@ -208,6 +232,10 @@ const (
 	ReasonStale             = "Stale"
 	ReasonStepFailed        = "StepFailed"
 )
+
+const ReasonBMCSystemUnanswered = "BMCSystemUnanswered"
+
+const ReasonBMCRedfishStuck = "BMCRedfishStuck"
 
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed
@@ -226,9 +254,9 @@ func Unproven(status ops.OperationStatus) bool {
 
 // sharedReasons are the reasons every kind may raise.
 var sharedReasons = []string{ReasonUnsupportedKind, ReasonInputMismatch, ReasonCredentialMissing, ReasonPinNotApproved, ReasonPublicKeyMismatch,
-	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
-	ReasonSharedPublicKey, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
-	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid}
+	ReasonNotEnrolled, ReasonBMCUnavailable, ReasonBMCSystemUnanswered, ReasonWorkerRunning, ReasonStale, ReasonStepFailed, ReasonCreatorNotPermitted, ReasonHolderMismatch, ReasonOperationInProgress, ReasonDeviceIdentityMismatch,
+	ReasonSharedPublicKey, ReasonDeviceUnplaced, ReasonNameMismatch, ReasonExpired, ReasonSuperseded, ReasonWithdrawn, ReasonDeadlineExceeded,
+	ReasonInvalidEvidence, ReasonUndeclared, ReasonSnapshotInvalid, ReasonStopped, ReasonAdoptedDevice}
 
 var reasonPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 
@@ -290,6 +318,9 @@ func (r *Registry) Register(kind Kind) error {
 	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
 		return fmt.Errorf("%s: proof of success needs required evidence", name)
 	}
+	if _, ok := kind.New().(ops.Stoppable); kind.Stoppable && !ok {
+		return fmt.Errorf("%s: a stoppable kind's objects implement ops.Stoppable", name)
+	}
 	if _, ok := r.kinds[name]; ok {
 		return fmt.Errorf("%s is already registered", name)
 	}
@@ -333,6 +364,18 @@ func (r *Registry) AddRule(rule Rule) error {
 }
 
 func (r *Registry) Kind(name string) *Kind { return r.kinds[name] }
+
+// Reasons returns every reason an operation of the kind may carry: the
+// shared ones and the kind's own.
+func (r *Registry) Reasons(kind string) []string {
+	out := slices.Clone(sharedReasons)
+	if entry := r.kinds[kind]; entry != nil {
+		for _, reason := range entry.Reasons {
+			out = append(out, reason.Name)
+		}
+	}
+	return out
+}
 
 // Declared reports whether a reason is shared or declared by the kind for
 // the given source.

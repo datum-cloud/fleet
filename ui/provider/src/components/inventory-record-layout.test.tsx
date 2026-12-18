@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { PhysicalInventory } from './physical-inventory';
-import { fixtureInventory } from '../lib/inventory-fixtures';
+import { FIXTURE_NAMES, fixtureInventory } from '../lib/inventory-fixtures';
 import type { Inventory } from '../inventory';
 
 function Url() {
@@ -22,7 +22,7 @@ describe('record identity', () => {
   it('closes the page with one Record section and keeps identity out of the header', () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     expect(screen.queryByText('About this record')).not.toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: /History/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument();
     const about = screen.getByRole('region', { name: 'Record' });
     expect(about.closest('.inventory-record-tabs')).toBeNull();
     // One line: the resource name and creation date; namespace, UID and verification are not repeated per record.
@@ -43,41 +43,46 @@ describe('record identity', () => {
 });
 
 describe('detail tabs held in the URL', () => {
-  it('selects the first tab by default and hides the other panels', () => {
-    const { container } = show(record('Device', 'example-srv-a01-01'));
-    expect(tabs().getByRole('tab', { name: 'Location' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('region', { name: 'Location' })).toBeVisible();
-    expect(container.querySelector('[data-tab="hardware"]')).toHaveAttribute('hidden');
+  it('selects the first tab by default; a Device has cards instead of tabs', () => {
+    const view = show(record('Facility', 'example-dc1'));
+    expect(tabs().getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true');
     expect(url().get('tab')).toBeNull();
+    view.unmount();
+    for (const name of ['example-srv-a01-01', 'example-leaf-a01']) {
+      const page = show(record('Device', name));
+      expect(screen.queryByRole('tablist')).toBeNull();
+      expect(screen.getByRole('region', { name: /^(Components and cabling|Ports and cabling)$/ })).toBeVisible();
+      page.unmount();
+    }
   });
 
   it('writes the selected tab to the URL and keeps other parameters', () => {
-    show(record('Device', 'example-srv-a01-01', '&q=compute&tab=hardware'));
-    fireEvent.click(tabs().getByRole('tab', { name: 'Location' }));
-    expect(url().get('tab')).toBe('location');
-    expect(url().get('record')).toBe('example-srv-a01-01');
+    show(record('Facility', 'example-dc1', '&q=compute&tab=racks'));
+    fireEvent.click(tabs().getByRole('tab', { name: /^Cables/ }));
+    expect(url().get('tab')).toBe('cables');
+    expect(url().get('record')).toBe('example-dc1');
     expect(url().get('q')).toBe('compute');
-    const location = screen.getByRole('region', { name: 'Location' });
-    expect(location).toBeVisible();
-    // The guarded correction entry point lives here, still behind its permission check.
-    expect(within(location).getByRole('button', { name: /Correct location|Add reported location/ })).toBeDisabled();
-    expect(within(location).queryByText(/not physically verified/)).toBeNull();
-    expect(location).not.toHaveTextContent(/\bverified\b/i);
   });
 
   it('opens a tab named in the URL and falls back for unknown values', () => {
-    const view = show(record('Device', 'example-srv-a01-01', '&tab=hardware'));
-    expect(tabs().getByRole('tab', { name: 'Hardware & management' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('region', { name: 'Hardware & management' })).toHaveTextContent('example-provider/Host/synthetic-host-0001');
+    const view = show(record('Facility', 'example-dc1', '&tab=feeds'));
+    expect(tabs().getByRole('tab', { name: /^Power feeds/ })).toHaveAttribute('aria-selected', 'true');
     view.unmount();
-    show(record('Device', 'example-srv-a01-01', '&tab=not-a-tab'));
-    expect(tabs().getByRole('tab', { name: 'Location' })).toHaveAttribute('aria-selected', 'true');
+    show(record('Facility', 'example-dc1', '&tab=not-a-tab'));
+    expect(tabs().getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true');
   });
 
   it('does not carry the tab into links to other records', () => {
-    show(record('Device', 'example-srv-a01-01', '&tab=location'));
-    const rack = within(screen.getByRole('region', { name: 'Location' }).ownerDocument.querySelector('.inventory-record-header') as HTMLElement).getByRole('link', { name: 'Rack A01' });
+    show(record('Device', 'example-leaf-a01', '&tab=location'));
+    const rack = within(screen.getByTestId('fleet-plugin-device-location')).getByRole('link', { name: 'Rack A01' });
     expect(new URL(rack.getAttribute('href')!, 'https://inventory.test').searchParams.get('tab')).toBeNull();
+  });
+
+  it("keeps a Device's location correction on its Location card, behind its permission check", () => {
+    show(record('Device', 'example-leaf-a01'));
+    const location = screen.getByTestId('fleet-plugin-device-location');
+    expect(within(location).getByRole('button', { name: /Correct location|Add reported location/ })).toBeDisabled();
+    expect(location).not.toHaveTextContent(/\bverified\b/i);
   });
 
   it('shows unknown counts when a collection is denied', () => {
@@ -92,7 +97,7 @@ describe('Device page states each fact once', () => {
   const facts = (container: HTMLElement) => [...container.querySelectorAll('.inventory-fact-strip[aria-label="Identity"] > div')].map(item => item.textContent);
 
   it('always shows the drawn faceplate when the model records a layout, with no Picture or Table choice', () => {
-    show(record('Device', 'example-srv-a01-01'));
+    show(record('Device', 'example-srv-a01-01', '&tab=hardware'));
     expect(connections().getByRole('group', { name: /^Faceplate drawing/ })).toBeInTheDocument();
     // Short face labels; the full title stays the group's name.
     expect(connections().getByRole('group', { name: 'Front · rack front face' })).toHaveTextContent(/^Front/);
@@ -108,6 +113,7 @@ describe('Device page states each fact once', () => {
 
   it('always shows the grouped tiles when the model records no layout', () => {
     show(record('Device', 'example-app-a01'));
+    expect(screen.getByTestId('fleet-plugin-device-ports')).toContainElement(screen.getByRole('region', { name: 'Components and connections' }));
     expect(connections().getByText('Layout not recorded')).toBeInTheDocument();
     expect(connections().getByRole('group', { name: /Port tiles/ })).toBeInTheDocument();
     expect(connections().queryByRole('group', { name: /^Faceplate drawing/ })).toBeNull();
@@ -116,7 +122,7 @@ describe('Device page states each fact once', () => {
   });
 
   it.each(['', '&view=table', '&view=diagram'])('states the port counts once, in the table header (%s)', view => {
-    const { container } = show(record('Device', 'example-srv-a01-01', view));
+    const { container } = show(record('Device', 'example-srv-a01-01', `${view}&tab=hardware`));
     expect(document.body.textContent?.match(/\d+ ports · /g)).toHaveLength(1);
     expect(container.querySelector('.inventory-connection-summary')).toHaveTextContent(/^9 ports · 4 recorded · 1 disagree · 4 device type only$/);
     // Whatever view the URL names, the page is the picture and the table: there is no diagram.
@@ -127,54 +133,42 @@ describe('Device page states each fact once', () => {
     expect(screen.queryByText(/\d+ network ports? · /)).toBeNull();
     // No caveat sentence runs inline.
     expect(screen.queryByText(/Unknown is not free/)).toBeNull();
-    // The tabs hold only what is not about ports; only Operations carries a count.
-    expect(tabs().getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Location', 'Hardware & management', expect.stringMatching(/^Operations/)]);
-    expect(container.querySelectorAll('.inventory-record-tabs .inventory-count').length).toBeLessThanOrEqual(1);
-    expect(tabs().getByRole('tab', { name: 'Location' }).querySelector('.inventory-count')).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(container.querySelector('.inventory-record-tabs')).toBeNull();
   });
 
-  it('puts identity in one header strip and the display-name reason in the button, not on the page', () => {
+  it("puts a server's identity on its Identity card and the display-name reason in the button, not on the page", () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     const header = container.querySelector<HTMLElement>('.inventory-record-header')!;
-    expect(header.querySelector('dl.inventory-fact-strip')).toHaveAttribute('aria-label', 'Identity');
-    expect(facts(header)).toEqual(['ModelExample 1U compute', 'SerialSYNTH-EX-01', 'Asset tagEX-ASSET-01', expect.stringMatching(/^Power stateOn · \d+ min ago/), expect.stringMatching(/^BMCBMC ✓/)]);
-    // The old Identity row and its separate draw line are gone from the body.
-    expect(container.querySelector('.inventory-primary .inventory-fields')).toBeNull();
+    expect(header.querySelector('.fleet-site-facts')).toHaveTextContent(/Example 1U compute.*On$/);
+    const identity = within(screen.getByTestId('fleet-plugin-server-identity'));
+    expect(identity.getByText('Serial', { selector: 'dt' }).nextElementSibling).toHaveTextContent('SYNTH-EX-01');
+    expect(identity.getByText('Asset tag', { selector: 'dt' }).nextElementSibling).toHaveTextContent('EX-ASSET-01');
     expect(container.querySelector('.inventory-primary .inventory-device-draw')).toBeNull();
-    const edit = within(header).getByRole('button', { name: 'Edit display name' });
-    expect(edit).toBeDisabled();
-    expect(edit).toHaveAccessibleDescription('Managed elsewhere — not editable here');
-    expect(edit.closest('.inventory-management-controls')).toHaveAttribute('title', 'Managed elsewhere — not editable here');
-    expect(within(header).getByRole('status').textContent).toBe('');
+    expect(within(header).queryByRole('button', { name: 'Edit record' })).toBeNull();
+    expect(header).not.toHaveTextContent(/Managed elsewhere/);
   });
 
-  it('states the model once and keeps the plan and rack footprint in Location', () => {
+  it('states the model once and keeps the plan, depth and correction on the one Location card', () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     expect(screen.getAllByRole('link', { name: 'Example 1U compute' })).toHaveLength(1);
     expect(container.textContent).not.toMatch(/Shared catalog/);
-    const location = screen.getByRole('region', { name: 'Location' });
-    expect(within(location).getByText('Device type size').nextElementSibling).toHaveTextContent(/^1U · full depth$/);
-    expect(within(location).getByText('Planned slot').nextElementSibling).toHaveTextContent('Installation · A01 U2');
-    expect(container.querySelector('[data-tab="hardware"]')!.textContent).not.toMatch(/Device type size|Planned slot|Device claim/);
-    // Interface MACs sit beside their ports in the component table, not in a tab.
+    expect(screen.queryByRole('region', { name: 'Placement' })).toBeNull();
+    const location = screen.getByTestId('fleet-plugin-server-location');
+    const fact = (label: string) => within(location).getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement;
+    expect(fact('Units')).toHaveTextContent(/^U2 \(1U\)$/);
+    expect(fact('Planned slot')).toHaveTextContent('Installation · A01 U2');
+    expect(fact('Recorded by')).toHaveTextContent(/^Placement report · revision \d+/);
+    expect(location.textContent?.match(/Full depth/g)).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'BMC and discovery' }).textContent).not.toMatch(/Device type size|Planned slot|Device claim/);
     const table = screen.getByRole('table', { name: /Components/ });
     expect(within(table).getByRole('columnheader', { name: 'MAC address' })).toBeInTheDocument();
     expect(within(table).getByText('00:00:5e:00:53:11')).toBeInTheDocument();
-    // The tab lists the recorded MAC only where discovery observed it, on the host NIC that reports it.
-    const hardware = container.querySelector<HTMLElement>('[data-tab="hardware"]')!;
-    expect(within(hardware).queryByRole('table', { name: 'Interfaces not in the component list' })).toBeNull();
-    expect(within(hardware).getAllByText('00:00:5e:00:53:11').map(cell => cell.closest('table')?.getAttribute('aria-label'))).toEqual(['Host NICs']);
-    expect(within(location).getByText('Depth for rack conflicts')).toBeInTheDocument();
-    // Placement states units, height and face; the header has the facility and rack, and depth has its own fact.
-    const placement = within(location).getByText('Placement').nextElementSibling as HTMLElement;
-    expect(placement.querySelector('.inventory-placement-row > span')).toHaveTextContent(/^Reported · U2 · 1U · front$/);
-    // The correction action sits on the Placement row it changes.
-    expect(within(placement).getByRole('button', { name: /Correct location/ })).toBeDisabled();
-    expect(location.textContent?.match(/Full depth/g)).toHaveLength(1);
-    // The correction editor carries no recordkeeping caveat, and stays permission-gated.
-    expect(location).not.toHaveTextContent(/not a physical move/);
+    const discovery = screen.getByRole('region', { name: 'BMC and discovery' });
+    expect(within(discovery).queryByRole('table', { name: 'Interfaces not in the component list' })).toBeNull();
+    expect(within(discovery).getAllByText('00:00:5e:00:53:11').map(cell => cell.closest('table')?.getAttribute('aria-label'))).toEqual(['Host NICs']);
     expect(within(location).getByRole('button', { name: /Correct location/ })).toBeDisabled();
-    expect(within(within(location).getByRole('region', { name: 'Correct reported location' })).getByRole('status')).toBeInTheDocument();
+    expect(location).not.toHaveTextContent(/not a physical move/);
   });
 });
 
@@ -187,11 +181,10 @@ describe('issue banners', () => {
     expect(container.querySelector('.inventory-connection-summary [data-state="conflict"]')).toHaveTextContent('1 disagree');
   });
 
-  it('flag unknown placement and link to the Location tab', () => {
+  it('flag unknown placement and link to the Location card', () => {
     const view = show(record('Device', 'example-srv-a03-01'));
     expect(within(issues()!).getByText('Position in the rack is unknown.')).toBeInTheDocument();
-    fireEvent.click(within(issues()!).getByRole('link', { name: 'Review' }));
-    expect(url().get('tab')).toBe('location');
+    expect(within(issues()!).getByRole('link', { name: 'Review' })).toHaveAttribute('href', '#fleet-server-location');
     view.unmount();
     show(record('Device', 'example-srv-unplaced-01'));
     expect(within(issues()!).getByText(/Location unknown: no reported placement, and the planned slot was not found/)).toBeInTheDocument();
@@ -218,16 +211,18 @@ describe('issue banners', () => {
 });
 
 describe('hidden empty fields', () => {
-  it('hides empty facts but keeps meaningful absence', () => {
+  it('hides empty cards but keeps meaningful absence', () => {
     const inventory = fixtureInventory();
-    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === 'example-sto-a01-03')!;
+    // A switch: a storage server's model has a BMC port, so its page is the Server page.
+    const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === FIXTURE_NAMES.leaf)!;
     delete device.spec.assetTag;
-    show(record('Device', 'example-sto-a01-03'), inventory);
-    expect(screen.queryByText('Asset tag')).not.toBeInTheDocument();
-    expect(screen.queryByText('Management endpoint')).not.toBeInTheDocument();
+    show(record('Device', FIXTURE_NAMES.leaf), inventory);
+    // No management address is recorded, so there is no Management card.
+    expect(screen.queryByTestId('fleet-plugin-device-management')).toBeNull();
     expect(screen.queryByText('Recorded nominal dimensions')).not.toBeInTheDocument();
-    expect(screen.queryByText('Not recorded')).not.toBeInTheDocument();
-    expect(document.querySelector('dl.inventory-fact-strip')).toHaveTextContent('Serial');
+    const identity = within(screen.getByTestId('fleet-plugin-device-identity'));
+    expect(identity.getByText('Serial', { selector: 'dt' }).nextElementSibling).not.toHaveTextContent('Not recorded');
+    expect(identity.getByText('Asset tag', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^Not recorded$/);
   });
 
   it('names empty power outlets as no cable recorded and never shows a denied outlet as free', () => {

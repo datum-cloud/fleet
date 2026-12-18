@@ -1,0 +1,21 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-session-requester
+  annotations:
+    kubernetes.io/display-name: Fleet Device Session Requester
+    kubernetes.io/description: The Fleet provider for Metal. Creates DeviceManagementSessions for customers' Machines, asks to stop them, and reads custody.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/devicemanagementsessions.create
+    - fleet.datumapis.com/devicemanagementsessions.get
+    - fleet.datumapis.com/devicemanagementsessions.list
+    - fleet.datumapis.com/devicemanagementsessions.watch
+    # The CRD lets an update change only spec.stopRequested, from false to
+    # true, and the creator webhook lets only the session's creator make it.
+    - fleet.datumapis.com/devicemanagementsessions.update
+    - fleet.datumapis.com/devicemanagementsessions.patch
+    - fleet.datumapis.com/devicecustodies.get
+    - fleet.datumapis.com/devicecustodies.list
+    - fleet.datumapis.com/devicecustodies.watch

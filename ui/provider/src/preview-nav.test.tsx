@@ -10,7 +10,7 @@ const PATHS = previewPages().map((page) => page.path);
 describe('PreviewNav', () => {
   it("lists the manifest's pages as flat leaves, in rail order", () => {
     expect(previewPages().map((page) => [page.title, page.path])).toEqual([
-      ['Inventory', 'inventory'], ['Servers', ''], ['Offerings', 'offerings'], ['Machines', 'machines'],
+      ['Sites', ''], ['Inventory', 'inventory'], ['Offerings', 'offerings'], ['Machines', 'machines'],
     ]);
   });
 
@@ -31,7 +31,7 @@ describe('PreviewNav', () => {
   it('links every page under the mount and marks only the open one', () => {
     render(<MemoryRouter initialEntries={[`${BASE}/offerings`]}><Routes><Route path="/plugins/:slug" element={<PreviewNav />}><Route path="offerings" element={<p>Offerings page</p>} /></Route></Routes></MemoryRouter>);
     const links = screen.getAllByRole('link');
-    expect(links.map((link) => link.getAttribute('href'))).toEqual([`${BASE}/inventory`, BASE, `${BASE}/offerings`, `${BASE}/machines`]);
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([BASE, `${BASE}/inventory`, `${BASE}/offerings`, `${BASE}/machines`]);
     expect(links.filter((link) => link.getAttribute('aria-current') === 'page').map((link) => link.textContent)).toEqual(['Offerings']);
     expect(screen.getByText('Offerings page')).toBeInTheDocument();
   });

@@ -25,6 +25,18 @@ function CapacityFacts({ hardware }: { hardware: Hardware }) {
   </>;
 }
 
+/**
+ * The hardware the server's sale record reports, when exactly one record names
+ * this Device incarnation; otherwise why it is unknown.
+ */
+export function useInstalledHardware(device: Device): { hardware?: Hardware; reason?: string } {
+  const read = useInventoryCapacities(true);
+  const matches = device.metadata.namespace === INVENTORY_NAMESPACE ? read.data?.filter(item => item.namespace === device.metadata.namespace && item.device === device.metadata.name) ?? [] : [];
+  const [capacity] = matches;
+  if (read.error || !read.data || matches.length !== 1 || !capacity.deviceUID || capacity.deviceUID !== device.metadata.uid) return { reason: read.error ? readFailure(read.error).reason : undefined };
+  return { hardware: capacity.hardware };
+}
+
 export function InstalledHardware({ device }: { device: Device }) {
   const read = useInventoryCapacities(true);
   const matches = device.metadata.namespace === INVENTORY_NAMESPACE ? read.data?.filter(item => item.namespace === device.metadata.namespace && item.device === device.metadata.name) ?? [] : [];

@@ -1,0 +1,117 @@
+{
+  "/redfish/v1/Managers": {
+    "@odata.context": "/redfish/v1/$metadata#ManagerCollection.ManagerCollection",
+    "@odata.id": "/redfish/v1/Managers",
+    "@odata.type": "#ManagerCollection.ManagerCollection",
+    "Description": "The collection for Managers",
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Managers/Self"
+      }
+    ],
+    "Members@odata.count": 1,
+    "Name": "Manager Collection"
+  },
+  "/redfish/v1/Managers/Self": {
+    "@odata.context": "/redfish/v1/$metadata#Manager.Manager",
+    "@odata.id": "/redfish/v1/Managers/Self",
+    "@odata.type": "#Manager.v1_13_0.Manager",
+    "Actions": {
+      "#Manager.Reset": {
+        "@Redfish.ActionInfo": "/redfish/v1/Managers/Self/ResetActionInfo",
+        "@Redfish.OperationApplyTimeSupport": {
+          "@odata.type": "#Settings.v1_2_2.OperationApplyTimeSupport",
+          "MaintenanceWindowDurationInSeconds": 600,
+          "MaintenanceWindowResource": {
+            "@odata.id": "/redfish/v1/Managers/Self"
+          },
+          "SupportedValues": [
+            "Immediate",
+            "AtMaintenanceWindowStart"
+          ]
+        },
+        "target": "/redfish/v1/Managers/Self/Actions/Manager.Reset"
+      }
+    },
+    "Certificates": {
+      "@odata.id": "/redfish/v1/Managers/Self/Certificates"
+    },
+    "CommandShell": {
+      "ConnectTypesSupported": [
+        "SSH",
+        "IPMI"
+      ],
+      "MaxConcurrentSessions": 41,
+      "ServiceEnabled": true
+    },
+    "Description": "BMC",
+    "EthernetInterfaces": {
+      "@odata.id": "/redfish/v1/Managers/Self/EthernetInterfaces"
+    },
+    "FirmwareVersion": "1.46.20260616",
+    "HostInterfaces": {
+      "@odata.id": "/redfish/v1/Managers/Self/HostInterfaces"
+    },
+    "Id": "Self",
+    "Links": {
+      "ManagerInChassis": {
+        "@odata.id": "/redfish/v1/Chassis/Self"
+      }
+    },
+    "LogServices": {
+      "@odata.id": "/redfish/v1/Managers/Self/LogServices"
+    },
+    "ManagerType": "BMC",
+    "Model": "8899091",
+    "Name": "Manager",
+    "NetworkProtocol": {
+      "@odata.id": "/redfish/v1/Managers/Self/NetworkProtocol"
+    },
+    "PowerState": "On",
+    "Redundancy@odata.count": 0,
+    "SerialConsole": {
+      "ConnectTypesSupported": [
+        "IPMI"
+      ],
+      "MaxConcurrentSessions": 1,
+      "ServiceEnabled": true
+    },
+    "SerialInterfaces": {
+      "@odata.id": "/redfish/v1/Managers/Self/SerialInterfaces"
+    },
+    "ServiceEntryPointUUID": "00000000-0000-4000-8000-000000000003",
+    "Status": {
+      "Health": "OK",
+      "State": "Enabled"
+    },
+    "UUID": "00000000-0000-4000-8000-000000000003",
+    "VirtualMedia": {
+      "@odata.id": "/redfish/v1/Managers/Self/VirtualMedia"
+    }
+  },
+  "/redfish/v1/Managers/Self/ResetActionInfo": {
+    "Parameters": [
+      {
+        "AllowableValues": [
+          "ForceRestart"
+        ],
+        "DataType": "String",
+        "Name": "ResetType",
+        "Required": true
+      }
+    ]
+  },
+  "/redfish/v1/Systems": {
+    "@odata.context": "/redfish/v1/$metadata#ComputerSystemCollection.ComputerSystemCollection",
+    "@odata.id": "/redfish/v1/Systems",
+    "@odata.type": "#ComputerSystemCollection.ComputerSystemCollection",
+    "Description": "Collection of Computer Systems",
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Systems/Self"
+      }
+    ],
+    "Members@odata.count": 1,
+    "Name": "Systems Collection"
+  }
+}

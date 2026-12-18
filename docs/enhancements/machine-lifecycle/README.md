@@ -398,7 +398,8 @@ rewritten. It blocks only the claim it belongs to (implemented):
 
 Fleet has no automated recovery. An operator disables allocation on the
 affected capacity, deletes the Machine, removes its finalizer by hand, then
-deletes that claim's private record Secrets. The
+deletes that claim's private record Secrets. Where admission guards the
+finalizer, removing it by hand means removing the guard first. The
 [implementation status](../../development/device-custody.md)
 lists the steps.
 
@@ -513,7 +514,7 @@ kind: Machine
 metadata:
   name: example
   namespace: default
-# Only powerState can change after creation, preserving the placement contract.
+# Only powerState and restartRequest can change after creation, preserving the placement contract.
 # The local class, profile, and permitted location are required. Fleet retains
 # their identities and exact contracts for allocation and recovery.
 spec:
@@ -544,6 +545,10 @@ spec:
   # Unset leaves power unmanaged, so creating a Machine requests no power change.
   # On expresses intent; authorization and activation gates still control effects.
   powerState: "On"
+  # A one-shot request: each new value asks for one restart of the server. A
+  # value present when the Machine is bound, a repeated value, or clearing it
+  # asks for nothing.
+  restartRequest: restart-1
 
 # The projector reports allocation progress without exposing the provider
 # Machine identity. These fields describe the allocation; they cannot authorize it.
@@ -628,6 +633,7 @@ status:
     - {type: Bound, status: "True"}
     - {type: Ready, status: "True"}
     - {type: NetworkReady, status: "True"}
+    - {type: PowerRequestFulfilled, status: "True", reason: Fulfilled}
     - {type: Releasing, status: "False"}
 ```
 
@@ -880,6 +886,10 @@ Each resource defines its conditions:
   cleanup obligation.
 - **Machine:** `RequestResolved` reports only whether the exact requested CPU
   and memory were resolved and pinned (see [requested hardware](#requested-hardware)).
+- **Machine:** `PowerRequestFulfilled` reports whether the latest `powerState` or
+  `restartRequest` was carried out, and why it waits, was refused or failed. It
+  is absent when the Machine asks for nothing (see
+  [the reasons](../../development/device-custody.md#why-a-power-request-waits)).
 - **Machine:** `Accepted` requires retained identity and validated inputs;
   `Bound` requires a committed allocation. `Ready` requires network and power
   handoff, plus verified installation when required. An allocation-only Machine
@@ -1177,8 +1187,8 @@ addresses, provisioning networks, and credentials remain private.
 
 ![Network preparation supports optional installation; verified programming gates handoff](diagrams/network-sequence.svg)
 
-The diagram shows dependencies, not mandatory execution order: [Galactic
-programming][cloud-vpc-attachment] may finish before installation. Missing location
+The diagram shows dependencies, not mandatory execution order: Galactic
+programming may finish before installation. Missing location
 support reports `NetworkNotAvailableInLocation`; unsupported families report
 `AddressFamilyNotCarried`. Assignment drift reports `NetworkConfigurationChanged`
 and cannot rewrite admitted installation inputs.
@@ -1566,8 +1576,8 @@ Milo IAM, service catalog, quota, durable provider-project storage,
 protected artifact storage, and an independently restartable simulator. Test
 tooling must inject lost responses, stale workers, API outages, and restore events.
 
-Fleet owns implementation and design records in this repository. `infra` will
-own environment-specific deployment configuration. Implementation decisions will
+Fleet owns implementation and design records in this repository. The deploying
+repository owns environment-specific deployment configuration. Implementation decisions will
 select the storage backend and deployment layout.
 
 [fleet-proposal]: https://github.com/datum-cloud/fleet/blob/24568e13bdc23b4eb360c8f1f38a16d8c59f9a86/docs/proposals/fleet-management/README.md
@@ -1589,5 +1599,4 @@ select the storage backend and deployment layout.
 [nso-network]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/network_types.go
 [nso-interface]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/networkinterface_types.go
 [nso-interface-Machine]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/api/v1alpha/networkinterfaceclaim_types.go
-[cloud-vpc-attachment]: https://github.com/datum-cloud/cloud/blob/cf31b2b71ded321ae95b411cd97765568aa05cde/api/v1alpha1/vpcattachment_types.go
 [nso-interface-design]: https://github.com/datum-cloud/network-services-operator/blob/d7fdc43f852450c447d4b7bb44b564c970582b1a/docs/enhancements/network-interfaces.md

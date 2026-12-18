@@ -20,6 +20,9 @@ func (e *env) reservedOnly(n int) Request {
 	offered := e.offering.DeepCopyObject().(*providerv1.MachineOffering)
 	offered.Spec.Capacity.ReservedOnly = true
 	request.Offering = offered
+	// The Machine was created and bound at its first generation.
+	request.MachineGeneration = 1
+	request.Installations = &[]string{}
 	return request
 }
 

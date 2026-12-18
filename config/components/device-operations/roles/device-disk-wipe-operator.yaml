@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-disk-wipe-operator
+  annotations:
+    kubernetes.io/display-name: Fleet Device Disk Wipe Operator
+    kubernetes.io/description: Order a wipe of named disks on a Device no customer holds. The wipe records who ordered it, and Fleet checks the disks against its own record of the Device.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+  includedPermissions:
+    - fleet.datumapis.com/devicediskwipes.create

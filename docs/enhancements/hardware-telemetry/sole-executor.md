@@ -1,7 +1,7 @@
 # Sole telemetry request executor: minimum implementation
 
 This is implemented locally and covered by synthetic tests, not deployed or
-qualified for production. Activation remains disabled; srv3 remains excluded
+qualified for production. Activation remains disabled; no Device is included
 from rollout. The independent inventory poller is unchanged.
 
 ## Ownership and request path
@@ -36,7 +36,12 @@ Before sending a BMC request, the exporter synchronously persists its binding,
 input digest, revision and `InFlight` state. It records completion after reading
 the bounded response body. HTTP 401/403 becomes `Denied`; transport or incomplete
 body execution becomes `Unknown`. Both states, and an interrupted `InFlight`,
-block subsequent discovery and scrapes across restarts and configuration changes.
+block discovery and scrapes for 10 minutes, across restarts and configuration
+changes. The store then admits one request. A BMC that answers it is `Allowed`
+again, and any other outcome blocks the device for another 10 minutes. So a BMC
+meets at most one refused login per 10 minutes from this exporter, and a BMC that
+restarts does not stay blocked until someone steps in.
+A block an operator enrolled carries no time and never ends by itself.
 Missing state or an unenrolled UUID is not permission. Concurrent requests for
 one device are rejected; another enrolled device can continue. A request already
 cancelled before admission has no effects and does not poison an allowed record.
@@ -121,6 +126,10 @@ hex characters. Raw/qualified targets always require the enrolled pin; an option
 CA file adds chain/hostname validation rather than replacing the pin. Do not
 fetch new pins from an untrusted BMC during enrollment.
 
+The store records when it blocked a device in `blocked_at`. An exporter from
+before that field refuses to open such a store, so rolling back needs the block to
+have ended first. A version 2 block written without the field never ends by itself.
+
 The bound store format is version 2. Version 1 snapshots without origin/pin
 bindings are rejected, not automatically upgraded or reinitialized. An existing
 store must be retained and requires a separately reviewed state-preserving
@@ -160,7 +169,8 @@ authorize failover to a fresh store or pruning protected enrollment/state.
 
 [Issue #314](https://github.com/datum-cloud/fleet/issues/314) tracks bounded
 exporter request lifetime and controller blocked-status/backoff. These follow-ups
-must preserve durable Denied/Unknown blocking; they do not authorize resets.
+must preserve the 10 minute block and an operator's enrolled block; they do not
+authorize resets.
 
 ```sh
 go test -race ./internal/hardwaretelemetryadmission ./internal/hardwaretelemetryexecutor ./internal/hardwaretelemetrydiscovery ./internal/hardwaretelemetrycontroller ./internal/hardwaretelemetryrender ./internal/hardwaretelemetryintegration ./internal/manager

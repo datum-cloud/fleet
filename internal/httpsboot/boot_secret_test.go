@@ -2,6 +2,7 @@ package httpsboot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -32,9 +33,7 @@ func observe(handler http.Handler, method, target string, from netip.Addr, body 
 // internalCapability reads a window's capability from the endpoint's state:
 // no caller can learn it before the window is pinned.
 func (f *installFixture) internalCapability(key string) string {
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	return f.server.installs.windows[key].capability
+	return f.kept(key).Capability
 }
 
 // Only a GET of the window's loader URL pins it. A caller that knows the
@@ -184,7 +183,7 @@ func TestOnlyTheBootSecretPinsAWindow(t *testing.T) {
 }
 
 func TestAnUnpinnedWindowIsPinnedToNobody(t *testing.T) {
-	if (&window{}).pinnedTo(netip.Addr{}) {
+	if (Window{}).PinnedTo(netip.Addr{}) {
 		t.Fatal("an unpinned window is pinned to a request with no source")
 	}
 }
@@ -267,6 +266,28 @@ func TestABootSecretEndsWithItsWindow(t *testing.T) {
 				t.Fatalf("%s: an ended window's open answered with a boot secret the worker would arm: %d", name, again.code)
 			}
 		}
+	}
+}
+
+// The repeat of an open whose window no longer keeps its boot secret is
+// refused. It is never answered 200 with an empty secret, which the worker
+// would arm a boot with.
+func TestARepeatedOpenWithoutItsBootSecretIsRefused(t *testing.T) {
+	store := NewMemoryWindowStore()
+	f := newInstallFixture(t, func(options *InstallOptions) { options.Store = store })
+	request := f.defaultRequest()
+	key := WindowKey(request.Operation)
+	if got := f.open(request); got.code != http.StatusOK {
+		t.Fatalf("the open: %d %s", got.code, got.body)
+	}
+	status, _ := f.status(key)
+	if err := store.DropSecrets(context.Background(), key, status.BootSecretSHA256, SecretBoot); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(request)
+	again := call(f.evidence, http.MethodPut, EvidenceWindowPath(key), workerSource, data, true)
+	if again.code != http.StatusConflict || strings.Contains(again.body, "bootSecret") {
+		t.Fatalf("the repeat of an open whose boot secret was dropped: %d %s", again.code, again.body)
 	}
 }
 
@@ -403,5 +424,69 @@ func TestReportRefusalsAreBounded(t *testing.T) {
 	}
 	if status, _ := f.status(key); status.Rejected != MaxRejectedReports || strings.Contains(f.events.String(), `"outcome":"rejected-window"`) {
 		t.Fatalf("a refusal past the bound was counted or emitted: %+v", status)
+	}
+}
+
+func TestAWindowTakesAShortBootSecretOnlyForAWorkerThatAsks(t *testing.T) {
+	for name, test := range map[string]struct {
+		header string
+		short  bool
+	}{"asked for": {ShortBootSecret, true}, "not asked for": {"", false}, "another value": {"long", false}} {
+		t.Run(name, func(t *testing.T) {
+			f := newInstallFixture(t)
+			request := f.defaultRequest()
+			open := func(header string) OpenedWindow {
+				data, _ := json.Marshal(request)
+				r := httptest.NewRequest(http.MethodPut, EvidenceWindowPath(WindowKey(request.Operation)), bytes.NewReader(data))
+				r.RemoteAddr = workerSource.String() + ":40000"
+				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set(BootSecretHeader, header)
+				recorder := httptest.NewRecorder()
+				f.evidence.ServeHTTP(recorder, r)
+				opened, err := DecodeOpenedWindow(recorder.Body)
+				if err != nil {
+					t.Fatalf("open: %d %v", recorder.Code, err)
+				}
+				return opened
+			}
+			opened := open(test.header)
+			if validShortBootSecret(opened.BootSecret) != test.short || ValidSecret(opened.BootSecret) == test.short {
+				t.Fatalf("boot secret %q", opened.BootSecret)
+			}
+			if again := open(ShortBootSecret); again.BootSecret != opened.BootSecret {
+				t.Fatal("a repeated open changed the window's boot secret")
+			}
+			unknown, err := NewBootSecret()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := observe(f.boot, http.MethodGet, BootSecretPath(unknown), otherSource, nil); got.code != http.StatusNotFound {
+				t.Fatalf("an unknown short secret: %d", got.code)
+			}
+			if got := observe(f.boot, http.MethodGet, BootSecretPath(opened.BootSecret), installSource, nil); got.code != http.StatusOK || got.body != string(loader) {
+				t.Fatalf("the loader: %d", got.code)
+			}
+			if got := observe(f.boot, http.MethodGet, BootSecretPath(opened.BootSecret), otherSource, nil); got.code != http.StatusNotFound {
+				t.Fatalf("the loader from another source: %d", got.code)
+			}
+			if strings.Contains(f.events.String(), opened.BootSecret) {
+				t.Fatal("the boot secret was logged")
+			}
+		})
+	}
+}
+
+func TestTheLongestWindowURLFitsItsLimit(t *testing.T) {
+	boot, err := ParseBootURL("https://203.0.113.200" + LoaderPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := NewBootSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	longest := len(boot.WindowURL(secret)) - len(boot.Addr.String()) + len("255.255.255.255")
+	if longest != 56 || longest > MaxWindowURLLength {
+		t.Fatalf("the longest window URL is %d characters", longest)
 	}
 }

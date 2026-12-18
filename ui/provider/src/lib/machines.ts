@@ -13,6 +13,8 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
 import { readFailure } from './failure';
+import { plannedState } from './capacity-state';
+import { indexServerStatuses, missingFrom, plannedRowState, releaseStopped, serverState, summaryForCapacity, useServerStatuses, useSummaryClock, withContestedSlot, type ServerStateView } from './server-status';
 import type { MachineCapacity, MachineOffering, MachineProfile, OfferingAssignment } from '../types';
 import { skipToken, useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -247,6 +249,8 @@ export interface MachinesView {
   refetchAllocations: () => void;
   /** A server by its capacity, or by the allocation naming it when the capacity is not listed. */
   serverFor: (capacity: MachineCapacity | undefined, allocation?: AllocationRecord) => ServerRef;
+  /** Fleet's summary of a server, by its capacity: its stage, health, reason and next step. */
+  serverState: (capacity: Pick<MachineCapacity, 'namespace' | 'name'> & Partial<Pick<MachineCapacity, 'planned' | 'deleting' | 'delivered'>>) => ServerStateView;
 }
 
 /**
@@ -274,6 +278,15 @@ export function useMachinesView(project?: string): MachinesView {
     [capacities.data, allocations.data, allocations.isPending]
   );
   const bindingError = allocations.error ? readFailure(allocations.error).reason : undefined;
+  const summaries = useServerStatuses(!!capacities.data?.length);
+  const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const missing = missingFrom(summaries);
+  const now = useSummaryClock();
+  const serverStateOf = useMemo(
+    // A planned capacity has no Device and no summary: its Delivered condition is its state.
+    () => (capacity: Pick<MachineCapacity, 'namespace' | 'name'> & Partial<Pick<MachineCapacity, 'planned' | 'deleting' | 'delivered'>>) => capacity.planned ? plannedRowState(plannedState(capacity)) : withContestedSlot(serverState(summaryForCapacity(summaryIndex, capacity), { missing, projectLabel, now }), capacity.delivered),
+    [summaryIndex, missing, projectLabel, now]
+  );
 
   const serverFor = useMemo(
     () =>
@@ -305,6 +318,7 @@ export function useMachinesView(project?: string): MachinesView {
           bindingError,
           loading: offerings.isPending || assignments.isPending || profiles.isPending || capacities.isPending || allocations.isPending,
           serverLabel: (capacity, allocation) => serverFor(capacity, allocation).label,
+          releaseStopped: (capacity) => releaseStopped(serverStateOf(capacity)),
         });
         const namespace = machine.metadata.namespace ?? 'default';
         const offering = machine.spec.machineClassRef.name;
@@ -344,6 +358,7 @@ export function useMachinesView(project?: string): MachinesView {
     allocationsError: allocations.error,
     refetchAllocations: () => void allocations.refetch(),
     serverFor,
+    serverState: serverStateOf,
   };
 }
 

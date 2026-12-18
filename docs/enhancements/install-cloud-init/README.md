@@ -117,7 +117,7 @@ Out of scope for the first version, and deferred:
 
 ## What exists today
 
-Each statement was read in the named file at `2fed188e`.
+Each statement was read in the named file.
 
 - **The installer seeds an empty configuration.**
   `internal/osinstall/seed.go` writes a NoCloud seed under
@@ -161,19 +161,19 @@ Each statement was read in the named file at `2fed188e`.
   code marks "Enabled only by in-package tests; never configurable by a
   deployment". The hardware site already sets `Runner.Payloads`
   (`cmd/fleet-multiplane/site.go`).
-- **The installer's config is small and served once.**
+- **The installer's config is small and served to one holder.**
   `internal/httpsboot/install_contract.go` bounds `config.json` at 8 KiB and
   the window open request at 16 KiB. `internal/httpsboot/window.go` serves
-  the config once and drops it; the endpoint holds windows in memory.
+  the config to the capability's holder at the pinned address until the
+  installer's first status and then drops it; the endpoint keeps a window's
+  plaintext in a Secret in its cluster until then.
 - **Nothing is encrypted at rest yet.** `docs/development/machine-images.md`
   lists encryption at rest for `SealedPayload` and
   `MachineAllocationPayload`, and an audit policy that omits their bodies,
   under "Not implemented yet".
-- **Hardware.** The product owner reports full installs on two MSI
-  CX171-S4056 servers in the Dallas staging lab on 2026-12-08, with the
-  Debian 12 generic image. This tree does not record them: the status table
-  in `docs/operations/https-install.md` still reads "Real hardware: The
-  install has not run".
+- **Hardware.** This repository records no install on real hardware: the
+  status table in `docs/operations/https-install.md` reads "Real hardware:
+  The install has not run".
 
 Three of these make `SealedPayload` the right carrier between the control
 plane and the site, and the wrong object for a user to write:
@@ -324,8 +324,8 @@ spec:
     serviceRequest:
       reason: bring up edge worker
   image:
-    name: fleet-installer
-    digest: sha256:<installer SHA256SUMS digest>
+    name: <image name>
+    digest: sha256:<image digest>
     firmwareModes:
       - UEFI
     downloads:
@@ -356,7 +356,7 @@ status:
   evidence:
     installerVerifiedBootstrap: sha256:9f2c1d0e8b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6
     firstBoot:
-      systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
+      systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
       rootDiskSerial: S5XXNA0R123456
       imageDigest: sha256:<hex>
       bootMode: UEFI
@@ -654,11 +654,9 @@ How the groups are used:
   an earlier installation of the config recorded, for example the one in
   staging. A pin means "the same content that installation used", so the
   review is of content that has already been installed once.
-- **First members.** Each group starts with one member, Scot Wells, in every
-  environment. With the same single member in both groups, the production
-  separation is not in effect. It takes effect when a second person joins
-  either group and the two groups stop sharing a member. Splitting the
-  groups is a named follow-up, not a blocker.
+- **Shared members.** While the two groups share their only member, the
+  separation is not in effect. It takes effect when the groups stop sharing
+  a member. Splitting them is a named follow-up, not a blocker.
 - **A dedicated install project.** The install project is the provider
   project: a `bootstrapSecretRef` names a Secret beside the installation.
   It holds no Secret other than cloud-init ones, and no workload of another
@@ -669,8 +667,7 @@ How the groups are used:
   to an individual, and the bindings are checked in.
 - **Not in this repository.** Fleet defines the roles. The groups, their
   members and the `PolicyBinding`s are deployment wiring. They belong to
-  the repository of the environment that deploys Fleet; for Datum that is
-  the infra repository.
+  the repository of the environment that deploys Fleet.
 
 An example of the three bindings. Names in angle brackets are placeholders:
 
@@ -1134,9 +1131,11 @@ Retry:
   the old copy and writes a new one in the same pass.
 - **Delivery repeats safely.** The courier sends the same payload under the
   same derived name on every pass.
-- **The config is single use.** The installer retries the fetch only when no
-  response arrived, as today. A window the endpoint lost fails the install
-  with its outcome unknown, as today.
+- **The config has one holder.** It is served to the capability's holder at
+  the pinned address and to nobody else, again until the installer posts
+  its first status and never after. The installer retries the fetch when no
+  response arrived or the response was cut. A window the endpoint lost
+  fails the install with its outcome unknown, as today.
 - **A worker that resumes** reads the payload again from the site, and never
   from the site store.
 
@@ -1629,8 +1628,8 @@ Events:
 | `MachineAllocationPayload` on the cell | Plain | The site, by name only | The hub's copy is deleted |
 | Site process memory | Plain | The site process | The result is stored |
 | Worker to endpoint | HTTPS, behind the evidence bearer token | | In transit |
-| Boot endpoint memory | Plain, inside the window's config | The endpoint process | Served once, or the window closes |
-| Endpoint to installer | HTTPS, pinned boot root, capability URL, pinned source, single use | | In transit |
+| Boot endpoint memory | Plain, inside the window's config | The endpoint process | The installer's first status, or the window closes |
+| Endpoint to installer | HTTPS, pinned boot root, capability URL, pinned source, until the installer's first status | | In transit |
 | Installer RAM | Plain; salt and raw payload stay in RAM | Root in the installer | Power off |
 | Installed disk | `user-data` `0600`, plus cloud-init's own copies under `/var/lib/cloud/instance` | Root on the server | Fleet scrubs it when cloud-init finishes |
 
@@ -1671,7 +1670,7 @@ Rules that hold everywhere:
 ### cloud-init behaviour this design relies on
 
 These are cloud-init's behaviours, not this repository's, and must be
-confirmed on the Debian 12 image in the staging lab before the feature is
+confirmed on the Debian 12 image on test hardware before the feature is
 enabled:
 
 - **First: the cloud-init version on the pinned image,** believed to be
@@ -1723,8 +1722,12 @@ enabled:
 ### How is the feature enabled or disabled?
 
 - Per environment, by the hub and cell setting that carries bootstrap
-  payloads. With it off, admission refuses `BootstrapUnsupported` and
-  nothing is sent.
+  payloads. With it off, custody refuses a staff `DeviceInstallation` that
+  names a `bootstrapSecretRef` with `BootstrapUnsupported`, and nothing is
+  sent.
+- The setting does not cover a customer's `Installation`. One that sets
+  `bootstrapConfigRef` is refused either way: at create by the customer
+  admission webhook, and by the manager where that webhook does not run.
 - An installation with no `bootstrapSecretRef` behaves as today, apart from
   the hostname, the datasource file and the two first-boot units.
 
@@ -1806,8 +1809,8 @@ Settled by the product owner. Each is reflected in the sections above.
     sealed copies addresses the exposure on all three.
 11. **Two staff groups hold the roles: install operators and config
     authors.** Separate in production, bound as groups, with bindings kept
-    in the deploying environment's repository. Both start with one member,
-    so the production separation is not yet in effect. See
+    in the deploying environment's repository. The separation takes effect
+    only when the groups share no sole member. See
     [Who holds the roles](#who-holds-the-roles).
 12. **A configuration that reboots before cloud-init ends is reported
     `BootstrapUnconfirmed`.** `package_reboot_if_required` and a `reboot`
@@ -1939,23 +1942,17 @@ These follow from decisions already made and are not open.
 
 ## Related ergonomics
 
-This design does not change `spec.image.digest`. The same question applies
-to it, and the recommendation is a follow-up.
+`spec.image.digest` once had to be the digest of the installer's
+`SHA256SUMS`, and the worker refused any value but its own build's. That pin
+is removed.
 
-- **What it is today.** The digest of the installer's `SHA256SUMS`. The
-  worker accepts exactly one value, its own build's, and refuses any other
-  with "the installation names installer ... and this site's build boots
-  ..." (`internal/site/redfishwork/httpsinstall.go`). The requester looks it
-  up for every build.
-- **Recommendation: resolve it at admission too, and keep it as an optional
-  pin.** The requester is not choosing anything: only one value can succeed.
-  Requiring it is a lookup per build, and it fails good requests whenever a
-  site rolls between the lookup and the install. A caller who wants "the
-  build I tested or refuse" keeps the pin.
-- **What the follow-up needs.** The coordinator does not know a site's
-  build today; only the site and the endpoint do. Each site would publish
-  its installer digest, admission would snapshot it as it will the bootstrap
-  digest, and the status would show the resolved value.
+- **What it is now.** `spec.image.name` and `spec.image.digest` identify the
+  image being installed, and the Installation reports them. An installation
+  names no installer. The site boots the installer of its own build, so a
+  site that rolls to a new build keeps installing the same images.
+- **What still protects the installer.** The site names its own installer
+  digest when it opens a window, and the endpoint refuses a window for an
+  installer it does not serve.
 - **Not the OS image.** The `os` download's `@sha256` digest stays required.
   It names content on a public mirror, and the digest is the only thing the
   installer trusts about it.
@@ -2095,9 +2092,10 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    test pins every role's exact permissions, and because applying the
    changed coordinator role to an environment where it is already bound
    grants Secret read there. **The review in step 11 comes before this
-   step is applied to an environment.** *Staging, after its review:* an
-   installation by name shows `resolvedBootstrap` and is refused
-   `BootstrapUnsupported`, because no site carries payloads yet; a wrong
+   step is applied to an environment.** *Staging, after its review:* a
+   staff `DeviceInstallation` that names a Secret shows `resolvedBootstrap`
+   and custody refuses it `BootstrapUnsupported`, because no site carries
+   payloads yet; a wrong
    type, a missing Secret and a wrong pin are each refused with their
    message; no `SealedPayload` remains after any of them.
 9. **Site worker.** Depends on steps 6 and 7 for the spec field and the
@@ -2112,15 +2110,14 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
     changes.
 11. **Rollout, in the deploying environment's repository.** In this order.
     A person reviews the Secrets and the project-wide Secret readers in the
-    staging provider project, and confirms it holds no Secret other than
-    install Secrets. Then step 8's roles are applied there. Then create the
-    two groups, each with its one first member, and check in their
-    bindings. Provision the digest key, and turn the setting on in staging
-    only. Production gets the same steps before its first installation by
+    test environment's provider project, and confirms it holds no Secret
+    other than install Secrets. Then step 8's roles are applied there. Then
+    create the two groups and check in their bindings. Provision the digest
+    key, and turn the setting on in the test environment only. Production gets the same steps before its first installation by
     name. *Staging:* a synthetic Secret's content reaches the site; the
     payload objects are gone once the installation ends.
-12. **Hardware validation in the Dallas staging lab,** on the two MSI
-    CX171-S4056 servers with the Debian 12 generic image:
+12. **Hardware validation on test servers,** with the Debian 12 generic
+    image:
     - First: the cloud-init version on the pinned image, what its
       `status.json` and `result.json` hold, and the files under
       `/etc/cloud/cloud.cfg.d`.
@@ -2173,9 +2170,8 @@ Follow-ups after the first version:
 - Resolving `spec.image.digest` at admission.
 - A resolve-only request, so a digest can be had for a configuration that
   has not been installed.
-- Split the groups: once a second person joins either group in production,
-  remove the shared member from one of them, so the separation between
-  writing a config and installing it takes effect.
+- Split the groups so no member is the only one in both, and the separation
+  between writing a config and installing it takes effect.
 
 ## Infrastructure needed
 

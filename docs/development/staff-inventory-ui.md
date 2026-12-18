@@ -66,7 +66,7 @@ field or view.
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
    (always `default`), the UID and a per-record verification row are not
    shown. No page has a general History tab; it returns when an activity
-   timeline exists. A Device's Operations tab lists its power operations. The breadcrumb is the way back; there is no separate back link.
+   timeline exists. A Device's Recent operations card lists its operations. The breadcrumb is the way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -79,10 +79,11 @@ field or view.
    | Site | None: Facilities (unless the header names its one facility), Racks, Devices and Planned slots tabs |
    | DeviceType | The faceplate drawn from the model's layout, then a dense component table |
    | Manufacturer | None: Device types and Devices tabs |
-   | Claim | Placement, expected hardware (linked to its DeviceType when exactly one readable model matches the manufacturer and model key) and registered devices. A registered device that reports another model is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
+   | Claim | Placement, expected hardware (its DeviceType, linked when readable), expected serial and registered devices. A registered device of another DeviceType, or of none, is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
 
 3. **Secondary detail goes in tabs held in the URL** (`?tab=`), for example
-   a Device's Location and Hardware & management. Tabs hold
+   a Facility's Racks and Cables. A Device has cards instead (see
+   [Device page cards](#device-page-cards-implemented-in-the-ui)). Tabs hold
    only what the primary view does not already show. A tab label carries its count, or `?` when the collection is
    unreadable. A count that needs checking (`17+` when incomplete, `?` with a
    reason) is amber, with the reason as its tooltip and in the tab's
@@ -124,9 +125,9 @@ field or view.
    | Devices | Name, Rack, U, Face, Model, Serial, Asset tag, Power (feeds the PSUs reach) |
    | Cables | Name, Medium, A end, B end, Lanes |
    | Power feeds | Name, Location, Type, Voltage, Breaker, Capacity, Load |
-   | Sites | Name, Code, Facilities, Racks, Devices |
-   | Facilities | Name, Code, Site, Racks, Devices |
-   | Racks | Name, Height, Devices, Used ("12/42U"), Power, Feeds |
+   | Sites | Name, Code, Facilities, Racks, Devices, Servers |
+   | Facilities | Name, Code, Site, Racks, Devices, Servers |
+   | Racks | Name, Height, Devices, Used ("12/42U"), Planned, Not recorded, Power, Feeds |
    | Planned slots | Name, Rack, U, Face, Model, Device, State |
    | Manufacturers | Name, Aliases, Device types, Devices |
    | Device types | Name, Manufacturer, Model key, Height, Depth, Ports, Devices |
@@ -155,7 +156,7 @@ field or view.
 
 Write controls stay available but quiet: display-name editing and Refresh sit
 in the header actions, and reported-location correction is on the Device's
-Location tab. Their dialogs, task pages, dirty-dismiss confirmation and
+Location card. Their dialogs, task pages, dirty-dismiss confirmation and
 unknown-outcome handling are unchanged.
 
 The building blocks are in `ui/provider/src/components/inventory-record-layout.tsx`
@@ -224,8 +225,7 @@ the exemptions below.
 
 ## Default-only directory and stable controls
 
-Implemented on top of `baa210318fe17927f447a8e9e9e8053a23f6b173` on
-`feat/manual-inventory-records`. This update supersedes the namespace-choice and
+This update supersedes the namespace-choice and
 access-dependent navigation descriptions in the historical phase notes below.
 
 - All nine inventory collections, including Sites, Manufacturers, and DeviceTypes,
@@ -276,9 +276,6 @@ or authenticated visual acceptance was performed for this update.
 
 ### Platform composition follow-up (implemented)
 
-Implemented from PR129's exact head
-`0644a207f1f7200c6df90e54ad00c92b2455a15c`; PR129 subsequently merged into
-`feat/manual-inventory-records` as `387397be709be2518bb74e264d575c6b8475f82a`.
 This follow-up changes presentation and navigation, not domain APIs or authority.
 
 The platform audit confirms that the mismatch is page/form composition, not a
@@ -289,7 +286,6 @@ archives (these are source observations, not authenticated visual acceptance):
 | --- | --- | --- |
 | [Compute page chrome](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/workload-page-chrome.tsx) and [plugin tabs](https://github.com/datum-cloud/compute/blob/9521a49e10c55e13b42d652533caaa5c7fe09494/ui/consumer/src/components/plugin-tabs.tsx) | Breadcrumb, PageTitle actions, and line-style route tabs; disabled action while authority is pending | Standardize directory/detail breadcrumb and title/action/table chrome without copying provisioning behavior or introducing a global sidebar |
 | [Cloud portal domain form](https://github.com/datum-cloud/cloud-portal/blob/7456e469a8589d03afe13623b15992e712563d0f/app/features/edge/domain/domain-form-dialog.tsx) | Focused controlled `Form.Dialog`, closing after an acknowledged successful mutation | Separate focused display-name and reported-location dialogs; compact Facility/Rack create dialogs |
-| [Infra configurator part form](https://github.com/datum-cloud/infra-configurator/blob/25e5dc7d26ba892643f7dd7dadbc8711e4b1abe8/src/components/catalog/part-form-dialog.tsx) | Controlled Datum Dialog with an explicit viewport height cap and overflow scrolling | Bound dialog scrolling and keep explicit Cancel / Create record / Save changes actions accessible |
 
 - Details and task pages use a local composition of Datum Breadcrumb and
   PageTitle, with explicit accessible headings and stable action/status slots.
@@ -381,8 +377,7 @@ The additive [Site–Facility directory](site-facility-relationship.md) extends 
 baseline with operational Site reads and provider-qualified premises identifiers.
 Its identity/membership fields are managed by direct API, not new UI forms.
 
-Local, uncommitted implementation on `0b6c8977227157575d388a42aac127769258f998`
-(PR95 merged into `feat/manual-inventory-records`). This phase does not publish,
+This phase does not publish,
 deploy, change IAM membership, or change inventory ownership.
 The [provider plugin](../../ui/provider/README.md) remains the existing staff-portal
 Module Federation remote. The implemented inventory API, not the broader
@@ -398,9 +393,7 @@ Source SHA-256:
 Inspected Physical Devices (`IqwfB`), Locations (`IReVL`), Site Detail (`fbmDU`),
 Rack Detail (`Kick4`), Rack Elevation (`i8lb9P`), Cable Plant (`qLV4T`), device
 create/edit (`owtU7`, `txtZw`), site registration (`lj6gc`), add-device panel
-(`vSVae`), non-racked equipment (`GcX1u`), and cable creation (`zFUzi`). Native
-exports of Devices, Rack Detail and Cable Plant are retained locally under
-`/tmp/fleet-pencil-reference/`; they are not runtime assets.
+(`vSVae`), non-racked equipment (`GcX1u`), and cable creation (`zFUzi`).
 
 | Design pattern | Before this phase | Local implementation |
 | --- | --- | --- |
@@ -443,7 +436,8 @@ pixel identity or completed authenticated staging acceptance.
   The Rack page layout is described under [Rack page](#rack-page-implemented).
 - Create Facility/Rack facts; rack height is optional. Create an Installation
   plan at a known Facility or Rack (grouped Facilities / Racks) with unknown
-  unit position, then separately register a Device with a real serial or
+  unit position, a required hardware model from the catalog (re-read at
+  submit, like a Device's) and an optional expected serial, then separately register a Device with a real serial or
   system UUID and typed components. The Device form starts with the
   planned slot; a plan that already has a device reads "· has device" in
   amber. Selecting a plan or a catalog model never fills observed identity or
@@ -629,10 +623,9 @@ check was restored on 2026-11-25 without masking (see
 and its generation, after-pagehide, failed-check and logout/failure tests were
 restored in that form.
 
-PR104's integration with feature-target revision
-`5b60656759033b61674ee202a9ad94f4d49f4a64` retains PR106's removal of provenance,
+The inventory contract has no provenance,
 Device source identity, component source references, reported-placement method
-and snapshot digest, and the built-in NetBox importer/planner. The portal does not
+or snapshot digest, and no built-in NetBox importer/planner. The portal does not
 restore those fields as compatibility inputs or infer writer ownership from them.
 Display-name edits retain managed-field ownership checks; both label and location
 patches retain exact UID/resourceVersion guards. Creation metadata is display
@@ -652,12 +645,12 @@ requests. Previous blur-revocation cases now use real hidden/pagehide or explici
 host boundaries, retaining delayed-operation, A→B→A, denied-read and unknown-write
 coverage. These tests are local regression evidence, not independent signoff.
 
-Earlier synthetic browser geometry/keyboard checks at PR104 head `4a30bb7`
+Earlier synthetic browser geometry/keyboard checks
 exercised the now-superseded disabled-view behavior; they are not acceptance
 evidence for this revision. Authenticated Safari URL-bar acceptance remains
 unverified.
 Independent review, CI and authenticated staging/Safari acceptance remain release
-gates; this work does not merge, deploy or change live inventory/IAM/NetBox data.
+gates; this work does not change inventory, IAM or imported data.
 
 Temporarily restoring the management form's blur invalidation fails 29 of 56
 focused stable-controls/pending-save tests; the mutation was removed before the
@@ -829,7 +822,9 @@ picture of the device and a dense table of its components. Top to bottom:
    records are unavailable to you." There is no legend: each state is its
    glyph and words in place, and "· catalog unavailable" joins the count
    line when the catalog cannot be read.
-4. **Tabs:** Location and Hardware & management, below, then the
+4. **Cards:** the picture and table sit in a card of the Device's page, with
+   Identity, Location and the rest (see
+   [Device page cards](#device-page-cards-implemented-in-the-ui)), then the
    **Record** section.
 
 **MAC addresses.** A recorded network interface whose name matches a
@@ -840,7 +835,7 @@ in Hardware & management. Once BMC discovery has read the host NICs, a
 recorded MAC that no host NIC reports is amber, with "No host NIC reports
 this MAC address" as its tooltip and accessible text.
 
-**Installed hardware.** The Device header links directly to Hardware & management.
+**Installed hardware.** A server's Hardware card shows it.
 Capacity inventory comes only from `MachineCapacity.status.hardware`: exactly one
 capacity in the inventory namespace must reference this Device by name and its
 registration annotation must match the Device UID. A missing record or observation,
@@ -878,7 +873,10 @@ with the reason. So every Cable that names the Device appears in the table.
 
 The tabs carry no component counts or badges.
 
-The Device's tabs are **Location** and **Hardware & management**.
+The Device's tabs were **Location** and **Hardware & management**. Their
+facts are now on the Location card and, for a server, the BMC and discovery
+card; the Location card names placement, report, planned slot and depth
+as their own rows.
 Location states each fact once: **Placement** holds only
 the basis, units, height and face ("Reported · U2 · 1U · front"), because
 the header names the facility and rack and depth has its own fact; the
@@ -1064,21 +1062,24 @@ the identity facts. Its reads are the Capacity and Offerings tabs' own
 provider project, same queries and 10-second refresh), matched to the Device by
 `spec.deviceRef` in the inventory namespace.
 
-- **Which Devices.** A server is a Device that records a BMC endpoint
-  (`spec.bmc`), which Fleet needs to discover, commission and power it, or one a
-  MachineCapacity already names. Switches, PDUs and patch panels record
-  neither and show no capacity strip. The registration form's server picker,
-  this strip and the Devices list use the same test.
-- **Sale.** The Servers page's own state badge, from the same function
-  (`capacityState`): Available, Needs location, Reserved, Allocating, In use,
-  Releasing, Busy (or In service), Not for sale, Retired, Not ready, Unhealthy or
-  Unknown. The
-  badge is a button that opens a popover, by tap, click or keyboard, with the
-  reason, the next step (a hardware step links to the Hardware tab) and,
-  behind a closed Details disclosure, the conditions as Fleet wrote them
-  without lines that repeat the reason, with projects
-  by their "organization / project" labels. The same server reads the same
-  words here and on the Servers tab.
+- **Which Devices.** A server is a Device whose effective function is `server`
+  (its own, else its DeviceType's class). A Device with no function whose
+  model has no class is a server when it records a BMC endpoint or a
+  MachineCapacity names it (`serverDevice`; see [Server test and Device function](#server-test-and-device-function)).
+  Switches, PDUs and patch panels show no capacity strip. The effective-function
+  part is the Go `IsServer` the server status projector uses to decide which
+  Devices get a `ServerStatus`, and the Devices list uses the same test. A planned slot has no
+  Device and no summary; the Servers page keeps its Delivered state.
+- **Sale.** Fleet's summary of the server (`ServerStatus`, read by
+  `lib/server-status.ts`), the same badge as the Servers page: the stage
+  (Planned … Retired), followed by the health when it is not OK ("Qualified ·
+  Needs action"). The badge is a button that opens a popover, by tap, click or
+  keyboard, with the summary's sentence, the next step (linked to the Hardware
+  tab), who holds the server, and, behind a closed Details disclosure, the
+  reason codes as Fleet wrote them. Projects read by their "organization /
+  project" labels. Without a summary, or with one older than two minutes, it
+  reads Unknown and says why. The Devices list's sale state filter offers Needs
+  action, Unknown health and each stage.
 - **Location.** The server's `spec.locationRef`, with **Change** beside it
   (the Servers tab's Set Location dialog). A server without one reads "None",
   its reason in a popover, with **Set**: no new Machine is given it.
@@ -1131,9 +1132,134 @@ and patch panel are not servers. `device-capacity.test.ts` and
 `device-usage.test.tsx` cover the mapping, the checklist, the strip, the column,
 the filter and the unreadable states.
 
+### Server page (implemented in the UI)
+
+A Device that is a server opens the Server page instead of the plain Device
+page (asset-clarity proposal §3 "The Server page", slice 6), laid out as a
+header and one column of cards. It keeps the Device page's URL
+(`inventory?kind=Device&record=…`). The proposal's own route,
+`/servers/<device>`, needs a new host page registration and is left for later.
+Network, power and passive Devices get the same header and cards, chosen by
+function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
+
+- **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
+  in `lib/server-page.ts`); see
+  [Server test and Device function](#server-test-and-device-function).
+- **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
+  large, with the stage and health badges from `ServerStatus`, then one muted
+  line of model, facility › rack › units and power state, as the site page's
+  header. The one action is **Power ▾** (the existing power control as a menu
+  of the actions the BMC offers). The sale button, Edit record, refresh and
+  More are left off this page; there is no BMC reset or Qualify action in the
+  UI.
+- **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
+  datum-ui Card, with the same header and no hint sentence in it. One card per
+  topic, in page order. There are no tabs. Anything Fleet does not record reads
+  "Not recorded", and a list of what is not reported is one muted line.
+  - Identity: model (DeviceType link), manufacturer, serial, asset tag and
+    system UUID.
+  - Location: site, facility, rack, units, face, depth, whether a placement
+    report or the planned slot says so (with the report's evidence) and the
+    planned slot, with the editor that sets or corrects the reported placement
+    and a link to the rack's elevation.
+  - Power and health: observed power state and its age, draw when telemetry
+    reports it, the BMC chip and the Reachable, Auth and Identity conditions,
+    health with its reason and next step from `serverState`, and the last
+    discovery attempt. A missing or stale summary reads Unknown, never OK.
+  - Network: the BMC address, then each recorded port with the switch port its
+    Cable reaches, and the link, speed and switch traffic when reported. When
+    the ports carry no MAC, the interfaces follow with their MAC, link and
+    speed. Host IP addresses are not recorded on the Device.
+  - Lifecycle: stage and how long, held by, customer, project, allocation and
+    the Device's own lifecycle, then the sale record as label and value rows
+    (sale state, pool, Location with Change, Reserved for, Machine, offerings,
+    or the register step).
+  - Recent operations: the newest five of this server's power, qualification,
+    wipe and installation operations (`useOperations`, filtered to the
+    Device), linking to the Operations page.
+  - Hardware: CPU, cores, memory, disks, NICs, GPUs and boot mode from the sale
+    record's `status.hardware` when exactly one record names this Device
+    incarnation, else what the BMC observed, then each drive the BMC reports.
+  - Power feeds: each PSU's feed, PDU outlet, rating and draw; a column with
+    nothing reported is left out.
+  - Firmware: the BMC's version and the drives' versions, counted.
+  - Components and cabling: the Device page's picture and component table.
+  - BMC and discovery: the Device page's identity and NIC comparisons,
+    management facts and discovery health.
+  - History and Records, collapsed at the bottom: the server's timeline
+    (slice P5) and the API records behind the page.
+- **Words.** Every Server page word is in `SERVER_PAGE` (its `cards` part for
+  the header and cards) and `HOLDER_WORDS` in `ui/shared/wording.ts`.
+
+The fixture preview has no metrics, so switch traffic is left out there.
+`server-page.test.tsx` covers a healthy server, one needing action, one in
+use, one with no summary, a stale summary, Not recorded values, recent
+operations, the header's one action, the collapsed cards, ports and feeds,
+and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
+screenshot list captures `server-detail`, `server-page-healthy`,
+`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
+and `server-page-history`.
+
+- **History (slice P5).** The Server page's History tab tells the server's
+  changes and operations as Fleet's ActivityPolicy sentences (actor, reason,
+  bulk request) and its notes (AssetNote, D18 with D10 A) in one timeline; see
+  `ui/provider/README.md`. A request's entries are read from two 30-day
+  windows, up to 2,000. It replaces the History placeholder this page
+  carried since slice 6.
+- **Operations (slice P4).** A Server page's Recent operations card reads
+  each operation through `operationView` (`lib/operations.ts`), the same
+  reading as the Servers list's Operation column and the Operations page. The
+  card reads the four operation kinds once (the same query as the Operations
+  page) and filters them to the Device. All servers and the Operations page are described in
+  `ui/provider/README.md`.
+
+### Device page cards (implemented in the UI)
+
+A Device that is not a server opens the Server page's layout: the same
+header and the same `SiteSection` cards, one card per topic, no tabs and no
+hint sentences (`components/device-page.tsx`). It shares the header, the
+Identity, Location and Recent operations cards and the collapsed cards with
+the Server page (`components/server-cards.tsx`).
+
+- **Header** (`DeviceHeader`). The name, a badge for the Device's function
+  (Network, Power or Passive), a lifecycle badge when the record is not
+  Active, and a health badge. Fleet reads health for these Devices only from
+  the BMC discovery conditions (Reachable, Authenticated, IdentityMatched),
+  so a Device without a BMC reads Unknown. Below, one muted line of model,
+  facility › rack › units and power state or draw. The one action is
+  **Power ▾**, shown only when the Device has a BMC.
+- **Cards by function.** The function is the Device's own, else its hardware
+  model's class (`effectiveFunction`). An unclassified Device gets every card
+  that has something to show.
+
+  | Function | Cards |
+  | --- | --- |
+  | Network | Identity, Location, Management, Ports and cabling, Recent operations |
+  | Power | Identity, Location, Management, Outlets and feeds, Recent operations |
+  | Passive | Identity, Location |
+
+  **Ports and cabling** is the Device page's picture and component table,
+  the Server page's Components and cabling card. **Outlets and feeds** lists
+  each inlet, then each outlet, with what its Cable reaches, linked, and the
+  draw when telemetry reports one (`portRows` in `lib/server-page.ts`). When
+  no outlet or inlet has a Cable, one line says so and the column is left
+  out. **Management** shows the management address and provider host and
+  appears only when one is recorded. **Recent operations** appears only when
+  the Device has operations.
+- **Missing values** read "Not recorded". A card with nothing to show is
+  left out.
+- **History and Records** are collapsed cards at the bottom, as on the
+  Server page. Records names the Device, its hardware model and its planned
+  slot.
+- **Issues.** A location issue's Review link goes to the Location card;
+  other issues have no link, since the tabs they pointed at are gone.
+
+`device-page.test.tsx` covers the header, the cards for each function, the
+collapsed cards and the issue links.
+
 ### Names
 
-Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,
+Views never show a generated resource name (`netbox-00000000000000000000295e`,
 or any name with a run of twelve or more hex digits, or a UID) by default.
 `humanName()` in `ui/provider/src/lib/display-names.ts`, the single home for
 name condensing, uses the display name, or the resource name when it reads as a
@@ -1349,8 +1475,9 @@ face switch is its only control.
 
 **Every unit is drawn.** The elevation has no collapsed rows: each unit is
 one grid row (row = height − unit + 1), so no placement's row ever moves and
-Front + rear columns always line up. A unit with no recorded placement
-shows "—" (occupancy unverified); blank is never free. The rack page's
+Front + rear columns always line up. A run of units with no recorded
+placement on a face reads "not recorded" once, across the run (its tooltip:
+unknown, not free); blank is never free. The rack page's
 arrow keys, Home and End move between equipment links in drawn order, top
 to bottom.
 
@@ -1408,6 +1535,28 @@ it.
   no separate count strip or free-space line. **Edit display name** sits in the header
   beside **Refresh inventory**; the resource name closes the page in the
   one-line **Record** footer.
+- **Stages, planned slots and units (slice N3).** Each server unit carries its
+  stage colour (the Servers list's tones, `stageKeyTone`), its stage word
+  (with `*` when it comes from records) and a health dot (lime OK, amber Needs
+  action, grey Unknown). Stage and health are in the unit's accessible name,
+  so colour is never the only signal. `lib/rack-servers.ts` reads them the way
+  the Servers list does: the same server test, Fleet's summary, the records'
+  stage while no summary is current. A planned slot with no Device is a dashed
+  lime outline reading "Planned slot". Above the elevation, **Units** counts
+  the rack's units as Servers, Other devices, Planned and Not recorded
+  (`lib/rack-units.ts`: a unit is used when any record places equipment in it
+  on either face, a recorded device wins over a plan, and the four add up to
+  the height). **Servers in this rack** counts them by stage, each chip
+  opening All servers at this rack and stage, and **Select rack servers**
+  opens All servers filtered to the rack (the Servers list's Rack facet) with
+  the rack's servers selected (`select=shown`), ready for a bulk action from
+  the bar's one Actions menu: Put up for sale, Take off sale or a power
+  action, each with a preflight, a server-side
+  dry run and results failed first (slice P3; the Servers list and its bulk
+  actions are described in `ui/provider/README.md`). A Facility's Racks tab
+  and the Racks list show Used, Planned and Not recorded per rack, and the
+  Facility totals them; a rack without a recorded height is named apart, never
+  counted as zero units.
 - **Tabs.** Elevation (default), Equipment, Cables and Power, each related
   tab with its count ("Equipment 10"): "?" when the collection is
   unreadable, never 0, and "+" when it is incomplete. The tab
@@ -1588,7 +1737,7 @@ whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 > [!IMPORTANT]
 > The nested entries are proposed staff-portal behaviour, not implemented. The
 > plugin ships its side first. A host without `items` support strips the
-> field, shows only the one **Infrastructure** entry (which opens Servers),
+> field, shows only the one **Infrastructure** entry (which opens Sites),
 > and leaves the other pages reachable only by URL.
 
 The plugin's `portal.nav/platform` entry is one item, **Infrastructure**, in
@@ -1597,10 +1746,12 @@ an earlier draft swapped the whole rail on the plugin's pages, which hid the
 other Operations entries. The entry declares flat `items` that staff-portal is
 to nest under Infrastructure as one level of children, making it a
 collapsible parent that is active and expanded on every plugin page, with
-four children in lifecycle order: **Inventory**, **Servers** (the plugin
-root), **Offerings** and **Machines**. Catalog moved into Inventory as the
-Hardware models group, and Profiles into Offerings as the Hardware profiles
-tab; their old paths stay mounted and redirect. The breadcrumb reads
+four children: **Sites** (the plugin root, listed first so a host that opens
+the entry at its first child lands on the entry's own page), then in
+lifecycle order **Inventory**, **Offerings** and **Machines**. Catalog
+moved into Inventory as the Hardware models group, and Profiles into
+Offerings as the Hardware profiles tab; their old paths stay mounted and
+redirect. The breadcrumb reads
 `Operations / Infrastructure / <item>`. The contract (item fields, no `children`, host icon
 names, the longest matching path wins, and the root item is active only when
 no other item matches) is in the
@@ -1617,13 +1768,15 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Servers | Servers | Register server |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's Recent operations card; a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |
 | Create task | Its own record header ("Create device", …) | Back to inventory |
 
-Inventory pages pass no title, so the frame does not double their heading. The
+Inventory and Servers pass no title, so the frame does not double their heading.
+The Servers Overview's layout (totals line, control row, site cards) is
+described in the [provider plugin README](../../ui/provider/README.md). The
 row's styles (`.fleet-page-head`, `.fleet-page-actions`) are plain CSS in the
 plugin's stylesheet; `production-bundle.test.ts` checks that each exposed page
 ships them and ships no tab or menu styles.
@@ -1681,33 +1834,56 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | State | Reserved for | Machine | Pool | CPU |
+**Servers** columns are Server | Stage | Reserved for | Machine | Pool | CPU |
 Memory; the row menu sits beside the name, so at phone width name, menu and
-state come first, and the third column is headed Project. State comes from `capacityState()` in
-`lib/capacity-state.ts`, the bound MachineAllocation first:
+stage come first, and the third column is headed Project. The Stage column is
+Fleet's summary of the server (`ServerStatus`, written by the server status
+projector in `internal/serverstatus`; see [server-status.md](server-status.md)):
+the stage as a word, then a health badge (OK, Needs action, Unknown). The page
+computes no verdict of its own: it formats the summary it reads.
 
-| State | When |
-| --- | --- |
-| Releasing | The bound allocation's phase is Releasing |
-| Allocating | Its phase is Pending (or empty) |
-| In use | Its phase is Active, or Available=False held by an allocation |
-| Unknown | Conditions absent or not yet True, or an unreported phase |
-| Disabled, Deleting | Available=True but `allocationPolicy` is not Enabled, or the record is being deleted |
-| Reserved | Available=True with `spec.reservedFor` set |
-| Available | Available=True, and nothing above applies |
-| Busy, In service, Unhealthy, Not ready, Retired | Available=False by its reason or holder |
+- The health badge opens a popover with the summary's sentence, the next step
+  (linked to the Device's Hardware tab when the server has a Device page), who
+  holds the server, and, behind a closed Details disclosure, the reason codes.
+  The accessible name carries the health, the sentence and the next step.
+- Project names in the sentence read by their "organization / project"
+  labels; the summary carries resource names only.
+- A summary not read yet, missing, unreadable, or older than two minutes
+  (`SUMMARY_MAX_AGE_MS`; the projector refreshes an unchanged one each
+  minute) reads Unknown with that reason, never the server's last state. An
+  old summary keeps its stage and shows its last sentence as detail. The page
+  re-reads its clock every 15 seconds, so a summary turns Unknown even while
+  polls return the same data. Age is the browser's clock less `computedAt`,
+  so a staff clock more than about a minute off skews it.
+- Green is only for a server anyone can buy now (Offered, OK, unreserved);
+  a server in use or reserved stays grey, and Needs action and Unknown are
+  amber.
+- Filters: Stage and Health, held in the URL as `stage` and `health` (the
+  API's words, such as `Offered` and `NeedsAction`).
+- Reserve is offered only on a server the summary reads Offered and OK;
+  Delete is disabled while it reads In use ("A Machine uses it", or "Being
+  allocated" for a Pending allocation), Releasing ("Being wiped", or "Its
+  release has stopped" or "An ended allocation holds it" when a current summary
+  says so), or held for service or an operation ("Fleet is working on it").
 
-The state opens a popover with the reason, the next step and, behind a closed
-Details disclosure, the raw conditions that do not repeat the reason; the
-accessible name carries the reason. An In use server whose capacity reports a
-fault keeps "In use" with a warning mark, and its reason is the cause read
-the way the Device page reads it (identity check, BMC read age against the
-2 h limit, recorded key). A next step links to the Device's Hardware tab. On
-a phone the pinned name column wraps instead of truncating, and the row menu
-stays beside the name. Disabled menu items show only the blocking clause. The name links to the
-Device when the capacity is in the inventory namespace (`default`); otherwise
-an info button says why it is not a link. `?namespace=…&pool=…` filters the
-list to one pool, with a "Show all" link.
+On a phone the pinned name column wraps instead of truncating, and the row
+menu stays beside the name. Disabled menu items show only the blocking
+clause. The name links to the Device when the capacity is in the inventory
+namespace (`default`); otherwise an info button says why it is not a link.
+`?namespace=…&pool=…` filters the list to one pool, with a "Show all" link.
+
+The preview (`pnpm dev:fixtures`) serves summaries the projector derived from
+the preview's own records: `server-status-fixtures.test.ts` writes the records
+to `src/lib/server-status-fixtures/inputs.json`, and
+`go test ./internal/serverstatus -run TestUIFixtures` derives
+`summaries.json` from them with the projector's `Inputs` and `Derive`. Each
+side fails while its file is out of date; regenerate with
+`UPDATE_SERVER_STATUS_FIXTURES=1 pnpm vitest run src/lib/server-status-fixtures.test.ts`
+and then `go test ./internal/serverstatus -run TestUIFixtures -update`. A sale
+record in the `fleet-provider` pool, whose Device the preview inventory does
+not hold, is given a synthetic identified Device for the projector only. The
+preview's writes (Reserve, Set Location) change its sale records but not its
+summaries.
 
 **Register server** registers one server; it is disabled when the session or
 permission is missing, and an info button beside it opens the reason. With
@@ -1858,10 +2034,11 @@ warning.
 - After a take-back the server stays unreserved with take-back stored. Reserve
   still starts with the switch off for the new reservation and writes the choice
   explicitly in the same patch, so nothing is inherited silently.
-- An allocation with `Reclaimed` True reads Releasing, "Being taken back from
-  <Machine> because its reservation was removed." `Reclaimed` False with
-  `ReleaseUnproven` keeps the phase's state (In use) with a warning mark and
-  adds "Taking it back was refused: Fleet cannot show that nothing ran on it."
+- An allocation with `Reclaimed` True reads Releasing in Fleet's summary,
+  "Being taken back from <Machine> because its reservation was removed."
+  `Reclaimed` False with `ReleaseUnproven` keeps the stage In use, reads Needs
+  action and adds "Taking it back was refused: Fleet cannot show that nothing
+  ran on it."
 - A Machine whose Bound or Ready reason is `ReclaimedByProvider` (any status
   but True) reads **Taken back**, with Fleet's message in its popover, on the
   Machines tab, the project table and its page, and has no next step; it is
@@ -2011,7 +2188,7 @@ leaves out audiences that already hold the offering. The offering and audience
 are immutable and have no edit control. Assigning a reserved-only offering is
 allowed; the dialog notes that it is not needed. Every check of whether a
 project holds an offering, on the Machines views as well, counts the grant a
-reservation implies. See [provider offerings](provider-offerings.md).
+reservation implies, by the rule Fleet uses for which reservations count. See [provider offerings](provider-offerings.md#reserved-only-offerings).
 
 Assignments are listed whenever any exist, including ones whose offering is
 gone (named by its resource name) and when offerings cannot be read. Deleting
@@ -2020,23 +2197,34 @@ offering of the same name grants no old audience; its confirmation shows how
 many go with it. The first failed assignment delete stops it, keeps the
 offering, and keeps the dialog open with the error.
 
-### Server test and Device role (proposed)
+### Server test and Device function
 
-`Device.spec.role` (server, network, power or passive; see
-[Device role](../operations/physical-inventory.md#device-role)) is now in the
-API. The UI still decides "is this a server" from evidence, in three places,
-and does not read the role yet. Each should switch as follows in a later
-slice:
+A Device's effective function is its own `spec.function` when set, else its
+DeviceType's `spec.class`, else none (server, network, power or passive; see
+[Device class and function](../operations/physical-inventory.md#device-class-and-function)).
+The UI reads the effective function, never the class alone: two boxes of one
+model can be deployed differently (`effectiveFunction` in
+`provider/src/lib/hardware-catalog.ts`).
 
-| Place | Today | With role |
-| --- | --- | --- |
-| `isServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationDevices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, or a MachineCapacity names the Device | `role == server`. A Device with no role keeps today's test. A Device with another role is never a server, even with a BMC |
-| `sameModelAsServer` in `provider/src/lib/device-capacity.ts`, used by `deviceUsage` | A Device of the same model as a listed server, with no BMC, is a server that needs one | Only for Devices with no role. A `server` Device without a BMC gets the same "Record its BMC endpoint" step directly |
-| `deviceUsage` in `device-capacity.ts`: the Devices list Capacity column and filter, and the Device page capacity strip | The two tests above | `role == server`, or no role and the tests above |
+| Place | Test |
+| --- | --- |
+| `serverDevice` in `provider/src/lib/device-capacity.ts`: the Servers page rows (`joinServers`), the Devices list Capacity column and "All servers" filter, and the Device page capacity strip (`deviceUsage`) | Effective function `server`. Any other function or class (network, power, passive) is not a server, even with a BMC or a MachineCapacity. Fallback for unclassified models: a Device with no effective function is a server when it records a BMC endpoint or a MachineCapacity names it. A server without a BMC gets the "Record its BMC endpoint" step |
+| `IsServer` in `internal/api/inventory/v1alpha1` (Go): `serverstatus.Projector`, which Devices get a `ServerStatus` | Effective function `server`, the rule `serverDevice` ports; a MachineCapacity that names a Device also makes it a server. Planned capacity names no Device and gets none |
+| `plannedServerSlot` in `provider/src/lib/server-list.ts`: a planned slot with no Device and no capacity on the Servers page | The slot's DeviceType has class `server`. Nothing is inferred from other Devices; an unlisted or unclassified model is not a server |
+| `offeredServer` in `provider/src/lib/capacity-registration.ts`: the registration picker (`registrationChoices`), the empty-picker message in `create-capacity-dialog.tsx` | A BMC endpoint is recorded, and the effective function is `server` or unset. A Device whose function or model class says network, power or passive is not offered; an unclassified one still is. When DeviceTypes cannot be read, only the Device's own function excludes it |
 
-A Device a MachineCapacity names still shows its capacity whatever its role,
-so a mistaken role cannot hide a server that is sold. The Servers list itself
-reads MachineCapacities and does not change.
+The fallback exists because many hardware models have no class yet, and
+without it their servers would drop off the Servers pages. It goes once every
+model is classified, leaving the effective function alone, as Go's `IsServer`
+has it. An explicit class wins over the fallback: a Device whose model is
+classed as a switch or PDU is not a server even when a MachineCapacity names
+it, so a wrong class hides a sold Device until the class is corrected. The
+server status projector still writes such a Device a `ServerStatus`, because Go
+counts any Device a MachineCapacity names. The Servers
+page reads DeviceTypes with the Devices and planned slots. If they cannot be
+read, it says so and lists no planned slot without a sale record and no unsold
+Device that sets no function; the Devices list and Device page show such a
+Device's sale as unreadable rather than guessing either way.
 
 ## Deliberate gaps and decisions
 
@@ -2047,7 +2235,7 @@ reads MachineCapacities and does not change.
 | PowerFeed creation; component or endpoint edits | API kinds exist, but these forms are not implemented. Existing records remain browsable; no dead action buttons |
 | Online/active/connected badges, occupancy/free units | No verified evidence projection; never infer health/readiness from inventory |
 | Power utilization | Views accept observed telemetry through `TelemetrySource`; only `none` (every build) and a fixture-only mock exist. The real source is [proposed](inventory-telemetry.md) |
-| Device role in the UI; primary IP, cages/maps/address, cable length/color | The role is in the API but not shown or used yet ([above](#server-test-and-device-role-proposed)); the rest have no matching authoritative fields in the present contract |
+| Device role in the UI; primary IP, cages/maps/address, cable length/color | The Device function and DeviceType class are in the API but not shown or used yet ([above](#server-test-and-device-function-proposed)); the rest have no matching authoritative fields in the present contract |
 | Hosted infrastructure, circuit/service CRUD, provisioning | Out of scope; networking, IPAM, routing and billing remain with their owners |
 | Cross-object consistency and endpoint exclusivity | Prerequisite re-reads are not backend transactions/reservations; operators must review duplicates and changed references |
 | Allocation-only servers in synthetic mode | The UI cannot see allocation-only servers in synthetic mode, so it may show them as free |
@@ -2071,7 +2259,7 @@ transitive undici share and Zod annotation handling; they do not fail the build.
 Documentation relative links and whitespace were checked. At that phase, the 68
 independent tests remained byte-for-byte identical to the supplied review suite.
 
-The independent suite from the previously reviewed `239dd312` head was
+The independent suite from an earlier review was
 originally copied unchanged into `exact-head-independent.test.tsx` (68 cases), alongside
 the original adversarial regressions. New tests cover geometry, unknown height,
 non-unit mounts, real filters, hardware payloads, typed references, permission
@@ -2108,11 +2296,8 @@ synthetic 403 removed the restricted device name while retaining other categorie
 Mobile lists, forms and rack views had no page-wide horizontal overflow. These
 checks do not replace screen-reader testing or authenticated host acceptance.
 
-The stable-controls follow-up requires a **new independent adversarial review**
-before staging merge or deployment. Its implementation authorization includes a
-signed commit and a PR against `feat/manual-inventory-records`, not a merge,
-deployment or live mutation. Authenticated staging integration, including host
-principal changes and proxy enforcement, remains a release acceptance check.
+Authenticated host integration, including principal changes and proxy
+enforcement, remains a release acceptance check.
 
 ## Locations and hardware model pages (implemented)
 
@@ -2131,7 +2316,8 @@ collections, with the reason in the tooltip.
   Registered device, sorted by rack, then unit.
 - **Facility.** The header is the premises code (provider and identifier
   type in the tooltip), Site links and the geographic location reference.
-  Tabs: **Racks** (Rack | Height | Equipment | Power, the power as the Rack
+  Tabs: **Racks** (Rack | Height | Equipment | Used | Planned | Not recorded
+  | Power, under a strip that totals the units, the power as the Rack
   page's compact load per feed; red edge when placements overlap, amber
   when some have no usable position), **Without a rack** (the Rack page's
   equipment table without the U column, plus **Plan**: the plan's link,

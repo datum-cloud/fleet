@@ -11,6 +11,7 @@ import (
 	"go.datum.net/fleet/internal/allocation"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/milo"
 	services "go.miloapis.com/service-catalog/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -122,14 +123,17 @@ func customerChecks(request admission.Request) ([]authorization.ResourceAttribut
 	switch request.Resource.Resource {
 	case "machines":
 		var object metal.Machine
-		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineClassRef.Name == "" || object.Spec.MachineProfileRef.Name == "" || len(object.Spec.NetworkInterfaces) != 0 || object.Spec.InitialInstallationRef != nil || object.Spec.PowerState != "" && object.Spec.PowerState != "Off" {
+		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineClassRef.Name == "" || object.Spec.MachineProfileRef.Name == "" || len(object.Spec.NetworkInterfaces) != 0 || object.Spec.InitialInstallationRef != nil || object.Spec.PowerState != "" && object.Spec.PowerState != "Off" || object.Spec.RestartRequest != "" {
 			return nil, invalid
 		}
 		checks = append(checks, attributes("use", "machineclasses", "", object.Spec.MachineClassRef.Name), attributes("use", "machineprofiles", "", object.Spec.MachineProfileRef.Name))
 	case "installations":
 		var object metal.Installation
-		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineRef.Name == "" || object.Spec.ImageRef.Name == "" || object.Spec.BootstrapConfigRef != nil {
+		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineRef.Name == "" || object.Spec.ImageRef.Name == "" {
 			return nil, invalid
+		}
+		if object.Spec.BootstrapConfigRef != nil {
+			return nil, errors.New(custody.CustomerBootstrapUnsupported)
 		}
 		checks = append(checks, attributes("install", "machines", request.Namespace, object.Spec.MachineRef.Name), attributes("use", "machineimages", request.Namespace, object.Spec.ImageRef.Name))
 	default:

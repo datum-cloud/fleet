@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
 	"sort"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -20,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Sites reports what each site serving a Device has stored. The site
@@ -43,6 +47,15 @@ type Sites interface {
 // it never holds the Device only to fail at its deadline.
 type PayloadCarriers interface {
 	CarriesPayloads(device *inventory.Device) bool
+}
+
+// PlacedSites is implemented by Sites that place each Device by its
+// inventory while the coordinator runs. Unplaced reports that no site serves
+// the Device now and that a later pass can place it. An operation for it
+// waits. Where routing never changes, a Device that no site serves is not
+// unplaced.
+type PlacedSites interface {
+	Unplaced(device *inventory.Device) bool
 }
 
 // SiteFence is one site's fence report for one Device.
@@ -75,8 +88,9 @@ type Config struct {
 	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
 	// UnverifiedHandoff admits a physical HTTPS installation for an
-	// allocation that records no clean handoff. It matches the allocator's
-	// setting of the same name, for a site with no physical wipe worker.
+	// allocation that records no clean handoff, while no record shows that
+	// the server had an earlier holder. It matches the allocator's setting
+	// of the same name.
 	UnverifiedHandoff bool
 }
 
@@ -121,6 +135,10 @@ type Coordinator struct {
 	BootstrapKey *sealed.DigestKey
 	// Now is the clock. Tests inject one.
 	Now func() time.Time
+
+	unheld sync.Map
+	// undecided is, by Device name, what the last undecided check logged.
+	undecided sync.Map
 }
 
 func (c *Coordinator) now() time.Time {
@@ -131,6 +149,9 @@ func (c *Coordinator) now() time.Time {
 }
 
 func (c *Coordinator) config() Config { return c.Config.withDefaults() }
+
+// SkewMargin is how far apart the coordinator allows two clocks to be.
+func (c *Coordinator) SkewMargin() time.Duration { return c.config().SkewMargin }
 
 // Outcome reports what one reconcile did.
 type Outcome struct {
@@ -151,6 +172,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	custody := &ops.DeviceCustody{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: name}, custody); apierrors.IsNotFound(err) {
 		if device == nil {
+			c.undecided.Delete(name)
 			return Outcome{}, nil
 		}
 		return c.create(ctx, device)
@@ -163,7 +185,15 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	done := custody.Spec.ActiveOperation == nil && (holder == ops.HolderRetired || (device == nil && holder == ops.HolderNone))
 	// Deleting custody only removes the finalizer once it is done. Until
 	// then custody keeps working, so deadlines still pass.
+	//
+	// Custody of a server an allocation held is kept, whoever deletes it: it
+	// is what shows that the server was used once it is registered again.
 	if !custody.DeletionTimestamp.IsZero() && done {
+		if outcome, err := c.markHeld(ctx, custody, device); err != nil || outcome.Changed {
+			return outcome, err
+		}
+	}
+	if !custody.DeletionTimestamp.IsZero() && done && custody.Spec.Held == nil {
 		if slices.Contains(custody.Finalizers, ops.CustodyFinalizer) {
 			custody.Finalizers = slices.DeleteFunc(custody.Finalizers, func(f string) bool { return f == ops.CustodyFinalizer })
 			return c.writeCustody(ctx, custody)
@@ -174,12 +204,18 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		return Outcome{Changed: changed}, err
 	}
 	if custody.Spec.ActiveOperation != nil {
-		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed || device == nil {
+		if outcome, err := c.expireActive(ctx, custody); err != nil || outcome.Changed {
+			return outcome, err
+		}
+		if outcome, err := c.stopActive(ctx, custody); err != nil || outcome.Changed || device == nil {
 			return outcome, err
 		}
 	}
 	if device == nil {
 		if done {
+			if outcome, err := c.markHeld(ctx, custody, device); err != nil || outcome.Changed || custody.Spec.Held != nil {
+				return outcome, err
+			}
 			if err := c.Client.Delete(ctx, custody, client.Preconditions{UID: &custody.UID, ResourceVersion: &custody.ResourceVersion}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return Outcome{}, err
 			}
@@ -191,6 +227,11 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	// admitted against the earlier one still runs.
 	if custody.Spec.ActiveOperation == nil && custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		setDeviceUID(custody, device)
+		// A Device registered again under a retired one's name finds the
+		// custody that was kept for its mark, and its server is in service.
+		if custody.Spec.Holder.Type == ops.HolderRetired && custody.Spec.Held != nil && inventory.LifecycleOf(device) != inventory.DeviceRetired {
+			custody.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+		}
 		return c.writeCustody(ctx, custody)
 	}
 	var requeue time.Duration
@@ -203,6 +244,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		},
 		func() (Outcome, error) { return c.settleHolder(ctx, custody, device) },
 		func() (Outcome, error) { return c.admit(ctx, custody, device) },
+		func() (Outcome, error) { return c.markHeld(ctx, custody, device) },
 	}
 	for _, step := range steps {
 		outcome, err := step()
@@ -226,8 +268,12 @@ func (c *Coordinator) create(ctx context.Context, device *inventory.Device) (Out
 	if err != nil {
 		return Outcome{}, err
 	}
+	held, err := c.heldMark(ctx, device.Name, holder, device)
+	if err != nil {
+		return Outcome{}, err
+	}
 	custody := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: device.Namespace, Finalizers: []string{ops.CustodyFinalizer}},
-		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder}}
+		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder, Held: held}}
 	setDeviceUID(custody, device)
 	if err := c.Client.Create(ctx, custody); err != nil && !apierrors.IsAlreadyExists(err) {
 		return Outcome{}, err
@@ -388,7 +434,10 @@ func admissionFence(operation ops.Operation) int64 {
 // operation status. Custody is written first, so after a crash this copies
 // again. A missing operation is skipped.
 func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody) (bool, error) {
-	if result := custody.Spec.LastResult; result != nil {
+	for _, result := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if result == nil {
+			continue
+		}
 		operation, _, err := c.get(ctx, result.OperationReference, result.Fence)
 		if err != nil {
 			return false, err
@@ -415,7 +464,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// the Admitted status. Withdraw it.
 	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended()) {
 		custody.Spec.ActiveOperation = nil
-		custody.Spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
+		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
@@ -429,6 +478,13 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	snapshot := active.Snapshot
 	admitted, deadline := active.AdmittedAt, active.Deadline
 	status := ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: active.Fence}, Phase: active.Phase, Fence: active.Fence, AdmittedAt: &admitted, Deadline: &deadline, InputDigest: active.InputDigest, Snapshot: &snapshot}
+	// The site's progress evidence, such as where a session is served.
+	if active.Progress != nil {
+		status.Evidence = active.Progress.DeepCopy()
+	}
+	if active.Stop != nil {
+		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
+	}
 	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
 		record.ResolvedAt = admitted
 		status.ResolvedBootstrap = record
@@ -438,7 +494,7 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 
 func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.OperationStatus {
 	finished := result.FinishedAt
-	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: result.Message, Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
+	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: BoundMessage(result.Message), Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
 	// Keep what admission recorded.
 	status.Admission, status.AdmittedAt, status.Deadline, status.InputDigest, status.Snapshot = current.Admission, current.AdmittedAt, current.Deadline, current.InputDigest, current.Snapshot
 	status.ResolvedBootstrap = current.ResolvedBootstrap
@@ -448,6 +504,7 @@ func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.
 // writeStatus is the only operation status write. It carries the
 // resourceVersion read with the operation.
 func (c *Coordinator) writeStatus(ctx context.Context, operation ops.Operation, want ops.OperationStatus) (bool, error) {
+	want.Message = BoundMessage(want.Message)
 	if statusEqual(*operation.OperationStatus(), want) {
 		return false, nil
 	}
@@ -459,6 +516,20 @@ func (c *Coordinator) writeStatus(ctx context.Context, operation ops.Operation, 
 		return false, err
 	}
 	return true, nil
+}
+
+const MaxMessageRunes = 1024
+
+const truncatedMarker = " [truncated] "
+
+func BoundMessage(message string) string {
+	if utf8.RuneCountInString(message) <= MaxMessageRunes {
+		return message
+	}
+	runes := []rune(message)
+	kept := MaxMessageRunes - utf8.RuneCountInString(truncatedMarker)
+	tail := kept / 2
+	return string(runes[:kept-tail]) + truncatedMarker + string(runes[len(runes)-tail:])
 }
 
 func statusEqual(left, right ops.OperationStatus) bool {
@@ -494,6 +565,53 @@ func (c *Coordinator) expireActive(ctx context.Context, custody *ops.DeviceCusto
 	return c.writeCustody(ctx, custody)
 }
 
+// stopActive stops an active operation of a stoppable kind when its
+// requester asked, when the operation is gone or being deleted, or when the
+// holder no longer admits it, such as after its allocation began releasing.
+// One custody update marks the operation stopping and raises the fence; the
+// deadline does not change and nothing new is admitted. The courier then
+// delivers the same operation at the new fence as a stop assignment, the
+// site stops the running worker and settles its journal, and custody accepts
+// the site's result at the new fence. A site that never answers fails the
+// operation at its deadline plus the clock-skew margin, as for any kind.
+func (c *Coordinator) stopActive(ctx context.Context, custody *ops.DeviceCustody) (Outcome, error) {
+	active := custody.Spec.ActiveOperation
+	kind := c.Registry.Kind(active.Kind)
+	if active.Stop != nil || kind == nil || !kind.Stoppable {
+		return Outcome{}, nil
+	}
+	operation, _, err := c.get(ctx, active.OperationReference, active.Fence)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var reason ops.StopReason
+	switch {
+	case operation == nil || !operation.GetDeletionTimestamp().IsZero():
+		reason = ops.StopRequested
+	default:
+		if _, admits := c.rowFor(kind, operation, custody); !admits {
+			reason = ops.StopHolderChanged
+		} else if stoppable, ok := operation.(ops.Stoppable); ok && stoppable.StopRequested() {
+			reason = ops.StopRequested
+		}
+	}
+	if reason == "" {
+		return Outcome{}, nil
+	}
+	// No site has seen a fence above custody's: admission raised it above
+	// every fence a site reported, and only custody's fences are delivered.
+	custody.Spec.Fence++
+	active.Stop = &ops.OperationStop{Fence: custody.Spec.Fence, Reason: reason, At: metav1.NewTime(c.now())}
+	return c.writeCustody(ctx, custody)
+}
+
+func stopMessage(reason ops.StopReason) string {
+	if reason == ops.StopHolderChanged {
+		return "stopped because the holder no longer matches the operation's authority"
+	}
+	return "stopped because the requester asked"
+}
+
 // siteSeen returns the highest fence any serving site reports having seen.
 func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (int64, error) {
 	var highest int64
@@ -514,13 +632,32 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 func (c *Coordinator) finishActive(custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
-	spec.LastResult = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: message, FinishedAt: metav1.NewTime(c.now())}
+	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
 	if evidence != nil {
-		spec.LastResult.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
+		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
+	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 	}
+}
+
+func (c *Coordinator) resultSlot(spec *ops.DeviceCustodySpec, kind string) **ops.OperationResult {
+	if entry := c.Registry.Kind(kind); entry != nil && entry.BMCOnly {
+		return &spec.LastBMCResult
+	}
+	return &spec.LastResult
+}
+
+func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
+	last, bmc := spec.LastResult, spec.LastBMCResult
+	if last == nil || last.Fence == spec.Fence {
+		return last
+	}
+	if bmc != nil && bmc.Fence > last.Fence && (bmc.Fence == spec.Fence || bmc.Phase == ops.PhaseFailed && bmc.Fence+1 == spec.Fence) {
+		return last
+	}
+	return nil
 }
 
 // failActive ends the active operation Failed when the coordinator has no
@@ -596,6 +733,8 @@ type decision struct {
 	message string
 	row     Rule
 	extra   map[string]string
+	// site is the one site that serves the Device and runs the operation.
+	site string
 	// retry means a check could not decide; the operation waits and is
 	// checked again.
 	retry bool
@@ -731,7 +870,17 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 	class := cfg.Principals.Classify(envelope.Creator)
 	pending := operation.OperationStatus().Phase == ops.PhasePending
 	if class == CreatorStaff && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
-		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a staff operation must be admitted within " + cfg.StaffExpiry.String()}
+		message := "a staff operation must be admitted within " + cfg.StaffExpiry.String()
+		if current := operation.OperationStatus(); pending && current.Reason != "" {
+			message += "; it was still pending with " + current.Reason + ": " + current.Message
+		}
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
+	}
+	if stoppable, ok := operation.(ops.Stoppable); ok && kind.Stoppable && stoppable.StopRequested() {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonStopped, message: "the requester asked to stop it before it was admitted"}
+	}
+	if kind.AdmitWithin > 0 && !now.Before(operation.GetCreationTimestamp().Add(kind.AdmitWithin)) {
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: "a " + kind.GVK.Kind + " must be admitted within " + kind.AdmitWithin.String()}
 	}
 	rows := c.Registry.matchRows(kind, operation, class)
 	if len(rows) == 0 {
@@ -751,6 +900,13 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		return d
 	}
 	row := rows[0]
+	// A staff operation never runs on a server that adopted capacity
+	// protects, before its Machine binds it or after.
+	if class == CreatorStaff && !kind.BMCOnly {
+		if d := c.adoptionFence(ctx, device); d != nil {
+			return *d
+		}
+	}
 	// Names follow the row's rule, or the kind's.
 	naming, name := kind.Naming, kind.Name
 	if row.Naming != KindNaming {
@@ -767,7 +923,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	// Precondition 4: one active operation.
-	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead) {
+	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead && !kind.BMCOnly) {
 		if row.Queue && custody.Spec.ActiveOperation == nil {
 			// An older queued operation is waiting, such as for discovery.
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
@@ -777,7 +933,7 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return fail(ReasonOperationInProgress, "another operation is running, and staff operations never wait")
 	}
-	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval,
+	admission := &Admission{Operation: operation, Custody: custody.DeepCopy(), Device: device, Row: row, Registry: c.Registry, Reader: c.Client, Sites: c.Sites, Now: now, DiscoveryInterval: cfg.DiscoveryInterval, SkewMargin: cfg.SkewMargin,
 		DigestKey: c.BootstrapKey, AdmitBootstrapSecrets: cfg.AdmitBootstrapSecrets, UnverifiedHandoff: cfg.UnverifiedHandoff}
 	// A declaration that cannot be read counts as not current: a check that
 	// needs it waits instead of deciding.
@@ -793,11 +949,25 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 // for an operation every row and holder precondition admits.
 func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admission) decision {
 	operation, custody, device, row, now := admission.Operation, admission.Custody, admission.Device, admission.Row, admission.Now
+	// Only the site recorded at admission runs the operation, so it waits
+	// while the Device has no site yet. What that site offers is not known
+	// before then either.
+	if placed, ok := c.Sites.(PlacedSites); ok && placed.Unplaced(device) {
+		return decision{phase: ops.PhasePending, reason: ReasonDeviceUnplaced, message: "waiting for a site to serve the Device: its DeviceClaim, Rack or Facility is missing, could not be read, or names no site", retry: true}
+	}
 	// Rule 7, the kind's own checks, runs before the shared identity and
 	// key checks, so a kind's more specific reason, such as a system UUID
 	// that is not recorded, is the one reported.
 	if kind.Check != nil {
-		if refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission)); refusal != nil {
+		refusal := c.Registry.declaredRefusal(kind.GVK.Kind, kind.Check(ctx, admission))
+		if refusal == nil || !refusal.Retry || refusal.Detail == "" {
+			c.undecided.Delete(device.Name)
+		}
+		if refusal != nil {
+			if refusal.Detail != "" && c.unlogged(device, operation, refusal) {
+				log.FromContext(ctx).Info("the operation is not admitted", "device", device.Name, "kind", kind.GVK.Kind, "operation", operation.GetName(),
+					"reason", refusal.Reason, "detail", refusal.Detail, "undecided", refusal.Retry)
+			}
 			// An undecided check is not a refusal: every row waits for
 			// it, and a staff operation still expires if it is never
 			// admitted.
@@ -811,13 +981,16 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 		}
 	}
 	// Preconditions 5 and 6: current discovery and a unique BMC key.
-	if refusal := c.identityCurrent(device, now); refusal != nil {
-		if row.Queue {
-			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message}
+	if refusal := c.identityCurrent(kind, device, now); refusal != nil {
+		if row.Queue || refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: refusal.Retry && !row.Queue}
 		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	if refusal := c.sharedKey(ctx, device); refusal != nil {
+		if refusal.Retry {
+			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: true}
+		}
 		return fail(refusal.Reason, "%s", refusal.Message)
 	}
 	// Kind fields for the snapshot come from the same Device and clock the
@@ -829,7 +1002,22 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 			return fail(ReasonSnapshotInvalid, "%s", err.Error())
 		}
 	}
-	return decision{row: row, extra: extra}
+	d := decision{row: row, extra: extra}
+	if serving := c.Sites.Serving(device); len(serving) == 1 {
+		d.site = serving[0]
+	}
+	return d
+}
+
+// unlogged reports whether the refusal is not the one last logged for the
+// Device. An undecided check runs every few seconds and mostly finds the same.
+func (c *Coordinator) unlogged(device *inventory.Device, operation ops.Operation, refusal *Refusal) bool {
+	if !refusal.Retry {
+		return true
+	}
+	found := string(operation.GetUID()) + "/" + refusal.Reason + "/" + refusal.Detail
+	last, _ := c.undecided.Swap(device.Name, found)
+	return last != found
 }
 
 // fail is a decision that ends the operation Failed.
@@ -843,8 +1031,10 @@ func fail(reason, format string, args ...any) decision {
 // behind another operation does not use the bound up.
 func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time {
 	since := operation.GetCreationTimestamp().Time
-	if last := custody.Spec.LastResult; last != nil && last.FinishedAt.After(since) {
-		since = last.FinishedAt.Time
+	for _, last := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
+		if last != nil && last.FinishedAt.After(since) {
+			since = last.FinishedAt.Time
+		}
 	}
 	return since
 }
@@ -853,8 +1043,12 @@ func waitingSince(operation ops.Operation, custody *ops.DeviceCustody) time.Time
 // BMC discovery matched the recorded identity against this Device
 // generation, completed an inventory read within DiscoveryMaxAge, and
 // recorded the BMC key at the current endpoint.
-func (c *Coordinator) identityCurrent(device *inventory.Device, now time.Time) *Refusal {
-	return identityRefusal(device, now, c.config().DiscoveryMaxAge)
+func (c *Coordinator) identityCurrent(kind *Kind, device *inventory.Device, now time.Time) *Refusal {
+	maxAge := c.config().DiscoveryMaxAge
+	if kind.BMCOnly {
+		maxAge = math.MaxInt64
+	}
+	return identityRefusal(device, now, maxAge)
 }
 
 // DiscoveryCurrent reports whether discovery evidence for the Device is
@@ -868,17 +1062,32 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
 	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
+	if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation {
+		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
+	}
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not matched the Device identity at its current generation")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}
 	discovery := device.Status.Discovery
 	if discovery == nil || discovery.Inventory == nil || now.Sub(discovery.Inventory.ObservedAt.Time) > maxAge {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery is older than %s", maxAge)
+		if stuck := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); stuck != nil && stuck.Status == metav1.ConditionFalse && stuck.Reason == ReasonBMCRedfishStuck {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for the BMC's Redfish service, which refuses every request including the anonymous service root, so discovery cannot read the BMC; reset the BMC out of band, for example with an IPMI cold reset")
+		}
+		if last := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered); last != nil && last.Status != metav1.ConditionTrue && last.Message != "" {
+			return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s; its last read failed (%s): %s", maxAge, last.Reason, last.Message)
+		}
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to read the BMC again: discovery is older than %s", maxAge)
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
-		return refuse(ReasonDeviceIdentityMismatch, "discovery has not recorded the BMC key at the current endpoint")
+		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to record the BMC key at the current endpoint")
 	}
 	return nil
+}
+
+func undecided(reason, format string, args ...any) *Refusal {
+	refusal := refuse(reason, format, args...)
+	refusal.Retry = true
+	return refusal
 }
 
 // sharedKey is precondition 6: no other Device that is not retired records
@@ -887,7 +1096,7 @@ func (c *Coordinator) sharedKey(ctx context.Context, device *inventory.Device) *
 	digest := device.Status.Discovery.TLS.PublicKeySHA256
 	var devices inventory.DeviceList
 	if err := c.Client.List(ctx, &devices); err != nil {
-		return refuse(ReasonSharedPublicKey, "the other Devices could not be read, so the BMC key cannot be shown unique")
+		return undecided(ReasonSharedPublicKey, "waiting: the other Devices could not be read, so the BMC key cannot be shown unique")
 	}
 	for index := range devices.Items {
 		other := &devices.Items[index]
@@ -942,6 +1151,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		InputDigest:        digest,
 		Snapshot:           snapshot(kind, operation, device, d.extra),
 		Creator:            operation.Envelope().Creator,
+		Site:               d.site,
 	}
 	spec.ActiveOperation = active
 	// The sealed copy exists before custody names the operation, so the
@@ -962,7 +1172,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			return Outcome{}, err
 		}
 	}
-	if d.row.Creator == CreatorStaff && spec.Holder.Type == ops.HolderNone {
+	if (d.row.Creator == CreatorStaff || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
 	}
 	outcome, err := c.writeCustody(ctx, custody)

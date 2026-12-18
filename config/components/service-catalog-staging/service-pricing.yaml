@@ -1,8 +1,8 @@
-# The service catalog's Bare Metal products on staging's price list, for
+# The service catalog's Bare Metal products on a trial price list, for
 # contracts to charge. They're priced at 0 for now: the staff portal treats
 # a list price of 0 as priced per contract, so staff enter each customer's
 # amount from the order form. Tax codes come later. Setup fees for racks,
-# cabling and power are Colocation products, priced in infra.
+# cabling and power are Colocation products, priced elsewhere.
 #
 # Each server type gets a Committed pricing here, and a Usage one once Bare
 # Metal meters server-hours.

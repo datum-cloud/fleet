@@ -132,6 +132,38 @@ func TestPublisherMachineImageStatusPermission(t *testing.T) {
 	}
 }
 
+// TestMachineCapacityStatusPermission: Milo with subresource authorization
+// checks a capacity status write against machinecapacities/status.update,
+// which exists only if the ProtectedResource declares it. The capacity
+// projector, an operations role, is its one holder, so no Metal role holds it.
+func TestMachineCapacityStatusPermission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machinecapacity.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct {
+			Subresources []struct {
+				Name        string
+				Permissions []string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	if subs := resource.Spec.Subresources; len(subs) != 1 || subs[0].Name != "status" || !slices.Equal(subs[0].Permissions, []string{"update"}) {
+		t.Errorf("unexpected MachineCapacity subresources: %+v", subs)
+	}
+	for name, permissions := range roles(t) {
+		for _, permission := range permissions {
+			if strings.HasPrefix(permission, "metal.datumapis.com/machinecapacities/status.") {
+				t.Errorf("%s unexpectedly holds %s", name, permission)
+			}
+		}
+	}
+}
+
 // TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
 // MachineCapacity, so it sets a reservation and its release policy; the
 // Fleet controller reads capacity and writes allocation status, which a
@@ -160,6 +192,73 @@ func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
 		for _, permission := range wanted {
 			if !slices.Contains(all[role], permission) {
 				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+	}
+}
+
+// TestOpeningABMCSessionNeedsMoreThanReadAccess: a viewer sees sessions but
+// cannot open or close one; the session operator, the claimant and the
+// consumer can; no customer role can update a session, which would let it
+// drop the finalizer that records the result, or write its status. Milo
+// authorizes the create, so a caller without the permission never reaches
+// Fleet's admission.
+func TestOpeningABMCSessionNeedsMoreThanReadAccess(t *testing.T) {
+	const prefix = "metal.datumapis.com/machinemanagementsessions."
+	all := roles(t)
+	holds := func(role, verb string) bool { return slices.Contains(all[role], prefix+verb) }
+	for _, verb := range []string{"list", "get", "watch"} {
+		if !holds("metal.datumapis.com-viewer", verb) {
+			t.Errorf("a viewer cannot %s sessions", verb)
+		}
+	}
+	for _, role := range []string{"metal.datumapis.com-viewer", "metal.datumapis.com-provider-viewer"} {
+		for _, verb := range []string{"create", "delete"} {
+			if holds(role, verb) {
+				t.Errorf("%s can %s a session", role, verb)
+			}
+		}
+	}
+	for _, role := range []string{"metal.datumapis.com-session-operator", "metal.datumapis.com-claimant", "metal.datumapis.com-consumer"} {
+		for _, verb := range []string{"create", "delete", "get", "watch"} {
+			if !holds(role, verb) {
+				t.Errorf("%s cannot %s a session", role, verb)
+			}
+		}
+	}
+	for _, role := range []string{"metal.datumapis.com-viewer", "metal.datumapis.com-claimant", "metal.datumapis.com-consumer", "metal.datumapis.com-session-operator"} {
+		for _, verb := range []string{"update", "patch", "updateStatus"} {
+			if holds(role, verb) {
+				t.Errorf("%s can %s a session", role, verb)
+			}
+		}
+	}
+	for _, verb := range []string{"get", "list", "watch", "update", "patch", "updateStatus"} {
+		if !holds("metal.datumapis.com-controller", verb) {
+			t.Errorf("the Fleet controller cannot %s a session", verb)
+		}
+	}
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machinemanagementsession.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct {
+			Kind        string
+			Plural      string
+			Permissions []string
+		}
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	if resource.Spec.Kind != "MachineManagementSession" || resource.Spec.Plural != "machinemanagementsessions" {
+		t.Errorf("protected resource = %+v", resource.Spec)
+	}
+	for _, roleName := range []string{"metal.datumapis.com-controller", "metal.datumapis.com-consumer"} {
+		for _, permission := range all[roleName] {
+			if verb, ok := strings.CutPrefix(permission, prefix); ok && !slices.Contains(resource.Spec.Permissions, verb) {
+				t.Errorf("%s holds %s, which the protected resource does not define", roleName, permission)
 			}
 		}
 	}

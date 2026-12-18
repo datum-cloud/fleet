@@ -152,5 +152,5 @@ func (verifier Verifier) Check(ctx context.Context, pin Inputs, actor authentica
 func physicalReservation(offered *providerapi.MachineOffering, capacity *metal.MachineCapacity, machine *metal.Machine, device, project string) bool {
 	pool := offered.Spec.Capacity.MachineCapacities
 	selector, err := metav1.LabelSelectorAsSelector(&pool.Selector)
-	return err == nil && project != "" && offered.Spec.Capacity.ReservedOnly && pool.Namespace == capacity.Namespace && selector.Matches(labels.Set(capacity.Labels)) && offering.ReservedProject(capacity) == project && capacity.Spec.AllocationPolicy == "Enabled" && capacity.Spec.LocationRef != nil && *capacity.Spec.LocationRef == machine.Spec.LocationRef && capacity.Spec.DeviceRef.Name == device
+	return err == nil && project != "" && offered.Spec.Capacity.ReservedOnly && pool.Namespace == capacity.Namespace && selector.Matches(labels.Set(capacity.Labels)) && offering.ReservedProject(capacity) == project && capacity.Spec.AllocationPolicy == "Enabled" && capacity.Spec.LocationRef != nil && *capacity.Spec.LocationRef == machine.Spec.LocationRef && capacity.Spec.HasDevice() && capacity.Spec.DeviceName() == device
 }

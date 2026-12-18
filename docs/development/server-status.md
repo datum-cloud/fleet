@@ -1,0 +1,261 @@
+# Server status summary
+
+`ServerStatus` (`fleet.datumapis.com/v1alpha1`) is a read-only summary of one
+physical server. It answers "what stage is this server in, is it OK, what do I
+do next, and who holds it?" from one record, for the staff portal, the CLI and
+agents. It implements decision D4 of the asset-clarity proposal ("its own
+read-only, projector-written kind") and slice 11 of its build list.
+
+Status: **implemented and verified against envtest.** It is not yet verified
+in a live Milo environment. The staff UI's Servers list, Device page and
+Machines views read this summary (slice 12); the browser no longer computes a
+verdict. Staff need `fleet.datumapis.com-server-status-viewer` to see it:
+without it every server reads Unknown and Reserve is unavailable.
+
+## Reading it
+
+```sh
+kubectl get serverstatuses -n default
+kubectl get serverstatuses -n default -o wide              # adds Reserved For and Facility
+kubectl get serverstatuses -n default --field-selector status.stage=Offered
+kubectl get serverstatuses -n default --field-selector status.displayName=node7-rack9-ex1
+datumctl get serverstatuses --project <provider-project> -n default
+```
+
+The printer columns are Display Name, Stage, Health, Reason, Next, Held By and
+Computed. `status.displayName`, `status.stage` and `status.health` are
+selectable fields.
+
+Reading a summary needs `fleet.datumapis.com-server-status-viewer`. That role is
+separate from `fleet.datumapis.com-device-operations-viewer` because a summary
+names the customer project that holds the server, which the operations viewer
+deliberately does not show.
+
+## Who writes it
+
+The server status projector (`internal/serverstatus`) is the only writer. It
+runs in the custody loop (`internal/delivery.Loop`) right after the capacity
+projector, so each pass reads the `Prepared`, `Healthy` and `Available`
+conditions that pass just wrote. It uses the capacity projector's identity, so
+an environment binds nothing new: the `fleet.datumapis.com-capacity-projector`
+role now also reads DeviceTypes (for `IsServer`) and writes ServerStatus (it
+already reads MachineAllocations). No other role
+holds a write verb (pinned by
+`TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`).
+
+The manager wires it in the Milo modes that run the custody loop (synthetic
+staging and the physical site). The standalone smoke and the multi-plane
+acceptance runs do not run it.
+
+Each pass:
+
+1. Lists Devices, DeviceTypes, MachineCapacities, DeviceCustodies and MachineAllocations
+   once. A list that fails fails the pass: a summary is never derived from a
+   partial read.
+2. Builds the set of servers: every Device for which `inventory.IsServer`
+   holds (its own `spec.function`, else its DeviceType's class, which the pass
+   reads with the Devices), every Device a MachineCapacity names, and the
+   Device name of a MachineCapacity whose Device does not exist. This is the
+   test the Servers list and the registration picker use, so a server counts
+   before its BMC is recorded, and a switch or PDU gets no summary even with a
+   BMC endpoint. Planned capacity, which names no Device, is skipped.
+3. Derives each summary with `serverstatus.Derive`, a pure function, and
+   writes the ones that changed. An unchanged summary is rewritten only once a
+   minute, to refresh `computedAt`.
+4. Deletes the summaries it wrote (label
+   `app.kubernetes.io/managed-by=fleet-server-status-projector`) for servers
+   that no longer exist.
+
+Nothing reads a ServerStatus to decide anything. The allocator, the coordinator
+and admission keep reading live inputs, so editing a summary cannot make a
+server allocatable.
+
+A reader should treat a summary whose `computedAt` is much older than the
+custody loop's interval (one second by default) as Unknown: the projector has
+stopped.
+
+## Stages
+
+A server is in exactly one of the nine stages. Retirement and customer use win
+over the sale ladder; otherwise the stage is the furthest step the evidence
+proves.
+
+| Stage | When |
+| --- | --- |
+| Planned | The Device has no serial number or system UUID, or a sale record names a Device that does not exist |
+| Received | A Device with a serial number or system UUID exists |
+| Racked | Its reported placement names a rack |
+| Reachable | BMC discovery matched the hardware at the current generation, read it within the discovery age, recorded the key at the current endpoint, and `Authenticated` is True (the key is approved) |
+| Qualified | The sale record's `Prepared` is True: qualification (commissioning) passed under the current approved plan |
+| Offered | For sale, in a Location and `Available` is True. A reserved server is Offered too, with `reservedFor` set |
+| InUse | A live MachineAllocation names the server (Pending or Active), or custody's holder is Allocation |
+| Releasing | The allocation is Releasing or being reclaimed, or custody's holder is Release |
+| Retired | The Device's lifecycle is Decommissioning or Retired, or custody's holder is Retired |
+
+Planned slots without any Device (DeviceClaims nothing fulfils) and planned
+capacity get no summary, by design: the Servers page reads their state from the
+capacity's Delivered condition (Awaiting delivery, Arrived, Mismatch), as it
+always has, and shows them in their own filter group. The Planned slots page
+lists the slots.
+
+## Health and reasons
+
+`health` is `OK`, `NeedsAction` or `Unknown`. `reasons` explains it, most
+important first; the first reason's code is stable, so filters and
+InsightPolicies can match it. `summary` is one plain sentence and `next` is the
+step staff take, in the §2 staff words ("Qualify the server", "Put up for
+sale"), which slice 12 will show unchanged on the Server page.
+
+`Derive` ports the reading order of the UI's former `capacityState`, so a
+server read the same as on the Servers page before the page switched to this
+summary: an allocation's phase first, then
+`Prepared`, then `Healthy` (with stale discovery explained from the Device, as
+`discoveryCause` does), then `Available`. The UI's eleven states fold into
+health like this:
+
+| UI state | Health |
+| --- | --- |
+| Not ready, Unhealthy, No Location | NeedsAction |
+| Unknown | Unknown |
+| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, or its release has stopped, which makes it NeedsAction |
+
+The reason codes are the projector's condition reasons where one applies
+(`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,
+`CleaningPolicyUnresolved`, …), discovery causes (`BMCUnreachable`,
+`BMCKeyNotApproved`, `BMCKeyChanged`, `DiscoveryStale`, …), and a few the
+summary adds: `NotRegistered` (a reachable server with no sale record),
+`DiscoveryPending`, `NoInventoryRecord`, `CapacityAmbiguous`,
+`AllocationsAmbiguous`, `ReclaimRefused`, `WaitingForDrive`, and the reasons of
+[servers that stay out of use](#servers-that-stay-out-of-use).
+`TestReasonCoverage` fails when a code
+in `verdict.go` has no test case, and `TestWordingForEveryProjectorReason`
+fails when the capacity projector writes a reason the summary has no words for.
+
+`TestMatchesTheServersPage` pins the verdict over 12,320 combinations of the
+three conditions (every reason, Unknown and absent), the allocation policy, the
+Location and a reservation. Its golden file was first written from the Servers
+page's own `capacityState`, so the port began by reading every combination as
+the page did; that TypeScript function is gone now that the page reads this
+summary, and the file records that agreement. A change there is a change to
+what staff see: after a deliberate one, run
+`go test ./internal/serverstatus -run TestMatchesTheServersPage -update`. The
+allocation phases and Device-only states are covered case by case in
+`verdict_test.go`.
+
+`TestUIFixtures` derives the staff UI preview's summaries
+(`ui/provider/src/lib/server-status-fixtures/summaries.json`) from the
+preview's records with `Projector.Inputs` and `Derive`, so the preview shows
+what Fleet would write. See "Servers" in
+[staff-inventory-ui.md](staff-inventory-ui.md) for how to regenerate it.
+
+Where the summary differs from what the Servers page showed before it read the summary:
+
+- It reads custody's holder directly instead of parsing the `Available`
+  message, when custody exists.
+- It does not resolve project display labels or organizations: `heldBy` and
+  `reservedFor` carry the project name. The portal resolves labels.
+- It does not yet check that an active offering selects the server's pool;
+  Offered means allocatable now, as the Servers page's Available does.
+
+## Servers that stay out of use
+
+A server can be held, or free, and still be of no use to anyone. Each such
+server has one of these reasons, `NeedsAction` health and a next step. The gauge
+`fleet_stranded_servers{state}` counts them. It names no server, and a server in
+two states counts in both.
+
+| Reason | `state` | What it means |
+| --- | --- | --- |
+| `WipeFailed` | `wipe_failed` | The release made its last wipe and it failed. The summary has that wipe's reason |
+| `WipeUnproven` | `wipe_unproven` | A wipe succeeded, but its evidence does not show every drive erased |
+| `NoWipeMethod` | `no_wipe_method` | The site offers no network boot, so the release cannot wipe the server |
+| `DriveMissing`, `DriveUncovered` | `drive_missing`, `drive_uncovered` | A drive is not there, or no method covers it, and the ten-minute grace is over |
+| `NoDriveToWipe` | `no_drive_to_wipe` | The plan covers no drive |
+| `CustodyLost` | `custody_lost` | An `Active` allocation names the server, and custody does not |
+| `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
+| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The undo of a late claim failed. The stage is Releasing, because nobody uses the server |
+| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
+| `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
+| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
+
+For what staff can do, see [a server that stays out of
+use](../operations/site-execution.md#a-server-that-stays-out-of-use). The
+reasons of a release come from the allocation's `Cleaning` condition; see
+[Allocation, installation and
+release](device-custody.md#allocation-installation-and-release). The last two
+are reasons of the capacity's `Available` condition.
+
+During the grace a release reads `WaitingForDrive`. It is not counted, and does
+not need action by itself.
+
+`HolderEnded` is shown only after the allocation, then custody, were read again.
+
+`NotACustomer` uses the customer set that the manager already keeps from the
+provider project's ServiceConsumers. It cannot tell a deleted project from one
+that stopped being a customer. A project is reported once two good reads in a
+row did not name it. While the set cannot be read, or is empty, nobody is added,
+and those already reported stay so for ten minutes. A manager in `single` mode
+reports nobody. A reclaim needs no project, so a server that one is taking back,
+or is about to, is left out. A server whose Machine was deleted is not, because
+that release waits for the project, also under the `Reclaim` policy.
+
+**Alerting.** Wait longer than the ten-minute grace, because some states clear by
+themselves. Alert on the states that staff can fix, and only track the others:
+
+```yaml
+- alert: FleetServersNeedStaff
+  expr: max by (state) (fleet_stranded_servers{state=~"no_wipe_method|drive_missing|drive_uncovered|no_drive_to_wipe|not_a_customer"}) > 0
+  for: 30m
+- alert: FleetServersOutOfUse
+  expr: max by (state) (fleet_stranded_servers{state!~"no_wipe_method|drive_missing|drive_uncovered|no_drive_to_wipe|not_a_customer"}) > 0
+  for: 1d
+  labels:
+    severity: info
+- alert: FleetServerStatusStale
+  expr: time() - max(fleet_server_status_last_pass_timestamp_seconds) > 300
+  for: 5m
+```
+
+The second alert stays on while such a server exists, because Fleet has no fix
+for those states yet. Send it where work is tracked, not to on-call. Of its
+states, `custody_lost` and `holder_ended` can clear by themselves.
+
+A pass that fails to read the servers leaves the gauge at its last values. The
+last series, the time of the last pass that read them all, shows that.
+
+## Reservations and MachineAssignment
+
+`reservedFor` is read through the `serverstatus.Reservations` interface. Today
+`CapacityReservations` reads `MachineCapacity.spec.reservedFor` and sets
+`reservationSource: MachineCapacity`. When `MachineAssignment` (fleet#313)
+lands, an implementation that lists assignments replaces it and sets
+`reservationSource: MachineAssignment`; `Derive` does not change. The
+assignment's `Assigned` condition then decides whether a reservation shows,
+which needs one more field read in that implementation.
+
+## Platform capabilities
+
+- **Quota**: does not apply. One summary per physical server, written by Fleet.
+- **Insights**: applies, as the next slice. The stable first reason code,
+  `health`, `stage` and `stageSince` are what InsightPolicies match. The rules
+  the proposal says need a joined record now have one, for example
+  `capacity-without-device` (`reasons[0].reason == 'NoInventoryRecord'` or a
+  `NoInventoryRecord` entry) and `server-ready-not-for-sale` (`stage ==
+  'Qualified' && reasons[0].reason == 'AllocationDisabled'` for 7 days since
+  `stageSince`). No InsightPolicy ships in this change.
+- **Telemetry**: applies, later. `fleet_servers{stage,facility}` is a count over
+  summaries. `fleet_stranded_servers{state}` counts the
+  [servers that stay out of use](#servers-that-stay-out-of-use).
+- **Activity**: the summary itself is derived state and needs no
+  ActivityPolicy. Stage changes are visible through `stage` and `stageSince`;
+  the actions behind them are audited on the records that changed (slice 10).
+
+## A contested slot
+
+A second Device recorded at an attached server's slot does not change its
+stage or health: the capacity's `Delivered` condition reads `SlotContested`
+with Fleet's message. The staff plugin adds that message after the summary's
+sentence and shows a warning mark on the badge, in one place
+(`withContestedSlot` in `ui/provider/src/lib/server-status.ts`), so the
+Servers page, the Machines pages, the Device page strip and the Devices list
+read it alike. The projector does not write it into the summary.

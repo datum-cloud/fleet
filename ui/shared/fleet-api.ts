@@ -190,8 +190,14 @@ export type ReservationReleasePolicy = 'Retain' | 'Reclaim';
 export interface MachineCapacity {
   metadata: ObjectMeta;
   spec: {
-    /** Immutable Device name. Registration records the Device UID and version in annotations. */
-    deviceRef: LocalReference;
+    /** The DeviceClaim, the rack slot, the capacity belongs to. Required and immutable; the capacity is named after it. */
+    deviceClaimRef: LocalReference;
+    /** The attached Device. Absent means planned: no server yet. Set once, then never changed or cleared. Registration records the Device UID and version in annotations. */
+    deviceRef?: LocalReference;
+    /** The MachineProfile staff expect the slot's machine to satisfy; required while no Device is attached. */
+    expectedMachineProfileRef?: LocalReference;
+    /** YYYY-MM-DD, staff only; never shown to a consumer. */
+    expectedDelivery?: string;
     /** Defaults to Disabled. */
     allocationPolicy: AllocationPolicy;
     cleaningPolicyRef: LocalReference;
@@ -200,10 +206,12 @@ export interface MachineCapacity {
     reservedFor?: { apiGroup?: string; kind: string; name: string };
     /** Defaults to Retain: the bound Machine keeps the server. Reclaim releases it from the Machine once the reservation no longer names its project. */
     reservationReleasePolicy?: ReservationReleasePolicy;
+    /** The server already runs its project's workload: a reserved-only Machine of the project binds it with no hardware effect. The hardware is declared, not inspected. */
+    adoption?: { hardware: Hardware };
   };
   status?: {
     hardware?: Hardware;
-    /** Prepared, Healthy and Available. */
+    /** Prepared, Healthy, Available and Delivered. */
     conditions?: Condition[];
   };
 }
@@ -257,8 +265,10 @@ export interface Machine {
     locationRef: LocalReference;
     initialInstallationRef?: LocalReference;
     networkInterfaces?: NetworkInterfaceRequest[];
-    /** Defaults to Off. */
+    /** Unset leaves the server's power unmanaged. */
     powerState?: PowerState;
+    /** Each new value asks for one restart of the server. */
+    restartRequest?: string;
   };
   status?: {
     /** Free-form; the controllers write Pending and Ready so far. */
@@ -289,12 +299,17 @@ export const MACHINE_FINALIZER = 'fleet.datumapis.com/machine-protection';
 export const INVENTORY_API_GROUP = 'fleet.datumapis.com';
 export const INVENTORY_API_VERSION = 'v1alpha1';
 
+/** What a Device is deployed as, or what a hardware model is built as. */
+export type DeviceFunction = 'server' | 'network' | 'power' | 'passive';
+
 export interface DeviceClaim {
   apiVersion?: string;
   kind?: string;
   metadata: ObjectMeta;
   spec: {
-    expectedIdentity: { manufacturer?: string; model: string; serial?: string };
+    /** The planned hardware model: a DeviceType in the claim's namespace. Its class says what the slot is for. */
+    deviceTypeRef: LocalReference;
+    expectedSerial?: string;
     lifecycle: 'Installation';
     displayName?: string;
     cableRefs?: LocalReference[];
@@ -327,6 +342,8 @@ export interface Device {
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.
     lifecycle?: DeviceLifecycle;
+    /** What this box is deployed as; unset means its DeviceType's class decides. */
+    function?: DeviceFunction;
   };
   status?: DeviceStatus;
 }
@@ -393,6 +410,9 @@ export interface ObservedSystem {
   /** The ComputerSystem.Reset types the BMC advertises, read but never invoked. */
   resetTypes?: string[];
   resetTypesObserved?: boolean;
+  /** The System's processors as Redfish summarises them; cores and threads are totals across sockets. */
+  processors?: { model?: string; sockets?: number; cores?: number; threads?: number };
+  memoryMiB?: number;
 }
 
 export interface ObservedDrive {
@@ -405,6 +425,8 @@ export interface ObservedDrive {
   capacityBytes?: number;
   encryptionStatus?: string;
   inVolume?: boolean;
+  /** The BMC lists the bay but reports no drive in it. */
+  absent?: boolean;
 }
 
 export interface ObservedNetworkInterface {
@@ -412,6 +434,31 @@ export interface ObservedNetworkInterface {
   macAddress?: string;
   linkStatus?: string;
   speedMbps?: number;
+}
+
+/** What a server's own operating system last reported, named after its Device. Absent values are unknown. */
+export interface DeviceHostReport {
+  metadata: ObjectMeta;
+  spec: {
+    deviceRef: { name: string; uid: string };
+    systemUUID: string;
+    source: 'RunningOS' | 'BootImage';
+    observedAt: string;
+    networkPorts?: HostNetworkPort[];
+  };
+}
+
+export interface HostNetworkPort {
+  name: string;
+  macAddress: string;
+  pciAddress?: string;
+  vendorID?: string;
+  deviceID?: string;
+  model?: string;
+  driver?: string;
+  firmware?: string;
+  speedMbps?: number;
+  linkUp?: boolean;
 }
 
 export type DeviceLifecycle = 'Active' | 'Decommissioning' | 'Retired';
@@ -489,6 +536,8 @@ export interface PhysicalRecord {
     // Device's own value overrides it.
     componentTemplates?: ComponentTemplate[];
     faceplate?: Faceplate;
+    // DeviceType only. What the model is built as; unset means nobody has said.
+    class?: DeviceFunction;
     facilityRefs?: LocalReference[];
     identifiers?: { provider: string; type: 'PremisesCode' | 'PremisesAlias' | 'PremisesID'; value: string }[];
     facilityRef?: LocalReference;
@@ -532,7 +581,7 @@ export interface DeviceCustody {
 }
 
 /** One command; each value is the Redfish ComputerSystem.Reset type of the same name. */
-export type PowerAction = 'On' | 'ForceOff' | 'ForceRestart' | 'PowerCycle';
+export type PowerAction = 'On' | 'ForceOff' | 'ForceRestart' | 'PowerCycle' | 'GracefulRestart';
 export type ObservedPowerState = 'On' | 'Off' | 'PoweringOn' | 'PoweringOff' | 'Paused';
 
 /** Power result evidence. It never carries a credential or BMC response content. */

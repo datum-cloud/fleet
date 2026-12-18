@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -29,7 +32,9 @@ import (
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/siteapi"
+	"go.datum.net/fleet/internal/staging"
 	"go.datum.net/fleet/internal/standalone"
 )
 
@@ -41,16 +46,21 @@ const (
 func main() {
 	options := standalone.DefaultOptions()
 	var phase, coordinatorToken, releaseToken, siteURL, siteToken, siteName, devices, projectorToken, authorToken, operatorToken string
-	flag.StringVar(&phase, "phase", "", "required: commission, allocate, install, reinstall, release, or coordinate")
+	var customerToken, relayCA, connector, enrollmentFile string
+	flag.StringVar(&phase, "phase", "", "required: commission, allocate, install, reinstall, session, release, or coordinate")
 	flag.StringVar(&projectorToken, "projector-token-file", "", "the capacity projector's ServiceAccount token (coordinate)")
 	flag.StringVar(&authorToken, "plan-author-token-file", "", "the plan author's ServiceAccount token (commission)")
 	flag.StringVar(&operatorToken, "operator-token-file", "", "the commissioning operator's ServiceAccount token (commission)")
 	flag.StringVar(&coordinatorToken, "coordinator-token-file", "", "the custody coordinator's ServiceAccount token (phases)")
 	flag.StringVar(&releaseToken, "release-token-file", "", "the release controller's ServiceAccount token (phases)")
-	flag.StringVar(&siteURL, "site-url", "http://fleet-simulator:8080", "the simulator site's API (coordinate)")
-	flag.StringVar(&siteToken, "site-token-file", "", "the simulator site's bearer token (coordinate)")
-	flag.StringVar(&siteName, "site", "simulator", "the simulator site's name (coordinate)")
-	flag.StringVar(&devices, "devices", "synthetic-device-central-01", "comma-separated Devices the site serves (coordinate)")
+	flag.StringVar(&siteURL, "site-url", "http://fleet-simulator:8080", "the simulator site's API (coordinate, session)")
+	flag.StringVar(&siteToken, "site-token-file", "", "the simulator site's bearer token (coordinate, session)")
+	flag.StringVar(&siteName, "site", "simulator", "the simulator site's name (coordinate, session)")
+	flag.StringVar(&devices, "devices", "synthetic-device-central-01", "comma-separated Devices the site serves (coordinate, session)")
+	flag.StringVar(&customerToken, "customer-token-file", "", "the session customer's ServiceAccount token (session)")
+	flag.StringVar(&relayCA, "relay-ca-file", "", "PEM roots that trust the BMC session relay (session)")
+	flag.StringVar(&connector, "connector", "/datumctl-metal-bmc", "the datumctl-metal-bmc binary (session)")
+	flag.StringVar(&enrollmentFile, "enrollment-file", "", "the simulator site's enrollment, whose BMC details a customer must never see (session)")
 	flag.StringVar(&options.ProviderNamespace, "provider-namespace", options.ProviderNamespace, "synthetic provider namespace")
 	flag.StringVar(&options.FirstNamespace, "first-namespace", options.FirstNamespace, "first consumer namespace stand-in")
 	flag.StringVar(&options.SecondNamespace, "second-namespace", options.SecondNamespace, "second consumer namespace stand-in")
@@ -94,6 +104,13 @@ func main() {
 		runner.Staff, err = staff(ctx, config, authorToken, operatorToken)
 		must(err)
 	}
+	if phase == standalone.PhaseSession {
+		// The session phase runs a controller, which logs through
+		// controller-runtime.
+		ctrl.SetLogger(zap.New())
+		runner.Session, err = session(config, siteName, siteURL, siteToken, strings.Split(devices, ","), customerToken, relayCA, connector, enrollmentFile)
+		must(err)
+	}
 	must(runner.Run(ctx, phase))
 	fmt.Printf("standalone synthetic smoke phase %s completed\n", phase)
 }
@@ -114,6 +131,57 @@ func (s simulatorOffer) DeliveryMethods(context.Context, string, *inventory.Devi
 	return custody.NetworkBootOnly, true, nil
 }
 
+// session is the session phase's setup. The phase acts as fleet-manager's
+// session controller, which reads the site's relay endpoint with the site's
+// credential, and as the customer, whose connector holds only its own token.
+func session(config *rest.Config, siteName, siteURL, tokenFile string, devices []string, customerToken, relayCA, connector, enrollmentFile string) (*standalone.Session, error) {
+	if tokenFile == "" || customerToken == "" || relayCA == "" || enrollmentFile == "" {
+		return nil, errors.New("session needs the site token, the customer token, the relay CA and the site enrollment")
+	}
+	sites, err := simulatorSites(siteName, siteURL, tokenFile, devices)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(enrollmentFile)
+	if err != nil {
+		return nil, err
+	}
+	var enrollment fixture.Enrollment
+	if err := json.Unmarshal(data, &enrollment); err != nil {
+		return nil, err
+	}
+	// The customer's session never shows the BMC, its key or the server's
+	// identity.
+	var forbidden []string
+	for _, target := range enrollment {
+		if endpoint, err := url.Parse(target.BMCEndpoint); err == nil && endpoint.Hostname() != "" {
+			forbidden = append(forbidden, endpoint.Hostname())
+		}
+		forbidden = append(forbidden, target.BMCEndpoint, target.BMCPublicKeySHA256, target.SystemUUID, target.BootMACAddress)
+	}
+	scheme, err := newScheme()
+	if err != nil {
+		return nil, err
+	}
+	return &standalone.Session{Config: config, Scheme: scheme, Gateways: staging.SiteGateways{Sites: sites}, Connector: connector,
+		CustomerToken: customerToken, RelayCA: relayCA, Forbidden: forbidden}, nil
+}
+
+// simulatorSites routes the Devices to the simulator site.
+func simulatorSites(siteName, siteURL, tokenFile string, devices []string) (*delivery.Sites, error) {
+	remote, err := siteapi.NewClient(siteURL, func() (string, error) { return readToken(tokenFile) }, &http.Client{Timeout: 30 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string]string{}}
+	for _, device := range devices {
+		if device = strings.TrimSpace(device); device != "" {
+			sites.Devices[device] = siteName
+		}
+	}
+	return sites, nil
+}
+
 // coordinate is the coordinator process: the custody loop with the simulator
 // as the only site.
 func coordinate(ctx context.Context, config *rest.Config, registry *custody.Registry, namespace, siteName, siteURL, tokenFile, projectorToken string, devices []string) error {
@@ -128,15 +196,9 @@ func coordinate(ctx context.Context, config *rest.Config, registry *custody.Regi
 	if err != nil {
 		return err
 	}
-	remote, err := siteapi.NewClient(siteURL, func() (string, error) { return readToken(tokenFile) }, &http.Client{Timeout: 30 * time.Second})
+	sites, err := simulatorSites(siteName, siteURL, tokenFile, devices)
 	if err != nil {
 		return err
-	}
-	sites := &delivery.Sites{Sites: map[string]delivery.Site{siteName: remote}, Devices: map[string]string{}}
-	for _, device := range devices {
-		if device = strings.TrimSpace(device); device != "" {
-			sites.Devices[device] = siteName
-		}
 	}
 	coordinator := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals()}}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -177,12 +239,20 @@ func principals() custody.Principals {
 	return custody.Principals{custody.CreatorMetalProvider: {{Username: providerPrincipal}}, custody.CreatorReleaseController: {{Username: releasePrincipal}}}
 }
 
-func newClient(config *rest.Config) (client.Client, error) {
+func newScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, fleetv1.AddToScheme, providerv1.AddToScheme, inventory.AddToScheme, ops.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return nil, err
 		}
+	}
+	return scheme, nil
+}
+
+func newClient(config *rest.Config) (client.Client, error) {
+	scheme, err := newScheme()
+	if err != nil {
+		return nil, err
 	}
 	return client.New(config, client.Options{Scheme: scheme})
 }

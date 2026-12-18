@@ -7,6 +7,7 @@ resources:
   - ../components/inventory/crds
   - ../components/device-operations/crds
   - ../base/simulator
+  - ../components/bmc-session-relay
   - namespaces.yaml
   - runtime-secret.yaml
   - rbac.yaml
@@ -14,7 +15,45 @@ resources:
   - site.yaml
   - machine-power.yaml
   - smoke-cronjobs.yaml
+  - bmc-session-relay.yaml
+# The simulator site serves management sessions through the relay, and the
+# relay runs from the smoke image, which carries its binary.
+patches:
+  - target: {kind: StatefulSet, name: fleet-simulator, namespace: fleet-system}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay=fleet-bmc-session-relay.fleet-bmc-session-relay.svc:7443
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-endpoint=https://fleet-bmc-session-relay.fleet-bmc-session-relay.svc:7443
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-token-file=/var/run/fleet/bmc-session-relay/token
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --bmc-session-relay-ca=/etc/fleet/bmc-session-relay-ca/ca.pem
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: bmc-session-relay-token, mountPath: /var/run/fleet/bmc-session-relay, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: bmc-session-relay-ca, mountPath: /etc/fleet/bmc-session-relay-ca, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: bmc-session-relay-token, secret: {secretName: fleet-site-bmc-session-relay, defaultMode: 0440, items: [{key: token, path: token}]}}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: bmc-session-relay-ca, configMap: {name: fleet-site-bmc-session-relay-ca, defaultMode: 0440, items: [{key: ca.pem, path: ca.pem}]}}
+  - target: {kind: Deployment, name: fleet-bmc-session-relay}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
 images:
+  - name: ghcr.io/datum-cloud/fleet
+    newName: fleet-standalone-smoke
+    newTag: standalone-local
   - name: ghcr.io/datum-cloud/fleet-simulator
     newName: fleet-simulator
     newTag: standalone-local

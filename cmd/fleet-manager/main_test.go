@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,6 +40,36 @@ func TestHardwareTelemetryFlagIsExplicitOptIn(t *testing.T) {
 	if options.hardwareTelemetryConfigPath != "/etc/fleet/telemetry.json" {
 		t.Fatal("telemetry configuration flag ignored")
 	}
+}
+
+func TestMetricsServeOnTheDeclaredPortByDefault(t *testing.T) {
+	flags := flag.NewFlagSet("fleet-manager", flag.ContinueOnError)
+	options := bindFlags(flags)
+	if options.metricsAddress != ":8080" {
+		t.Fatalf("default metrics address = %q, want :8080", options.metricsAddress)
+	}
+	if err := flags.Parse([]string{"--metrics-bind-address=0"}); err != nil {
+		t.Fatal(err)
+	}
+	if options.metricsAddress != "0" {
+		t.Fatal("metrics address flag ignored")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "base", "manager", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deployment appsv1.Deployment
+	if err := yaml.Unmarshal(raw, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		for _, port := range container.Ports {
+			if port.Name == "metrics" && port.ContainerPort == 8080 {
+				return
+			}
+		}
+	}
+	t.Fatal("the manager Deployment declares no metrics port 8080")
 }
 
 func TestDefaultConfigurationHasNoSyntheticIntegration(t *testing.T) {
@@ -87,7 +118,7 @@ func TestPhysicalCatalogRequiresPhysicalRouteWithoutSyntheticIntegration(t *test
 func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
 	catalog := []string{"--physical-site-config=route.yaml", "--physical-catalog-publication"}
 	lifecycle := append(append([]string{}, catalog...), "--physical-customer-lifecycle")
-	for _, valid := range [][]string{lifecycle, append(append([]string{}, lifecycle...), "--physical-unverified-handoff")} {
+	for _, valid := range [][]string{lifecycle, append(append([]string{}, lifecycle...), "--physical-unverified-handoff"), append(append([]string{}, lifecycle...), "--management-sessions")} {
 		if err := parse(t, append(append([]string{}, required...), valid...)...); err != nil {
 			t.Fatalf("%v: %v", valid, err)
 		}
@@ -100,10 +131,16 @@ func TestPhysicalCustomerLifecycleFlagsNeedTheirPrerequisites(t *testing.T) {
 		"lifecycle with synthetic staging":      append(append([]string{"--physical-customer-lifecycle"}, catalog...), synthetic...),
 		"unverified handoff alone":              {"--physical-unverified-handoff"},
 		"unverified handoff without lifecycle":  append(append([]string{}, catalog...), "--physical-unverified-handoff"),
+		"management sessions alone":             {"--management-sessions"},
+		"management sessions without lifecycle": append(append([]string{}, catalog...), "--management-sessions"),
 	} {
 		if err := parse(t, append(append([]string{}, required...), invalid...)...); !errors.Is(err, errFlags) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Synthetic staging's simulator site serves sessions too.
+	if err := parse(t, append(append(append([]string{}, required...), synthetic...), "--management-sessions")...); err != nil {
+		t.Fatalf("management sessions with synthetic staging: %v", err)
 	}
 }
 
@@ -257,5 +294,20 @@ func TestBootstrapPayloadsAreOffUnlessSet(t *testing.T) {
 	}
 	if strings.Contains(string(data), "bootstrap-payloads") {
 		t.Fatal("the base Deployment sets --bootstrap-payloads")
+	}
+}
+
+func TestUUIDCompleterFlags(t *testing.T) {
+	for args, ok := range map[string]bool{
+		"":                                       true,
+		"--uuid-completer-kubeconfig=/completer": false,
+		"--uuid-completer-project=project-a":     false,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=project-a": true,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=../other":  false,
+		"--uuid-completer-kubeconfig=/completer --uuid-completer-project=Project_A": false,
+	} {
+		if err := parse(t, append(slices.Clone(required), strings.Fields(args)...)...); (err == nil) != ok {
+			t.Fatalf("%q: %v", args, err)
+		}
 	}
 }

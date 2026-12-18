@@ -24,7 +24,8 @@ import (
 
 var GroupVersion = schema.GroupVersion{Group: "fleet.datumapis.com", Version: "v1alpha1"}
 
-// CustodyFinalizer keeps custody until its holder is Retired.
+// CustodyFinalizer keeps custody until its holder is Retired, and beyond that
+// once an allocation held the server.
 const CustodyFinalizer = "fleet.datumapis.com/custody"
 
 // DeviceCustody names who holds one Device, the one operation running on it,
@@ -69,6 +70,38 @@ type DeviceCustodySpec struct {
 	Fence           int64            `json:"fence"`
 	ActiveOperation *ActiveOperation `json:"activeOperation,omitempty"`
 	LastResult      *OperationResult `json:"lastResult,omitempty"`
+	LastBMCResult   *OperationResult `json:"lastBMCResult,omitempty"`
+	// Held marks a server that an allocation held. The claim writes it, and
+	// nothing Fleet does removes it, not even a verified wipe or the end of
+	// the Device.
+	Held *HeldServer `json:"held,omitempty"`
+	// WipeProof is the wipe the server was last claimed on, or the later one
+	// whose proof ended. No operation replaces it.
+	WipeProof *WipeProof `json:"wipeProof,omitempty"`
+}
+
+// WipeProof is a verified wipe that shows a server clean, until one of its
+// drives is used in another server.
+type WipeProof struct {
+	// Wipe and Fence name the DeviceWipe and the fence it was admitted at.
+	Wipe  string `json:"wipe"`
+	Fence int64  `json:"fence"`
+	// Began is when the wipe began, and DriveSerials is each drive it erased,
+	// in lowercase.
+	Began        metav1.Time `json:"began"`
+	DriveSerials []string    `json:"driveSerials,omitempty"`
+	// Ended says why the wipe proves nothing any more. It is never cleared.
+	Ended string `json:"ended,omitempty"`
+}
+
+// HeldServer names a server an allocation held by everything that identifies
+// it, in lowercase, so it is found again under another Device name.
+type HeldServer struct {
+	// Allocation is the first allocation known to have held the server.
+	Allocation    string   `json:"allocation"`
+	SystemUUIDs   []string `json:"systemUUIDs,omitempty"`
+	SerialNumbers []string `json:"serialNumbers,omitempty"`
+	DriveSerials  []string `json:"driveSerials,omitempty"`
 }
 
 // DeviceReference names the Device. No spec holds an object UID: the Device
@@ -83,9 +116,26 @@ type DeviceReference struct {
 // MachineAllocation.
 const LabelDeviceUID = "fleet.datumapis.com/device-uid"
 
+// LabelAllocationUID records on custody the allocation that last took over a
+// claim made under its name. Custody's spec names an allocation by name only,
+// and a deleted allocation's name can be in use again. It stays when the
+// server is free, where nothing reads it.
+const LabelAllocationUID = "fleet.datumapis.com/allocation-uid"
+
 // LabelInstallationUID records the Installation a DeviceInstallation
 // fulfills. The operation's name hashes it, and admission checks the name.
 const LabelInstallationUID = "fleet.datumapis.com/installation-uid"
+
+// AnnotationPredecessor records, on an allocation's DeviceInstallation, the
+// last one that may have changed the server when this one was asked for: a
+// DeviceInstallation's name, or None. Admission refuses the installation once
+// that is another one. One created before Fleet recorded it has none.
+const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
+
+// AnnotationInstallationName records the name of the Installation a
+// DeviceInstallation fulfills, so a Machine can name what its server runs
+// after that Installation is deleted.
+const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 
 type LocalReference struct {
 	Name string `json:"name"`
@@ -120,6 +170,51 @@ type ActiveOperation struct {
 	InputDigest        string         `json:"inputDigest"`
 	Snapshot           DeviceSnapshot `json:"snapshot"`
 	Creator            Creator        `json:"creator"`
+	// Site is the site that served the Device at admission. Only that site
+	// runs the operation and reports its result, also after the Device moves
+	// to another site. It is empty when an earlier coordinator
+	// admitted it, or when no configured site serves the Device.
+	Site string `json:"site,omitempty"`
+	// Stop is set once the coordinator stops the operation. It is set once
+	// and never removed while the operation is active.
+	Stop *OperationStop `json:"stop,omitempty"`
+	// Progress is the canonical evidence of the site's latest progress
+	// result, Dispatched or Verifying, while the operation runs. The
+	// coordinator copies it to the operation's status evidence, and the
+	// final result replaces it.
+	Progress *runtime.RawExtension `json:"progress,omitempty"`
+}
+
+// CurrentFence is the fence the active operation's assignment and its
+// accepted result carry: the stop's fence once it is stopping, and the
+// admission fence before. Fence alone still identifies the admission.
+func (a ActiveOperation) CurrentFence() int64 {
+	if a.Stop != nil {
+		return a.Stop.Fence
+	}
+	return a.Fence
+}
+
+// StopReason is why the coordinator stopped an operation.
+type StopReason string
+
+const (
+	// StopRequested means the requester asked, or deleted the operation.
+	StopRequested StopReason = "Requested"
+	// StopHolderChanged means the Device's holder no longer matches the
+	// operation's authority, such as after its allocation began releasing.
+	StopHolderChanged StopReason = "HolderChanged"
+)
+
+// OperationStop records that the coordinator is stopping an active
+// operation of a stoppable kind. The one custody update that sets it raises
+// custody's fence to Fence, so the site stops the running worker, and keeps
+// the deadline. The operation ends when custody accepts the site's result
+// at Fence, or Failed at its deadline plus the clock-skew margin.
+type OperationStop struct {
+	Fence  int64       `json:"fence"`
+	Reason StopReason  `json:"reason"`
+	At     metav1.Time `json:"at"`
 }
 
 // DeviceSnapshot is what admission captured about the Device. The site
@@ -267,7 +362,8 @@ type DeviceInstallationSpec struct {
 	// it when it creates the operation, and it never changes. Admission
 	// requires it; the schema leaves it optional so installations stored
 	// before it existed stay valid.
-	Delivery DeliveryInput `json:"delivery"`
+	Delivery                           DeliveryInput `json:"delivery"`
+	OverwriteMembersWithAbsentPartners bool          `json:"overwriteMembersWithAbsentPartners,omitempty"`
 }
 
 type HTTPSInstallInput struct {
@@ -349,9 +445,11 @@ type BootNetworkInput struct {
 }
 
 type ImageInput struct {
-	ManifestDigest string `json:"manifestDigest,omitempty"`
-	Name           string `json:"name"`
-	Digest         string `json:"digest"`
+	// Name and Digest identify the image being installed. They do not name
+	// the installer: an HTTPS install site boots the installer of its own
+	// build, whatever the image.
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
 	// FirmwareModes are the image's firmware modes. The worker reads the
 	// server's mode again before it sends anything.
 	FirmwareModes []string `json:"firmwareModes,omitempty"`
@@ -439,7 +537,16 @@ type InstallationEvidence struct {
 	// FirstBoot is the report the installed OS posted from its first boot,
 	// as the boot endpoint received it and the worker checked it. A staff
 	// installation succeeds only with it.
-	FirstBoot *FirstBootEvidence `json:"firstBoot,omitempty"`
+	FirstBoot                          *FirstBootEvidence          `json:"firstBoot,omitempty"`
+	OverwrittenMembers                 []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
+	OverwriteMembersWithAbsentPartners bool                        `json:"overwriteMembersWithAbsentPartners,omitempty"`
+}
+
+type OverwrittenMemberEvidence struct {
+	Device string `json:"device"`
+	Type   string `json:"type"`
+	UUID   string `json:"uuid"`
+	Volume string `json:"volume,omitempty"`
 }
 
 // FirstBootEvidence is what the freshly installed OS measured about itself
@@ -498,6 +605,25 @@ type WipeEvidence struct {
 	Steps        []StepEvidence `json:"steps,omitempty"`
 	WipedDisks   []string       `json:"wipedDisks,omitempty"`
 	PolicyDigest string         `json:"policyDigest,omitempty"`
+	// Drives is what was done to each drive, by serial number. A site that
+	// erases a physical server's drives always records it.
+	Drives []DriveWipeEvidence `json:"drives,omitempty"`
+	// SystemUUID is the server the cleaning environment ran on, and
+	// SourceAddress the address it reported from.
+	SystemUUID    string `json:"systemUUID,omitempty"`
+	SourceAddress string `json:"sourceAddress,omitempty"`
+}
+
+// DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
+// overwritten, and every byte read back and compared.
+type DriveWipeEvidence struct {
+	Name             string         `json:"name"`
+	SerialNumber     string         `json:"serialNumber"`
+	CapacityBytes    int64          `json:"capacityBytes"`
+	Method           CleaningMethod `json:"method"`
+	Verify           VerifyMode     `json:"verify"`
+	OverwrittenBytes int64          `json:"overwrittenBytes"`
+	VerifiedBytes    int64          `json:"verifiedBytes"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }
@@ -526,6 +652,18 @@ type DeviceWipeList struct {
 func addKnown(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &DeviceCustody{}, &DeviceCustodyList{}, &DeviceInstallation{}, &DeviceInstallationList{}, &DeviceWipe{}, &DeviceWipeList{}, &CleaningPolicy{}, &CleaningPolicyList{}, &SealedPayload{}, &SealedPayloadList{})
 	if err := addPower(s); err != nil {
+		return err
+	}
+	if err := addDiskWipe(s); err != nil {
+		return err
+	}
+	if err := addBMCReset(s); err != nil {
+		return err
+	}
+	if err := addSession(s); err != nil {
+		return err
+	}
+	if err := addServerStatus(s); err != nil {
 		return err
 	}
 	metav1.AddToGroupVersion(s, GroupVersion)

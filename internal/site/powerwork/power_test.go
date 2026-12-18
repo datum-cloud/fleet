@@ -25,6 +25,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -72,7 +73,7 @@ func newBMC(t *testing.T, power string) *bmc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bmc{power: power, reset: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), offered: []string{"On", "ForceOff", "ForceRestart", "PowerCycle"}, uuid: uuid, hold: time.Second}
+	b := &bmc{power: power, reset: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), offered: []string{"On", "ForceOff", "ForceRestart", "PowerCycle", "GracefulRestart"}, uuid: uuid, hold: time.Second}
 	b.server = httptest.NewUnstartedServer(b)
 	b.server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	b.server.StartTLS()
@@ -108,7 +109,7 @@ func (b *bmc) apply(kind string) {
 		}
 	case "ForceOff":
 		b.power = "Off"
-	case "ForceRestart", "PowerCycle":
+	case "ForceRestart", "PowerCycle", "GracefulRestart":
 		b.reset = time.Now().UTC().Add(time.Second).Truncate(time.Second)
 		if b.offReads <= 0 {
 			b.power = "On"
@@ -180,7 +181,7 @@ func runner(t *testing.T, b *bmc) *site.Runner {
 	t.Helper()
 	store := site.NewStore(nil)
 	return &site.Runner{
-		Site: "site-example-a", Store: store, Results: site.NewResults(store),
+		Site: "site-example-a", Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{},
 		Access: site.RedfishAccess{Credentials: credentials{pin: b.pin()},
 			Targets: site.StaticTargets{device: {Device: device, Endpoint: b.server.URL, SystemID: systemID, SystemUUID: uuid}},
 			Dial: func(endpoint, username, password, pin string) (*redfish.Client, error) {
@@ -245,6 +246,7 @@ func TestEachActionSendsOneResetAndProvesItsResult(t *testing.T) {
 		{name: "On when already on sends nothing", action: ops.PowerOn, power: "On", after: "On"},
 		{name: "ForceOff when already off sends nothing", action: ops.PowerForceOff, power: "Off", after: "Off"},
 		{name: "ForceRestart proven by the reset time", action: ops.PowerForceRestart, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
+		{name: "GracefulRestart proven by the reset time", action: ops.PowerGracefulRestart, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
 		{name: "PowerCycle proven by the reset time", action: ops.PowerCycle, power: "On", after: "On", resets: 1, proof: ops.ResetLastResetTime, requestSentAt: true},
 		{name: "ForceRestart proven by seeing the server off", action: ops.PowerForceRestart, power: "On", after: "On", offReads: 2, hideReset: true, resets: 1, proof: ops.ResetObservedOff, requestSentAt: true},
 	} {
@@ -294,8 +296,10 @@ func TestRefusalsSendNothing(t *testing.T) {
 		{name: "a server powering off", action: ops.PowerOn, power: "PoweringOff", reason: ReasonPowerStateNotSettled},
 		{name: "an action the BMC no longer offers", action: ops.PowerCycle, power: "On", reason: ReasonResetTypeNotOffered,
 			setup: func(b *bmc, _ *site.Assignment) { b.offered = []string{"On", "ForceOff", "ForceRestart"} }},
-		{name: "a worker that starts after the start-by window", action: ops.PowerOn, power: "Off", reason: site.ReasonStale,
-			setup: func(_ *bmc, a *site.Assignment) { a.AdmittedAt = time.Now().Add(-DefaultStartBy - time.Second) }},
+		{name: "an operation no site process began before its deadline", action: ops.PowerOn, power: "Off", reason: site.ReasonStale,
+			setup: func(_ *bmc, a *site.Assignment) {
+				a.AdmittedAt, a.Deadline = time.Now().Add(-time.Hour), time.Now().Add(-time.Second)
+			}},
 		{name: "a BMC that reports another system", action: ops.PowerOn, power: "Off", reason: custody.ReasonDeviceIdentityMismatch,
 			setup: func(b *bmc, _ *site.Assignment) { b.uuid = otherUUID }},
 	} {
@@ -320,6 +324,51 @@ func TestRefusalsSendNothing(t *testing.T) {
 			}
 			if !registry.Declared("DevicePowerOperation", tc.reason, custody.RaisedByWorker) {
 				t.Fatalf("%s is not declared for the power worker", tc.reason)
+			}
+		})
+	}
+}
+
+// TestAPowerOperationNoProcessBeganRunsHoweverOld: with no begun record no
+// site process sent the command, so an operation still inside its deadline
+// runs however long ago it was admitted, as one created while the site was
+// draining must.
+func TestAPowerOperationNoProcessBeganRunsHoweverOld(t *testing.T) {
+	b := newBMC(t, "Off")
+	spec := staff(ops.PowerOn)
+	work := assignment(b, "op-1", spec)
+	work.AdmittedAt, work.Deadline = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	result, err := runner(t, b).Run(context.Background(), work)
+	if err != nil || result.Phase != ops.PhaseSucceeded || b.count() != 1 {
+		t.Fatalf("result = %+v, %v, %d resets", result, err, b.count())
+	}
+	requireEvidence(t, result, spec)
+}
+
+// TestABegunPowerOperationWithNoJournalIsNeverSentAgain: a site process
+// that finds the begun record and no journal follows one that may have sent
+// the command. It sends nothing, at any age, and reports the outcome
+// unknown: never the reason that says nothing ran.
+func TestABegunPowerOperationWithNoJournalIsNeverSentAgain(t *testing.T) {
+	for name, admitted := range map[string]time.Duration{"just admitted": 0, "admitted long ago": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t, "On")
+			work := assignment(b, "op-1", staff(ops.PowerForceRestart))
+			work.AdmittedAt, work.Deadline = time.Now().Add(-admitted), time.Now().Add(time.Hour)
+			r := runner(t, b)
+			// An earlier site process recorded that it began the operation.
+			if err := r.Begun.Begin(context.Background(), work); err != nil {
+				t.Fatal(err)
+			}
+			result, err := r.Run(context.Background(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || b.count() != 0 || !strings.Contains(result.Message, "may have sent the command") {
+				t.Fatalf("result = %+v, %d resets", result, b.count())
+			}
+			if !custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: work.AdmittedAt}}) {
+				t.Fatalf("a begun power operation was reported as proven not to have run: %+v", result)
 			}
 		})
 	}
@@ -379,6 +428,43 @@ func TestAResetThatNeverTookEffectFails(t *testing.T) {
 				t.Fatalf("result = %+v, %d resets", result, b.count())
 			}
 		})
+	}
+}
+
+// TestAGracefulRestartTheOperatingSystemIgnoresEndsUnproven ends a graceful
+// restart whose result never appears as Failed with the step reason, which
+// custody counts as unproven, and says the server may still restart. Nothing
+// is sent a second time.
+func TestAGracefulRestartTheOperatingSystemIgnoresEndsUnproven(t *testing.T) {
+	b := newBMC(t, "On")
+	b.drop = true
+	result, err := runner(t, b).Run(context.Background(), assignment(b, "op-1", staff(ops.PowerGracefulRestart)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || b.count() != 1 || !strings.Contains(result.Message, "outcome is unknown") {
+		t.Fatalf("result = %+v, %d resets", result, b.count())
+	}
+}
+
+// TestAGracefulRestartWaitsLongerThanOtherActions gives the operating system
+// ten minutes to shut down and the other actions three.
+func TestAGracefulRestartWaitsLongerThanOtherActions(t *testing.T) {
+	for action, want := range map[ops.PowerAction]time.Duration{
+		ops.PowerGracefulRestart: 10 * time.Minute, ops.PowerForceRestart: 3 * time.Minute, ops.PowerCycle: 3 * time.Minute, ops.PowerOn: 3 * time.Minute, ops.PowerForceOff: 3 * time.Minute,
+	} {
+		if got := (Power{}).observeWindow(action); got != want {
+			t.Errorf("%s waits %s, want %s", action, got, want)
+		}
+	}
+	if got := (Power{ObserveTimeout: time.Second}).observeWindow(ops.PowerGracefulRestart); got != time.Second {
+		t.Errorf("an explicit timeout is overridden: %s", got)
+	}
+	if custody.GracefulRestartDeadline < 2*time.Minute+DefaultGracefulObserveTimeout {
+		t.Errorf("the graceful restart deadline %s ends before its window", custody.GracefulRestartDeadline)
+	}
+	if custody.PowerDeadline < 2*time.Minute+DefaultObserveTimeout {
+		t.Errorf("the power deadline %s ends before the other actions' window", custody.PowerDeadline)
 	}
 }
 

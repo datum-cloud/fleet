@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +20,13 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.datum.net/fleet/internal/allocation"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	"go.datum.net/fleet/internal/bmcrecovery"
 	"go.datum.net/fleet/internal/capacity"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/sealed"
+	"go.datum.net/fleet/internal/serverstatus"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/siteapi"
 )
@@ -30,7 +34,7 @@ import (
 // syntheticSite is the synthetic provider: the simulator site.
 const syntheticSite = "synthetic-provider"
 
-func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags, physical *physicalSite) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
+func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags, physical *physicalSite, customers serverstatus.Customers) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
 	namespace, coordinatorDir, releaseDir, projectorDir := flags.syntheticDeviceNamespace, flags.syntheticCoordinatorCertDir, flags.syntheticReleaseCertDir, flags.syntheticProjectorCertDir
 	if physical != nil {
 		namespace, coordinatorDir, releaseDir, projectorDir = physical.DeviceNamespace, physical.CoordinatorCertDir, physical.ReleaseCertDir, physical.ProjectorCertDir
@@ -106,10 +110,23 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads, UnverifiedHandoff: flags.physicalUnverifiedHandoff},
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
-	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace)}
-	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector,
+	// The capacity status must ask for a wipe exactly where the allocator does.
+	physicalHTTPS := flags.physicalLifecycle && !flags.syntheticStaging
+	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace),
+		PhysicalHTTPS: physicalHTTPS}
+	// The capacity projector's identity also writes the server summaries:
+	// one writer of derived status, reading what it already reads plus the
+	// allocations that name each server.
+	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Customers: customers}
+	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector, ServerStatus: summaries,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
+	if physical != nil {
+		loop.BMCs = &bmcrecovery.Recovery{Reader: coordinatorClient, Writer: releaseClient, Creator: releaseCreator, Namespace: namespace, Policies: physical.BMCRecovery,
+			Serves: func(device *inventory.Device) bool {
+				return slices.ContainsFunc(sites.Serving(device), func(cell string) bool { return slices.Contains(physical.cells(), cell) })
+			}}
+	}
 	if !flags.syntheticStaging && !flags.physicalLifecycle {
 		return nil, loop, nil, nil
 	}
@@ -117,13 +134,14 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		Provider: provider, ProviderCreator: providerCreator,
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
-		Capacity: &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
-		Sites:    sites,
+		PhysicalHTTPS: physicalHTTPS,
+		Capacity:      &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
+		Sites:         sites,
 	}
 	if !flags.syntheticStaging {
 		// A physical server's boot interface and target disk come from its
 		// capacity. Capacity that names neither is bound allocation-only.
-		allocator.PhysicalHTTPS, allocator.UnverifiedHandoff = true, flags.physicalUnverifiedHandoff
+		allocator.UnverifiedHandoff = flags.physicalUnverifiedHandoff
 		return allocator, loop, nil, nil
 	}
 	// A Device the synthetic site does not enroll has no boot or install

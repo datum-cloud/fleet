@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/stmcginnis/gofish"
@@ -39,6 +40,20 @@ func (c *Client) BootOptions(ctx context.Context, sys System) ([]BootOption, err
 	if err != nil {
 		return nil, err
 	}
+	return bootOptions(api, settings)
+}
+
+// BootOptionsFrom is BootOptions at the link an earlier read of the System
+// gave, so it does not read the System or check its identity again.
+func (c *Client) BootOptionsFrom(ctx context.Context, settings BootSettings) ([]BootOption, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return bootOptions(api, settings)
+}
+
+func bootOptions(api *gofish.APIClient, settings BootSettings) ([]BootOption, error) {
 	if settings.bootOptions == "" {
 		return nil, fmt.Errorf("%w: BootOptions", ErrUnsupported)
 	}
@@ -104,6 +119,23 @@ func HTTPBootOption(options []BootOption, macs []string) bool {
 		}
 	}
 	return false
+}
+
+func URIBootMACs(options []BootOption, match func(uri string) bool) []string {
+	var out []string
+	for _, option := range options {
+		mac := ""
+		for _, node := range devicePathNodes(option.DevicePath) {
+			name, args := devicePathNode(node)
+			switch {
+			case name == "mac":
+				mac = nodeMAC(args)
+			case name == "uri" && match(strings.TrimSpace(args)):
+				out = append(out, mac)
+			}
+		}
+	}
+	return out
 }
 
 // devicePathNodes splits a device path's text form at the slashes outside
@@ -246,6 +278,10 @@ func readBios(api *gofish.APIClient, sys System) (Bios, error) {
 	if err != nil {
 		return Bios{}, err
 	}
+	return biosFrom(api, sys, settings)
+}
+
+func biosFrom(api *gofish.APIClient, sys System, settings BootSettings) (Bios, error) {
 	if settings.bios == "" {
 		return Bios{}, fmt.Errorf("%w: Bios", ErrUnsupported)
 	}
@@ -278,6 +314,16 @@ func (c *Client) Bios(ctx context.Context, sys System) (Bios, error) {
 		return Bios{}, err
 	}
 	return readBios(api, sys)
+}
+
+// BiosFrom is Bios at the link an earlier read of the System gave, so it
+// does not read the System or check its identity again.
+func (c *Client) BiosFrom(ctx context.Context, sys System, settings BootSettings) (Bios, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return Bios{}, err
+	}
+	return biosFrom(api, sys, settings)
 }
 
 // ErrBiosChanged means the read made just before a BIOS PATCH did not show
@@ -401,7 +447,7 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 	if name == "" || len(name) > 128 || strings.ContainsAny(name, "/?#%") {
 		return BiosRegistry{}, errors.New("redfish: a BIOS attribute registry name is 1 to 128 characters with no path separators")
 	}
-	api, err := c.connect(withBodyLimit(ctx, maxRegistryBody))
+	api, err := c.connect(withRegistryFetch(withBodyLimit(ctx, maxRegistryBody)))
 	if err != nil {
 		return BiosRegistry{}, err
 	}
@@ -418,21 +464,43 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 	if err != nil {
 		return BiosRegistry{}, err
 	}
+	type registryFile struct {
+		ID       string `json:"Id"`
+		Registry string `json:"Registry"`
+		Location []struct {
+			Language string `json:"Language"`
+			URI      string `json:"Uri"`
+		} `json:"Location"`
+	}
+	var exact, loose []registryFile
 	for _, path := range paths {
-		var file struct {
-			ID       string `json:"Id"`
-			Registry string `json:"Registry"`
-			Location []struct {
-				Language string `json:"Language"`
-				URI      string `json:"Uri"`
-			} `json:"Location"`
-		}
+		var file registryFile
 		if err := getJSON(api, path, &file); err != nil {
 			return BiosRegistry{}, err
 		}
-		if file.ID != name && file.Registry != name {
-			continue
+		switch {
+		case file.ID == name || file.Registry == name:
+			exact = append(exact, file)
+		case sameRegistryVersion(file.ID, name) || sameRegistryVersion(file.Registry, name):
+			loose = append(loose, file)
 		}
+	}
+	candidates := exact
+	if len(candidates) == 0 {
+		candidates = loose
+	}
+	sameLocations := func(files []registryFile) bool {
+		for _, file := range files[1:] {
+			if !slices.Equal(file.Location, files[0].Location) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(candidates) > 1 && !sameLocations(candidates) {
+		return BiosRegistry{}, fmt.Errorf("%w: several registries match the BIOS attribute registry %s", ErrUnsupported, name)
+	}
+	for _, file := range candidates {
 		location := ""
 		for _, l := range file.Location {
 			if l.URI != "" && (location == "" || strings.HasPrefix(strings.ToLower(l.Language), "en")) {
@@ -446,6 +514,9 @@ func (c *Client) BiosRegistry(ctx context.Context, name string) (BiosRegistry, e
 			return BiosRegistry{}, fmt.Errorf("%w: the BIOS attribute registry is not served by the BMC", ErrUnsupported)
 		}
 		clean, err := cleanPath(location)
+		if err != nil && anonymousRegistryPath(location) {
+			clean, err = location, nil
+		}
 		if err != nil {
 			return BiosRegistry{}, err
 		}
@@ -478,6 +549,21 @@ func (c *Client) BootCertificatesIncomplete(ctx context.Context, sys System) (bo
 	if err != nil {
 		return false, err
 	}
+	return certificatesIncomplete(api, settings)
+}
+
+// BootCertificatesIncompleteFrom is BootCertificatesIncomplete at the link
+// an earlier read of the System gave, so it does not read the System or
+// check its identity again.
+func (c *Client) BootCertificatesIncompleteFrom(ctx context.Context, settings BootSettings) (bool, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return false, err
+	}
+	return certificatesIncomplete(api, settings)
+}
+
+func certificatesIncomplete(api *gofish.APIClient, settings BootSettings) (bool, error) {
 	if settings.certificates == "" {
 		return false, fmt.Errorf("%w: Boot.Certificates", ErrUnsupported)
 	}
@@ -530,4 +616,28 @@ func carriesMessage(v any, key string, depth int) bool {
 		}
 	}
 	return false
+}
+
+func registryVersionKey(name string) (string, bool) {
+	prefix, version, ok := strings.Cut(strings.ToLower(name), ".")
+	if !ok || prefix == "" {
+		return "", false
+	}
+	version = strings.TrimPrefix(strings.ReplaceAll(version, "_", "."), "v")
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return "", false
+		}
+	}
+	return prefix + "." + version, true
+}
+
+func sameRegistryVersion(a, b string) bool {
+	ka, okA := registryVersionKey(a)
+	kb, okB := registryVersionKey(b)
+	return okA && okB && ka == kb
 }

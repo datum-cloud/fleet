@@ -1,0 +1,34 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: fleet-machine-protection
+webhooks:
+  # The protection finalizer holds a Machine until its server, quota claim and
+  # network attachments are released. The consumer roles may update and patch
+  # a Machine, so RBAC cannot keep them from removing it. Milo's root API
+  # server calls this webhook, because Milo does not evaluate admission
+  # policies stored in a project. Only an update that removes the finalizer is
+  # routed, so an unavailable service blocks that and nothing else. It is
+  # fail-closed. The fleet-registration server serves it; its
+  # --machine-power-writer flag names the manager's identity, the only one
+  # that may remove the finalizer, and without it no removal is admitted.
+  - name: protection.machines.metal.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 10
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-machine-protection
+    rules:
+      - apiGroups: [metal.datumapis.com]
+        apiVersions: [v1alpha1]
+        operations: [UPDATE]
+        resources: [machines]
+        scope: Namespaced
+    matchConditions:
+      - name: removes-protection
+        expression: >-
+          has(oldObject.metadata.finalizers)
+          && oldObject.metadata.finalizers.exists(f, f == 'fleet.datumapis.com/machine-protection')
+          && !(has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, f == 'fleet.datumapis.com/machine-protection'))

@@ -55,10 +55,8 @@ func (f *installFixture) bootstrapRequest(size int) OpenRequest {
 // heldPayload reports whether any window still holds the bootstrap data.
 func (f *installFixture) heldPayload(data []byte) bool {
 	encoded := []byte(base64.StdEncoding.EncodeToString(data))
-	f.server.installs.mu.Lock()
-	defer f.server.installs.mu.Unlock()
-	for _, w := range f.server.installs.windows {
-		if bytes.Contains(w.config, encoded) || bytes.Contains(w.config, []byte(userDataMarker)) {
+	for _, w := range f.windows() {
+		if config := f.kept(w.Key).Config; bytes.Contains(config, encoded) || bytes.Contains(config, []byte(userDataMarker)) {
 			return true
 		}
 	}
@@ -133,8 +131,13 @@ func TestEndpointServesBootstrapDataOnce(t *testing.T) {
 	if config.code != http.StatusOK || err != nil || served.Bootstrap == nil || !served.Bootstrap.Matches() || !bytes.Equal(served.Bootstrap.Data, request.Config.Bootstrap.Data) {
 		t.Fatalf("the installer did not get the bootstrap data: %d %v", config.code, err)
 	}
+	// The data is kept until the installer's first status shows the config
+	// arrived, and not a moment longer.
+	if got := call(f.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"started"}`), false); got.code != http.StatusNoContent {
+		t.Fatalf("the installer's first status: %d %s", got.code, got.body)
+	}
 	if f.heldPayload(request.Config.Bootstrap.Data) {
-		t.Fatal("the endpoint kept the bootstrap data after serving it")
+		t.Fatal("the endpoint kept the bootstrap data after the installer's first status")
 	}
 	if again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); again.code != http.StatusGone || again.body != "" {
 		t.Fatalf("a second config fetch: %d %q", again.code, again.body)
@@ -263,6 +266,8 @@ func TestEndpointNeverLogsBootstrapData(t *testing.T) {
 	if got := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false); got.code != http.StatusOK || !strings.Contains(got.body, encoded) {
 		t.Fatalf("the config was not served with its data: %d", got.code)
 	}
+	begun := call(f.boot, http.MethodPost, WindowPath(capability, WindowStatusFile), installSource, []byte(`{"state":"started"}`), false)
+	fmt.Fprintf(&answers, "%d %s\n", begun.code, begun.body)
 	again := call(f.boot, http.MethodGet, WindowPath(capability, WindowConfig), installSource, nil, false)
 	fmt.Fprintf(&answers, "%d %s\n", again.code, again.body)
 	status := call(f.evidence, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, true)

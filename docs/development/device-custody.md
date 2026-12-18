@@ -17,10 +17,13 @@ marked **implemented and verified**, **implemented and inert**, or
 | C: cutover | MachineAllocations and quota claims named from the Machine UID, allocation and release on custody, the delivery loop, the simulator, local VM and Redfish sites, the creator webhook in the production Milo root, the manager's power projector, and deletion of the Secret-backed records and executors. See [Cutover](#cutover-increment-c). | **Implemented.** Verified by unit tests, tests against a real API server, the standalone smoke (`task standalone:test`), and both multi-plane runs, local VM and Redfish. |
 | D: end-to-end failure scenarios | Harness phases and evidence checks for the #174 acceptance tests, and the two site fixes they found. See [Failure scenarios](#failure-scenarios-increment-d). | **Implemented and verified** by unit tests and both multi-plane runs, local VM and Redfish. |
 | Commissioning, step 1 | `DeviceCommissioning`, `DeviceCommissioningPlan` and `DeviceCommissioningPlanApproval`: CRDs, ProtectedResources, roles, the creator webhook route, the kind and its rows, plan qualification and the current plan. See [Commissioning](#commissioning). | **Implemented and inert.** Verified by tests against a real API server. No site runs a commissioning worker yet, and no mode creates one. |
-| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks and evidence, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Nothing creates power operations yet. Discovery records the reset types each server offers. |
+| Power P1: control plane | `DevicePowerOperation`, its registry entry, rows, checks and evidence, its roles, and the Device field for offered reset types. See [Device power operations](#device-power-operations). | **Implemented.** The kind ships with the component in every root C wires, and the creator webhook, standalone's creator policy and each coordinator's access cover it. Customer power, P3 below, creates them. Discovery records the reset types each server offers. |
 | Power P2: site worker | The power worker behind the site worker contract, registered at Redfish sites | **Implemented.** No end-to-end run creates power operations yet; see [Worker gaps that remain](#worker-gaps-that-remain). |
-| Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. No running provider calls it yet. |
+| Power P3: customer power | The Metal provider's power request from `Machine.spec.powerState`, the projector's proven power, and the simulator's power worker | **Implemented and verified** against a real API server with the simulator site. The manager's power projector makes the request under `--physical-customer-lifecycle`; no run on a physical site has verified it yet. |
 | Power P4 | The UI | **Proposed** |
+| Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
+| BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
+| Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
 
@@ -32,9 +35,10 @@ marked **implemented and verified**, **implemented and inert**, or
   `TestComponentRoots` pins this, and no root ships the test-only kinds.
 - **Custody.** One `DeviceCustody` per Device, with the same name. Its fields
   are in `spec`, like a Lease, and it has no status. The finalizer
-  `fleet.datumapis.com/custody` stays until the holder is `Retired`. CEL keeps
-  the fence from decreasing, keeps `Retired` terminal, and requires the active
-  operation to carry the current fence.
+  `fleet.datumapis.com/custody` stays until the holder is `Retired`, and for
+  good on custody of [a server an allocation held](#a-used-server-is-remembered).
+  CEL keeps the fence from decreasing, keeps `Retired` terminal except on that
+  custody, and requires the active operation to carry the current fence.
 - **Operations.** Every kind starts with one envelope: `creator`, `deviceRef`
   (the Device's name) and `authority` (exactly one of `allocationRef` and
   `serviceRequest`). The spec is immutable after create. Status phases move
@@ -79,15 +83,71 @@ holds the highest fence the site has seen and the journal. It also holds per-ope
 records, such as boot admissions, and the site's copy of results.
 
 A site that restarts forgets all of it: every fence, every journal and any run
-in progress. It then reports no fence for its Devices. If the coordinator
-delivers the running assignment again before its deadline, the site runs it
-from its first step, with no journal of the steps it already sent. Otherwise
-the operation ends `Failed` at its deadline. The coordinator's fence is in custody and never falls,
-so the next admission is above every fence the site used before.
+in progress. It then reports no fence for its Devices. The coordinator's fence
+is in custody and never falls, so the next admission is above every fence the
+site used before.
 
 This holds for every site, the physical cell included. A cell runs one
 long-lived site process that owns the store, receives the handoffs and runs
 each kind's worker in the same process. No site claims a volume.
+
+### The begun record
+
+**Implemented and verified** for a cell's site, by unit tests and by tests
+against a real API server. The lab suites have not been run with it.
+
+A store that does not outlive the process cannot say whether an earlier
+process started an operation. One record in the cluster does. Before a kind
+runs, which is before its first effect on a server or a boot endpoint, the
+runner writes a begun record for that exact admission and waits for the
+write to be confirmed. If it is not confirmed, the kind does not run, nothing
+is sent and no result is stored.
+
+- **Where.** The `began` field of the status of the assignment's
+  `MachineAllocationHandoff`: the operation, the fence and the time. The
+  handoff is one admission of one operation, and its status is the surface
+  the site already writes. A record that names another operation, fence,
+  assignment digest or cell is not the assignment's record.
+- **One writer.** The site, through the status subresource, as for results.
+  The coordinator and the manager never write it. No kind, permission, volume
+  or database was added, and the handoff schema did not change: its status
+  already takes the site's observation as it is.
+- **Read from the API server.** A worker with no journal reads its handoff
+  from the API server before it decides, because a cache that is behind would
+  show no record for an operation an earlier process began.
+- **Lease.** A draining process keeps its Lease and writes records and
+  results until the drain ends. A process that lost its Lease stops its
+  workers and writes no record.
+
+What a worker does when it starts:
+
+| Journal in this process | Begun record | Before the deadline | After the deadline |
+| --- | --- | --- | --- |
+| Yes | Not read | Resumes: a journaled step is observed, not sent again | A kind that must not run twice is recovered; any other ends `DeadlineExceeded` |
+| No | None | Runs from its first step, however long ago it was admitted | `Stale`: no site process began it, so nothing ran |
+| No | Present, and the kind must not run twice | Recovered, never run. Outcome unknown (`StepFailed`) | Recovered. Outcome unknown (`DeadlineExceeded`) |
+| No | Present, and the kind runs again safely | Runs again from its first step | `DeadlineExceeded` |
+
+A kind that must not run twice implements `Recoverer`: the HTTPS install, the
+HTTPS burn-in and the power operation. Its recovery may undo what it finds,
+such as its own window at the boot endpoint and its own boot override, and
+it never reports that nothing ran: once the record is there, nothing a
+server shows afterwards proves it. Every other kind is written to run again
+from its first step and keeps doing so. `Stale` is therefore reported only
+for an operation that no site process began.
+
+This replaced the start-by window. A kind no longer refuses because its
+worker started late: lateness alone says nothing about whether an earlier
+process began the operation, and it failed operations that were created
+while a site was rolling out although nothing had run.
+
+The simulator's site has no handoff, since it is reached over the site API,
+and reaches no real server. It keeps its begun records in memory, so after a
+restart it runs a redelivered assignment from its first step.
+
+Not done, and not proposed here: the record does not say how far an
+operation got, so nothing is resumed after a restart. That would need a
+journal that outlives the process.
 
 ### What the framework owns
 
@@ -98,6 +158,16 @@ each kind's worker in the same process. No site claims a volume.
 - **Older-worker stop.** One worker runs per Device. A newer assignment raises
   the fence, then waits for the run lock. The older worker sees the higher
   fence within a second, stops, and releases the lock.
+- **Stops.** A stop assignment carries the fence of the run it stops. It
+  raises the fence like any newer assignment, which stops the run's worker,
+  and never starts the kind. Once the run has stopped, the framework observes
+  each step the run journaled and did not mark done, and stores the kind's
+  evidence at the stop's fence. See [Stopping an
+  operation](#stopping-an-operation).
+- **Long workers.** A worker may run until its deadline. A kind that serves
+  traffic, such as a management session, returns its evidence once
+  `site.DeadlinePassed` reports the deadline was reached, and the result is
+  stored as for any other run.
 - **The journal.** Each step is journaled before it is sent and marked done
   after. The journal refuses any step below the stored fence. A step found
   journaled but not done is observed instead of sent again. If the observation
@@ -106,6 +176,14 @@ each kind's worker in the same process. No site claims a volume.
 - **Deadlines and shutdown.** A worker stops at its deadline exactly and
   reports `Failed`. A worker stopped from outside, such as a site process
   being shut down, stores no result.
+- **Runs that go on without the site.** The effect of some kinds goes on at
+  the server while no site process watches, such as an erase that takes days.
+  Such a kind implements `site.Resumer`. A site process that is asked to stop
+  leaves the run going and stores no result, so a rollout does not wait for
+  it. The next process finds the begun record and follows the run to its end
+  instead of recovering it as lost. A BMC that does not answer then is asked
+  again, first after a minute and then less and less often, up to every 30
+  minutes, until the deadline. Only the release wipe works this way.
 - **One worker per assignment.** A redelivered assignment that already has a
   result returns it. One that finds a worker for the same assignment holding
   the run lock stores nothing and leaves the result to that worker. A copy
@@ -250,12 +328,52 @@ update). A retry finds the same allocation by its name.
 
 - **A lost race.** An allocation whose Device another holder took, and which
   never held it, is deleted, and the allocator selects again.
+- **A claim that meets a release.** With two managers, or a reclaim, a release
+  can end between the allocator's read of an allocation and its claim. These
+  reads find such a claim:
+  - The allocator reads the allocation after every claim that took the Device,
+    or whose answer was lost. If the allocation is `Released` or deleted, it
+    undoes the claim.
+  - A release of an allocation that custody does not name reads custody just
+    before it ends. If custody names the allocation by then, the release goes
+    on with its gates. After the allocation is `Released` or deleted, the
+    release reads custody once more, and undoes a claim that landed in between.
+
+  An undo returns the Device to `None`, and only while the fence shows that no
+  operation was admitted since the Device was free, so no wipe is skipped.
+  Otherwise the Device stays held and the manager reports an error. The undo
+  keeps the [mark of a used server](#a-used-server-is-remembered), so a server
+  nobody used then counts as used, and under unverified handoff needs a verified
+  wipe.
+
+  A withdrawn allocation can be made again, with the same name and the same
+  server, while its earlier claim is being undone. Custody names an allocation
+  by name, so the new one finds the server already claimed. Before it becomes
+  `Active`, it writes its own UID to custody's
+  `fleet.datumapis.com/allocation-uid` label. An undo that read custody earlier
+  then fails to write, reads again, and leaves the server to the new allocation.
+  The label stays on a free server, where nothing reads it.
+
+  Three rare orders still leave the Device held, and never free it by mistake.
+  A manager claims after the release ended, then stops or loses the API server
+  before it reads the allocation again. A claim whose answer was lost is stored
+  only after the undo looked. Or the release's last read before it ends saw
+  another holder, which left before a late claim landed, and the claiming
+  manager did not undo that claim itself.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`, and an operator resolves it.
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
   Installation UID, which its `fleet.datumapis.com/installation-uid` label
-  records. Its predecessor must be the Machine's current installation.
+  records. Its predecessor must be the Machine's current installation, and no
+  other installation of the allocation may be unended. Its
+  `fleet.datumapis.com/predecessor` annotation records the last installation
+  of the allocation, by fence, that may have changed the server when it was
+  created, or `None`. Admission refuses it once that is another one, with
+  `PredecessorMismatch` if the other succeeded and `PredecessorUnknown` if its
+  result is unknown. One created before the annotation existed is refused
+  unless the other finished more than the clock-skew margin before it was
+  created.
   Bootstrap data goes through the [sealed store](machine-images.md).
 - **Release.** The allocation's holder moves to `Release` with all six gates
   open. Then:
@@ -264,10 +382,26 @@ update). A retry finds the same allocation by its name.
     recorded is gone. See [Network attachment](../operations/network-attachment.md).
   - Operations closes when no installation of the allocation is active or
     unended.
-  - Cleaning creates a `DeviceWipe`, step 1. A wipe that ended `Failed` sent
-    nothing, so it gets a new step, up to step 3. Then the release stops with
-    `ErrWipeFailed`, and the `Cleaning` gate stays open.
+  - Cleaning creates a `DeviceWipe`, step 1. A wipe that ended `Failed` is
+    not proof of a clean disk, so it gets a new step, up to step 3. Then the
+    release stops with `ErrWipeFailed`, and the `Cleaning` gate stays open.
   - Quota deletes the claim and observes it gone.
+
+  **A release that stops says why.** The allocation's `Cleaning` condition is
+  `False` while the release cannot go on. Only staff can read an allocation.
+
+  | Reason | What stopped it | What clears it |
+  | --- | --- | --- |
+  | `WipeFailed` | The last wipe failed. The message names the wipe and its reason | Nothing today. A finished wipe never runs again |
+  | `WipeUnproven` | A wipe succeeded, and its evidence does not show every drive erased | Nothing today |
+  | `NoWipeMethod` | The site offers no network boot, so no wipe can be made, whatever the drives | The site offers it |
+  | `DriveMissing`, `DriveUncovered` | Discovery does not report a drive, or no method covers it. The release waits ten minutes, then makes wipes anyway, which fail | The drive can be cleaned again, or the reason becomes `WipeFailed` |
+  | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
+  | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
+  | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
+
+  The server status shows the same, with a next step. See
+  [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
 - **Done.** Custody returns the Device to `None` only when no gate or
   operation remains. Then the allocation becomes `Released`.
 
@@ -284,6 +418,15 @@ update). A retry finds the same allocation by its name.
 - When no server in the Machine's Location can serve it, the Machine stays
   `Pending` with reason `InsufficientCapacity`, and the message names the
   Location.
+- The reason is `AwaitingDelivery` instead when the Machine's consumer holds
+  a reservation, in the offering's pool and the Machine's Location, on
+  capacity that is not yet on sale, no Device attached or not `Enabled`, and
+  that is expected to provide the requested profile: its
+  `expectedMachineProfileRef` names it, or, with none declared on attached
+  capacity, its inspected hardware matches. The allocator answers it from the
+  capacity spec and live evidence after it finds no candidate, never from a
+  condition, and it makes nothing a candidate. Every waiting Machine of the
+  project gets it, however many reservations there are.
 - A bound allocation keeps its server when the capacity's Location changes
   or is cleared. The new Location applies only to later allocations.
 - A capacity change, its Location included, wakes the consumers' Machines,
@@ -313,6 +456,13 @@ simulator site. No run at a site exercises it yet.
   (`Retain`, the default, or `Reclaim`) changes this for an allocation made
   through a reserved-only offering; see
   [Reclaim on reservation removal](#reclaim-on-reservation-removal).
+- **The last reservation cleared.** A Machine that is not yet bound reports
+  `Accepted` false with reason `AccessNotGranted`, before and after the
+  publisher removes the class from its project: a missing class whose
+  offering still exists and gives the project nothing is reported that way,
+  not as `MachineClassPending`. The Machine is not deleted. A Machine whose
+  server is only taken off sale stays accepted and waits for it; see
+  [Reserved-only offerings](provider-offerings.md#reserved-only-offerings).
 - **Allocation-only binding.** The allocator can be told which Devices have
   no boot or install inputs. It binds such a Device only through a
   reservation, never as shared capacity, and marks the allocation
@@ -393,6 +543,256 @@ simulator site. Only synthetic staging runs the reclaimer.
   handler reads it from the allocation before it checks any grant. Deleting
   the Machine then completes at once.
 
+### Adopted capacity
+
+**Implemented and verified** by tests against a real API server with the
+simulator site. No run at a site or on hardware exercises it yet.
+
+Adoption brings a server that already runs a customer's workload, installed
+by another tool and never commissioned by Fleet, under a Machine of that
+customer's project, with no hardware effect. It adds no kind: it is a marker
+on the capacity, and the reserve flow's Machine binds it. The zero-effect
+rule covers the adoption window, from the marker until the bind. After the
+bind the customer powers, restarts and reinstalls the server as on any bound
+Machine, and Fleet still starts nothing on it by itself.
+
+- **The marker.** `MachineCapacity.spec.adoption` is `{hardware}`: the CPU
+  architecture and cores and the memory capacity staff declare, with any
+  other hardware detail. BMC discovery records no CPU or memory and Fleet
+  has inspected nothing, so the declaration is what a profile is matched
+  against and what the Machine reports. Registration admission accepts it
+  only by an update of attached capacity that is `Disabled`, reserved for a
+  Project, with the `Retain` reservation release policy and a cleaning
+  policy that resolves, while no allocation that is not `Released` names the
+  capacity and no allocation ever adopted that Device incarnation. While it
+  is set the capacity stays `Disabled` and `Retain`. It cannot be set,
+  changed or cleared while an allocation holds the capacity; the
+  reservation can still be cleared or moved, and the bound Machine keeps
+  its server.
+- **Who binds it.** Only a Machine of a reserved-only offering of the
+  project in `reservedFor`. The allocator looks for such a Machine's adopted
+  capacity first, by name, in its offering's pool and Location, and binds it
+  without an offer: no `Prepared`, `Healthy`, `Available` or `Enabled`. It
+  keeps every other check a candidate passes: an `Active`, identified
+  Device of the registered incarnation, custody with no holder and no
+  active operation, no allocation still naming the Device, no shared
+  identity, and the declared hardware matching the Machine's profile. The
+  normal search never offers adopted capacity, ordinary Machines of the
+  project included, and another project's Machine never binds it. The
+  quota claim is taken as for any Machine.
+- **What the allocation pins.** The allocation records `adoption`, a copy
+  of the capacity's, so later capacity edits cannot change how it is
+  treated. It pins the cleaning policy, the drive manifest from discovery
+  (at least one drive) and the boot interface the release wipes through.
+  It pins an install target only from the disk staff declared for this
+  server: under `--physical-customer-lifecycle`, the target disk serial and
+  boot interface in `spec.httpsInstall`, which must name exactly one drive
+  discovery lists, and the boot MAC. The target is staff-declared and
+  checked against discovery, not chosen from it. Adopted capacity with no
+  `spec.httpsInstall` under that flag, or whose declared serial is not one
+  covered drive, is not bound; a Device the synthetic site does not enroll
+  is not bound either. Without the flag nothing declares a target, and the
+  allocator's global target disks, which name disks of servers Fleet
+  provisioned, are never used for an adopted server, so a reinstall is
+  refused (`ErrAdoptedNoTarget`, reason `UnsupportedInstallation`) until
+  staff declare one. It pins no clean handoff: the disks hold the
+  customer's own workload, and the wipe a handoff proves would destroy it.
+  It also pins the Machine's generation, `spec.restartRequest` and
+  `spec.powerState` at the bind, and the names of the Installations that
+  already name the Machine (`installationsAtBind`), which the allocator
+  needs from its caller before it binds adopted capacity. The caller reads
+  those names from the consumer project past any cache. Adopted
+  capacity that cannot be bound is skipped and the reasons are kept with
+  the `InsufficientCapacity` error. A block that clears by itself, such as
+  custody not yet free or the Device not yet `Active`, makes the Machine
+  wait for its adopted server: it does not search on, so it never binds an
+  ordinary reserved server in its place, and the reason is in the Machine's
+  pending condition. A block that needs staff, such as a declaration that
+  does not match the profile, is skipped and the search goes on.
+- **No effect from the bind.** Custody claims the Device for the
+  allocation with the ordinary `Claim`, which needs no commissioning
+  evidence or wipe, also under `--physical-customer-lifecycle`. The holder
+  `Allocation` refuses staff commissioning, power, wipes and installations.
+  Binding creates no operation, boot claim or network attachment. A
+  bound Machine's automatic effects are its network attachment and the
+  power its spec states, and an adopted Machine gets neither by binding:
+  the allocator serves `powerState` only once the customer has changed it
+  from the value the allocation recorded at the bind, and the restart
+  request the Machine carried at the bind asks for nothing. A Machine
+  created with `powerState: Off` therefore leaves a running server on,
+  however many restarts or other updates follow; its customer changes
+  `powerState` to ask. Fleet has no automatic initial installation: it
+  refuses `spec.initialInstallationRef`.
+- **The customer's requests after the bind.** A change of `powerState`
+  creates one power operation, and each new `spec.restartRequest` one
+  restart, as for any Machine (see [Customer power](#customer-power)).
+  Custody's power checks apply unchanged: the recorded system UUID,
+  current discovery from the BMC endpoint, and the offered reset types. An
+  Installation the customer creates after the bind is admitted through the
+  same gates as on any bound Machine; the table below lists them.
+- **Installations asked for before the bind never run.** A customer may
+  create an Installation while its Machine waits, without knowing the
+  Machine will hold a server that runs a workload, and Fleet runs nothing on
+  that server that its owner did not ask for after the bind. The
+  Installation is in the consumer project and the allocation in the provider
+  project, which can be another API server, so no creation times are
+  compared. Two records on the allocation name the Installations to refuse.
+  The immutable `spec.installationsAtBind` lists the Installations that
+  named the Machine when its handler read them, just before it created the
+  allocation. An Installation created between that read and the create is
+  not in it, so the handler lists them again once the allocation exists, in
+  the same reconcile, and writes that list once to
+  `status.installationsSeenAfterBind` with the resource version it read.
+  The API server refuses any change to that list once it is written. An
+  Installation named in either record is refused for good, reason
+  `CreatedBeforeAdoption`, whose message tells the customer to create a new
+  Installation under a new name. A new Installation under an old name is
+  refused too, and so is one created after the bind but before the second
+  list, which costs its owner a new Installation and never runs anything
+  unasked. Until the second list is written, as after a lost write or a
+  manager that stopped between the create and the list, the first
+  Installation read takes and writes it, then judges against it: a failed
+  read or write is retried and installs nothing, and a caller that cannot
+  read the consumer project refuses. An allocation of the adoption release
+  before the spec record existed has no Machine generation and is judged by
+  the second list alone, taken at its first Installation read. A Machine
+  binds adopted capacity only through a reserved-only offering, so only
+  such a Machine's handler reads its Installations before the bind.
+- **Network attach stays refused.** Fleet does not attach an adopted
+  server's interfaces until the system that manages its switch ports hands
+  them over, because attaching sooner would create a second writer. The
+  allocator refuses with `ErrAdopted`. A Machine that requests
+  interfaces still passes the network check before it binds, then reports
+  `NetworkReady` and `Ready` false with reason `AdoptedNetworkNotAttached`.
+  One constant, `AttachesAdopted`, lifts the refusal in the allocator and
+  the Machine's status together once the ports are handed over.
+- **Status.** A bound adopted Machine with no interfaces reports `Bound`
+  true, `NetworkReady` true and the declared hardware. It reports `Ready`
+  true with reason `Adopted`, phase `Ready`, only while the latest BMC
+  discovery attempt of the server succeeded (`Discovered` true) and
+  matched the server's identity (`IdentityMatched` true), both at the
+  Device's current generation. Otherwise it reports `Ready` unknown with
+  reason `AdoptedUnobserved`, phase `Pending`. Fleet did not install the
+  workload the server runs and does not vouch for it; the reason says so,
+  and `Ready` says only that Fleet can see the server.
+
+  `Ready` follows events, not the clock. Every discovery attempt, a failed
+  one included, writes the Device's status, and a Device status change wakes
+  the consumer's Machines through the provider event watch, so a failed
+  attempt turns `Ready` unknown and a later success turns it true again.
+  The limit is that the status says nothing about its own age: if the
+  discovery process stops running altogether, no attempt is written, and
+  `Ready` keeps its last computed value until the next event. Custody
+  admission still re-checks discovery freshness before any effect, so
+  nothing unsafe follows from it.
+- **Before the Machine binds.** From the moment staff set the marker until
+  a Machine binds the server, custody has no holder, which would admit staff
+  commissioning, power, disk wipe and installation and destroy the workload
+  the marker protects. The custody coordinator therefore refuses every staff
+  operation on a Device whose capacity carries `spec.adoption`, with reason
+  `AdoptedDevice`, until a `Released` allocation that adopted the Device
+  incarnation exists, since its release wiped the server. To work on the
+  server first, staff clear the marker. The coordinator reads MachineCapacity
+  for this and waits when it cannot read it, so its role needs get, list and
+  watch on `machinecapacities`. A marker set between the check and the write
+  of custody is not caught; the window is one reconcile.
+- **Release always wipes.** An adopted allocation is never allocation-only
+  and never takes the release without a wipe: it runs the ordinary gated
+  release, and its `Cleaning` gate closes only after a `DeviceWipe` under
+  the pinned policy succeeds. A plan that covers no drive does not close it.
+  Power operations and installations after the bind change neither the
+  wipe nor the fence below: the release waits for them to end, as any
+  release does, and the projector reads only the allocations that adopted
+  the Device and the commissioning after them.
+- **Back to the pool only through commissioning.** Commissioning evidence
+  older than the adoption says nothing about the server. The capacity
+  projector reads every allocation that adopted the Device incarnation, in
+  any phase, and keeps `Prepared` `False` with reason `Adopted` until a
+  commissioning that finished after the latest one passes. The adoption is
+  fenced against binding again: a Device incarnation that was adopted once
+  is never adopted again, by the allocator or by admission. Staff clear the
+  marker, commission the server and put it on sale. A Released adopted
+  allocation is the only evidence of the adoption, so it must not be
+  deleted: removing it frees the server for adoption again and lets the
+  commissioning that predates the adoption prepare it. An adopted allocation
+  that never held the server, because its Machine was deleted before custody
+  was claimed, is deleted by its release instead of Released, so it blocks
+  nothing. The projector compares the allocation's creation time, from the
+  API server, with the commissioning's finish time, from the coordinator,
+  so it assumes the two clocks agree to within a second.
+- **Two adopted servers in one project.** Adoption does not pin a Machine
+  to a server. With two adopted servers reserved for one project, which
+  reserved-only Machine binds which server is not fixed: each Machine takes
+  the first adopted server, by capacity name, that it may bind.
+
+The gates a customer Installation passes on an adopted Machine:
+
+| Gate | On an adopted Machine |
+| --- | --- |
+| The Machine holds an `Active` allocation | Unchanged. |
+| Allocation-only refusal | Does not apply: an adopted allocation is never allocation-only. |
+| Created after the bind | Required. An Installation that existed when the Machine was bound, or that the allocation cannot show was not, is refused `CreatedBeforeAdoption` and nothing is created. |
+| Predecessor and image resolution | Unchanged. |
+| Image compatibility (architecture, firmware mode, bootstrap) | Checked against the declared hardware. Without a declared firmware mode, an installation is refused `ImageIncompatible`, except under `--physical-customer-lifecycle`, which assumes UEFI as for any server. Staff declare `firmware.bootMode` to allow it. |
+| Commissioning evidence and `Prepared` | Not an installation gate for any Machine: they gate the offer, which adoption skips. |
+| An install target declared for the server | Required. Without one the Installation is refused `UnsupportedInstallation` and nothing is created; the allocator's global target disks are never used. |
+| `httpsInstall` target: one covered drive with the target serial, a unicast boot MAC | The serial and boot interface staff declared in `spec.httpsInstall`, pinned at the bind after checking the serial against discovery's drive list; checked again by custody at admission and dispatch. |
+| Current storage against the pinned drive manifest | Unchanged. |
+| Clean handoff (a wipe after the last tenant) | Admitted without one for an adopted allocation: the disks hold the same customer's workload. A handoff that is recorded is always checked. |
+| Delivery method offered and qualified | Unchanged: the qualification annotation on the Device. |
+| Boot address claims and network boot | Unchanged. |
+| Bootstrap data | Unchanged. |
+| Custody holder and the queue behind other operations | Unchanged. |
+
+### Machine deletion and protection
+
+**Implemented and verified** by tests against a real API server. Not verified
+against a running Milo.
+
+The finalizer `fleet.datumapis.com/machine-protection` holds a Machine until
+its server, quota claim and network attachments are released. The manager adds
+it before it allocates (the creator webhooks also add it on create where they
+are installed) and removes it once the release has finished. Deleting a
+Machine is how a customer gives a server back.
+
+**Only the manager removes the finalizer.** The consumer and claimant roles
+hold `update` and `patch` on Machines, so RBAC cannot stop a removal.
+Admission does, matching the username as RBAC would:
+
+| Mode | Guard | Admitted remover |
+| --- | --- | --- |
+| Production Milo root (`config/milo`) | The Machine protection webhook, `config/components/machine-protection-admission`, served by `fleet-registration` at `/validate-machine-protection`. Only updates that remove the finalizer are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag, the manager's Milo identity. Unset, every removal is refused. |
+| Plain clusters (`config/overlays/management-plane`) | The ValidatingAdmissionPolicy `fleet-machine-finalizer-protection` | The manager's service account |
+| Synthetic Milo root and multi-plane local Milo | None | Anyone who can update the Machine. The release below still runs. |
+
+Update, every kind of patch, apply, and a change made while the Machine is
+being deleted are all refused, whether or not a finalizer of the caller's own
+takes its place. A status write cannot change finalizers. Finalizers other
+than Fleet's stay the caller's to add and remove, including the ones a
+foreground or orphan delete adds. A Machine that never got the finalizer
+deletes at once.
+
+Staff have no exemption. To take the finalizer off by hand, someone who
+administers the root must first remove the guard.
+
+**A Machine that is gone is released anyway.** If a Machine disappears while it
+still holds something, the manager runs the release a deleted Machine gets: the
+same gates, the same wipe, custody back to `None`, then the quota claim.
+
+- It starts only when a read that bypasses the cache says the Machine of that
+  name is missing, or has another UID. Any other answer releases nothing,
+  including a project that does not serve Machines.
+- It is woken by the Machine's delete event, by the consumer project engaging,
+  and by the provider project's allocation and custody events, which a starting
+  manager lists once. There is no periodic re-sync.
+- Nothing is released for a project that is not engaged, that is deleted, or
+  that was recreated under the same name.
+- What cannot be shown clean stays held, as in any release: an allocation-only
+  allocation with an admitted operation, a wipe that does not succeed, or
+  missing custody.
+- A quota claim with no allocation is released only on the Machine's delete
+  event. A manager that was not running then does not find it later.
+
 ### Quota claim
 
 `internal/milo` creates a Milo `ResourceClaim` named `fleet-machine-` and the same
@@ -404,11 +804,13 @@ exercises it.
 ### Delivery and the coordinator loop
 
 `internal/delivery` builds each assignment from custody's active operation and
-the operation spec exactly as admitted. It delivers the assignment to the sites
-serving the Device once the admission is copied to operation status. It collects
-results and accepts them by fence. The coordinator loop runs reconcile, deliver
-and collect. The coordinator configuration names the sites
-that serve each Device.
+the operation spec exactly as admitted. Custody records the site that served the
+Device at admission, and the assignment is delivered only to that site, once the
+admission is copied to operation status. It collects results and accepts them by
+fence. A Device can
+[move to another site](../operations/site-execution.md#moving-a-device-to-another-cell).
+The coordinator loop runs reconcile, deliver and collect. The coordinator
+configuration names the sites that serve each Device.
 
 ### Identities
 
@@ -497,7 +899,9 @@ operations guide describes how it runs in the [Redfish lab](../operations/redfis
 `internal/coordination` carries one site assignment per `MachineAllocationHandoff`
 (`spec.device` and `assignmentJSON`), or a request for a Device's fence report.
 The cell's site process writes the fence report and the stored result to the
-handoff's status. The coordinator accepts only this cell's observation of exactly the
+handoff's status. A result that the status already carries for the assignment
+stands, and the site does not write another over it. The coordinator accepts
+only this cell's observation of exactly the
 assignment the handoff carries. It then labels the handoff answered, and the cell
 forgets its copy of the result.
 
@@ -538,10 +942,43 @@ Device's stored fence. The private custody namespace on the hub host is gone.
 ### Machine power
 
 The manager's `PowerProjector` is the only writer of `Machine.status.power`. It
-reports the power state discovery last observed. A Machine with no active
+reports the power state discovery last observed, and `Unknown` once the reading
+behind it is older than twice the discovery interval (two hours), the age at
+which custody stops admitting power operations. A Machine with no active
 allocation has no power. The harness runners call the same projection. In the
-manager, custody, allocation and Device events in the provider project wake
-the consumer's Machines.
+manager, custody, allocation, power operation and Device events in the provider
+project wake the consumer's Machines. No object changes when a reading becomes
+too old, so the coordinator's loop, which reads every Device on each pass,
+wakes them once for each reading that does.
+
+#### Why a power request waits
+
+The projector also writes the Machine's `PowerRequestFulfilled` condition. A
+Machine that asks for nothing does not have it. It follows the latest request:
+it changes when the request is fulfilled, replaced or withdrawn, and
+`observedGeneration` is the Machine generation it describes. Withdrawing a
+request removes it, after any operation that already carries the request ends.
+
+| Status | Reason | Meaning |
+| --- | --- | --- |
+| `True` | `Fulfilled` | The server is in the requested state, or the request was carried out. |
+| `False` | `InProgress` | Fleet is carrying out the request. |
+| `False` | `WaitingForOtherWork` | Other work on the server, such as an installation, comes first. |
+| `Unknown` | `WaitingForPowerReading` | Fleet has no current reading of the server's power. |
+| `Unknown` | `ServerNotResponding` | The same, because discovery reports `BMCSystemUnanswered` or `BMCRedfishStuck`. |
+| `False` | `WaitingForProvider` | Staff must fix the server's records or BMC key first. |
+| `False` | `NotSupported` | The server does not offer the action, or Fleet does no work on it. |
+| `False` | `Refused` | The request was refused, at admission, at the site, or when the manager could not create the operation. |
+| `False` | `Failed` | The request ended without the requested result. Fleet does not repeat it. |
+| `Unknown` | `ResultUnknown` | The request ended and nothing proves what it did. For `powerState` it becomes `Fulfilled` or `Failed` when the server is read again. |
+| `False` | `PowerChangedSince` | The request was carried out, and the power changed afterwards. |
+
+A customer reads this condition, so its messages are fixed text. They name no
+server, address, operation or person, and quote no internal error. The operation
+keeps the internal reason and message for staff. A test fails when a reason that
+a power operation may carry has no customer answer.
+
+#### The one writer of power
 
 Admission keeps power to that one writer. RBAC alone cannot: Milo authorizes a
 status write with the Machine's `update` and `patch` permissions, which the
@@ -550,9 +987,12 @@ the projector's identity.
 
 | Mode | Guard | Writer |
 | --- | --- | --- |
-| Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. |
+| Production Milo root (`config/milo`) | The Machine power webhook, served by `fleet-registration` at `/validate-machine-power`. Only status writes that change `status.power` are routed, fail-closed. | The username in `fleet-registration`'s `--machine-power-writer` flag: the manager's Milo identity. Unset, every power change is refused. Set it before a power projector runs against this root. The same flag names the only remover of the [Machine protection finalizer](#machine-deletion-and-protection). |
 | Standalone (`config/standalone`) | A ValidatingAdmissionPolicy on `machines/status` | The smoke runner's service account, which runs the projector for its fixtures |
 | Synthetic Milo root and multi-plane local Milo | None. Neither runs `fleet-registration`, and Milo ignores policies stored in a project. RBAC grants Machine status only to the manager, but the consumer roles' `update` permission still reaches it. | See [Points for a person](#points-for-a-person) |
+
+The webhook compares `status.power` only. `PowerRequestFulfilled` has the
+protection of every other Machine condition.
 
 Who can write Machine status, and who can change power:
 
@@ -757,8 +1197,14 @@ no sealed store call, no snapshot field and no status field.
 - **Queueing.** Provider and release rows queue. They wait in `Pending` while
   another operation runs or while discovery is not current. Each
   of these can clear, and a queued operation's name is deterministic, so it
-  could not be created again. Staff rows never queue: those conditions end a
-  staff operation `Failed`.
+  could not be created again. Staff rows never queue: another running
+  operation ends a staff operation `Failed`. Discovery that is not current
+  leaves identity unknown rather than mismatched, so a staff operation waits
+  for it in `Pending` with `DiscoveryNotCurrent` and a message naming what it
+  waits for, until the staff expiry cancels it. The `Expired` message repeats
+  the reason it was still pending with. A waiting installation asks BMC
+  discovery for a read at once when discovery runs with
+  [`refreshForInstallations`](../operations/bmc-discovery.md#scheduling).
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -771,8 +1217,10 @@ no sealed store call, no snapshot field and no status field.
   | `CreatorNotPermitted` | Rule 2 |
   | `HolderMismatch` | Rule 2 or 3 |
   | `OperationInProgress` | Rule 4 |
-  | `DeviceIdentityMismatch` | Rule 5, both a mismatched identity and discovery that is not current |
+  | `DeviceIdentityMismatch` | Rule 5: discovery reports `IdentityMatched` false at the Device's current generation, or the Device records no BMC endpoint or system UUID |
+  | `DiscoveryNotCurrent` | Rule 5, waiting: discovery has not matched identity at the current generation, its last complete read is too old (the message then quotes the reason and message of the read that failed), or it has not recorded the BMC key at the current endpoint |
   | `SharedPublicKey` | Rule 6 |
+  | `DeviceUnplaced` | No rule of #174, waiting: facilities place the Devices and no site serves this one, such as when its DeviceClaim, Rack or Facility is missing or cannot be read. The operation is admitted, and its deadline starts, once one does |
 
   Rule 7 is a kind's own checks of its inputs, with its own reasons. They run
   before the shared identity and key checks of rules 5 and 6, so a kind's more
@@ -798,7 +1246,8 @@ no sealed store call, no snapshot field and no status field.
   inventory read is at most two hours old (twice the default discovery
   interval), and it recorded the BMC key at the current endpoint. Admission
   check 6 compares the observed key digest across Devices that are not
-  retired. The snapshot carries the observed digest, and the site worker must
+  retired. A list of Devices that fails decides nothing: the operation waits
+  and is checked again. The snapshot carries the observed digest, and the site worker must
   check it against the operator-approved pin before sending anything
   (Increment B).
 - **Names.** A row may set its own naming rule, such as generated names for
@@ -826,19 +1275,22 @@ no sealed store call, no snapshot field and no status field.
 | Kind | Deadline |
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
-| `DeviceWipe` | 40 minutes, the Redfish executor's cleanup bound |
-| `DevicePowerOperation` | 8 minutes: the two-minute start-by window, four BMC requests of at most 30 seconds, the three-minute observation, and a minute of margin |
+| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held |
+| `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation of the outcome, and a minute of margin. A graceful restart gets 15 minutes, because the site observes it for ten |
+| `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
 The worker stops at the deadline exactly (Increment B). The coordinator
 ends the operation `Failed` with `DeadlineExceeded` only after the deadline
-plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires.
+plus a two-minute skew margin. A staff operation that is not admitted within five minutes expires,
+and so does a management session.
 Each value is configurable.
 
 ### Failed operations
 
-- An operation ends `Failed` when its deadline passes, when its result
-  carries evidence that is missing or does not match the kind's schema
-  (`InvalidEvidence`), or when the site reports `Failed`.
+- An operation ends `Failed` when its deadline passes or when the site
+  reports `Failed`. It ends `Failed` with `InvalidEvidence` when its evidence
+  is missing, does not match the kind's schema, or does not prove a reported
+  success.
 - Ending an operation clears `activeOperation` and records `lastResult`. A
   `Service` holder returns to `None`. An `Allocation` or `Release` holder
   stays, so a failed installation does not drop the allocation and a failed
@@ -920,6 +1372,7 @@ guarded, and a test fails if its guard is removed:
 | Device, against free capacity | Custody for another Device incarnation is never free | `TestCustodyForAnotherDeviceIncarnationIsNotFree` |
 | Device, against a release wipe | The release controller plans a wipe only if the Device's UID is the allocation's `device-uid` label | `TestAWipeIsNeverPlannedForARecreatedDevice` |
 | Device, against a claim | `Claim` takes the Device incarnation the allocation names, and refuses unless both the live Device and custody's label match it | `TestCustodyForAnotherDeviceIncarnationIsNeverClaimed`, `TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel`, `TestARecreatedDeviceIsNeverClaimedForTheEarlierIncarnation` |
+| Allocation, against the undo of an earlier claim | An allocation that goes on with a claim it did not make writes its UID to custody's `allocation-uid` label before it becomes `Active` | `TestAClaimForAReleasedAllocationFreesTheServer` |
 | Device, against an operation | An operation's `device-uid` label must match the Device at admission | `TestAdmissionPreconditions` |
 | Device, against an existing operation | The Metal provider and release controller require an existing same-name operation to carry the same labels | `TestAnOperationForAnotherDeviceIncarnationIsAConflict` |
 | Installation | The `DeviceInstallation` name hashes the Installation UID, so a same-name Installation gets a new operation | `TestAllocateInstallReleaseReuse` |
@@ -976,13 +1429,26 @@ lab's targets each have one emulated NVMe drive.
 - **Manifest.** The allocator pins every drive the server reports, named
   `disk-0`, `disk-1` and so on by protocol and serial number, with the rule
   that covers it. A server whose drives are unknown, back a RAID volume, lack
-  a serial number, or have no planned method is skipped as uncovered.
+  a serial number or capacity, or have no planned method is skipped as
+  uncovered.
+- **Empty bays and BMC virtual media.** Two kinds of drive with no capacity
+  are left out of the manifest, the plan and the comparison before an
+  install. One is a drive the BMC reports `Absent`, an empty bay. The other is
+  a USB drive whose model is exactly one the BMC gives its own emulated
+  virtual media, even when it reports `Enabled`. Some BMCs list these under
+  the System's Storage as `Virtual Cdrom Device` and `Virtual HDisk Device`,
+  with no capacity, even with no media mounted. Those two strings are
+  the whole list, matched exactly. Any other drive with no capacity, such
+  as a USB stick or SD module whose BMC omits it, is uncovered. So is a drive
+  reported `Absent` that still reports a capacity, because Fleet cannot tell
+  whether it is there.
   Installation target disks must be names in the manifest.
 - **Plan.** One shared planner turns the pin and current discovery into one
   step per drive. It matches a pinned drive by serial number and requires
   the same model, protocol, media type and capacity; firmware may change but
   must still be qualified. A drive that shares its serial number with another,
-  or reports none, is `Uncovered`. The release controller writes the plan into
+  reports no serial number or capacity, or is reported `Absent` with a
+  capacity, is `Uncovered`. The release controller writes the plan into
   each `DeviceWipe`, and admission plans again and refuses a wipe whose plan
   differs, with reason `PlanMismatch`. Such a refusal does not count toward
   the release's three failed steps, but a release stops after 16 steps. A
@@ -998,14 +1464,26 @@ lab's targets each have one emulated NVMe drive.
   not reused. Staff replace or remove the drive, and release continues when
   discovery reports a drive the plan covers.
 - **Sites.** Every site cleans only by overwriting each planned drive and
-  reading it back, and refuses any other plan before sending anything. Sites
-  match planned drives to their enrolled disks by name, and fixture drives'
-  serial numbers sort in enrollment order so the names agree. Matching by
-  serial number on the server comes with the wipe environment.
+  reading it back, and refuses any other plan before sending anything. A
+  hardware site matches each planned drive on the server by its serial number
+  and size; see [the release wipe worker](#the-release-wipe-worker). VM and
+  virtual media sites match planned drives to their enrolled disks by name,
+  and fixture drives' serial numbers sort in enrollment order so the names
+  agree.
+- **Evidence.** A wipe's success counts only with evidence that names the
+  pinned policy's digest, at least one step, and each planned drive by name.
+  A success without that proof ends `Failed` with `InvalidEvidence`, and the
+  release starts the next step. The clean handoff makes the same check. A
+  list of names only repeats the plan, so a physical server needs more: its
+  evidence lists each planned drive in `drives` by name, serial number and
+  size, with as many bytes overwritten and read back as the drive holds. The
+  coordinator refuses a success whose `drives` do not match the plan exactly.
+  The release reads the evidence of a physical server's wipe again and keeps
+  the server held without it, and so do the bind and the check before an
+  installation.
 
-Not implemented yet: drive inventory from commissioning, the in-band methods
-other than overwrite and their evidence, the evidence check and its reasons,
-and the plan-derived deadline.
+Not implemented yet: drive inventory from commissioning, and the in-band
+methods other than overwrite and their evidence.
 
 ### Cutover decisions
 
@@ -1049,6 +1527,9 @@ person.
   releasing. The server is not offered again until that release wiped it.
   `TestCustodyLostUnderAnActiveAllocationStaysHeld` and
   `TestCustodyLostUnderAReleasingAllocationKeepsTheCleaningGate` cover it.
+- **A used server stays marked.** The claim that gives a server to an
+  allocation marks it in the same write. See
+  [a used server is remembered](#a-used-server-is-remembered).
 - **Release gates.** Access closes at once, because no mode provisions it.
   Network and Address close on the absence of every interface claim, because
   the network owner keeps a claim until it detached the port.
@@ -1103,7 +1584,7 @@ these seams. Each is decided here.
 | 5 | Kinds register their refusal reasons | Each reason is declared with where it is raised. The registry refuses a malformed name, a shared name, a duplicate, or a missing source. A coordinator refusal, or a site result, with an undeclared reason is recorded as `UndeclaredReason`.  The site framework's own reasons are shared, and the Redfish workers' reasons are declared on their kinds. | Implemented and inert |
 | 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse 14 forbidden writes, eleven of them to the commissioning kinds, and removes them. | Implemented and verified in the local end-to-end runs |
 | 8 | Journal steps carry a kind's payload | A step records a payload of at most 1 KiB, such as the send time or the power state before, journaled before it is sent. A later observation reads it back. | Implemented and inert |
-| 9 | Delivery carries the admission time, and kinds declare a start-by window | A kind that implements `StartBy` refuses as `Stale` when its worker starts later than the window after admission, with nothing sent. A worker resuming steps an earlier worker sent is not stale. | Implemented and inert |
+| 9 | Delivery carries the admission time, and the site records that it began | The site writes a begun record to the assignment's handoff status before a kind runs. A worker with no journal and no record runs before the deadline and ends `Stale` after it, with nothing sent. A kind that must not run twice implements `Recoverer`: found with a record and no journal, or with a journal after the deadline, it is handed to `Recover`, which undoes what an earlier process left and always reports the outcome unknown. See [the begun record](#the-begun-record). The start-by window this replaced is removed. | Implemented and verified |
 | 10 | The TLS and identity check is separate from install capabilities | The framework verifies the pin and the System only, through the Redfish client's identity walk. Each kind checks the capabilities it uses, such as the Pxe and Hdd boot targets, and drives the System through a connection bound to it. | Implemented and inert |
 | 11 | A worker refusal with nothing sent ends `Failed` | It ends `Failed` under the operation's fence and returns a `Service` holder to `None`. | Implemented and inert |
 | 12 | The single writer of `Machine.status.power` | The manager's `PowerProjector` is the only writer. It reports the power state discovery last observed. A Machine with no active allocation has no power. The harness runners call the same projection. A power operation's evidence becomes a second source when the power kind exists. | Implemented and verified by the standalone smoke, which reads the projected state |
@@ -1258,7 +1739,10 @@ inputs, and nothing else writes them.
   in Milo, a `fleet-capacity-projector` ServiceAccount in standalone, the
   `--synthetic-projector-client-cert-dir` client certificate in synthetic staging, and a
   `projector` token in the multi-plane run. The Metal controller role no
-  longer holds `machinecapacities.updateStatus`.
+  longer holds `machinecapacities.updateStatus`. The projector role holds it
+  and `machinecapacities/status.update`, which the MachineCapacity
+  ProtectedResource declares, because a Milo with subresource authorization
+  enabled checks a status write against the subresource permission.
 - **The allocator does not read conditions.** It asks the projector to
   evaluate each candidate from live inputs (`Offer`), matches the profile
   against the hardware that evaluation returns, and pins that hardware on the
@@ -1268,6 +1752,21 @@ inputs, and nothing else writes them.
   commissionings once, not once per capacity, and so does each projector
   pass. A capacity whose reads or evaluation fail is skipped; the error is
   returned only when nothing is offered.
+- **Never Available by mistake.** Two reasons cover a free server that nobody
+  can be given. Both are also refused by the allocator, so neither stops
+  anything that worked.
+  - `StillAllocated`: custody has no holder, but an `Active` or `Releasing`
+    allocation names the server. It also shows for a moment at the end of each
+    release.
+  - `WipeRequired`: an allocation held the server before, and its latest
+    operation is not a wipe that proves each drive by serial number. It applies
+    only where the manager serves physical customers, and only to capacity with
+    an install target, because each customer who gets such capacity installs on
+    it. Capacity with no install target is bound allocation-only, needs no wipe,
+    and stays `Available`. The projector may not read `DeviceWipes`, so it does
+    not see each reason the allocator has to refuse a wipe, such as a drive added
+    since. A server that was never used stays `Available`, also on a site that
+    asks for a verified wipe of every server.
 - **Grants.** Every identity that evaluates capacity, the Metal provider and
   the projector, lists Devices across the provider project, because a
   duplicate in any namespace withdraws an offer.
@@ -1286,6 +1785,23 @@ inputs, and nothing else writes them.
   Device's UID is the one registration recorded when it created the
   capacity. Capacity behind a Device recreated under the same name is not
   `Prepared` (`DeviceReplaced`), so the allocator never offers it.
+- **Adoption.** The projector also lists the provider project's
+  MachineAllocations, once per pass. Capacity whose Device incarnation an
+  allocation adopted, in any phase, is not `Prepared` (`Adopted`) until a
+  commissioning that finished after that allocation was created passes;
+  see [Adopted capacity](#adopted-capacity). The projector's role reads
+  MachineAllocations for this. A list the role does not allow yet
+  (Forbidden) leaves every capacity not `Prepared`
+  (`AllocationsUnreadable`), adopted or not, because the marker may already
+  be cleared and an earlier commissioning must not re-pool a released
+  adopted server. The other conditions and the status still write, and
+  nothing is offered. Any other list error is returned. Projection resumes
+  once the role grants the read.
+  `TestAnUnreadableAllocationListNeverPreparesCapacity` pins this. Every
+  environment must grant the capacity projector `machineallocations` get,
+  list and watch before it takes the release that introduced adoption
+  ([#664](https://github.com/datum-cloud/fleet/pull/664)): without the grant
+  every server is withdrawn as `AllocationsUnreadable`.
 - **Hardware ID.** A Device without a hardware ID never backs capacity
   ([#131](https://github.com/datum-cloud/fleet/issues/131)). The projector
   calls `inventory.CapacityBackingError` on the Device it reads and, when it
@@ -1346,6 +1862,18 @@ inputs, and nothing else writes them.
     their site key.
 - **Synthetic staging.** The staging handler no longer writes capacity
   status; the projector does.
+- **Delivered.** The projector also writes `Delivered` on every capacity, from
+  its spec, its DeviceClaim and the Devices recorded at that claim. A
+  candidate Device is identified, not `Retired` and not being deleted. It is
+  `True`, `Attached` when a Device is attached, and reads nothing then.
+  Otherwise it is `False`, `AwaitingDelivery` with no candidate; `Arrived`
+  with exactly one, whose model, and manufacturer when the claim names one,
+  match the claim case-insensitively; and `Mismatch` with another model or
+  more than one candidate, naming them. A claim that does not exist, or a
+  read that fails, gives `Unknown`, never `Arrived`. It is staff information:
+  nothing allocates, counts supply or tells a consumer anything from it. The
+  coordinator loop's pass recomputes it from the records, so a restart
+  reproduces it. The projector reads DeviceClaims for it.
 
 ## Points for a person
 
@@ -1446,7 +1974,17 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      neither shared nor declared is recorded as `UndeclaredReason`;
    - `SnapshotExtra`, for bounded fields the kind adds to the snapshot, such
      as the reset types discovery offered. The worker sees what admission
-     saw.
+     saw;
+   - `Stoppable`, if the requester or a holder change may end a running
+     operation early. Its Go type then implements `ops.Stoppable`: a
+     `stopRequested` spec field and `InputSpec`, the spec without it, which
+     is what the digest and the site see. See [Stopping an
+     operation](#stopping-an-operation);
+   - `AdmitWithin`, if a pending operation expires when it is not admitted
+     in time, as a session does;
+   - `BMCOnly`, if the kind acts on the BMC and leaves the server's disks and
+     power alone, as a BMC reset does. See [BMC resets](#bmc-resets) for what
+     that changes at admission and in custody.
 
    Embed `OperationEnvelope` inline in the spec, and use `OperationStatus` as
    the status. Add the CRD with the same envelope, the immutable-spec rule and
@@ -1463,12 +2001,18 @@ four seams. It needs no change to the coordinator. The test-only kinds in
    its observation needs, and an `Observe` that reads the server and that
    payload to show whether the step took effect, for a resumed worker or
    a lost response. Mark a step `Idempotent` only if sending it twice is
-   harmless. Implement `site.StartBy` if the work must begin soon after
-   admission. Return the
+   harmless. Implement `site.Recoverer` if the kind must not run a second
+   time once a site process began it. A stoppable kind implements
+   `site.Stopper`: `ObserveStep` shows whether one journaled step took
+   effect, and `Stopped` builds the evidence from the settled steps. The
+   framework never runs a stoppable kind again once an earlier process began
+   it. Return the
    typed evidence. The framework owns the fence, the journal, the credential
    lookup, the TLS pin and identity checks, the deadline, and result delivery,
    and a kind never implements them. A Redfish kind reads its connection from
-   `Work.Connection` as a `*site.RedfishConnection`. Register the worker in
+   `Work.Connection` as a `*site.RedfishConnection`. A `site.ManagerKind` gets a
+   `*site.ManagerConnection` instead, which opens even when the BMC answers for
+   its manager and not for the System. Register the worker in
    the site's `Runner.Kinds` under the kind's name. See
    `internal/site/redfishwork` and its tests.
 4. **Define its evidence.** Set `Evidence` to `custody.StrictEvidence` over a
@@ -1488,11 +2032,12 @@ against a real API server.
 ## Device power operations
 
 This section records how Fleet implements the power kind of the [device power
-operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173,
-pinned at `d6744ab`) on this foundation. Step P1, the control plane, is
+operations proposal](https://github.com/datum-cloud/fleet/pull/173) (#173)
+on this foundation. Step P1, the control plane, is
 **implemented**: the coordinator admits power operations in
 every mode the cutover wires. Step P2, the site worker, is **implemented**
-behind the site worker contract. Nothing creates power operations yet. It
+behind the site worker contract. Only the manager's customer power request
+creates power operations, under `--physical-customer-lifecycle`. It
 follows [Adding an operation kind](#adding-an-operation-kind), and adds the
 two [foundation seams](#foundation-seams-power-added) below. The worker
 changes no coordinator behavior and no site framework code, and adds only
@@ -1503,7 +2048,7 @@ governed.
 
 | Piece | Decision |
 | --- | --- |
-| Inputs | `action` is `On`, `ForceOff`, `ForceRestart` or `PowerCycle`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
+| Inputs | `action` is `On`, `ForceOff`, `ForceRestart`, `PowerCycle` or `GracefulRestart`, which only a customer restart uses. A provider restart also carries the Machine's `restartRequest`. A staff operation requires `expectedSystemUUID`, in lowercase canonical form. Its reason is the envelope's `serviceRequest.reason`, which is already required, rather than a second field. A provider operation omits `expectedSystemUUID` and requires `machineGeneration`. CEL enforces both. |
 | Names | The kind's rule is a generated name, which the staff rows use. The provider row sets its own rule: `<allocation>-power-<Machine generation>`, so its allocation name is at most 200 characters. |
 | Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued. Staff, with `serviceRequest`, from holder `None`. |
 | Admission checks | `SystemUUIDMismatch` compares `expectedSystemUUID` with the recorded UUID. `DiscoveryNotCurrent` requires the inventory read to come from the current BMC endpoint, within twice the discovery interval on the injected clock, and to include the recorded system. `ResetTypeNotOffered` refuses only when discovery observed the system's reset actions and they lack this one. Otherwise, as when the BMC offers none or discovery could not read its ActionInfo, admission goes ahead and the worker checks the live BMC, ending `Failed` with nothing sent if the action is not offered. Discovery marks each system whose reset actions it read in that pass, even when the list is empty, and only that mark counts as observed. `SystemUUIDNotRecorded` refuses a staff request for a Device with no recorded UUID. These run before rules 5 and 6, so their reasons are the ones reported. Discovery can return, so a provider operation refused `DiscoveryNotCurrent` waits in `Pending` for up to twice the discovery interval, counted from when it was created or the Device's last operation finished, and only then ends `Failed`. A staff operation fails at once. |
@@ -1518,12 +2063,12 @@ governed.
 | Piece | Decision |
 | --- | --- |
 | Before the command | The framework checks the credential, the pin and the System's identity. The worker then checks the expected system UUID against that System (`SystemUUIDMismatch`) and that the BMC still offers the action (`ResetTypeNotOffered`). It reads the power state once: a transition state refuses with `PowerStateNotSettled`, and a restart or power cycle of a server that is off refuses with `NotPoweredOn`. Each refusal sends nothing and ends `Failed`. |
-| Start-by window | Two minutes after admission. A later start with nothing sent ends `Failed` with the shared reason `Stale`. |
+| Late and repeated starts | No start-by window. A power operation that no site process began runs at any time before its deadline, and ends `Stale` with nothing sent after it. One that a site process began, found by a later process with no journal, is never sent again: it ends `StepFailed` with the outcome unknown. See [the begun record](#the-begun-record). |
 | Already in the requested state | `On` of a server that is on and `ForceOff` of one that is off send nothing and succeed, with no `requestSentAt`. |
 | The one reset | One journaled step. Its payload records when the command was sent, the power state read before it, and the BMC's `LastResetTime` as the baseline. A response the BMC returns refusing the command is an error. A lost response is not: the worker watches for the effect. |
-| Success | `On` and `ForceOff`: the requested state appears within three minutes of the command. A restart or power cycle: the BMC's `LastResetTime` moves past the baseline, or the worker sees the server off, and then the server is on again. `resetEvidence` records which. When the BMC reported no reset time before the command, only seeing the server off proves a restart. A restart the server made by itself between the baseline read and the command would also move the reset time; the window is one request long, and the BMC's clock is not trusted enough to compare against the send time. |
+| Success | `On` and `ForceOff`: the requested state appears within three minutes of the command. A restart or power cycle: within three minutes, or ten for a `GracefulRestart`, the BMC's `LastResetTime` moves past the baseline, or the worker sees the server off, and then the server is on again. `resetEvidence` records which. When the BMC reported no reset time before the command, only seeing the server off proves a restart. A restart the server made by itself between the baseline read and the command would also move the reset time; the window is one request long, and the BMC's clock is not trusted enough to compare against the send time. |
 | Lost response or resumed worker | A resumed worker reads the journaled payload instead of reading the server again, and watches for the effect. It never sends a second reset. |
-| Not proven | A reset whose effect does not appear in time, a BMC that refused the command, and a BMC that starts reporting another system after the command all end `Failed`. |
+| Not proven | A reset whose effect does not appear in time (a graceful restart's message says the server may still restart and the outcome is unknown), a BMC that refused the command, and a BMC that starts reporting another system after the command all end `Failed`. |
 | Registration | A Redfish site registers the worker as `DevicePowerOperation`. The local VM and simulator sites have no BMC and no power worker, so they refuse a power operation as an unsupported kind, with nothing sent. |
 
 The lab BMC records `LastResetTime` and adds faults for a withheld request, a
@@ -1534,11 +2079,15 @@ lab](../operations/redfish-lab.md) describes.
 
 | Piece | Decision |
 | --- | --- |
-| Request | The Metal provider asks the allocator for the Machine's power. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
-| When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. |
-| Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. |
+| Request | The Metal provider asks the allocator for the Machine's power and its restart request. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. The operation is named from the allocation and the Machine generation, so a refused one is not created again until the generation changes. A request whose discovery lapsed waits in `Pending` instead, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and, like any refused one, is not created again until the generation changes. |
+| When it is due | When `powerState` differs from the Machine's observed power, or when this allocation's request for another action has not run yet, so a newer request replaces it. A Machine generation runs at most one power operation, so power that drifts after it succeeded is not corrected until the generation changes. Observed power must be `On` or `Off`, so power not yet observed, or `Unknown`, asks for nothing, and no server is forced to a state before its power is known. One exception keeps an older request from undoing a newer one: while power is `Unknown`, a changed `powerState` still replaces a `powerState` request that has not run. It never replaces a restart then. |
+| Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. The allocator also writes the token to the allocation's status as the last one served, with the version it read, before it creates the operation. A token equal to that record is never served, so deleting the old operations does not make the Machine's current token look new. A crash between the status write and the create loses that restart, and a create that fails gives the record back where it can; the owner asks again with a new token, and the server is never restarted twice for one. A restart comes first in its generation: that generation runs no other power operation, so the Machine's CRD refuses an update that sets a new `restartRequest` and changes `powerState` together, and the two are asked in separate updates. The refusal covers one update only: when the manager has not yet read a restart and the owner then changes `powerState`, it reads both at one generation, runs the restart, and serves the power change only at the next generation, which any further change to the Machine's spec raises. The restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
+| Restart action | `GracefulRestart` when discovery observed that the BMC offers it, otherwise `ForceRestart`. A BMC whose reset types discovery could not read gets `ForceRestart`, which the site checks against the live BMC. The site watches a graceful restart for ten minutes, because the operating system shuts down first, and the other actions for three. A graceful restart not seen in that window ends `Failed` with reason `StepFailed`, which custody counts as unproven: the operating system may still restart the server, and the message says the outcome is unknown. The operation model has no separate unknown phase. Fleet does not follow it with a forced restart, because the request asked for one restart. The customer asks again with a new token. Only a provider restart carries `restartRequest`, and only a customer restart is graceful: the staff menu keeps its four actions. |
+| Adopted Machines | The allocation records the Machine's `powerState` at the bind, and `powerState` is served only once the customer has changed it from that value. Fleet records that change on the allocation's status, so setting the bind-time value again afterwards asks for it. A restart, or any update that leaves `powerState` alone, never turns the bind-time value into a request. An adopted allocation made before the bind-time value was recorded serves nothing until the customer changes `powerState` from the value Fleet first reads from its Machine. Restart needs no extra rule: the token the Machine carried at the bind is recorded as asking for nothing. |
+| Rollout order | An older site worker refuses `GracefulRestart` with `InputMismatch`, because it does not know the action, and the restart ends `Failed`. Upgrade the site cell with or before the manager. |
+| Observed power | The manager's power projector stays the only writer of `Machine.status.power`. It reports the newer of discovery's power state and the state custody's last succeeded power operation proved, a tie going to the operation. When any other operation finished at or after discovery's read, power is `Unknown` until discovery reads it again, because that operation may have changed it. A reading past the age limit is `Unknown` too. The `PowerRequestFulfilled` condition says [why a request waits](#why-a-power-request-waits). |
 | Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends `Failed`. |
-| Not yet wired | No running provider calls the power request. The synthetic staging provider accepts only Machines that ask for power `Off`, and the harness runners do not change power. |
+| Not yet verified | The manager's power projector makes the power request under `--physical-customer-lifecycle`. No run on a physical site has verified it. The synthetic staging provider does not make it: it accepts only Machines whose power is unset or `Off`, and the harness runners do not change power. |
 
 ### Foundation seams power added
 
@@ -1568,16 +2117,702 @@ around here.
   operation. The power phases
   need real BMC discovery in the Redfish run, or fixture discovery that
   reports the server's power.
-- **The two-minute start window against delivery latency.** A power worker
-  that starts more than two minutes after admission refuses as `Stale`, with
-  nothing sent. The multi-plane harness allows up to about eight minutes for
-  Karmada delivery and the site's next pass, so a slow delivery would fail a
-  power operation safely once a run creates one.
+- **Delivery latency.** A power worker has no start window, so a slow
+  delivery no longer fails a power operation. It runs when it is delivered,
+  if its deadline has not passed.
 - **A swap before the command is reported as `DeviceIdentityMismatch`.** The
   framework verifies the System's identity before a kind runs, with the
   shared reason. #173 names this refusal `SystemUUIDMismatch` at the worker.
   Power raises `SystemUUIDMismatch` only for a swap after the framework's
   check.
+
+## Device management sessions
+
+A `DeviceManagementSession` lets a customer reach their server's BMC for a
+bounded time, through the site's gateway and the session relay described in
+the [BMC session data path](bmc-session-datapath.md). This section covers the
+kind, the stop rule it needs, the site's handling of a stop, where the site
+reports its relay, the site worker, and how the session's connection reaches
+the requester. The Fleet provider for Metal creates sessions for a customer's
+[`MachineManagementSession`](bmc-management-sessions.md).
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `profile` is `Observe`, `Power` or `Boot`. `clientPublicKey` is the client's Ed25519 key, `ed25519:` and the standard base64 of its 32 bytes. `ttl` is more than zero and at most one hour. `sequence` numbers the allocation's sessions. `stopRequested` is the stop request. CEL enforces each, and the spec holds no object UID and no project name. |
+| Names | `<allocation>-session-<sequence>`, so its allocation name is at most 200 characters. |
+| Rows | The Fleet provider for Metal, with `allocationRef`, from holder `Allocation`, queued, like provider power. There is no staff row. |
+| Deadline | Admission time plus `ttl`. A session that is not admitted within five minutes is cancelled with `Expired`. |
+| Inputs the site sees | The spec without `stopRequested`. The digest covers the same, so asking to stop changes neither. |
+| Snapshot | The Redfish System ID discovery read with the recorded system UUID, so a site with no enrollment for the Device finds the System. Until discovery has read that system, the session waits as `Pending` with `DiscoveryNotCurrent`. |
+| Evidence | The commands the session sent: each command, when it was sent, and whether its effect was proven. At most 64, in time order, each allowed by the profile. `Observe` allows none, `Power` allows `On`, `ForceOff`, `ForceRestart` and `PowerCycle`, and `Boot` adds `BootOncePxe` and `BootOnceHdd`. A success needs evidence, and every command in it proven. While the session runs, its status evidence holds only `connection`: see [Publishing the connection](#publishing-the-connection). A final result never carries it. |
+| Roles | The **device session requester** is the Fleet provider for Metal's role: it creates, reads and stops sessions, and reads custody. The viewer and coordinator cover the new kind. |
+| Who may stop | Only the creator, matched by username, may change a session's spec, so only the creator asks to stop. The creator webhook enforces it in Milo, and standalone's creator policy on a plain cluster. |
+
+### Stopping an operation
+
+A kind marked `Stoppable` can be ended before its deadline. Only
+`DeviceManagementSession` is stoppable. The coordinator stops a running
+operation when:
+
+- the requester asks, by setting `spec.stopRequested` to `true`. CEL lets it
+  change only from `false` to `true`, never back, and keeps the rest of the
+  spec immutable. Deleting an operation that was delivered also asks; or
+- the holder no longer matches the operation's authority, as when
+  `BeginRelease` moves an allocation's Device to `Release`.
+
+A pending operation whose requester asks to stop is cancelled with `Stopped`.
+A running one is stopped in this order:
+
+1. In one custody update, the coordinator records the stop on the active
+   operation, with its reason, `Requested` or `HolderChanged`, and raises
+   custody's fence. The active operation keeps its admission fence, inputs
+   and deadline; the stop records the new fence. The operation's status
+   reads `Stopping`. A stop is recorded once and never changed or withdrawn
+   while the operation is active; CEL enforces it.
+2. The Courier delivers a stop assignment through either transport, the site
+   API or the handoff. It is the run's assignment at the stop's fence, naming
+   the run's fence.
+3. The site's run lock raises the stored fence first, and the running
+   worker sees it and stops. A cell that is draining still starts a stop.
+4. The site never starts the kind for a stop. It observes each step the run
+   journaled and did not mark done, records each proven step as done at the
+   stop's fence, and stores the result at the stop's fence.
+5. The coordinator accepts only a result at the stop's fence. The stopped
+   worker's own result, at the admission fence, is refused as stale. A
+   success becomes `Succeeded` with `Stopped`; evidence that does not prove
+   every command ends `Failed` with `InvalidEvidence`.
+
+While an operation is stopping, it still holds custody, so a release's wipe
+waits in `Pending` behind it and is admitted once the stop's result is in.
+
+The stop can't prove what an earlier site process sent:
+
+- A run no site process began sent nothing, so the stop succeeds with empty
+  evidence. So does a run this process began that journaled no step.
+- A run an earlier site process began, whose journal is lost, ends `Failed`
+  with the outcome unknown. The site never runs a stoppable kind again in
+  that case, because its evidence could not cover what was sent before.
+- A step whose effect cannot be observed ends the stop `Failed`.
+- A site that never answers leaves the operation `Failed` with
+  `DeadlineExceeded` at the deadline plus the skew margin, as for any kind.
+
+Each of these frees custody. Nothing about a stop is stored outside the site's
+memory and the API objects.
+
+### The relay endpoint
+
+Each site may report one relay endpoint, the `https` origin where a session's
+client reaches the site's gateway through the relay. It has a host, an
+optional port, and no user, path, query or fragment. Over the site API it is
+`GET /v1/relay-endpoint`; over the handoff it is on the Device's report
+handoff, beside the delivery declaration. The coordinator side reads it per
+Device from the serving site and keeps no copy. A site that reports no
+endpoint reports none, as does a site API that answers 404 because it was
+built before the endpoint existed, and a handoff with a missing or invalid
+endpoint. The site API client refuses an invalid endpoint with an error. A
+site reports the URL its `--bmc-session-relay-endpoint` flag names; see the
+[relay runbook](../operations/bmc-session-relay.md).
+
+### The site worker
+
+A site registers the session worker when its relay flags are set. A Redfish
+or hardware site reaches the real BMC; the simulator reaches its simulated
+server's record in the site store. The worker:
+
+1. Builds the virtual Redfish service on the connection the site's Access
+   prepared, with the System's reset types and boot targets and the session's
+   profile.
+2. Makes a certificate for the session and a random route, registers the
+   route with the relay as the site, and publishes the route and the
+   certificate's pin once the relay holds it.
+3. Serves the one connector that completes the gateway's handshake. A
+   connection that takes the route without completing it, or a relay that
+   drops the route, leads the worker to register the same route again.
+4. Runs each command as a journaled step. Before it journals one, it prepares
+   the server again through the site's Access: the operator's approved key,
+   a new TLS handshake pinned to it, and the System's identity. It then sends
+   the command and reads the server until it shows the effect, for up to 90
+   seconds and never past the deadline. Only then is the step done. A
+   response that is lost or refused is never sent again: the read decides
+   it.
+5. Ends at the deadline, when the customer's connector disconnects, or when
+   a stop or a newer fence cancels it. Ending closes the stream.
+
+| Outcome | Result |
+| --- | --- |
+| Deadline or disconnect, every command proven | `Succeeded`, with the commands. |
+| A command whose effect was not shown | `Failed` with `StepFailed`, with every command and which were proven. |
+| The server is no longer the admitted System, or its key is no longer the approved one | The command is not sent. The reply says the session ended and closes the stream. `Failed` with `DeviceIdentityMismatch`, `PublicKeyMismatch` or the Access refusal, with the commands sent before. |
+| Stop | The run's own result is stale. The stop settles the journal: a step journaled done was proven, and one not done is read once. |
+| The relay never held the route | `Failed`; nothing was sent. |
+| The worker started again in the same process | `Failed`, with what the earlier run sent: a session does not resume. |
+
+A transient Access refusal, such as an unreachable BMC, refuses that one
+command and keeps the session.
+
+### Publishing the connection
+
+The customer's connector needs the relay endpoint, the route and the gateway
+certificate's pin. The site reports the endpoint per Device. The route and
+pin exist only once the site's gateway made them, so the site publishes them
+as the operation's progress, on the path its final result takes. The hub
+never writes to the site, and the site never writes to the customer's
+project.
+
+1. The worker calls `Work.Publish` with phase `Dispatched` and evidence that
+   holds only `connection`: `route` and `gatewayPin`. The site stores it as a
+   progress result for the assignment, apart from its final result.
+2. Over the site API, `GET /v1/results` offers it beside final results.
+   Forgetting it deletes only the progress. Over the handoff, the cell writes
+   it to the assignment handoff's `observation.progress`. The hub reads it
+   from there and never answers it, and a site that lost its store never
+   adopts it as a result.
+3. The coordinator checks it with the kind's evidence check and records it
+   on the active operation as `activeOperation.progress`. Evidence it
+   refuses ends the operation `Failed` with `InvalidEvidence`.
+4. Custody's copy to status puts it in the operation's `status.evidence`
+   while it runs. The final result replaces it, and storing the final
+   result at the site deletes the progress.
+
+A later progress result of the same phase changes nothing. The Fleet
+provider for Metal reads `status.evidence.connection` and the site's relay
+endpoint to give the customer the session's connection details; see
+[Where the connection comes from](bmc-management-sessions.md#where-the-connection-comes-from).
+
+### A draining site
+
+A session can serve for up to an hour, which is longer than the site's
+default drain limit. A drain starts no new run, but starts a stop. A session
+still serving when the drain limit passes is cancelled and stores no result.
+The next site process finds it begun with no journal, so it never serves it
+again. A stop of it ends `Failed` with the outcome unknown, and the deadline
+ends it if nothing stops it.
+
+### Left to later work
+
+- The session gateway worker, which implements `site.Stopper`.
+- The session relay and the customer's connector.
+- The Metal API that creates sessions and copies the relay endpoint to
+  them.
+- A flag that sets a cell's relay endpoint.
+
+## Device disk wipes
+
+An install refuses `target-disk-member` when its target shares a
+filesystem, RAID set or volume group with another disk, and it never erases
+that other disk. `DeviceDiskWipe` clears the signatures of disks staff name
+by serial on one free server, so the next install can pass that check. One
+Fleet admin holding the wipe operator role orders it alone, as #632 decided
+in place of the second-person approval #627 chose, and the coordinator
+checks the wipe against Fleet's own record of the server instead. Release's `DeviceWipe` is unchanged: it cleans an allocation's
+disks under a cleaning policy on a network-boot site, and a hardware site
+has no worker for it.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `expectedSystemUUID`, the recorded system UUID; `installTarget`, the serial of the disk the next install writes; and `disks`, 1 to 8 serials. CEL requires `serviceRequest` and refuses `installTarget` among `disks`, and a serial cannot be a kernel path. |
+| Requester | The creator webhook sets `creator` to the caller, as it does for every operation, so the wipe records who ordered it. |
+| Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
+| Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. Only installations that ran count: admitted, and ended `Succeeded` or `Failed`. The newest is the latest to finish, then the latest created, then the last by name. When that install, or the newest succeeded one the check falls back to, names its disk another way than one drive serial, such as a path, a drive ID or several disks, the disk holding the installed OS is unknown, and `DiskWipeTargetMismatch` refuses the wipe. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
+| No install on record | When the Device has no install on record, the requester alone chooses the disks and the install target: nothing checks which drive the server booted from, because a new server's old OS is what the wipe exists to clear. The evidence's `bootEntry` shows when the disk the firmware booted from was wiped. |
+| Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. Discovery reads a System's Chassis drives only when its Storage lists none, so a BMC whose Storage lists some drives while others appear only under a Chassis leaves those others out of the record, and the install and the wipe both refuse them. Fleet keeps that rule: reading both would change the drive manifest existing allocations pinned and the disk count commissioning checks, and a drive a BMC lists in both places would become two drives with one serial, which both checks refuse. |
+| Snapshot | `serialNumber`, `systemID`, the requester's username and UID, and the evidence fields this coordinator reads: `wipeEvidenceBootRoot`, `wipeEvidenceBootEntry` and `wipeEvidenceDropped`. The worker takes who ordered the wipe from here, never from the site. |
+| Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, how many kinds each of those lists left out, the `bootEntry` of at most one disk, and the power at the end. `bootEntry` is four uppercase hex digits, the `Boot####` the firmware's first disk boot entry used when it started from that disk. Custody accepts evidence without it. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
+| Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
+
+### Identity limits
+
+The wipe records the authenticated caller as its requester, and no second
+person reviews it. The record names a person only as well as the role
+bindings do:
+
+- Bind the wipe operator role to personal accounts, one per person. A wipe
+  ordered from a shared or service account names that account, not who
+  ordered it.
+- Anyone allowed to impersonate a holder of the role can order a wipe that
+  records the holder as requester. The API server's audit log keeps the real
+  caller beside the impersonated one. Grant impersonation only to those who
+  may order wipes.
+- A person with two accounts that both hold the role orders wipes under
+  either name. Each wipe still names the account that ordered it.
+
+### Upgrading from v0.0.13
+
+A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
+Fleet upgrades no longer matches its admitted spec digest, because its spec
+named an approval, and it is refused. Let running wipes finish, or delete
+them, before upgrading, and order them again after.
+
+### A used server is remembered
+
+Under the [unverified handoff](../../config/README.md#unverified-handoff)
+setting, a server that nobody has held is bound without a wipe. A used server
+taken for a new one would show one customer's data to the next, so custody
+keeps a mark of its own, `DeviceCustody.spec.held`: the first allocation known
+to have held the server, and every system UUID, serial number and drive serial
+number it had while it was held.
+
+**What can remove the other records.** No retention, garbage collection or
+owner reference removes a `MachineAllocation`, `DeviceInstallation` or
+`DeviceWipe`. The allocator deletes an allocation only when it never held its
+server. Its release also deletes one that a crash left before its claim, and
+only when custody shows that no claim was made: custody is of the same Device,
+older than the allocation and without a mark, and no operation was admitted
+under the allocation. Any other such allocation stays as `Released`, which
+counts as use. No shipped role may delete an installation or a wipe, and only the
+Metal controller's role may delete an allocation. A cluster or project
+administrator can delete any of them, and so does deleting the namespace or the
+project. A `Device` that is `Retired` can be deleted by inventory editors and
+registered again, under its old name or a new one.
+
+**The mark.**
+
+- The claim writes it in the same update that names the holder.
+- Discovery adds what it learns while the allocation holds the server, such as
+  a replaced drive.
+- Nothing Fleet does removes it, not even a verified wipe. A server with a
+  verified wipe is bound with that wipe as proof, and the mark is not read.
+- Custody with a mark outlives its Device. The coordinator no longer deletes
+  it, and deleting it by hand leaves it `Terminating`. A Device registered again
+  under the same name takes it over, out of `Retired` if it was there. Custody
+  that is `Terminating` with a mark works like any other, so the name stays
+  usable. It goes only when a person removes its finalizer, and the mark goes
+  with it.
+
+**The check.** A server counts as used when a mark, an allocation, an
+installation or a wipe names its Device. It also counts when one of them shares
+its system UUID, its serial number or a drive, compared without regard to case.
+So registering it under another name does not hide it. A placeholder, such as
+`Default string` or a serial number of zeros only, identifies nothing: it
+matches no other server and counts as missing. A Device that lacks a
+system UUID or a serial number, or whose drives discovery has not read with a
+serial number each, counts as unknown. It is not bound, and an installation of
+an allocation that already has it waits.
+
+**Upgrading.** The coordinator marks servers that were used before this build
+from the records that still exist, at its first pass over each Device. A server
+whose records were all deleted before that cannot be recognized.
+
+**Rolling out.** Roll out the `DeviceCustody` definition before the manager.
+With an older definition the API server drops the mark, and the coordinator
+reports an error on every pass over such a Device until the definition is
+there. It still delivers that Device's operations, so customers who have a
+server are served. No physical server is claimed for an installation meanwhile,
+with a wipe or without: such a claim first asks the API server whether it would
+keep the mark and the [wipe's proof](#a-wipes-proof-follows-its-drives).
+
+**Rolling back.** Roll back the manager first, and the definition after it, so
+this manager never runs with a definition that drops marks. An earlier manager
+drops the mark from custody it writes, and deletes custody whose Device is gone.
+So delete no records or Devices while the manager is rolled back. The next
+manager marks the servers again from the records. It cannot restore a wipe's
+proof that was dropped, so it refuses new installations on a server that was
+claimed on that wipe until its next release.
+
+**Servers claimed before the upgrade.** The same refusal meets a server that an
+earlier manager claimed on a wipe, because that manager never recorded the
+proof. During a rolling upgrade an earlier manager that still leads also drops
+the proof from custody it writes. In both cases new installations on the server
+are refused until its next release.
+
+**Allocation-only customers are not covered.** An allocation-only customer
+reaches the server outside Fleet, and neither its bind nor its release wipes
+anything or looks for an earlier holder. So it can read what an earlier holder
+left on the drives. That is how
+[allocation-only binding](#reserved-capacity-and-allocation-only-binding)
+works: the provider reserves such a server for a project by hand, and must
+clean it first. An adopted server is not looked up either, because its disks
+hold its own consumer's data.
+
+**Limits.** The check covers one provider namespace. A server moved to another
+provider project starts there with no record. Deleting the provider namespace or
+project removes the marks with everything else, and waits until a person removes
+the finalizers of marked custody.
+
+**A server that is refused by mistake** needs a person. Someone who may write
+`DeviceCustody` checks the server's drives, and then removes the mark that the
+message names, and the old record if there is one.
+
+`TestAUsedServerIsRememberedWhenItsRecordsAreDeleted`,
+`TestTheClaimItselfMarksTheServer`,
+`TestAnUpgradeMarksServersThatWereUsedBefore`,
+`TestAnOlderDefinitionThatDropsTheMarkIsReported`,
+`TestACurrentCustomerIsServedWhileMarksAreDropped`,
+`TestAServerThatIsNotIdentifiedIsNeverTakenAsNew`,
+`TestAServerIsLookedUpAgainOnceItsDrivesAreRead`,
+`TestAMarkedServersNameStaysUsable`,
+`TestAUsedServerWhoseCustodyWasDeletedByHandIsOfferedAgain`,
+`TestAnAllocationThatNeverHeldItsDeviceIsDeleted` and
+`TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord` cover it.
+
+### A wipe's proof follows its drives
+
+A wipe proves a server clean only while its drives stay put. A drive can be
+moved into a server that a customer holds and back again, and the drive list
+then matches the wipe once more.
+
+- A claim on a wipe records that wipe in custody, as `spec.wipeProof`: its name
+  and fence, when it began and the serial number of each drive. No operation
+  replaces the record.
+- On each pass the coordinator looks up the drives of every such record, and of
+  every wipe that is a server's last result, in what discovery last read in the
+  servers that allocations hold. When one was read there after the wipe began,
+  it writes why to `spec.wipeProof.ended`. A wipe that is the last result also
+  turns into `Failed` there with reason `DriveMoved`. The `DeviceWipe` itself
+  keeps its status.
+- This is final, also when the drive is back and whatever runs on the server
+  later. Only a later wipe proves the server clean again.
+- A claim on a wipe, and the admission and dispatch of an installation, read the
+  record and make the same comparison with what is stored at that moment. An
+  installation is also refused when custody does not record the wipe that the
+  allocation names: after custody was lost and created again, after an earlier
+  manager wrote it, and on a server claimed on a wipe before the upgrade.
+- A refused operation's status says only that the server must be wiped, because
+  the customer reads it. What names another server, allocation, wipe or drive is
+  the refusal's `Detail`: the manager logs it, and custody keeps why a proof
+  ended.
+- A read from before the wipe changes nothing, so a drive that moved and was
+  then wiped in its new place passes.
+- With a `DeviceCustody` definition that drops the record, no server is claimed
+  on a wipe, no installation that rests on one is admitted, and the coordinator
+  reports an ended proof it could not keep.
+
+**The way back.**
+
+- **A server that a customer holds.** Its installations are refused, and its
+  power still works. Delete the Machine. Its release wipes the server again, and
+  that wipe replaces the ended proof.
+- **A free server.** There is no safe way back today. Only a release makes a
+  wipe that counts, and a server nobody holds has none. It stays out of use: its
+  capacity reads `Available` `False` with reason `WipeProofEnded`, and the
+  server status says the same. Do not edit custody to revive the proof. That
+  would hand the next customer a server nothing shows to be clean.
+- **Different hardware under the same name.** Custody, and so the ended proof,
+  follows the Device's name. A server registered under the name of a retired
+  Device whose proof ended reads `WipeProofEnded` although it never had that
+  drive. Give different hardware a new Device name.
+
+**What it cannot see.** Discovery reads each server every hour and keeps only
+its last read. These are not detected:
+
+- a drive that went into another server and left it between two reads of that
+  server;
+- a read that showed the drive, and was replaced by a later one while no
+  manager ran;
+- a drive in a held server whose storage discovery has not read, or whose
+  discovered system UUID differs from the one its Device records: the comparison
+  skips that server;
+- a drive that was used in a server Fleet does not know, or in another provider
+  namespace;
+- a drive that a BMC does not report, or reports with no serial number or a
+  placeholder.
+
+Whoever moves a drive out of a customer's server must wipe it before it goes
+into another one.
+
+`TestAnEndedProofOutlivesLaterOperations`,
+`TestTheNextReleaseReplacesAnEndedProof`,
+`TestAnOlderDefinitionThatDropsAWipesProofIsReported`,
+`TestAWipeProofDoesNotOutliveItsDrivesUseElsewhere`,
+`TestARefusedInstallationNamesNoOtherCustomersServer` and
+`TestAWipeProofEndsWhenAnotherHeldServerHadTheDrive` cover it.
+
+### The release wipe worker
+
+A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
+nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
+[release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
+each wipe with `UnsupportedKind`, as a site with no worker does.
+
+The worker boots the installer once in an
+[erase window](https-install-contract.md#erase-windows), with the steps it
+shares with the install worker under `devicewipe-` names. It refuses a plan
+before it sends anything when a drive has no serial number or size, shares its
+serial number with another, is not NVMe, or has any plan but overwrite with a
+full read back. The window serves only the boot MAC the snapshot records.
+
+**The installer writes nothing until it is let.** It finds each planned disk
+by serial number, refuses a server with a missing, extra, duplicated or
+resized disk, and posts `ready` with the disks it found under a random run
+name. The worker then checks, in this order, that:
+
+- the operation's fence is still the Device's highest, and it clears its own
+  boot override;
+- the BMC, over the connection pinned to the admitted key, still reports the
+  admitted system UUID and serial number, and the server on;
+- the window is still the one this operation opened, under its fence and boot
+  secret, and the installer still waits in it;
+- the disks the installer reported are exactly the planned ones, by serial
+  number and size.
+
+Only then does it authorize the erase. The authorization names the operation,
+the fence, the boot secret's digest and the run, and the endpoint takes it for
+no other. A report from another run, or from an earlier window, is refused.
+
+**The erase.** The installer overwrites one disk at a time with random data,
+flushes it, reads all of it back and compares. It checks the server's whole
+disk set again before each disk. Any difference or mismatch ends the erase.
+It posts its progress every minute, and starts no write later than five minutes
+after the last post the endpoint took. Data it wrote before that may still go
+from the server's memory to the drive, because it flushes a disk only once it
+wrote all of it. After the five minutes it pauses, and after 30 minutes without
+an accepted post it gives up. It also gives up 10 minutes before the operation's
+deadline, however long the server took to boot: the endpoint tells it the time
+left when it serves the config.
+
+**What the worker watches.** It reads the endpoint every 30 seconds and the
+BMC not at all, because some BMCs stop answering after about 780 reads of the
+System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see
+[how often Fleet reads the System](../operations/site-execution.md#how-often-fleet-reads-the-system).
+It gives up when the installer has posted nothing for 35 minutes.
+
+**The end.** On `erased` the worker shows the server off, reads its identity
+once more, closes the window and records each drive. While the BMC does not
+answer that identity read, the worker repeats it every 30 seconds for up to 10
+minutes, because a failure there throws away a finished erase. It also repeats
+an answer with no system UUID or no serial number, and one with the right system
+UUID, another serial number and no SKU, because the recorded serial number can be
+the SKU. An identity
+other than the admitted one fails the wipe at once. Any failure closes the
+window first, which stops an installer that is still writing, then clears the
+boot override and forces the server off. There are three exceptions. When the
+erase window was requested and never shown open, nothing was sent to the server,
+so its power is left as it is. When a newer
+operation holds the Device, the worker closes only its own window and sends the
+server nothing. When a site process that takes over a begun wipe refuses it,
+because the setting is off or the BMC's key differs, it also closes only the
+window.
+The result is `Failed`, its message says how many drives were finished and
+names the others by serial number, and the server stays held.
+
+**Restarts.** The next site process follows an erase that
+runs. One that finds the installer ready and not yet authorized makes every
+check above and then authorizes it. One that finds the server still booting
+ends the wipe as failed with no drive erased. That uses one of the release's
+three steps, and the release starts the next. One that finds no window reports the outcome unknown.
+
+A site sends its evidence only under an admission whose snapshot sets
+`wipeEvidenceDrives` to `accepted`, which shows that the coordinator reads
+`drives` and gave the wipe a deadline from its plan. It refuses any other wipe
+before it sends anything.
+
+### The disk wipe worker
+
+A hardware site registers `HTTPSWipe` under the HTTPS install's boot
+settings. It boots the installer once in a wipe window, with the steps the
+burn-in borrows from the install worker under `diskwipe-` names: record,
+window, enroll and power off when needed, arm, power on, the installer's
+written status with the server off, restore, final power off, an identity
+check, `diskwipe-remove-earlier-roots` when the site names earlier roots
+and the list holds one, and close. Any failure undoes as the burn-in does:
+it clears its own boot override, closes the window and forces the server
+off, and leaves the boot root.
+
+The wipe unblocks the install that runs after it, so it never removes the
+current boot root: on a BMC that applies a DELETE at the next boot, that
+would drop the root at the install's own boot. It removes the site's roots
+of earlier builds, with the server shown off, and never records a removal
+as waiting for a boot, since one DELETE drops only identical copies. The
+removal never fails the wipe. The evidence records what the list shows
+after it as `bootRoot`, `Removed`, `Absent` or `Kept`, and `bootRootReason`
+when it is `Kept`: `left for the install that follows` for the current
+root, and the reason when an earlier root may stay, a member cannot be
+identified, or the list cannot be read. Those other reasons are also in the
+`Succeeded` message. The site sends `bootRoot` and `bootRootReason` only
+when the admitted snapshot sets `wipeEvidenceBootRoot` to `accepted`, which
+this build's coordinator always does, because an earlier coordinator refuses
+evidence with fields it does not know. Custody takes evidence without
+`bootRoot`, a reason only with `Kept` and at most 512 bytes of it.
+
+The installer, on the wipe config:
+
+- checks the boot root and the system UUID, and requires the install target
+  on the server;
+- picks each disk by NVMe serial only, so boot media that is not NVMe is
+  never chosen, takes any logical block size, and refuses a read-only
+  disk (`wipe-disk-read-only`), removable media, the install target under any
+  serial, a disk mounted or used as swap, a disk with a stacked device or a
+  holder, one open in any process, and one the kernel will not open
+  exclusively;
+- reads the UEFI boot order and, when the first active disk entry whose
+  partition some disk carries starts from a disk being wiped, records that
+  entry's number as the disk's `bootEntry`. This is information only: an
+  unreadable boot order records nothing and refuses nothing;
+- reads every disk's signatures, then reads each disk's serial, size and
+  device number again just before its wipe and refuses one that changed;
+- addresses each disk and its partitions by device number: it finds the
+  partitions under `/sys/dev/block/<major>:<minor>` and wipes through
+  `/dev/block/<major>:<minor>`, which it creates because the installer runs
+  no udev, so a kernel name that moves to another disk after the re-check
+  cannot redirect the wipe;
+- runs `wipefs --all` on each partition and then the disk, re-reads the
+  partition table, reads the disk's serial, size and device number again,
+  failing `wipe-failed` when they changed, and reads the disk back with
+  `wipefs` and `blkid -p`, failing `wipe-signatures-remain` when any
+  signature is left;
+- keeps at most `min(32, 128 / (2 × disks))` signature kinds in each disk's
+  `found` and `removed` lists, so its largest status fits the 8 KiB limit and
+  a wipe that succeeded on disk can always be reported. `foundDropped` and
+  `removedDropped` count the kinds each list leaves out, and 0 means the list
+  is full. A record without a count does not say whether its list was trimmed.
+
+A refusal before any wipe posts `failed` with a `wipe-` code and changes no
+disk. Once a disk is wiped, a later refusal posts `wipe-refused-after-wipe`
+instead. That code, `wipe-failed` and `wipe-signatures-remain` may leave
+disks wiped or one partly wiped, and the `Failed` message says so. Their
+`failed` status lists the disks wiped so far, and the site records them in
+the `Failed` operation's evidence, which custody checks as it checks a
+success's. The site framework stores evidence with a `Failed` result when a
+worker returns `site.FailedWith`.
+
+### Rolling out the boot entry and the dropped counts
+
+Every reader of a wipe's result decodes it strictly, so a component from
+before `bootEntry`, or before `foundDropped` and `removedDropped`, refuses a
+status or evidence that carries them: the site's window status decoder,
+custody's evidence check and the endpoint's status check.
+
+The site sends `bootEntry` only when the admitted snapshot sets
+`wipeEvidenceBootEntry` to `accepted`, and the two counts only when it sets
+`wipeEvidenceDropped` to `accepted`. So a coordinator never gets evidence it
+refuses, whichever rolls first. Evidence under a snapshot without the key
+does not say whether there was a boot entry, or whether a list was trimmed.
+
+The snapshot does not cover the status the installer posts to the endpoint.
+An endpoint replica from before a field refuses it, and a refused written
+status leaves disks wiped with no record of them. An API server with the old
+`BootWindow` or `DeviceDiskWipe` CRD drops the field instead. Roll out in
+this order, and run no wipe until the last step is done:
+
+1. the CRDs, `DeviceDiskWipe` and `BootWindow`;
+2. the coordinator;
+3. the sites;
+4. the boot endpoint, with the installer it serves.
+
+This change moves the installer, and the endpoint refuses a window from a
+site that expects another installer than it serves. Between steps 3 and 4,
+wipes and installs therefore fail when the window opens, before anything
+reaches a server.
+
+## BMC resets
+
+Some BMCs stop answering for the System while their manager still answers. A
+restart of the manager recovers them and leaves the server running.
+`DeviceBMCReset` orders that restart as an operation, so it never overlaps an
+install, a wipe or a session, and each one stays on record with who ordered it
+and what the site saw.
+
+| Piece | Decision |
+| --- | --- |
+| Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung` and `method`, which is `Redfish` or `IPMI`. Without `method` the site resets over Redfish, and over IPMI if it allows IPMI and Redfish cannot send a reset. A BMC that answers nothing over Redfish gets an IPMI reset only when staff ask for `IPMI`. CEL requires `serviceRequest`. |
+| Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. A staff reset still expires after the 5 minutes every staff operation has. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
+| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a failed BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports, for the Device as it stands, `BMCSystemUnanswered`, or `BMCRedfishStuck` with `method: IPMI`. |
+| Site checks | A hardware site refuses a BMC address outside its [management networks](../operations/site-execution.md#bmc-management-networks) with `NotEnrolled`, before it reads the credential or sends anything over Redfish or IPMI. The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
+| Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise, or one IPMI cold reset. If the BMC refuses the `Manager.Reset` and the site allows IPMI, the cold reset follows. A reset the BMC may have acted on is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
+| Evidence | The method, whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
+| Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. `IPMIResetNotSent` when the IPMI login failed or the BMC refused the cold reset. |
+| Deadline | 15 minutes. |
+| Roles | The **device BMC reset operator** creates `DeviceBMCReset` and inherits the viewer. |
+
+**Custody.** A reset raises the fence as every operation does, but its result
+goes to `lastBMCResult`, not `lastResult`. `lastResult` keeps the last
+operation on the server itself, so a reset between a release's wipe and the
+next allocation does not void the wipe's clean handoff, and a customer's power
+state stays known. `lastResult` counts as current only while the fence is the
+one a BMC reset left: its own, or one more when the coordinator failed it. Any
+other raise of the fence makes `lastResult` stale.
+
+**Automatic resets.** The physical manager orders a reset itself when
+discovery reports `BMCSystemUnanswered` and its route names the server's model
+and BMC firmware under `bmcRecovery`. It is off for every other server:
+
+```yaml
+bmcRecovery:
+  - model: EXAMPLE-1U
+    firmware: ["1.2.3"]
+```
+
+Name a model and firmware only after a reset has recovered it on real
+hardware. The values are the ones discovery recorded for the System and its
+one Manager. Fleet resets the BMC of any such server of this cell, a customer's
+included, so check first that the host keeps its network through a reset. A BMC
+that shares a port with the host can drop it.
+
+Fleet matches both values exactly, so a BMC that words its model differently is
+not covered. The list is not a security boundary. The BMC reports its own model and firmware,
+so whoever controls a BMC can make it match an entry. The limit of two resets in
+24 hours is what bounds the effect.
+
+`ipmi: true` on an entry also allows [IPMI resets](../operations/site-execution.md#ipmi-resets)
+for that model. Fleet then resets over IPMI after a Redfish reset that did not
+bring the System back, and when the BMC refuses every Redfish request
+(`BMCRedfishStuck`). Without it Fleet orders Redfish resets only. The server's
+site must allow IPMI resets too. After an IPMI reset that did not help, or that
+the site could not send, Fleet orders no more resets until discovery has read
+the BMC again.
+
+- It orders none while another operation runs, and discovery must have seen
+  the hang after the last reset ended.
+- It orders one at most an hour after the last, and two in 24 hours. It counts
+  the reset records, staff resets included, so both limits hold across a
+  restart. Deleting a Device's reset records clears its count.
+- The reset sets `onlyIfHung`. If the BMC answers by the time the site runs it,
+  the site sends nothing and the reset ends `Failed` with `BMCAnswered`. If
+  discovery reads the BMC before custody admits the reset, it ends `Failed`
+  with `BMCNotHung`.
+- Both limits count only the reset records whose
+  `fleet.datumapis.com/device-uid` label holds the Device's UID. Custody ends a
+  reset without that UID `Failed` with `DeviceIdentityMismatch`, and neither
+  limit counts it. A reset with the UID can end with the same reason, for
+  example when the BMC reports another system. Both limits count such a reset.
+- For the limit of one reset an hour, the hour starts when the last reset
+  ends, whatever its outcome. For example, a reset that ends `BMCAnswered`, or
+  one that expired before custody admitted it, starts the hour again.
+- The limit of two resets in 24 hours does not count a cancelled reset, or one
+  that ends `BMCAnswered` or `BMCNotHung`. It counts each other reset that
+  ended in the last 24 hours, also one that sent nothing to the BMC. Examples
+  are a staff reset that custody refused with `SystemUUIDMismatch`, and one
+  that the site refused with `BMCBusy`.
+- Custody checks the hang itself, so the release controller's credential cannot
+  reset a healthy BMC. It does not check the model: only the manager reads
+  `bmcRecovery`.
+- The release controller's identity creates it. Its row queues, and it runs
+  ahead of an installation that waits for discovery, since that wait cannot
+  end while the BMC hangs. While it waits, it holds back operations queued after
+  it, for at most 15 minutes.
+- No BMC is reset while the manager is down.
+
+A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
+an operation starts. Those resets have their own limit and are not counted
+here.
+
+**What to watch.** `fleet_device_bmcs` counts Devices by observed model and BMC
+state: `Healthy`, `Hung`, `RedfishStuck` or `Unread`.
+`fleet_device_bmc_resets_ordered_total` counts automatic resets by model.
+Alert on `fleet_device_bmcs_recovery_exhausted` above zero: that many hung BMCs
+used up the limit and need a person. A Device's reset records and its
+`Discovered` condition show which one, and since when.
+
+**Limits.** Nothing limits how often staff order a reset, so a script that orders
+them must set its own limit. Fleet orders no automatic reset for a BMC that does
+not answer at all, because it cannot tell one from a broken network. Staff can
+order an IPMI reset for it. After a reset, discovery reads the BMC again on its
+own schedule, so an operation that waits for it starts up to one discovery
+interval later.
+
+**Rollout.** Apply the CRDs first, because custody needs `lastBMCResult`. Then
+roll the coordinator, then the sites. A site that does not know the kind
+refuses it with `UnsupportedKind` and sends nothing. Name a model under
+`bmcRecovery` only once every site runs a version that knows `onlyIfHung` and
+`method`. An older site ignores both, so it resets a BMC that answers again and
+tries Redfish where IPMI was asked for.
+
+**Rollback.** End every `DeviceBMCReset` before rolling the coordinator back,
+because an older one does not know the kind. An older coordinator also ignores
+`lastBMCResult`, so a server that was reset after its wipe needs a new wipe
+before its next allocation, and a customer's power state is unknown until the
+next power operation.
+
 ## Tests
 
 Run `task test:envtest`. It runs these tests with the race detector against
@@ -1601,6 +2836,9 @@ a real API server:
 | Customer power: an unset `powerState` leaving power unmanaged after an install until the Machine asks for `Off`, power under an allocation, waiting behind an installation, a newer request replacing a pending one, a request waiting through a discovery lapse | `TestCustomerPower` |
 | Power worker: one reset per action and its proof, sending nothing when already in the requested state, each refusal with nothing sent, a lost response, a request never applied, an unprovable restart, a swap after the command, a resumed worker, two workers for one assignment | `go test ./internal/site/powerwork` |
 | The BMC's reset time and the lab's power faults | `TestObserveReadsTheLastResetTime`; the lab adapter self-test |
+| Sessions: admission with the `ttl` as the deadline and the stop request outside the inputs, the wait for the discovered system and its ID in the snapshot, naming, waiting behind power, a pending session stopped or expired, a running session stopped on request and on release, a result at the old fence refused, the release's wipe waiting behind a stopping session, a silent site ending `Failed` at the deadline plus the skew margin, a deleted session stopped, evidence per profile, and the CEL rules | `TestManagementSessions`, `TestSessionInputs` |
+| Only the creator may stop a session, matched by username | `TestOnlyTheCreatorStopsASession`, `TestStandaloneCreatorPolicyAgainstAPIServer` |
+| A stop's assignment and inputs, and the relay endpoint from the serving site only | `go test ./internal/delivery` |
 
 Increment A has no site, so "nothing was sent" means custody admitted nothing
 and the fence did not rise. Increment D's phases prove it end to end, with the
@@ -1621,7 +2859,11 @@ Increment B's site tests run with `go test -race ./internal/site/...`:
 | Every pre-effect refusal, stale assignments, deadlines, result deletion, payload validation | `TestPreEffectRefusalsSendNothing`, `TestAStaleAssignmentIsRefusedAndStoresNothing`, `TestAWorkerStopsAtItsDeadline`, `TestResultsAreDeletedOnceTheCoordinatorAnswers`, `TestAssignmentValidation` |
 | One worker per assignment, final results, shutdown at each stage, an older worker that does not stop, a fence raised between journal and send | `TestARedeliveryWhileTheSameOperationRunsStoresNothing`, `TestACopyWaitingForTheLockReturnsTheStoredResult`, `TestAStoredResultSurvivesARedelivery`, `TestAWorkerStoppedFromOutsideStoresNoResult`, `TestAShutdownWhileWaitingForTheRunLockStoresNothing`, `TestAShutdownDuringTheChecksStoresNothing`, `TestANewerAssignmentThatCannotStopTheOlderWorkerSendsNothing`, `TestAFenceRaisedBetweenJournalAndSendStopsTheStep` |
 | Per-Device credentials, the fence report | `TestSecretCredentialsGetOnlyTheDevicesOwnSecret`, `TestReportGivesTheCoordinatorTheFenceSeen` |
-| Step payloads, the start-by window, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestALateStartIsStaleAndSendsNothing`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
+| Step payloads, identity separate from capabilities, a resumed worker that cannot reach the BMC | `TestAStepPayloadIsJournaledAndReadBack`, `TestIdentityIsSeparateFromInstallCapabilities`, `TestAResumedWorkerThatCannotReachTheBMCFails` |
+| The begun record: confirmed before the first effect and nothing sent without it; no record runs however old and ends `Stale` past the deadline; a record with no journal is recovered and never `Stale`; a stopped run resumes; a kind that may run twice runs again | `TestTheBegunRecordIsConfirmedBeforeTheFirstEffect`, `TestANeverBegunAssignmentRunsHoweverOld`, `TestABegunAssignmentWithNoJournalIsRecoveredNotRun`, `TestAStoppedRunResumesWhateverTheRecordSays`, `TestABegunKindThatMayRunTwiceRunsAgain` |
+| Stops: the run stopped and its journal settled, an unproven step, a run no process began, a run an earlier process began, a lost run of a stoppable kind never run again, a kind that cannot stop, a worker serving until its deadline, stop validation | `go test ./internal/site -run 'Stop|Serving|Lost'` |
+| Stops over each transport, a drain that still starts a stop, and the relay endpoint on the site API and the report handoff | `go test ./internal/site/siteapi`, `go test ./internal/coordination -run 'Stop|Drain|Relay'` |
+| The record on the handoff: written before the kind runs and kept by later writes; an unconfirmed write or a lost answer; another fence, operation, digest or cell ignored; a stopping or draining site; an operation created during a drain run by the next site; a begun one recovered by the next site; a site that lost its Lease | `go test ./internal/coordination -run 'Begun|Record|Drain|Lease|EarlierSite'` |
 | Install and wipe against a simulated BMC, one power-on per phase after an interruption in either phase, the power-off bound, fenced boot admission, bootstrap data the installer verifies on disk, bootstrap refused without a payload | `TestAWorkerInterruptedInTheDiskPhaseResumes`, `TestAServerThatNeverPowersOffEndsTheStep`, `TestInstallationRunsBothPhasesWithOneOnEach`, `TestWipeChecksTheEnrolledDisk`, `TestAnInterruptedWorkerResumesWithoutASecondOn`, `TestOnlyTheCurrentFenceHasAnOpenBootAdmission`, `TestTheInstallerVerifiesBootstrapDataOverRedfish`, `TestBootstrapWithoutAPayloadSendsNothing` |
 
 Increment C's tests run with `task test:envtest`, and the smoke runs with
@@ -1632,6 +2874,7 @@ Increment C's tests run with `task test:envtest`, and the smoke runs with
 | Allocation, a losing contender, a retried allocation, installation, reinstallation, release with a wipe, and reuse under a higher fence, against a real API server and a simulator site | `TestAllocateInstallReleaseReuse` |
 | Six allocators race for one Device; one allocation remains and custody names it | `TestConcurrentAllocatorsOneWinner` |
 | An allocation that never held its Device is deleted and the allocator selects again | `TestAnAllocationThatLostItsDeviceIsReplaced` |
+| A claim and a release of one allocation by two managers, in each order: the Device ends free once the allocation is over, stays held while it is live or once an operation ran, and no wipe is skipped | `TestAClaimForAReleasedAllocationFreesTheServer` |
 | The quota claim is named from the Machine and granted once; release is observed, not assumed | `TestTheQuotaClaimIsNamedFromTheMachineAndGrantedOnce`, `TestReleaseIsObservedNotAssumed` |
 | A reserved server goes only to its project, before and after a release; a reservation made after selection withdraws the allocation; an allocation-only server is bound only through its reservation and refuses installation; deleting its Machine returns the server and the quota with no wipe and no admission; the release is refused once an operation was admitted | `TestReservedCapacityGoesOnlyToItsProject`, `TestAReservationMadeAfterSelectionWithdrawsTheAllocation`, `TestAnAllocationOnlyServerIsBoundOnlyThroughItsReservation`, `TestReleasingAnAllocationOnlyMachineReturnsTheServerAndQuota`, `TestAnAllocationOnlyReleaseIsRefusedOnceAnOperationWasAdmitted`, `TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork`, `TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy` |
 | Removing or moving a reservation: kept by default; reclaimed under `Reclaim` when cleared, with the policy set in the same update, or moved, after which the new project binds the server; an ordinary-offering allocation untouched; a reservation put back before the release starts keeps the server; a started release finishes after a restart; an allocation-only reclaim wipes nothing; a refused reclaim says why; the reclaimed Machine reports `ReclaimedByProvider` and never binds again | `TestKeepRunningIsTheDefaultWhenAReservationIsRemoved`, `TestReclaimingInTheUpdateThatClearsTheReservationReleasesTheServer`, `TestReclaimingOnAMoveGivesTheServerToTheNewProject`, `TestAnAllocationNotMadeThroughAReservedOnlyOfferingIsNotReclaimed`, `TestAReservationPutBackBeforeTheReleaseStartsKeepsTheServer`, `TestAReclaimThatStartedFinishesAfterTheReservationIsPutBack`, `TestReclaimingAnAllocationOnlyServerWipesNothing`, `TestARefusedReclaimLeavesTheServerHeldAndSaysWhy`, `TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine`, `TestARemovedReservationUnderRetainKeepsTheMachineBound` |

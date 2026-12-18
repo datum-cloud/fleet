@@ -63,13 +63,14 @@ export function cabledEndpoints(cables: PhysicalRecord[]) {
 export const endpointKey = (endpoint: Pick<ReferencedEndpoint, 'kind' | 'name' | 'componentID' | 'position'>) => `${endpoint.kind}/${endpoint.name}/${endpoint.componentID}/${endpoint.position}`;
 
 export function hardwarePayload(kind: 'Device' | 'Cable' | 'DeviceClaim', values: InventoryFormValues, common: PhysicalRecord & { apiVersion: string }): Device | PhysicalRecord | DeviceClaim {
+  const readableModel = (catalog: HardwareFields['catalog']) => !!catalog && catalog.namespace === values.namespace && !!catalog.uid && !!catalog.resourceVersion && !!catalog.manufacturer?.uid && !!catalog.manufacturer.resourceVersion && namePattern.test(catalog.name) && namePattern.test(catalog.manufacturer.name);
   if (kind === 'DeviceClaim') {
     const location = values.planLocation;
-    if (!location?.uid || !location.resourceVersion || !['Facility', 'Rack'].includes(location.kind) || !namePattern.test(location.name) || !values.model?.trim() || [values.model, values.manufacturer, values.serial].some(value => (value?.length ?? 0) > 253)) throw new InventoryValidationError(422, 'Choose a recorded location and an expected hardware model.');
-    return { ...common, kind, spec: { displayName: values.displayName.trim(), lifecycle: 'Installation', expectedIdentity: { model: values.model.trim(), ...(values.manufacturer?.trim() && { manufacturer: values.manufacturer.trim() }), ...(values.serial?.trim() && { serial: values.serial.trim() }) }, placement: location.kind === 'Facility' ? { scope: 'Facility', facilityRef: { name: location.name } } : { scope: 'RackMembership', rackRef: { name: location.name } } } };
+    if (!location?.uid || !location.resourceVersion || !['Facility', 'Rack'].includes(location.kind) || !namePattern.test(location.name) || !readableModel(values.catalog) || (values.serial?.length ?? 0) > 253) throw new InventoryValidationError(422, 'Choose a recorded location and a hardware model from the catalog.');
+    return { ...common, kind, spec: { displayName: values.displayName.trim(), lifecycle: 'Installation', deviceTypeRef: { name: values.catalog!.name }, ...(values.serial?.trim() && { expectedSerial: values.serial.trim() }), placement: location.kind === 'Facility' ? { scope: 'Facility', facilityRef: { name: location.name } } : { scope: 'RackMembership', rackRef: { name: location.name } } } };
   }
   if (kind === 'Device') {
-    if (values.catalog && (values.catalog.namespace !== values.namespace || !values.catalog.uid || !values.catalog.resourceVersion || !values.catalog.manufacturer?.uid || !values.catalog.manufacturer.resourceVersion || !namePattern.test(values.catalog.name) || !namePattern.test(values.catalog.manufacturer.name))) throw new InventoryValidationError(422, 'Choose a readable hardware model in this namespace.');
+    if (values.catalog && !readableModel(values.catalog)) throw new InventoryValidationError(422, 'Choose a readable hardware model in this namespace.');
     if (!values.claim?.uid || !values.claim.resourceVersion || !namePattern.test(values.claim.name) || !values.model?.trim() || (!values.serial?.trim() && !values.systemUUID)) throw new InventoryValidationError(422, 'Choose a planned slot and enter a model and a serial or system UUID.');
     if (values.systemUUID && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(values.systemUUID)) throw new InventoryValidationError(422, 'Enter a valid lowercase system UUID.');
     if ([values.manufacturer, values.model, values.serial, values.assetTag].some(value => (value?.length ?? 0) > 253)) throw new InventoryValidationError(422, 'Hardware fields must be at most 253 characters.');
@@ -94,6 +95,7 @@ export async function validateHardwareReferences(kind: 'Device' | 'Cable' | 'Dev
     const location = await readInventoryReference<PhysicalRecord>(snapshot.kind, values.namespace, snapshot.name, operation);
     operation.assertCurrent();
     if (!location || location.metadata.uid !== snapshot.uid || location.metadata.resourceVersion !== snapshot.resourceVersion || location.metadata.deletionTimestamp) throw new InventoryValidationError(409, 'The location changed. Review the planned slot.');
+    await validateCatalogReference(values, operation);
     return;
   }
   if (kind === 'Device') {
@@ -101,15 +103,7 @@ export async function validateHardwareReferences(kind: 'Device' | 'Cable' | 'Dev
     const claim = await readInventoryReference<DeviceClaim>('DeviceClaim', values.namespace, snapshot.name, operation);
     operation.assertCurrent();
     if (!claim || claim.metadata.uid !== snapshot.uid || claim.metadata.resourceVersion !== snapshot.resourceVersion || claim.metadata.deletionTimestamp) throw new InventoryValidationError(409, 'The planned slot changed. Review it before saving.');
-    if (values.catalog) {
-      const selected = values.catalog;
-      const model = await readInventoryReference<PhysicalRecord>('DeviceType', values.namespace, selected.name, operation);
-      operation.assertCurrent();
-      if (selected.namespace !== values.namespace || model.metadata.namespace !== values.namespace || model.metadata.name !== selected.name || model.metadata.uid !== selected.uid || model.metadata.resourceVersion !== selected.resourceVersion || model.metadata.deletionTimestamp || model.spec.manufacturerRef?.name !== selected.manufacturer.name) throw new InventoryValidationError(409, 'The hardware models changed. Refresh and review the selection.');
-      const manufacturer = await readInventoryReference<PhysicalRecord>('Manufacturer', values.namespace, selected.manufacturer.name, operation);
-      operation.assertCurrent();
-      if (manufacturer.metadata.namespace !== values.namespace || manufacturer.metadata.name !== selected.manufacturer.name || manufacturer.metadata.uid !== selected.manufacturer.uid || manufacturer.metadata.resourceVersion !== selected.manufacturer.resourceVersion || manufacturer.metadata.deletionTimestamp) throw new InventoryValidationError(409, 'The hardware models changed. Refresh and review the selection.');
-    }
+    if (values.catalog) await validateCatalogReference(values, operation);
     return;
   }
   for (const lane of values.cableLanes ?? []) for (const endpoint of [lane.a!, lane.b!]) {
@@ -120,4 +114,15 @@ export async function validateHardwareReferences(kind: 'Device' | 'Cable' | 'Dev
     const component = components?.find(item => item.id === endpoint.componentID);
     if (!component || !isTermination(component) || component.positions === undefined || endpoint.position > component.positions) throw new InventoryValidationError(409, 'An endpoint position is no longer recorded.');
   }
+}
+
+/** The selected hardware model and its manufacturer are still the versions the form showed. */
+async function validateCatalogReference(values: InventoryFormValues, operation: InventoryOperation) {
+  const selected = values.catalog!;
+  const model = await readInventoryReference<PhysicalRecord>('DeviceType', values.namespace, selected.name, operation);
+  operation.assertCurrent();
+  if (!model || selected.namespace !== values.namespace || model.metadata.namespace !== values.namespace || model.metadata.name !== selected.name || model.metadata.uid !== selected.uid || model.metadata.resourceVersion !== selected.resourceVersion || model.metadata.deletionTimestamp || model.spec.manufacturerRef?.name !== selected.manufacturer.name) throw new InventoryValidationError(409, 'The hardware models changed. Refresh and review the selection.');
+  const manufacturer = await readInventoryReference<PhysicalRecord>('Manufacturer', values.namespace, selected.manufacturer.name, operation);
+  operation.assertCurrent();
+  if (!manufacturer || manufacturer.metadata.namespace !== values.namespace || manufacturer.metadata.name !== selected.manufacturer.name || manufacturer.metadata.uid !== selected.manufacturer.uid || manufacturer.metadata.resourceVersion !== selected.manufacturer.resourceVersion || manufacturer.metadata.deletionTimestamp) throw new InventoryValidationError(409, 'The hardware models changed. Refresh and review the selection.');
 }

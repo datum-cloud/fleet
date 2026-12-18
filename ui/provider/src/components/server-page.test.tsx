@@ -1,0 +1,219 @@
+// The Server page (slice 6): its header and cards answer "what is it, and is
+// it OK?" from one page, for a healthy server, one needing action, one in use
+// and one Fleet has no summary for; a Device that is not a server keeps the Device
+// page. Summaries are the preview's own (summaries.json, derived by Fleet's
+// projector), so nothing here computes a verdict.
+import type { ReactNode } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HEALTH_WORDS, SERVER_PAGE, STAGES } from '../../../shared/wording';
+import { PhysicalInventory } from './physical-inventory';
+import { serverDetail } from './server-page';
+import type { DetailView } from './inventory-record-detail';
+import { PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
+import { FIXTURE_INVENTORY_CAPACITIES, FIXTURE_INVENTORY_OFFERING } from '../lib/fixtures';
+import { FIXTURE_ALLOCATIONS } from '../lib/machine-fixtures';
+import { fixtureInventory } from '../lib/inventory-fixtures';
+import { SERVER_STATUS_QUERY_KEY, SUMMARY_MAX_AGE_MS, type RawServerStatus } from '../lib/server-status';
+import { fixtureServerStatuses } from '../lib/server-status-fixtures';
+import { toMachineCapacity, toMachineOffering } from '../types';
+import { OPERATIONS_QUERY_KEY, type OperationRecord } from '../lib/operations';
+import { FIXTURE_QUALIFICATION, fixtureOperations } from '../lib/operation-fixtures';
+
+const BASE = '/plugins/metal/inventory';
+const HEALTHY = 'example-srv-a02-03';
+const NEEDS_ACTION = 'example-srv-a01-05';
+const IN_USE = 'example-srv-a01-01';
+const NO_SUMMARY = 'example-srv-a03-01';
+
+// The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
+const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
+
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[] } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
+  client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
+  client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
+  client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
+  client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
+  if (operations) client.setQueryData(OPERATIONS_QUERY_KEY, { records: operations, unreadable: [] });
+  // The host labels a project "Organization / Project".
+  client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-alpha'], 'Example Org / Alpha');
+  client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-bravo'], 'Example Org / Bravo');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Not found' }, { status: 404 })));
+  const query = `?kind=Device&record=${name}&namespace=default${tab ? `&tab=${tab}` : ''}`;
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`${BASE}${query}`]}><PhysicalInventory inventory={fixtureInventory()} /></MemoryRouter></QueryClientProvider>);
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+const card = (name: string) => within(screen.getByTestId(`fleet-plugin-server-${name}`));
+const fact = (scope: ReturnType<typeof card>, label: string) => scope.getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement;
+const badges = () => screen.getByTestId('fleet-plugin-server-badges');
+const W = SERVER_PAGE;
+const C = W.cards;
+
+describe('Server page: header and cards', () => {
+  it('reads a healthy, free server as Offered and OK, with nothing to do and no holder', () => {
+    show(HEALTHY);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Compute a02-03');
+    expect(badges()).toHaveTextContent(new RegExp(`^${STAGES.find(stage => stage.key === 'offered')!.staff}${HEALTH_WORDS.ok.staff}$`));
+    expect(fact(card('health'), C.health.health)).toHaveTextContent('Free for any project with an offering for its pool.');
+    expect(screen.queryByTestId('fleet-plugin-server-next')).toBeNull();
+    expect(fact(card('lifecycle'), W.who.holder)).toHaveTextContent(/^No one$/);
+    expect(card('lifecycle').queryByText(W.who.customer, { selector: 'dt' })).toBeNull();
+  });
+
+  it('reads a server that needs action with its reason and one next step', () => {
+    show(NEEDS_ACTION);
+    expect(badges()).toHaveTextContent(HEALTH_WORDS['needs-action'].staff);
+    expect(fact(card('health'), C.health.health)).toHaveTextContent("The management controller's TLS key has not been approved.");
+    expect(screen.getByTestId('fleet-plugin-server-next')).toHaveTextContent('Approve the BMC key');
+  });
+
+  it('names the customer, project and Machine of a server in use, with links', () => {
+    show(IN_USE);
+    const lifecycle = card('lifecycle');
+    expect(fact(lifecycle, C.lifecycle.stage)).toHaveTextContent(/^In use/);
+    expect(fact(lifecycle, W.who.holder)).toHaveTextContent(/^Customer$/);
+    expect(fact(lifecycle, W.who.customer)).toHaveTextContent(/^Example Org$/);
+    expect(lifecycle.getByRole('link', { name: 'Alpha' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha');
+    expect(lifecycle.getByRole('link', { name: 'web-01' }).getAttribute('href')).toContain('machine=web-01');
+    expect(fact(lifecycle, W.who.allocation)).toHaveTextContent('Active');
+    // The reason reads the project by its label, as the Servers page does.
+    expect(fact(card('health'), C.health.health)).toHaveTextContent('Used by web-01 in Example Org / Alpha');
+  });
+
+  it('fills Identity, Location, Power and health, Network, Hardware and Firmware from the Device and its discovery', () => {
+    show(IN_USE);
+    const identity = card('identity');
+    expect(fact(identity, C.identity.serial)).toHaveTextContent(/^SYNTH-EX-/);
+    expect(fact(identity, C.identity.assetTag)).toHaveTextContent(/^EX-ASSET-/);
+    expect(identity.queryByRole('link', { name: /Installed hardware/ })).toBeNull();
+    expect(fact(card('hardware'), C.hardware.cores)).toHaveTextContent(/^\d+ cores · \d+ threads · \d+ sockets$/);
+    const location = card('location');
+    expect(fact(location, C.place.rack).querySelector('a')).not.toBeNull();
+    expect(fact(location, C.place.units)).toHaveTextContent(/^U\d+/);
+    expect(location.getByRole('link', { name: C.place.elevation })).toBeInTheDocument();
+    const health = card('health');
+    expect(fact(health, C.health.power)).toHaveTextContent(/^On · observed/);
+    expect(fact(card('firmware'), C.firmware.bmc)).toHaveTextContent(/^7\.10\.30/);
+    expect(card('firmware').getByTestId('fleet-plugin-server-missing')).toHaveTextContent('Not recorded: BIOS, NIC');
+    expect(fact(location, C.place.plannedSlot).querySelector('a')).not.toBeNull();
+    expect(fact(location, C.place.depth)).toHaveTextContent(/depth/);
+    const network = card('network');
+    expect(fact(network, C.network.bmcAddress)).toHaveTextContent(/^https:\/\/192\.0\.2\./);
+    const ports = within(network.getByRole('table', { name: C.network.ports })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
+    expect(ports[0]).toMatch(/^Ethernet 0.*Leaf a01 › swp1/);
+    expect(screen.queryByRole('region', { name: SERVER_PAGE.hardware.uplinks })).toBeNull();
+  });
+
+  it('reads Not recorded for what Fleet does not record, never an empty value', () => {
+    show('example-srv-a03-01');
+    const health = card('health');
+    for (const label of [C.health.power, C.health.lastCheck]) expect(fact(health, label)).toHaveTextContent(C.notRecorded);
+    expect(card('hardware').getByTestId('fleet-plugin-server-missing')).toHaveTextContent(/^Not reported: CPU, Cores, Memory/);
+    expect(card('hardware').queryByText(C.hardware.cpu, { selector: 'dt' })).toBeNull();
+  });
+
+  it('lists the newest operations on this server, with the action of a power operation', () => {
+    show(FIXTURE_QUALIFICATION.device, { operations: fixtureOperations(Date.now()) });
+    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
+    expect(rows.length).toBe(2);
+    expect(rows.some(row => /Power cycle/i.test(row) && row.includes('Succeeded'))).toBe(true);
+    expect(card('operations').getByRole('link', { name: C.operations.all })).toHaveAttribute('href', '/plugins/metal/operations');
+  });
+
+  it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {
+    show(NO_SUMMARY);
+    expect(badges()).toHaveTextContent(new RegExp(`${HEALTH_WORDS.unknown.staff}$`));
+    expect(fact(card('lifecycle'), C.lifecycle.stage)).toHaveTextContent(W.records.hint);
+    expect(screen.queryByTestId('fleet-plugin-server-next')).toBeNull();
+  });
+
+  it('keeps the holder and Machine the records show when the summary goes stale, marked as from records', () => {
+    const old = fixtureServerStatuses(Date.now() - SUMMARY_MAX_AGE_MS - 60_000);
+    show(IN_USE, { summaries: old });
+    expect(badges()).toHaveTextContent(HEALTH_WORDS.unknown.staff);
+    expect(fact(card('lifecycle'), W.who.holder)).toHaveTextContent(`Customer · ${W.records.hint}`);
+    expect(card('lifecycle').getByRole('link', { name: 'web-01' })).toBeInTheDocument();
+    expect(fact(card('lifecycle'), C.lifecycle.stage)).toHaveTextContent(/^In use/);
+    const sale = screen.getByTestId('fleet-plugin-device-usage').querySelector('[data-from="records"]');
+    expect(sale).toHaveTextContent(new RegExp(`^In use · ${HEALTH_WORDS.unknown.staff} · ${W.records.hint}$`));
+  });
+});
+
+describe('Server page: header', () => {
+  it('offers only Power: no sale, edit, refresh or More', () => {
+    show(HEALTHY);
+    const actions = within(screen.getByTestId('fleet-plugin-server-actions'));
+    // The power control is the only thing the action group holds (it renders nothing while power is not offered).
+    for (const button of actions.queryAllByRole('button')) expect(button).toHaveTextContent(/^Power/);
+    const header = within(screen.getByTestId('fleet-plugin-server-header'));
+    for (const name of ['Edit record', 'More server actions', 'Put up for sale', 'Take off sale', 'Refresh inventory']) expect(header.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByText(/Managed elsewhere/)).toBeNull();
+  });
+});
+
+describe('Server page: cards below the top cards', () => {
+  it('has no tabs, and keeps History and Records collapsed at the bottom until opened', () => {
+    show(HEALTHY);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-server-history')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: C.history.title }));
+    expect(within(screen.getByTestId('fleet-plugin-server-history')).getByRole('region', { name: /^History/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: C.records.title }));
+    expect(card('records').getByText(W.overview.device, { selector: 'dt' }).nextElementSibling).toHaveTextContent(HEALTHY);
+    const order = [...screen.getByTestId('fleet-plugin-server-cards').querySelectorAll('[role="region"][data-testid^="fleet-plugin-server-"]')].map(region => region.getAttribute('data-testid'));
+    expect(order.slice(-2)).toEqual(['fleet-plugin-server-history-card', 'fleet-plugin-server-records']);
+  });
+
+  it('marks a port two Cables name as Records disagree, and an uncabled port as Not recorded', () => {
+    const ports = () => within(card('network').getByRole('table', { name: C.network.ports })).getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell').map(cell => cell.textContent));
+    const view = show(IN_USE);
+    expect(ports()[1]).toContain('Records disagree');
+    view.unmount();
+    show(HEALTHY);
+    expect(ports().map(row => row.join(' '))).toEqual(expect.arrayContaining([expect.stringContaining(W.hardware.notRecorded)]));
+  });
+
+  it('follows each PSU to its feed and PDU outlet, leaving out a draw no collector reports', () => {
+    show(IN_USE);
+    const power = within(card('power-feeds').getByRole('table', { name: C.powerFeeds.title }));
+    expect(power.getAllByRole('columnheader').map(cell => cell.textContent)).not.toContain(W.hardware.draw);
+    const rows = power.getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell').map(cell => cell.textContent));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.some(([, , outlet]) => / › /.test(outlet ?? ''))).toBe(true);
+    expect(screen.queryByRole('region', { name: W.hardware.sensors })).toBeNull();
+  });
+});
+
+describe('Device page for a Device that is not a server', () => {
+  it('gets the device header and cards: no server cards, no tabs', () => {
+    show('example-leaf-a01');
+    expect(screen.queryByTestId('fleet-plugin-server-header')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-server-cards')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-server-actions')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-device-header')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-device-cards')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).toBeNull();
+  });
+});
+
+describe('Server page: issue Review links', () => {
+  const view = (management: unknown): DetailView => ({
+    summary: undefined,
+    issues: [{ id: 'claim', text: 'a', tab: 'location' }, { id: 'nic', text: 'b', tab: 'hardware' }, { id: 'none', text: 'c' }],
+    primary: null,
+    tabs: [],
+    parts: { management: management as ReactNode },
+  });
+  const links = (management: unknown) => serverDetail({} as never, {} as never, view(management)).issues.map(issue => issue.href);
+
+  it('links to the discovery card only when it renders', () => {
+    expect(links('management')).toEqual(['#fleet-server-location', '#fleet-server-discovery', undefined]);
+    expect(links(undefined)).toEqual(['#fleet-server-location', undefined, undefined]);
+  });
+});

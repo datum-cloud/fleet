@@ -1,0 +1,13 @@
+BootCurrent: 0008
+Timeout: 1 seconds
+BootOrder: 0008,0005,0000,0004,0002,0003,0006,0007,0001
+Boot0000* Ubuntu	HD(1,GPT,12345678-1234-4234-8234-123456789abc,0x800,0x219800)/File(\EFI\ubuntu\shimx64.efi)
+Boot0001* UEFI: Built-in EFI Shell	VenMedia(5023b95c-db26-429b-a648-bd47664c8012)..BO
+Boot0002* (B17/D0/F0) UEFI PXE IPv4 Nvidia Network Adapter - AA:BB:CC:DD:EE:01(MAC:AABBCCDDEE01)	PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.00.0.0.0,0,0)..BO
+Boot0003* (B17/D0/F1) UEFI PXE IPv4 Nvidia Network Adapter - AA:BB:CC:DD:EE:02(MAC:AABBCCDDEE02)	PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x1)/MAC(aabbccddee02,1)/IPv4(0.0.0.00.0.0.0,0,0)..BO
+Boot0004* Redfish	PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.00.0.0.0,0,0)/Uri(https://192.0.2.10/b/example.efi)
+Boot0005* Fleet Talos	HD(1,GPT,aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee,0x800,0x41a800)/File(\EFI\boot\BOOTX64.efi)
+Boot0006* (B17/D0/F0) UEFI HTTP IPv4 Nvidia Network Adapter - AA:BB:CC:DD:EE:01(MAC:AABBCCDDEE01)	PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.00.0.0.0,0,0)/Uri()..BO
+Boot0007* (B17/D0/F1) UEFI HTTP IPv4 Nvidia Network Adapter - AA:BB:CC:DD:EE:02(MAC:AABBCCDDEE02)	PciRoot(0x1)/Pci(0x1,0x1)/Pci(0x0,0x1)/MAC(aabbccddee02,1)/IPv4(0.0.0.00.0.0.0,0,0)/Uri()..BO
+Boot0008* Fleet Talos	HD(1,GPT,aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee,0x800,0x41a800)/File(\EFI\boot\BOOTX64.efi)
+Boot0009* Talos Linux UKI	HD(1,GPT,aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee,0x800,0x41a800)/File(\EFI\boot\BOOTX64.efi)

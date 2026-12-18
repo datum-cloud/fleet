@@ -280,6 +280,10 @@ func TestIdentityComparison(t *testing.T) {
 		"serial differs":        {status: observe(with(func(s *inventory.ObservedSystem) { s.SerialNumber = "SYNTHETIC-0009" })), want: metav1.ConditionFalse, reason: ReasonSerialMismatch},
 		"model differs":         {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "Example 2U" })), want: metav1.ConditionFalse, reason: ReasonModelMismatch},
 		"model is not a word":   {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "Example 1UX" })), want: metav1.ConditionFalse, reason: ReasonModelMismatch},
+		"space inside model":    {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "EX -100-T" })), identity: inventory.DeviceIdentity{Model: "EX-100-T", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionTrue, reason: ReasonMatched},
+		"spaced model differs":  {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "EX -100-U" })), identity: inventory.DeviceIdentity{Model: "EX-100-T", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionFalse, reason: ReasonModelMismatch},
+		"space in spec model":   {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "EX-100-T" })), identity: inventory.DeviceIdentity{Model: "EX -100-T", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionTrue, reason: ReasonMatched},
+		"prefix and space":      {status: observe(with(func(s *inventory.ObservedSystem) { s.Model = "PowerFamily EX 100" })), identity: inventory.DeviceIdentity{Model: "EX100", Serial: "SYNTHETIC-0001"}, want: metav1.ConditionFalse, reason: ReasonModelMismatch},
 		"picks by serial":       {status: observe(other, base), want: metav1.ConditionTrue, reason: ReasonMatched},
 		"uuid differs":          {status: observe(other), identity: inventory.DeviceIdentity{Model: "Example 1U", SystemUUID: base.UUID}, want: metav1.ConditionFalse, reason: ReasonSystemUUIDMismatch},
 		"uuid then serial":      {status: observe(with(func(s *inventory.ObservedSystem) { s.SerialNumber = "X" })), identity: inventory.DeviceIdentity{Model: "Example 1U", Serial: "SYNTHETIC-0001", SystemUUID: base.UUID}, want: metav1.ConditionFalse, reason: ReasonSerialMismatch},
@@ -305,11 +309,14 @@ func TestIdentityComparison(t *testing.T) {
 
 // harness is a reconciler over a fake Milo client that records every write.
 type harness struct {
-	r      *Reconciler
-	c      client.Client
-	bmc    *fakeBMC
-	now    time.Time
-	writes []string
+	r         *Reconciler
+	c         client.Client
+	bmc       *fakeBMC
+	now       time.Time
+	writes    []string
+	statusErr error
+
+	custodyGets int
 }
 
 func newHarness(t *testing.T, objects ...client.Object) *harness {
@@ -352,6 +359,9 @@ func newHarness(t *testing.T, objects ...client.Object) *harness {
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 			record(sub + " patch")
+			if h.statusErr != nil {
+				return h.statusErr
+			}
 			return c.SubResource(sub).Patch(ctx, o, p, opts...)
 		},
 	}).Build()

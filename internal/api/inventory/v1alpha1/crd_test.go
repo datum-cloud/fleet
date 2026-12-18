@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	strictyaml "sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/redfish"
 )
 
 var (
@@ -63,8 +65,8 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 
 func TestInventoryCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
-	if len(crds) != 10 || crds["PowerPanel"] == nil || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
-		t.Fatalf("got %d CRDs, want seven physical kinds, Site and two catalog kinds", len(crds))
+	if len(crds) != 11 || crds["DeviceHostReport"] == nil || crds["PowerPanel"] == nil || crds["Manufacturer"] == nil || crds["DeviceType"] == nil || crds["Site"] == nil || crds["DeviceClaim"] == nil || crds["Device"] == nil {
+		t.Fatalf("got %d CRDs, want seven physical kinds, Site, two catalog kinds and DeviceHostReport", len(crds))
 	}
 	for kind, crd := range crds {
 		if crd.Spec.Group != GroupVersion.Group || crd.Name != crd.Spec.Names.Plural+"."+GroupVersion.Group || crd.Spec.Scope != extensionsv1.NamespaceScoped {
@@ -150,9 +152,9 @@ func syntheticClaim() DeviceClaim {
 		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "DeviceClaim"},
 		ObjectMeta: metav1.ObjectMeta{Name: "rack-01-u12", Namespace: "fleet-system"},
 		Spec: DeviceClaimSpec{
-			Lifecycle:        ClaimInstallation,
-			ExpectedIdentity: ExpectedIdentity{Manufacturer: "Example Vendor", Model: "Example 1U"},
-			Placement:        Placement{Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-01"}, Position: 12, Height: 1, Face: "front"},
+			Lifecycle:     ClaimInstallation,
+			DeviceTypeRef: LocalReference{Name: "example-1u"},
+			Placement:     Placement{Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-01"}, Position: 12, Height: 1, Face: "front"},
 		},
 	}
 }
@@ -205,7 +207,8 @@ func TestClaimDoesNotRequireSerialOrInventHeight(t *testing.T) {
 
 func TestInvalidClaimsAreRejected(t *testing.T) {
 	for name, mutate := range map[string]func(*DeviceClaim){
-		"missing model":     func(c *DeviceClaim) { c.Spec.ExpectedIdentity.Model = "" },
+		"missing model":     func(c *DeviceClaim) { c.Spec.DeviceTypeRef.Name = "" },
+		"malformed model":   func(c *DeviceClaim) { c.Spec.DeviceTypeRef.Name = "Example 1U" },
 		"missing lifecycle": func(c *DeviceClaim) { c.Spec.Lifecycle = "" },
 		"unknown lifecycle": func(c *DeviceClaim) { c.Spec.Lifecycle = "Slot" },
 		"missing scope":     func(c *DeviceClaim) { c.Spec.Placement.Scope = "" },
@@ -264,21 +267,65 @@ func TestInvalidDevicesAreRejected(t *testing.T) {
 	}
 }
 
-func TestBMCEndpointsWithAHostAndPortAreAdmitted(t *testing.T) {
+func TestBMCEndpointsDiscoveryCanContactAreAdmitted(t *testing.T) {
 	for _, endpoint := range []string{
-		"https://192.0.2.100",
-		"https://192.0.2.100/",
+		"https://192.0.2.100:443",
+		"https://192.0.2.100:443/",
 		"https://192.0.2.100:8443",
-		"https://bmc.example.invalid",
-		"https://bmc.example.invalid:443/",
-		"https://[2001:db8::1]",
-		"https://[2001:db8::1]:443",
+		"https://10.0.0.1:1",
+		"https://255.255.255.255:65535",
 	} {
 		device := syntheticDevice()
 		device.Spec.BMC.Endpoint = endpoint
 		if errs := admit(t, "Device", object(t, device), nil); len(errs) > 0 {
 			t.Errorf("%s rejected: %v", endpoint, errs)
 		}
+		if _, err := redfish.ParseEndpoint(endpoint); err != nil {
+			t.Errorf("%s admitted but discovery refuses it: %v", endpoint, err)
+		}
+	}
+}
+
+func TestBMCEndpointsDiscoveryRefusesAreRejected(t *testing.T) {
+	for _, endpoint := range []string{
+		"https://192.0.2.100",
+		"https://192.0.2.100/",
+		"https://bmc.example.invalid",
+		"https://bmc.example.invalid:443/",
+		"https://[2001:db8::1]",
+		"https://[2001:db8::1]:443",
+		"https://[::ffff:192.0.2.1]:443",
+		"https://192.0.2.256:443",
+		"https://192.0.2.01:443",
+		"https://192.0.2.100:0",
+		"https://192.0.2.100:65536",
+		"https://192.0.2:443",
+	} {
+		device := syntheticDevice()
+		device.Spec.BMC.Endpoint = endpoint
+		if errs := admit(t, "Device", object(t, device), nil); len(errs) == 0 {
+			t.Errorf("%s admitted", endpoint)
+		}
+	}
+}
+
+func TestStoredBMCEndpointOutsideTheRuleStillUpdates(t *testing.T) {
+	stored := syntheticDevice()
+	stored.Spec.BMC.Endpoint = "https://bmc.example.invalid"
+	unchanged := stored
+	unchanged.Spec.DisplayName = "Example server"
+	if errs := admit(t, "Device", object(t, unchanged), object(t, stored)); len(errs) > 0 {
+		t.Fatalf("update keeping a stored endpoint rejected: %v", errs)
+	}
+	moved := stored
+	moved.Spec.BMC = &BMC{Endpoint: "https://bmc-2.example.invalid"}
+	if errs := admit(t, "Device", object(t, moved), object(t, stored)); len(errs) == 0 {
+		t.Fatal("update to another endpoint discovery refuses admitted")
+	}
+	fixed := stored
+	fixed.Spec.BMC = &BMC{Endpoint: "https://192.0.2.100:443"}
+	if errs := admit(t, "Device", object(t, fixed), object(t, stored)); len(errs) > 0 {
+		t.Fatalf("update to an IPv4 endpoint rejected: %v", errs)
 	}
 }
 
@@ -309,7 +356,7 @@ func TestEditsDoNotNeedARecordingTimestamp(t *testing.T) {
 		t.Fatalf("claim edit rejected: %v", errs)
 	}
 	device := syntheticDevice()
-	device.Spec.BMC.Endpoint = "https://192.0.2.101"
+	device.Spec.BMC.Endpoint = "https://192.0.2.101:443"
 	if errs := admit(t, "Device", object(t, device), object(t, syntheticDevice())); len(errs) > 0 {
 		t.Fatalf("device edit rejected: %v", errs)
 	}
@@ -445,7 +492,7 @@ func discoveredDevice() Device {
 			Inventory: &ObservedInventory{ObservedAt: at, Endpoint: "https://192.0.2.100:443",
 				Managers: []ObservedManager{{ID: "BMC", Model: "Example BMC", FirmwareVersion: "1.0", NetworkInterfaces: nic}},
 				Systems: []ObservedSystem{{ID: "1", UUID: "00000000-0000-4000-8000-000000000001", Model: "Example 1U", SerialNumber: "SYNTHETIC-0001",
-					PowerState: "On", NetworkInterfaces: nic}}},
+					PowerState: "On", NetworkInterfaces: nic, Processors: &ObservedProcessors{Model: "Example CPU", Sockets: 2, Cores: 64, Threads: 128}, MemoryMiB: 524288}}},
 		},
 		Conditions: []metav1.Condition{{Type: ConditionDiscovered, Status: metav1.ConditionTrue, Reason: "InventoryRead", Message: "read", LastTransitionTime: at}},
 	}
@@ -462,6 +509,9 @@ func TestDeviceStatusSchema(t *testing.T) {
 		"mac not canonical": func(d *Device) {
 			d.Status.Discovery.Inventory.Systems[0].NetworkInterfaces[0].MACAddress = "00-00-5E-00-53-01"
 		},
+		"too many sockets":     func(d *Device) { d.Status.Discovery.Inventory.Systems[0].Processors.Sockets = 65 },
+		"negative memory":      func(d *Device) { d.Status.Discovery.Inventory.Systems[0].MemoryMiB = -1 },
+		"memory over 64 TiB":   func(d *Device) { d.Status.Discovery.Inventory.Systems[0].MemoryMiB = 67108865 },
 		"condition reason":     func(d *Device) { d.Status.Conditions[0].Reason = "" },
 		"duplicate conditions": func(d *Device) { d.Status.Conditions = append(d.Status.Conditions, d.Status.Conditions[0]) },
 	} {
@@ -487,6 +537,10 @@ func TestDeviceStatusSchema(t *testing.T) {
 	pruning.Prune(device, structural, true)
 	if _, ok := device["status"].(map[string]any)["identity"]; ok {
 		t.Fatal("status identity was not pruned")
+	}
+	system := device["status"].(map[string]any)["discovery"].(map[string]any)["inventory"].(map[string]any)["systems"].([]any)[0].(map[string]any)
+	if system["processors"] == nil || system["memoryMiB"] == nil {
+		t.Fatalf("processor and memory summaries were pruned: %v", system)
 	}
 }
 

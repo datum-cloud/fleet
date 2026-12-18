@@ -220,6 +220,9 @@ type Cluster struct {
 func (c *Cluster) GetClient() client.Client { return c.client }
 func (c *Cluster) GetCache() cache.Cache    { return c.FakeCache }
 
+// GetAPIReader reads the backing client, which no cache sits in front of.
+func (c *Cluster) GetAPIReader() client.Reader { return c.client }
+
 // GetFieldIndexer is a no-op: indexes are installed on the backing client
 // when the Project is built (see Index).
 func (c *Cluster) GetFieldIndexer() client.FieldIndexer { return noopIndexer{} }

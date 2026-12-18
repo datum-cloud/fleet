@@ -41,7 +41,7 @@ def good(label):
         record.update(SENT_NOTHING)
     if label == 'neg-firmware-trust':
         record.update(loaderRequests=0, admittedAt='2026-12-06T11:18:30Z', finishedAt='2026-12-06T11:39:40.123456789Z')
-    if label in ('neg-site-restart', 'neg-endpoint-restart'):
+    if label == 'neg-site-restart':
         record.update(RESTART)
     return record
 
@@ -74,7 +74,7 @@ def effects(certificates, kinds):
 
 
 PREPARED = steps.PREPARE_STEPS + ['install-power-on']
-AMI = ['refused:owner-guid-missing', 'added:owner-guid']
+AMI = steps.ROOT_EFFECTS
 check('a prepared install passes', steps.prepare_problems(PREPARED, effects(AMI, ['ForceOff', 'On', 'On'])) == [])
 for name, evidence, certificates, kinds in (
         ('evidence without the enrollment', PREPARED[:1] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
@@ -83,6 +83,7 @@ for name, evidence, certificates, kinds in (
         ('evidence that does not name the owner GUID', [PREPARED[0], 'install-enroll-root'] + PREPARED[2:], AMI, ['ForceOff', 'On', 'On']),
         ('no enrollment', PREPARED, [], ['ForceOff', 'On', 'On']),
         ('an enrollment without the owner GUID retry', PREPARED, ['added'], ['ForceOff', 'On', 'On']),
+        ('a root left enrolled', PREPARED, AMI[:2], ['ForceOff', 'On', 'On']),
         ('a second retry', PREPARED, AMI[:1] + AMI, ['ForceOff', 'On', 'On']),
         ('no power-off', PREPARED, AMI, ['On', 'On']),
         ('a power-off after power-on', PREPARED, AMI, ['On', 'ForceOff', 'On']),
@@ -103,6 +104,24 @@ for key in SENT_NOTHING:
 check('neg-secure-boot rejects a message that names a change to the server',
       steps.cause_problem('neg-secure-boot', dict(secure, message=secure['message'] + '; the worker powered the server off before failing, and that is not undone')) is not None)
 check('neg-secure-boot rejects another refusal', steps.cause_problem('neg-secure-boot', dict(secure, message='another boot override or HTTP boot URI is pending')) is not None)
+trust = dict(good('neg-firmware-trust'), enrollments=[])
+returned = dict(trust, resets=['On', 'ForceOff'], message=trust['message'] + '; ' + steps.POWER_RETURN)
+check('neg-firmware-trust takes the power-off after an empty fetch window', steps.power_problem('neg-firmware-trust', returned, True) is None)
+check('neg-firmware-trust takes a clause after the worker\'s note',
+      steps.power_problem('neg-firmware-trust', dict(returned, message=returned['message'] + ': the fetch window ended'), True) is None)
+check('the worker\'s power-return note is the one the Go worker writes',
+      '"%s"' % steps.POWER_RETURN in (root / 'internal/site/redfishwork/httpsinstall.go').read_text())
+for name, bad in (('a power-off before the power-on', dict(returned, resets=['ForceOff', 'On', 'ForceOff'])),
+                  ('an enrollment', dict(returned, enrollments=['added:owner-guid'])),
+                  ('no power-off after the power-on', dict(returned, resets=['On'])),
+                  ('a power-off without the worker\'s note', dict(returned, message=trust['message'])),
+                  ('a second power-on', dict(returned, resets=['On', 'ForceOff', 'On']))):
+    check('neg-firmware-trust rejects ' + name, steps.power_problem('neg-firmware-trust', bad, True) is not None)
+uuid = dict(good('neg-wrong-uuid'), enrollments=[], resets=['On'])
+check('neg-wrong-uuid takes one power-on', steps.power_problem('neg-wrong-uuid', uuid, False) is None)
+check('neg-wrong-uuid rejects a power-off after the power-on', steps.power_problem('neg-wrong-uuid', dict(uuid, resets=['On', 'ForceOff']), False) is not None)
+check('neg-wrong-uuid rejects the worker\'s power-return note',
+      steps.power_problem('neg-wrong-uuid', dict(uuid, message=uuid['message'] + '; ' + steps.POWER_RETURN), False) is not None)
 check('window events count opens and what stays open',
       steps.window_events(['x', '{"event":"window-opened","window":"a"}', '{"event":"window-opened","window":"b"}', '{"event":"window-closed","window":"a"}', '{"route":"loader","at":"y"}']) == (2, 1))
 check('window events on a quiet log', steps.window_events(['boot: listening']) == (0, 0))
@@ -118,7 +137,7 @@ check('neg-firmware-trust rejects a failure long after the fetch window expired'
       steps.cause_problem('neg-firmware-trust', dict(trust, finishedAt='2026-12-06T12:10:00Z')) is not None)
 check('neg-firmware-trust rejects missing times', steps.cause_problem('neg-firmware-trust', dict(trust, finishedAt=None)) is not None)
 
-for label in ('neg-site-restart', 'neg-endpoint-restart'):
+for label in ('neg-site-restart',):
     for key, bad in (('arms', 2), ('decoyUnchanged', False), ('overrideCleared', False), ('reportRequests', 1),
                      ('targetWritten', False), ('debianRoot', False), ('reportFilesLeft', None),
                      ('reportFilesLeft', [steps.REPORT_FILES[0]]), ('postFaultTargetRoutes', []),
@@ -130,6 +149,21 @@ for label in ('neg-site-restart', 'neg-endpoint-restart'):
     for key in RESTART:
         check('%s rejects missing %s' % (label, key),
               steps.cause_problem(label, {k: v for k, v in good(label).items() if k != key}) is not None)
+
+ACROSS = {'phase': 'Succeeded', 'reason': None, 'message': None, 'firstBoot': {'rootDiskSerial': steps.TARGET['diskSerial'], 'imageDigest': 'sha256:' + 'a' * 64},
+          'faultAt': '2026-12-06T11:19:30Z', 'admittedAt': '2026-12-06T11:18:30Z', 'endpointStarts': 1, 'arms': 1, 'windowsOpened': 1, 'windowsLeftOpen': 0, 'windowRecords': 0,
+          'decoyUnchanged': True, 'overrideCleared': True, 'targetWritten': True, 'postFaultTargetRoutes': ['install-status', 'report']}
+check('an install across an endpoint restart verifies', steps.restart_problem(ACROSS, 'sha256:' + 'a' * 64) is None)
+check('an install across an endpoint restart verifies with requests the new process answered 503', steps.restart_problem(dict(ACROSS, postFaultTargetRoutes=['other', 'install-status', 'report', 'report']), None) is None)
+for key, bad in (('phase', 'Failed'), ('endpointStarts', 0), ('endpointStarts', 2), ('arms', 2), ('windowsOpened', 2), ('windowsLeftOpen', 1), ('windowRecords', 1), ('windowRecords', None),
+                 ('decoyUnchanged', False), ('overrideCleared', False), ('targetWritten', False), ('faultAt', None), ('postFaultTargetRoutes', []),
+                 ('postFaultTargetRoutes', ['install-status']), ('postFaultTargetRoutes', ['report']), ('firstBoot', {}),
+                 ('firstBoot', {'rootDiskSerial': 'another', 'imageDigest': 'sha256:' + 'a' * 64})):
+    check('an install across an endpoint restart rejects %s=%r' % (key, bad), steps.restart_problem(dict(ACROSS, **{key: bad}), 'sha256:' + 'a' * 64) is not None)
+check('an install across an endpoint restart rejects another image', steps.restart_problem(ACROSS, 'sha256:' + 'b' * 64) is not None)
+for key in ('endpointStarts', 'arms', 'windowsOpened', 'windowsLeftOpen', 'windowRecords', 'decoyUnchanged', 'overrideCleared', 'targetWritten', 'postFaultTargetRoutes'):
+    check('an install across an endpoint restart rejects missing %s' % key, steps.restart_problem({k: v for k, v in ACROSS.items() if k != key}, None) is not None)
+check('the lost-window message is no negative\'s cause', not any('restarted or lost' in m for _, messages in steps.CAUSES.values() for m in messages))
 
 check('routes skips non-JSON lines and events',
       steps.routes(['boot: listening', '{"route": "loader", "at": "x"}', '{"event": "window-opened"}', '{"route": "report", "at": "y"}', '[1]']) == ['loader', 'report'])

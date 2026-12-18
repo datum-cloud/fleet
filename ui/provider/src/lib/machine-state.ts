@@ -9,7 +9,7 @@
 
 import { findCondition, type Condition } from '../../../shared/conditions';
 import type { Machine as RawMachine } from '../../../shared/fleet-api';
-import { MACHINE_WORDS, REASON_WORDS, RECLAIMED_REASON, machineWordKey, reclaimedCondition as reclaimedIn, type MachineWordKey } from '../../../shared/wording';
+import { AWAITING_DELIVERY_REASON, MACHINE_WORDS, REASON_WORDS, RECLAIMED_REASON, machineWordKey, reclaimedCondition as reclaimedIn, type MachineWordKey } from '../../../shared/wording';
 import { type MachineCapacity, type MachineOffering, type MachineProfile, type OfferingAssignment } from '../types';
 import { projectRef, sameConsumer } from './capacity-state';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -25,6 +25,7 @@ export type MachineStateKind =
   | 'ReleaseUnproven'
   | 'Reclaimed'
   | 'Waiting'
+  | 'AwaitingDelivery'
   | 'OfferingNotFound'
   | 'NoGrant'
   | 'Suspended'
@@ -48,6 +49,7 @@ export const STATE_KIND_LABEL: Record<MachineStateKind, string> = {
   ReleaseUnproven: MACHINE_WORDS['release-unproven'].staff,
   Reclaimed: MACHINE_WORDS.reclaimed.staff,
   Waiting: MACHINE_WORDS.waiting.staff,
+  AwaitingDelivery: MACHINE_WORDS['awaiting-delivery'].staff,
   OfferingNotFound: 'Offering not found',
   NoGrant: 'No access grant',
   Suspended: 'Offering suspended',
@@ -114,6 +116,8 @@ export interface MachineStateInput {
   loading?: boolean;
   /** How a bound server is named; the capacity's name by default. */
   serverLabel?: (capacity: MachineCapacity | undefined, allocation: AllocationRecord) => string;
+  /** Whether Fleet's summary says that the release of a server has stopped. */
+  releaseStopped?: (capacity: MachineCapacity) => boolean;
 }
 
 const MACHINE_UID_LABEL = 'fleet.datumapis.com/machine-uid';
@@ -252,14 +256,14 @@ function providerCause(input: MachineStateInput, offering: MachineOffering | und
     return { kind: 'OfferingNotFound', label: 'Offering not found', attention: 'conflict', reason: `No offering is named ${className}.`, next: { text: 'Open Offerings', to: 'offerings' } };
   }
   if (!offering || !assignments) return undefined;
-  // A reserved-only offering needs no assignment: a server reserved for the project grants it.
+  // A reserved-only offering needs no assignment: a server reserved for the project that it can use grants it.
   const reserved = holdsByReservation(offering, project, input.capacities);
   if (reserved === undefined && offering.reservedOnly) return undefined;
   // An assignment Fleet reads as granting nothing (a bad mode or audience) counts as none.
   const applicable = applicableAssignments(assignments, offering.name, project).filter((a) => !a.grantsNothing);
   if (applicable.length === 0 && !reserved) {
     if (offering.reservedOnly) {
-      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and no server in ${offering.capacityPool ?? 'its pool'} is reserved for this project.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
+      return { kind: 'NoGrant', label: 'No server reserved for this project', attention: 'conflict', reason: `${offering.label} is sold only with a reservation, and this project has no reserved server in ${offering.capacityPool ?? 'its pool'} that it can use.`, next: { text: `Reserve a server in ${offering.capacityPool ?? 'its pool'}`, to: 'capacity', pool: offering.capacityPool } };
     }
     return { kind: 'NoGrant', label: 'No access grant for this project', attention: 'conflict', reason: `No access grant opens ${offering.label} to this project or to all consumer projects.`, next: { text: `Grant ${offering.label}`, to: 'offerings', offering: offering.name } };
   }
@@ -321,7 +325,8 @@ export function machineState(input: MachineStateInput): MachineState {
         next: serverStep(allocation, capacity, server),
       });
     }
-    return result({ kind: 'Releasing', label: on(MACHINE_WORDS.releasing.staff, '') ?? MACHINE_WORDS.releasing.staff, short: MACHINE_WORDS.releasing.staff, attention: undefined, reason: 'Deleted; Fleet is releasing and wiping its server.' });
+    const stopped = capacity && allocation.status?.phase !== 'Released' && input.releaseStopped?.(capacity);
+    return result({ kind: 'Releasing', label: on(MACHINE_WORDS.releasing.staff, '') ?? MACHINE_WORDS.releasing.staff, short: MACHINE_WORDS.releasing.staff, attention: undefined, reason: stopped ? 'Deleted, but the release of its server has stopped. The server stays held.' : 'Deleted; Fleet is releasing and wiping its server.' });
   }
   // Final: the Machine is never bound again, so it waits for no server and no step offers to bind it.
   const reclaimed = reclaimedCondition(machine);
@@ -349,6 +354,11 @@ export function machineState(input: MachineStateInput): MachineState {
   }
 
   const reason = accepted?.status === 'False' ? accepted.reason : bound?.status === 'False' ? bound.reason : undefined;
+  // A planned server reserved for the project is not delivered yet: a wait, never a fault.
+  if (accepted?.status === 'True' && reason === AWAITING_DELIVERY_REASON) {
+    const pool = offering?.capacityPool;
+    return result({ kind: 'AwaitingDelivery', label: MACHINE_WORDS['awaiting-delivery'].staff, attention: undefined, reason: bound?.message || REASON_WORDS[AWAITING_DELIVERY_REASON].staff!.sentence, ...(pool && { next: { text: `See servers in ${pool}`, to: 'capacity' as const, pool } }) });
+  }
   const waiting = (!!reason && WAITING_REASONS.has(reason)) || (accepted?.status === 'True' && !bound?.reason);
   if (waiting) {
     const fits = (c: MachineCapacity) => fitsAny([profile], profiles && new Map(profiles.map((p) => [p.name, p.spec])), c.hardware);

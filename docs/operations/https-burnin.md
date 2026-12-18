@@ -117,8 +117,9 @@ spec:
 ```
 
 - `burnIn.image.digest` is the digest of the burn-in image's `SHA256SUMS`,
-  which the site's boot endpoint derives from the image it serves. A plan
-  that pins another image is refused when the run opens its window.
+  which the site's boot endpoint derives from the images it holds. A plan
+  that pins an image the endpoint does not hold is refused when the run
+  opens its window.
 - `burnIn.duration` is whole seconds from 1 minute to 30 minutes. The API
   refuses a longer one: `an HTTPSBootBurnIn runs from 1 minute to 30 minutes`.
 - `inspection` is what the BMC must report before anything boots. `cpu.cores`
@@ -192,18 +193,21 @@ disk may begin to boot for a few seconds before the worker forces it off,
 and for up to the full 10-minute wait when the setting never applies; a
 burn-in does not overwrite that disk. The power on follows the server's own
 boot order, so one that puts a network entry first may boot whatever the
-site's network serves it. A setting that never applies is tried again, with
-another power on and 10-minute wait, by every later operation; nothing caps
-the retries. A worker stopped from outside, by a site shutdown or a newer
-operation, skips the undo, so a server it powered on may stay on until the
-next operation for the Device powers it off. Those steps take from 17
-minutes 35 seconds to 25 minutes 30 seconds at their bound, counting
+site's network serves it. A setting that did not apply is held as an
+install holds it: no later install or burn-in powers the server on for it
+again until its BIOS settings change or a person removes the hold, across
+site restarts, as
+[Preparing the firmware](https-install.md#preparing-the-firmware) says. A
+worker stopped from outside, by a site shutdown or a newer operation, skips
+the undo, so a server it powered on may stay on until the
+next operation for the Device powers it off. Those steps take from 18
+minutes 5 seconds to 26 minutes at their bound, counting
 preparing the server, and the deadline does not grow for them, so the worker
 refuses, with nothing sent, a run whose deadline no longer leaves them, the
 run and 17 minutes for the report. A server that is off with the root
-enrolled fits if the worker starts within about 10 minutes of admission; a
-running server with the root enrolled, within about 4 minutes; a running
-server with no root, within about 2 minutes 30 seconds.
+enrolled fits if the worker starts within about 9 minutes 30 seconds of
+admission; a running server with the root enrolled, within about 3 minutes
+30 seconds; a running server with no root, within about 2 minutes.
 
 ## The sequence
 
@@ -244,29 +248,34 @@ says so in the operation's message.
   own window and sends the BMC nothing more, because the newer operation may
   be driving the server. The message begins `a newer operation superseded
   this burn-in`. The newer operation owns the server's power from there.
-- **A late restart that cannot reach the boot endpoint.** A site process
-  that starts more than 2 minutes after admission asks the endpoint for the
-  window for up to 2 minutes. If the endpoint never answers, the worker
-  cannot know whether an earlier process sent the server anything, so it
-  powers nothing off. The message says `the server's power and boot override
-  were not verified, and a burn-in window may stay open until it expires`.
-  Check the server's power state and boot override on its BMC, power it off
-  if it is on, and wait for the window to expire before commissioning
-  again: at most 60 minutes after it opened.
-- **A late restart after the endpoint lost the window.** The endpoint and
-  the site both restarted, or the window's report time passed. The run ends
-  `Stale`, and the worker sends nothing. The image may still be running: it
+- **A restart that cannot reach the boot endpoint.** A new site process
+  that finds the burn-in's begun record and no journal asks the endpoint
+  for the window for up to 2 minutes. If the endpoint never answers, the
+  worker cannot know what the earlier process sent the server, so it powers
+  nothing off. The message says `the server's power and boot override were
+  not verified, and a burn-in window may stay open until it expires`. Check
+  the server's power state and boot override on its BMC, power it off if it
+  is on, and wait for the window to expire before commissioning again: at
+  most 60 minutes after it opened.
+- **A restart after the endpoint lost the window.** The endpoint and the
+  site both restarted, or the window's report time passed. The worker reads
+  the server and sends nothing. The run ends `StepFailed` with the outcome
+  unknown whatever the server shows, and `DeadlineExceeded` after the
+  deadline. It never ends `Stale`: the site recorded that it began the
+  burn-in, so a server that is off with no override pending may still have
+  run the image. A server that is on may still be running it, and the image
   powers the server off by itself no later than the plan's duration plus 15
   minutes after it started. Check the server's power state after that time
   and power it off if it is still on.
 
-- **An early restart that cannot reach the boot endpoint.** A site process
-  that starts within 2 minutes of admission asks the endpoint once. If the
-  endpoint does not answer, the run ends `TargetUnsupported` and the worker
-  sends nothing, though an earlier process may already have powered the
-  server on. The image powers the server off by itself no later than the
-  plan's duration plus 15 minutes after it started. Check the server's
-  power state after that time and power it off if it is still on.
+A site process that restarts never runs a burn-in again that an earlier
+process began. It reads the begun record the site wrote to the cluster
+before the burn-in's first effect: see
+[the begun record](site-execution.md#the-begun-record). A burn-in with no
+record was begun by no site process. It runs once a site process is up,
+however long ago it was admitted, and ends `Stale` with nothing sent if its
+deadline passed first. So a commissioning created while the site was
+rolling out runs after the rollout.
 
 ## Outcomes
 
@@ -279,30 +288,30 @@ status:
   phase: Succeeded
   evidence:
     result: Passed
-    serialNumber: SRV031
-    systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
+    serialNumber: EXAMPLE-SERVER-001
+    systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
     burnIn:
       method: HTTPSBootBurnIn
       workloadDigest: sha256:<burn-in SHA256SUMS>
       result: Passed
       redfishOff: true
-      startedAt: "2026-12-07T10:04:11Z"
-      completedAt: "2026-12-07T10:14:19Z"
+      startedAt: "2030-01-01T10:04:11Z"
+      completedAt: "2030-01-01T10:14:19Z"
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 41
       httpsBoot:
-        bootURI: https://203.0.113.10/boot/v1/b/<redacted>/ipxe.efi
-        sourceAddress: 10.20.0.31
+        bootURI: https://203.0.113.10/b/[redacted].efi
+        sourceAddress: 198.51.100.31
         restored: true
         overrideConsumed: true
         powerAfter: "Off"
     steps:
       - name: netburnin-window
-        completedAt: "2026-12-07T10:01:02Z"
+        completedAt: "2030-01-01T10:01:02Z"
       # ... one entry per step above
 ```
 
@@ -341,8 +350,8 @@ status:
       result: Failed
       redfishOff: true
       report:
-        systemUUID: f4ae43d8-9887-01df-d311-debf4ad6466b
-        sourceAddress: 10.20.0.31
+        systemUUID: 0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021
+        sourceAddress: 198.51.100.31
         cpus: 128
         testedBytes: 270582939648
         passes: 12
@@ -388,7 +397,7 @@ status:
 | Cause | Message begins |
 | --- | --- |
 | A hang, a machine check or a lost network | `the burn-in image stopped reporting and sent no verdict` |
-| The boot endpoint restarted | `the boot endpoint restarted or lost the burn-in window` |
+| The window was deleted, or another one was opened under its key | `the boot endpoint no longer holds the burn-in window this operation opened` |
 | The site restarted mid-run | `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in` |
 | The same site process ran the operation twice | `an earlier run of this burn-in was interrupted, and a burn-in is never resumed` |
 | The endpoint did not serve the boot behind a failure | `the burn-in window holds a failure the endpoint did not serve the burn-in image for` |
@@ -398,6 +407,19 @@ status:
 | The image did not run | `the burn-in image did not run the burn-in (wrong-server):` with the image's code and what it means |
 | A pass on fewer CPUs than the plan's cores | `the burn-in reported 96 CPUs loaded, under the 128 this plan requires` |
 | A pass over less than a quarter of the plan's memory | `the burn-in reported 12Gi tested, under the 128Gi this plan requires` |
+
+When firmware never fetched the loader and the Device records a primary
+interface MAC, the message also says which NIC firmware's HTTP boot used.
+Some BMCs bind an `HttpBootUri` arm to the first NIC whatever the operation
+asked for, as the [HTTPS install](https-install.md) describes. The worker
+reads the System's `BootOptions` at each poll of the fetch window until it
+finds the option whose `UefiDevicePath` carries this window's loader URL,
+the loader is served or the window ends, and journals that option's MAC as
+`netburnin-arm NIC`. A bound NIC other than the primary interface is named
+with both MACs. A BMC that lists no such option, or fails the read, gets
+`the BMC listed no HTTP boot option for this window's loader, so the NIC
+firmware booted from is unknown`. This is a diagnosis, never a refusal: the
+other NIC may reach the boot network too.
 
 An image that did not run tested nothing, so its code says nothing about the
 server's hardware:
@@ -489,8 +511,12 @@ Nothing new. The burn-in uses the four `FLEET_HTTPS_BOOT_*` settings an
 [install](https-install.md#configuring-a-site) uses, the same boot root and
 the same evidence token.
 
-The site Deployment's termination grace period is 150 seconds, so a site
-that is stopped has time to undo a run.
+A site that is asked to stop lets a running burn-in finish for up to 30
+minutes, then cancels it and gives it 150 seconds to undo the run. The site
+Deployment's termination grace period, 1980 seconds, covers both. A
+commissioning created during the stop is not started by the stopping
+process: the next one runs it. See
+[rollouts and restarts](site-execution.md#rollouts-and-restarts).
 
 The boot endpoint must serve the burn-in image. The published endpoint image
 carries it at `/boot/burnin`, and the endpoint serves it from there with no
@@ -500,16 +526,24 @@ burn-in image, refuses every burn-in window, and each run ends
 `MediaWindowRefused`. The bundle's Deployment names the directory, so there
 an image without a burn-in image refuses to start instead.
 
+A plan pins one burn-in image by digest. The endpoint serves it when its
+image holds that digest, as its own burn-in image or as one carried from
+an earlier build, so a commission in flight goes on across a rollout that
+changes the burn-in image; see
+[a rollout to another image](https-install.md#a-rollout-to-another-image).
+
 ## Tested offline
 
 `internal/site/redfishwork/httpsburnin_test.go` runs the worker against a
 fake BMC and a fake endpoint: the pass from a powered-on server with no root
 enrolled, the refusals that send nothing, the unknown outcomes including
 both coverage floors, the failed verdicts, the final power off, a site that
-restarts with an empty store long after admission and a worker stopped from
-outside, each of which leaves the server off, a worker that lost its fence,
-which closes its window and sends the BMC nothing, and a late start that
-cannot reach the endpoint. `internal/custody/httpsburnin_test.go` covers
+restarts with an empty store and finds the begun record and a worker
+stopped from outside, each of which leaves the server off, a worker that
+lost its fence, which closes its window and sends the BMC nothing, a
+restart that cannot reach the endpoint, a burn-in no site process began,
+which runs however old it is and ends `Stale` past its deadline, and one
+found begun with no window, which is never `Stale`. `internal/custody/httpsburnin_test.go` covers
 admission and every evidence rule, and
 `cmd/fleet-multiplane/httpsinstall_test.go` the site wiring.
 
@@ -529,8 +563,9 @@ task multiplane:https-burnin-acceptance
 and also builds the burn-in image for the run's lab root. The endpoint
 serves it beside the installer, and the site is given no burn-in setting. The endpoint is started with no
 digest flag and must name the lab's digests in its `serving` event.
-`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the negatives; it defaults to all
-six. A failed phase writes the lab's logs to `evidence/https-burnin`.
+`FLEET_HTTPS_BURNIN_NEGATIVES` narrows the phases that follow the positive
+run; it defaults to all seven, of which `endpoint-restart` is not a
+negative. A failed phase writes the lab's logs to `evidence/https-burnin`.
 
 | Phase | Proves |
 | --- | --- |
@@ -540,8 +575,8 @@ six. A failed phase writes the lab's logs to `evidence/https-burnin`.
 | `neg-secure-boot` | Target A is powered on, holds no boot root and reports Secure Boot on: refused with no certificate POST, no reset, no boot PATCH and no window, and the capacity the positive run prepared is no longer `Prepared` |
 | `neg-wrong-uuid` | The guest's SMBIOS UUID differs: the image refuses to run with `wrong-server`, so `Failed` with no verdict, the server off, and the capacity not `Prepared` |
 | `neg-other-image` | The endpoint serves the same files under another digest: `MediaWindowRefused`, nothing reaches the server, and the capacity is not `Prepared` |
-| `neg-site-restart` | The site process is stopped while the image runs, more than 2 minutes after admission, and starts again with an empty store: it finds the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
-| `neg-endpoint-restart` | The endpoint restarts once the image reports `running`: `Failed` with the outcome unknown and no verdict; the server off, the override cleared, and the capacity not `Prepared` |
+| `neg-site-restart` | The site process is stopped while the image runs and starts again with an empty store: it finds the begun record and the window on the endpoint and ends the run `Failed` with no verdict; the server off, the override cleared, the window closed, and the capacity not `Prepared` |
+| `endpoint-restart` | Not a negative. The endpoint is stopped and started once the image reports `running`. The new process loads the window from the cell's API and the run passes on the image's own report, with one window opened and none left open, and the capacity `Prepared`. Written with the stored windows and not run yet |
 | `neg-suspended` | The VM is suspended once the image reports `running`, as a hang: `Failed` when the heartbeat is five minutes old, with no verdict; the worker forces the server off |
 | `neg-forged-report` | A passed report for the open window, by its real key, from the site runtime's address: the endpoint answers `404` and records no report, and the run passes on the image's own report |
 

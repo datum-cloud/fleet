@@ -38,6 +38,19 @@ describe('provider list reads', () => {
     expect(fetch.mock.calls[1][0]).toContain('continue=next%2Bpage');
   });
 
+  it('starts again from the first page when the continue token expired', async () => {
+    const item = (name: string) => ({ metadata: { name, namespace: 'default' }, spec: { deviceRef: { name } } });
+    const first = response({ items: [item('a')], metadata: { continue: 'next' } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ok: false, status: 410, json: async () => ({ error: 'expired' }) })
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(response({ items: [item('b')] }));
+    vi.stubGlobal('fetch', fetch);
+    expect((await fetchMachineCapacities()).map((capacity) => capacity.name)).toEqual(['a', 'b']);
+    expect(fetch.mock.calls[2][0]).not.toContain('continue=');
+  });
+
   it('fails rather than loops when a continue token repeats', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [], metadata: { continue: 'again' } })));
     await expect(fetchMachineCapacities()).rejects.toThrow('Pagination repeated');

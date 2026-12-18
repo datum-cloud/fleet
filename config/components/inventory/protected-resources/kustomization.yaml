@@ -11,3 +11,4 @@ resources:
   - cable.yaml
   - powerpanel.yaml
   - powerfeed.yaml
+  - devicehostreport.yaml

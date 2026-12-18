@@ -20,10 +20,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	}
 	ctx, cancel := context.WithTimeout(ctx, collector.timeout)
 	defer cancel()
-	collector.mu.Lock()
-	blocked := collector.authBlocked
-	collector.mu.Unlock()
-	if blocked || guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
+	if guard.Check() != nil || maxAge <= 0 || maxAge > 10*time.Minute {
 		return nil, errFleetRead
 	}
 	if assignment.Validate() != nil {
@@ -34,10 +31,17 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 		return nil, errFleetRead
 	}
 	batch, err := collector.observe(ctx)
-	if err != nil || batch.systems != 1 || !fleetUUIDMatches(batch.system.UUID, assignment.SystemUUID) {
+	if err != nil {
 		return nil, errFleetRead
 	}
-	if !collector.associationsMatch(assignment, batch) {
+	// The System is read after the readings, or was read within
+	// fleetSystemInterval with every scrape since then succeeding over the same
+	// pinned TLS key.
+	system, err := collector.readSystem(ctx, batch)
+	if err != nil || batch.systems != 1 || !fleetUUIDMatches(system.UUID, assignment.SystemUUID) {
+		return nil, errFleetRead
+	}
+	if !collector.associationsMatch(assignment, system, batch) {
 		return nil, errFleetRead
 	}
 	thermalURL, err := collector.resolve(collector.base, assignment.ThermalPath)
@@ -46,11 +50,6 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	}
 	observations, err := collector.qualifiedObservations(assignment, batch)
 	if err != nil {
-		return nil, errFleetRead
-	}
-	var afterSystem fleetSystem
-	read := fleetRead{collector: collector, ctx: ctx, requests: batch.requests}
-	if _, err = read.get(collector.base, collector.target.SystemPath, &afterSystem); err != nil || !fleetUUIDMatches(afterSystem.UUID, assignment.SystemUUID) {
 		return nil, errFleetRead
 	}
 	if guard.Check() != nil || ctx.Err() != nil {
@@ -78,7 +77,7 @@ func (collector *FleetCollector) CollectQualified(ctx context.Context, assignmen
 	return metrics, nil
 }
 
-func (collector *FleetCollector) associationsMatch(assignment qualification.Assignment, batch fleetBatch) bool {
+func (collector *FleetCollector) associationsMatch(assignment qualification.Assignment, system fleetSystem, batch fleetBatch) bool {
 	type reference struct {
 		OdataID string `json:"@odata.id"`
 	}
@@ -88,7 +87,7 @@ func (collector *FleetCollector) associationsMatch(assignment qualification.Assi
 	var chassisLinks struct {
 		ComputerSystems []reference `json:"ComputerSystems"`
 	}
-	if len(batch.system.Links) > 0 && json.Unmarshal(batch.system.Links, &systemLinks) != nil {
+	if len(system.Links) > 0 && json.Unmarshal(system.Links, &systemLinks) != nil {
 		return false
 	}
 	if len(batch.chassis.Links) > 0 && json.Unmarshal(batch.chassis.Links, &chassisLinks) != nil {

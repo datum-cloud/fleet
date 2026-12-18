@@ -11,7 +11,8 @@ fi
 
 kind_kubeconfig=$(mktemp)
 rendered=$(mktemp)
-trap 'rm -f "$kind_kubeconfig" "$rendered"' EXIT
+relay_pki=$(mktemp -d)
+trap 'rm -f "$kind_kubeconfig" "$rendered"; rm -rf "$relay_pki"' EXIT
 source_id=$(./hack/standalone-source-id.sh)
 simulator_image="fleet-simulator:standalone-$source_id"
 smoke_image="fleet-standalone-smoke:standalone-$source_id"
@@ -40,13 +41,13 @@ done <<EOF
 $manager_deployments
 EOF
 
-for namespace in fleet-system fleet-provider fleet-project-a fleet-project-b; do
+for namespace in fleet-system fleet-provider fleet-project-a fleet-project-b fleet-bmc-session-relay; do
   if kubectl --context "$context" get namespace "$namespace" >/dev/null 2>&1; then
     echo "fixed namespace $namespace already exists; use a fresh dedicated kind cluster" >&2
     exit 1
   fi
 done
-for crd in installations machineallocations machinecapacities machineclasses machineprofiles machines; do
+for crd in installations machineallocations machinecapacities machineclasses machineprofiles machines machinemanagementsessions; do
   if kubectl --context "$context" get crd "$crd.metal.datumapis.com" >/dev/null 2>&1; then
     echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2
     exit 1
@@ -58,7 +59,7 @@ for crd in machineofferings machineofferingassignments; do
     exit 1
   fi
 done
-for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals cleaningpolicies sealedpayloads; do
+for crd in devices devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals devicediskwipes devicebmcresets devicemanagementsessions cleaningpolicies sealedpayloads serverstatuses; do
   if kubectl --context "$context" get crd "$crd.fleet.datumapis.com" >/dev/null 2>&1; then
     echo "fixed Fleet CRD $crd already exists; use a fresh dedicated kind cluster" >&2
     exit 1
@@ -93,6 +94,17 @@ if grep -q 'standalone-local' "$rendered"; then
   exit 1
 fi
 kubectl --context "$context" apply -f "$rendered"
+# The BMC session relay's serving certificate, made for this run only. The
+# simulator site and the customer's connector trust it as their relay CA.
+relay_host=fleet-bmc-session-relay.fleet-bmc-session-relay.svc
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj "/CN=$relay_host" -addext "subjectAltName=DNS:$relay_host" \
+  -keyout "$relay_pki/tls.key" -out "$relay_pki/tls.crt" 2>/dev/null
+kubectl --context "$context" -n fleet-bmc-session-relay create secret tls fleet-bmc-session-relay-tls \
+  --cert="$relay_pki/tls.crt" --key="$relay_pki/tls.key"
+kubectl --context "$context" -n fleet-system create configmap fleet-site-bmc-session-relay-ca \
+  --from-file=ca.pem="$relay_pki/tls.crt"
+kubectl --context "$context" -n fleet-bmc-session-relay rollout status deployment/fleet-bmc-session-relay --timeout=120s
 kubectl --context "$context" -n fleet-system rollout status statefulset/fleet-simulator --timeout=120s
 kubectl --context "$context" -n fleet-system rollout status deployment/fleet-custody-coordinator --timeout=120s
 simulator_pod=$(kubectl --context "$context" -n fleet-system get pod -l app.kubernetes.io/name=fleet-simulator -o jsonpath='{.items[0].metadata.name}')
@@ -103,8 +115,12 @@ test -n "$(kubectl --context "$context" -n fleet-system get pod "$simulator_pod"
 run_phase() {
   phase=$1
   run=$2
+  timeout=${3:-120s}
   kubectl --context "$context" -n fleet-system create job --from="cronjob/fleet-smoke-$phase" "$run"
-  kubectl --context "$context" -n fleet-system wait --for=condition=complete "job/$run" --timeout=120s
+  if ! kubectl --context "$context" -n fleet-system wait --for=condition=complete "job/$run" --timeout="$timeout"; then
+    kubectl --context "$context" -n fleet-system logs "job/$run" >&2 || true
+    exit 1
+  fi
   pod=$(kubectl --context "$context" -n fleet-system get pod -l "job-name=$run" -o jsonpath='{.items[0].metadata.name}')
   test "$(kubectl --context "$context" -n fleet-system get pod "$pod" -o jsonpath='{.spec.containers[0].image}')" = "$smoke_image"
   test "$(kubectl --context "$context" -n fleet-system get pod "$pod" -o jsonpath='{.spec.containers[0].imagePullPolicy}')" = "Never"
@@ -190,7 +206,7 @@ test "$(kubectl --context "$context" -n fleet-project-b get machine allocation -
 
 for project in fleet-project-a fleet-project-b; do
   subject="system:serviceaccount:$project:default"
-  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals machineallocations sealedpayloads; do
+  for resource in devicecustodies deviceinstallations devicewipes devicepoweroperations devicecommissionings devicecommissioningplans devicecommissioningplanapprovals devicediskwipes devicebmcresets devicemanagementsessions machineallocations sealedpayloads; do
     for verb in get list watch create update patch delete; do
       if [ "$(kubectl --context "$context" auth can-i "$verb" "$resource" --as="$subject" -n fleet-provider)" != "no" ]; then
         echo "$subject unexpectedly has $verb access to $resource" >&2
@@ -222,6 +238,29 @@ smoke_subject=system:serviceaccount:fleet-system:fleet-standalone-smoke
 test "$(kubectl --context "$context" auth can-i get machine/other-machine --as="$smoke_subject" -n fleet-provider)" = "no"
 test "$(kubectl --context "$context" auth can-i update machineclass/standard-metal --as="$smoke_subject")" = "no"
 test "$(kubectl --context "$context" auth can-i update machineprofile/general-purpose-24c-128g --as="$smoke_subject")" = "no"
+
+# A customer opens a Boot session on project A's Machine with the real
+# connector, power cycles the server and sets a one-time network boot through
+# Redfish, then deletes the Machine while the session serves. The phase
+# checks the simulated BMC saw both commands, the account service is refused,
+# the release stops the session, the next command is refused, the customer's
+# session records the result, and the release's wipe waits for it.
+run_phase session fleet-smoke-session-run 420s
+session_op=$(kubectl --context "$context" -n fleet-provider get devicemanagementsessions -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+test "$(printf '%s\n' "$session_op" | grep -c .)" = "1"
+test "$(kubectl --context "$context" -n fleet-provider get devicemanagementsession "$session_op" -o jsonpath='{.status.phase}/{.status.reason}')" = "Succeeded/Stopped"
+test "$(kubectl --context "$context" -n fleet-provider get devicemanagementsession "$session_op" -o jsonpath='{range .status.evidence.commands[*]}{.command}={.proven} {end}')" = "PowerCycle=true BootOncePxe=true "
+test -z "$(kubectl --context "$context" -n fleet-project-a get machinemanagementsessions -o name)"
+test -n "$(kubectl --context "$context" -n fleet-project-a get machine allocation -o jsonpath='{.metadata.deletionTimestamp}')"
+for verb in get list watch create delete; do
+  test "$(kubectl --context "$context" auth can-i "$verb" machinemanagementsessions --as=system:serviceaccount:fleet-system:fleet-session-customer -n fleet-project-a)" = "yes"
+done
+for verb in update patch; do
+  test "$(kubectl --context "$context" auth can-i "$verb" machinemanagementsessions --as=system:serviceaccount:fleet-system:fleet-session-customer -n fleet-project-a)" = "no"
+done
+for resource in machines devicemanagementsessions devicecustodies devices; do
+  test "$(kubectl --context "$context" auth can-i get "$resource" --as=system:serviceaccount:fleet-system:fleet-session-customer -n fleet-provider)" = "no"
+done
 
 run_phase release fleet-smoke-release-run
 kubectl --context "$context" get machines -A

@@ -13,11 +13,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn() };
+  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn(), useRestartMachine: vi.fn() };
 });
 
 const powerMock = vi.fn<(input: { name: string; state: 'On' | 'Off' }) => Promise<void>>();
 const useSetPowerMock = vi.mocked(api.useSetMachinePower);
+const restartMock = vi.fn<(name: string) => Promise<void>>();
+const useRestartMock = vi.mocked(api.useRestartMachine);
 const useCatalogMock = vi.mocked(api.useCatalog);
 const CATALOG = toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
 
@@ -56,6 +58,8 @@ beforeEach(() => {
   useReleaseMock.mockReturnValue({ mutateAsync: releaseMock } as never);
   powerMock.mockReset();
   useSetPowerMock.mockReturnValue({ mutateAsync: powerMock } as never);
+  restartMock.mockReset();
+  useRestartMock.mockReturnValue({ mutateAsync: restartMock } as never);
   useCatalogMock.mockReturnValue({ data: CATALOG } as never);
 });
 
@@ -168,6 +172,26 @@ describe('MachineDetail power', () => {
     }
   });
 
+  it('restarts a machine that is on, once, after its name is typed', async () => {
+    restartMock.mockResolvedValue();
+    mockResult({ data: toMachineDetail(withPower('On', 'On')) });
+    renderPage();
+    await typeAndConfirm('Restart', 'example');
+    expect(useRestartMock).toHaveBeenCalledWith('p1');
+    expect(restartMock).toHaveBeenCalledTimes(1);
+    expect(restartMock).toHaveBeenLastCalledWith('example');
+    expect(toast.success).toHaveBeenCalledWith('Requested a restart of example');
+  });
+
+  it('offers no restart for a machine that is off or whose power is unknown', () => {
+    for (const observed of ['Off', 'Unknown'] as const) {
+      mockResult({ data: toMachineDetail(withPower(undefined, observed)) });
+      const { unmount } = renderPage();
+      expect(screen.queryByTestId('fleet-plugin-restart-button')).toBeNull();
+      unmount();
+    }
+  });
+
   it('offers neither Reinstall nor Console until their APIs exist', () => {
     mockResult({ data: toMachineDetail(example) });
     renderPage();
@@ -213,6 +237,44 @@ describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s o
 });
 
 describe('MachineDetail', () => {
+  it('shows a machine whose status is partly written', () => {
+    const partial = { ...FIXTURE_MACHINES[3], status: { ...FIXTURE_MACHINES[3].status, requestedHardware: {}, allocatedHardware: {}, placement: {}, power: {}, network: { interfaces: [{ name: 'primary' }, {}] } } } as RawMachine;
+    mockResult({ data: toMachineDetail(partial) });
+    renderPage('web-1');
+    const primary = screen.getByTestId('fleet-plugin-interface-primary');
+    expect(primary).toHaveTextContent('No address');
+    expect(primary.querySelectorAll('dd > *')).toHaveLength(1);
+    expect(screen.getByTestId('fleet-plugin-interface-1')).toHaveTextContent('Unnamed interface');
+    expect(screen.getByTestId('fleet-plugin-machine-hardware')).toHaveTextContent('Pending');
+  });
+
+  it('says the hardware is not reported yet, and still offers power, once a server is assigned', () => {
+    const raw = { ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, allocatedHardware: { hardware: {} } } };
+    mockResult({ data: toMachineDetail(raw) });
+    renderPage();
+    expect(within(screen.getByTestId('fleet-plugin-machine-hardware')).getByLabelText("Pending: The server's hardware isn't reported yet.")).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-power-button')).toBeInTheDocument();
+  });
+
+  it('keeps the machine when a refresh fails, and says so', () => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(500, 'x') });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-overview')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
+    expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
+  });
+
+  it.each([
+    [404, 'fleet-plugin-machine-not-found'],
+    [403, 'fleet-plugin-restricted'],
+  ])('hides the machine last read on a %i', (status, shown) => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(status, 'x') });
+    renderPage();
+    expect(screen.getByTestId(shown)).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-machine-overview')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Release' })).toBeNull();
+  });
+
   it('links back to the machines list', () => {
     mockResult({ isLoading: true });
     renderPage();

@@ -1,9 +1,9 @@
 import { Fact, Facts } from '../components/fact';
 import { Dot, MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
-import { PowerButtons, PowerDialog, PowerRequestNote } from '../components/power-dialog';
+import { PowerButtons, PowerDialog, PowerRequestNote, RestartButton, RestartDialog } from '../components/power-dialog';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
-import { ErrorOrRestrictedState, LoadingState } from '../components/states';
+import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
 import { ApiError, useCatalog, useMachine } from '../lib/api';
 import {
   elapsedMs,
@@ -98,19 +98,20 @@ function RequestCard({ machine }: { machine: MachineDetailModel }) {
   );
 }
 
-function unassigned(machine: MachineDetailModel): { word: string; reason: string } {
+function hardwareMissing(machine: MachineDetailModel): { word: string; reason: string } {
   if (machine.phase === 'Rejected') return { word: 'None', reason: "The request wasn't accepted." };
+  if (machine.assigned) return { word: 'Pending', reason: "The server's hardware isn't reported yet." };
   if (machine.word === 'waiting') {
     return { word: 'Waiting', reason: 'No free server matches this profile yet. One is assigned as soon as capacity frees up.' };
   }
   return { word: 'Pending', reason: 'A server is assigned when one matching the profile is free.' };
 }
 
-// Until a server is assigned there's no hardware to show: skeleton lines and
+// Until a server's hardware is reported there's none to show: skeleton lines and
 // one word, never zeros.
 function HardwareCard({ machine }: { machine: MachineDetailModel }) {
   if (!machine.hardware) {
-    const { word, reason } = unassigned(machine);
+    const { word, reason } = hardwareMissing(machine);
     return (
       <FlowCard icon={CpuIcon} title="Hardware" testId="fleet-plugin-machine-hardware">
         <div className="flex flex-col gap-2.5" aria-hidden>
@@ -133,8 +134,8 @@ function HardwareCard({ machine }: { machine: MachineDetailModel }) {
             <Word word={profile} reason={`Differs from the requested ${machine.machineProfile}`} tone="warning" />
           </Fact>
         )}
-        {machine.hardware.map(({ label, value }) => (
-          <Fact key={label} label={label} mono>{value}</Fact>
+        {machine.hardware.map(({ label, value }, index) => (
+          <Fact key={index} label={label} mono>{value}</Fact>
         ))}
       </Facts>
     </FlowCard>
@@ -149,8 +150,8 @@ function NetworkCard({ machine }: { machine: MachineDetailModel }) {
         {machine.interfaces.length === 0 ? (
           <Fact label="Interfaces">None requested</Fact>
         ) : (
-          machine.interfaces.map((i) => (
-            <div key={i.name} className="flex min-w-0 flex-col gap-0.5" data-testid={`fleet-plugin-interface-${i.name}`}>
+          machine.interfaces.map((i, index) => (
+            <div key={index} className="flex min-w-0 flex-col gap-0.5" data-testid={`fleet-plugin-interface-${i.name ?? index}`}>
               <dt className="fleet-fact-label text-muted-foreground flex items-center gap-1.5">
                 {i.ready !== 'True' && (
                   <Tooltip message="Not ready">
@@ -159,7 +160,7 @@ function NetworkCard({ machine }: { machine: MachineDetailModel }) {
                     </span>
                   </Tooltip>
                 )}
-                {i.name}
+                {i.name ?? 'Unnamed interface'}
               </dt>
               <dd className="flex min-w-0 flex-col gap-0.5 text-sm">
                 {i.addresses.length > 0 ? (
@@ -169,7 +170,7 @@ function NetworkCard({ machine }: { machine: MachineDetailModel }) {
                 ) : (
                   <span className="text-muted-foreground text-xs">No address</span>
                 )}
-                <span className="text-muted-foreground text-xs wrap-break-word">{i.network}</span>
+                {i.network && <span className="text-muted-foreground text-xs wrap-break-word">{i.network}</span>}
               </dd>
             </div>
           ))
@@ -285,19 +286,23 @@ function Progress({ machine }: { machine: MachineDetailModel }) {
 // Power shows only for a machine Fleet has given a server, in a class that
 // allows power control, and not while it is being released.
 function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | undefined): boolean {
-  if (machine.deletingSince || !machine.hardware) return false;
+  if (machine.deletingSince || !machine.assigned) return false;
   return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
 export default function MachineDetail() {
   const { projectId, machineName } = useParams<{ projectId: string; machineName: string }>();
   const base = usePluginBase();
-  const { data: machine, isLoading, error, refetch } = useMachine(projectId, machineName);
+  const { data, isLoading, error, refetch } = useMachine(projectId, machineName);
   const { data: offerings } = useCatalog(projectId);
   const [releasing, setReleasing] = useState(false);
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
+  const [restarting, setRestarting] = useState(false);
   const notFound = error instanceof ApiError && error.status === 404;
+  const restricted = error instanceof ApiError && error.status === 403;
+  // A failed refresh keeps the last read. A 403 or 404 is an answer, not a failed read.
+  const machine = notFound || restricted ? undefined : data;
 
   return (
     <MachinesPage
@@ -330,6 +335,9 @@ export default function MachineDetail() {
             {canPower(machine, offerings) && (
               <PowerButtons machine={machine} onPower={setPowering} />
             )}
+            {canPower(machine, offerings) && machine.powerObserved === 'On' && (
+              <RestartButton onClick={() => setRestarting(true)} />
+            )}
             <Button
               type="danger"
               theme="outline"
@@ -354,7 +362,7 @@ export default function MachineDetail() {
         </div>
       )}
 
-      {!isLoading && error && !notFound && (
+      {!isLoading && error && !notFound && !machine && (
         <ErrorOrRestrictedState
           error={error}
           errorTitle="Couldn't load this machine"
@@ -365,12 +373,14 @@ export default function MachineDetail() {
 
       {machine && (
         <>
+          {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
           <Overview machine={machine} />
           <Progress machine={machine} />
         </>
       )}
 
       <ReleaseDialog name={releasing ? machine?.name : undefined} onOpenChange={setReleasing} />
+      <RestartDialog name={restarting ? machine?.name : undefined} onOpenChange={setRestarting} />
       <PowerDialog
         name={powering ? machine?.name : undefined}
         state={powering ?? 'On'}

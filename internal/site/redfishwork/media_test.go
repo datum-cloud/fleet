@@ -382,7 +382,7 @@ func newMediaEnv(t *testing.T) *mediaEnv {
 	config := Config{ConsoleRoot: t.TempDir(), BootRoot: t.TempDir(), Poll: 10 * time.Millisecond, OffGrace: time.Second, MediaCA: ca, Artifacts: dir,
 		ReportFrom: []netip.Prefix{netip.MustParsePrefix("192.0.2.50/32")}}
 	runner := &site.Runner{
-		Site: "site-example-a", Store: store, Results: site.NewResults(store),
+		Site: "site-example-a", Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{},
 		Access: site.RedfishAccess{Credentials: credentials{pin: b.pin()}, MediaIdentity: &mediaIdentity{identity: workers.issue(t, workerIdentity)},
 			Targets: site.StaticTargets{device: {Device: "server-example-001", Endpoint: b.server.URL, SystemID: "A", SystemUUID: uuid, DiskBytes: diskBytes, Console: "console.log"}},
 			// A short client timeout makes a withheld response a lost one.

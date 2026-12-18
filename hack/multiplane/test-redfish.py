@@ -338,6 +338,9 @@ sources = ''.join(p.read_text() for p in list((root / 'hack/multiplane').glob('*
                   if p.name != 'evidence.py')
 for marker in re.findall(r"'([^']+)'", block):
     check('evidence marker is printed by a phase: ' + marker, marker in sources or marker.split(': ')[0] + ': verified' == marker)
+# evidence.py calls kubectl and docker as it loads, so no offline test runs it.
+# test-media.py tests harness.boot_kinds directly; this guards the one call.
+check('the Redfish evidence takes its boot order from harness.boot_kinds', '    order = harness.boot_kinds(qemu)\n' in evidence_src)
 teardown = (root / 'hack/multiplane/teardown.sh').read_text()
 check('teardown removes the synthetic BMC credential after a pass', '"$state/redfish"' in teardown)
 check('teardown removes the BMC image tags', '"$prefix-bmc-image"' in teardown and 'fleet-bmc:$prefix' in teardown)

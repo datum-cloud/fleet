@@ -25,6 +25,7 @@ import (
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site"
@@ -102,10 +103,10 @@ func startEnv(t *testing.T) *env {
 	e.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
 
 	e.store = site.NewStore(nil)
-	runner := &site.Runner{Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
+	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: siteName, Store: e.store, Results: site.NewResults(e.store), Access: fixture.Access{Enrollment: e.enrollment},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DevicePowerOperation": simwork.Power{}}, Poll: 20 * time.Millisecond}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, custody.NetworkBootOnly, func() (string, error) { return siteToken, nil }))
+	server := httptest.NewServer(siteapi.Handler(dispatcher, e.store, runner.Results, custody.NetworkBootOnly, "", func() (string, error) { return siteToken, nil }))
 	t.Cleanup(func() { cancel(); server.Close(); dispatcher.Wait() })
 	remote, err := siteapi.NewClient(server.URL, func() (string, error) { return siteToken, nil }, server.Client())
 	if err != nil {
@@ -171,7 +172,7 @@ func (e *env) server(n int) *inventory.Device {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: inventory.DeviceSpec{
 		ClaimRef:   inventory.LocalReference{Name: "claim-" + name},
 		Identity:   inventory.DeviceIdentity{Model: "example", Serial: "serial-" + name, SystemUUID: uid(100 + n)},
-		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://[2001:db8::%x]", n)},
+		BMC:        &inventory.BMC{Endpoint: fmt.Sprintf("https://192.0.2.%d:443", n)},
 		Interfaces: []inventory.Interface{{Name: "primary", MACAddress: mac}},
 	}}
 	e.create(device)
@@ -179,7 +180,7 @@ func (e *env) server(n int) *inventory.Device {
 	e.enrollment[namespace+"/"+name] = fixture.Target{BMCEndpoint: device.Spec.BMC.Endpoint, SystemUUID: uid(100 + n), BootMACAddress: mac, BMCPublicKeySHA256: key, Disks: []string{"disk-0"}}
 	e.loop.Courier.Sites.Devices[name] = siteName
 	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + name, Namespace: namespace, Labels: map[string]string{"pool": "example"}},
-		Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: "location-example"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+		Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: name}, DeviceRef: &fleetv1.LocalReference{Name: name}, LocationRef: &fleetv1.LocalReference{Name: "location-example"}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	e.create(capacity)
 	capacity.Status.Hardware = fleetv1.Hardware{Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}, CPU: fleetv1.HardwareCPU{Architecture: "amd64", Cores: 2}, Memory: fleetv1.HardwareMemory{Capacity: "2Gi"}}
 	for _, kind := range []string{"Prepared", "Healthy", "Available"} {
@@ -435,6 +436,69 @@ func TestCustomerPower(t *testing.T) {
 		e.discover(p.device)
 		if observed := p.project(); observed != "On" {
 			t.Fatalf("observed power after discovery read it again = %q", observed)
+		}
+	})
+
+	t.Run("the projector requests the Machine's power in the event that projects it", func(t *testing.T) {
+		operations := func(p *powered) []string {
+			t.Helper()
+			var list ops.DevicePowerOperationList
+			if err := e.admin.List(e.ctx, &list, client.InNamespace(namespace)); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, operation := range list.Items {
+				if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == p.allocation.Name {
+					names = append(names, operation.Name)
+				}
+			}
+			return names
+		}
+		event := func(p *powered, requests *allocation.Allocator) {
+			t.Helper()
+			project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
+			request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
+			projector := PowerProjector{Client: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
+			if outcome := projector.ReconcileEvent(e.ctx, request); outcome.RetryError != nil {
+				t.Fatal(outcome.RetryError)
+			}
+		}
+		// A projector with no allocator only projects.
+		p := e.allocateWithPower(41, "On")
+		event(p, nil)
+		if names := operations(p); len(names) != 0 {
+			t.Fatalf("a projector with no allocator created %v", names)
+		}
+		// One event reads the server off, reports it, and asks for On.
+		p.machine.Status.Power = nil
+		if err := e.admin.Status().Update(e.ctx, p.machine); err != nil {
+			t.Fatal(err)
+		}
+		event(p, e.allocator)
+		want := custody.PowerName(p.allocation.Name, p.machine.Generation)
+		if names := operations(p); len(names) != 1 || names[0] != want {
+			t.Fatalf("operations = %v, want %s", names, want)
+		}
+		operation := &ops.DevicePowerOperation{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: want}}
+		if phase := e.ended(operation); phase != ops.PhaseSucceeded || operation.Spec.Action != ops.PowerOn {
+			t.Fatalf("power %s ended %s: %s", operation.Spec.Action, phase, operation.Status.Message)
+		}
+		// The event that reports the proven state asks for nothing more.
+		event(p, e.allocator)
+		if observed := p.project(); observed != "On" {
+			t.Fatalf("observed power = %q", observed)
+		}
+		if names := operations(p); len(names) != 1 {
+			t.Fatalf("operations = %v", names)
+		}
+		// An unset powerState asks for nothing, whatever the server's state.
+		unmanaged := e.allocateWithPower(42, "")
+		unmanaged.setServer(func(s *simwork.Server) { s.Power = "On" })
+		time.Sleep(1100 * time.Millisecond)
+		e.discover(unmanaged.device)
+		event(unmanaged, e.allocator)
+		if names := operations(unmanaged); len(names) != 0 {
+			t.Fatalf("an unmanaged Machine created %v", names)
 		}
 	})
 

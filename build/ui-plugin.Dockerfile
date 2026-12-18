@@ -6,7 +6,7 @@
 # ../shared. ui-plugin.Dockerfile.dockerignore admits only ui/.
 ARG PLUGIN
 
-FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f AS build
 ARG PLUGIN
 RUN test "$PLUGIN" = consumer || test "$PLUGIN" = provider
 WORKDIR /src/ui/${PLUGIN}
@@ -19,7 +19,7 @@ COPY ui/shared/ /src/ui/shared/
 COPY ui/${PLUGIN}/ ./
 RUN pnpm build
 
-FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f
 ARG PLUGIN
 # Node keeps its own copy of the CA roots apart from Alpine's bundle. Fail the
 # build if either still trusts the compromised eMudhra root (emSign ECC Root

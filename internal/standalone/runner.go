@@ -83,7 +83,9 @@ type Runner struct {
 	Client    client.Client
 	Allocator *allocation.Allocator
 	// Staff are the commissioning phase's three people.
-	Staff   *Staff
+	Staff *Staff
+	// Session is the session phase's controller and connector.
+	Session *Session
 	Options Options
 	Now     func() time.Time
 }
@@ -116,6 +118,8 @@ func (r Runner) Run(ctx context.Context, phase string) error {
 			return errors.New("reinstall requires a distinct installation name")
 		}
 		return r.install(ctx, r.Options.ReinstallationName)
+	case PhaseSession:
+		return r.session(ctx)
 	case PhaseRelease:
 		return r.release(ctx)
 	default:
@@ -130,7 +134,7 @@ func (r Runner) allocate(ctx context.Context) error {
 	}
 	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {
 		state := &ops.DeviceCustody{}
-		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
+		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceName()}, state); apierrors.IsNotFound(err) {
 			return false, nil
 		} else if err != nil {
 			return false, err
@@ -312,7 +316,7 @@ func (r Runner) release(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("allocate waiting consumer: %w", err)
 	}
-	if reused.Spec.DeviceRef.Name != capacity.Spec.DeviceRef.Name {
+	if reused.Spec.DeviceRef.Name != capacity.Spec.DeviceName() {
 		return errors.New("the waiting consumer did not reuse the released Device")
 	}
 	return r.projectBound(ctx, second, profile, reused)
@@ -361,6 +365,9 @@ func (r Runner) inputs(ctx context.Context) (*fleetv1.MachineClass, *providerv1.
 	}
 	if offered.Spec.Capacity.MachineCapacities.Namespace != r.Options.ProviderNamespace || !offered.AllowsProfile(profile.Name) {
 		return nil, nil, nil, nil, errors.New("synthetic provider scope does not match configuration")
+	}
+	if !capacity.Spec.HasDevice() {
+		return nil, nil, nil, nil, errors.New("the fixture capacity has no Device attached")
 	}
 	return &class, &offered, &profile, &capacity, nil
 }
@@ -416,7 +423,8 @@ func (r Runner) prepareClaim(ctx context.Context, namespaceName string) (claim, 
 }
 
 func (r Runner) request(c claim, class *fleetv1.MachineClass, offered *providerv1.MachineOffering, profile *fleetv1.MachineProfile) allocation.Request {
-	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Location: c.claim.Spec.LocationRef.Name, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name}}
+	return allocation.Request{Machine: c.machine, Class: class, Offering: offered, Profile: profile, Location: c.claim.Spec.LocationRef.Name, Authority: fleetv1.AllocationAuthority{Principal: "standalone-fixture", Decision: "standalone-claim:" + c.machine.Namespace + "/" + c.machine.Name},
+		MachineGeneration: c.claim.Generation, RestartRequest: c.claim.Spec.RestartRequest, PowerState: c.claim.Spec.PowerState}
 }
 
 // withRequestedHardware applies the same resolve-once contract as the
@@ -551,7 +559,7 @@ func (r Runner) commission(ctx context.Context) error {
 		return fmt.Errorf("write the plan: %w", err)
 	}
 	device := &inventory.Device{}
-	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceRef.Name}, device); err != nil {
+	if err := r.Staff.Operator.Get(ctx, client.ObjectKey{Namespace: r.Options.ProviderNamespace, Name: capacity.Spec.DeviceName()}, device); err != nil {
 		return err
 	}
 	if err := r.await(ctx, "custody of the fixture Device exists", func() (bool, error) {

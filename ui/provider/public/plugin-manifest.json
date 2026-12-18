@@ -23,8 +23,8 @@
         "icon": "server",
         "path": "",
         "items": [
+          { "id": "sites", "title": "Sites", "icon": "server", "path": "" },
           { "id": "inventory", "title": "Inventory", "icon": "boxes", "path": "inventory" },
-          { "id": "servers", "title": "Servers", "icon": "server", "path": "" },
           { "id": "offerings", "title": "Offerings", "icon": "package", "path": "offerings" },
           { "id": "machines", "title": "Machines", "icon": "cpu", "path": "machines" }
         ]
@@ -34,6 +34,27 @@
       "type": "portal.page/platform",
       "properties": {
         "path": "",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
+        "path": "sites/:site",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
+        "path": "servers",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
+        "path": "operations",
         "component": { "$codeRef": "CapacityList" }
       }
     },

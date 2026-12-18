@@ -18,10 +18,13 @@ const fixtures = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 const OPERATIONS = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicepoweroperations`;
 const CUSTODIES = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicecustodies`;
 
-/** Every action, in the order the menu lists them (ops.PowerActions). */
+/**
+ * The staff menu's actions, in its order (ops.PowerActions). GracefulRestart
+ * is only a customer restart's, so the menu never offers it.
+ */
 export const POWER_ACTIONS: PowerAction[] = ['On', 'ForceOff', 'ForceRestart', 'PowerCycle'];
 
-export const ACTION_WORDS: Record<PowerAction, string> = { On: 'Power on', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Power cycle' };
+export const ACTION_WORDS: Record<PowerAction, string> = { On: 'Power on', ForceOff: 'Force off', ForceRestart: 'Force restart', PowerCycle: 'Power cycle', GracefulRestart: 'Graceful restart' };
 
 /** Actions that stop or reset a running server, and so need a confirmation naming it. */
 export const destructive = (action: PowerAction) => action !== 'On';
@@ -199,7 +202,7 @@ export async function fetchPowerOperations(device: Device): Promise<DevicePowerO
 
 /** The Device's custody, or null when none exists. */
 export async function fetchCustody(device: Device): Promise<DeviceCustody | null> {
-  if (fixtures) return (await import('./power-fixtures')).fixtureCustody(device.metadata.name);
+  if (fixtures) return (await import('./operation-fixtures')).fixtureCustodyWithOperation(device.metadata.name);
   try {
     const custody = await proxyFetch<DeviceCustody>(PROVIDER_PROJECT, `${CUSTODIES}/${encodeURIComponent(device.metadata.name)}`);
     // Custody carries its Device incarnation in the device-uid label: a custody for a removed Device of the same name is not this one's.
@@ -249,6 +252,33 @@ export async function createPowerOperation(device: Device, action: PowerAction, 
   return created;
 }
 
+/** The change-reason annotation History reads (as on sale records); the request ID inside it groups a bulk batch. */
+const CHANGE_REASON = 'fleet.datumapis.com/change-reason';
+
+/**
+ * One power operation of a bulk batch (slice P3). The reason carries the
+ * batch's request ID, in the service request and in the change-reason
+ * annotation, so History groups the batch and "Check again" can find the
+ * operation by it. A dry run (`dryRun=All`) runs admission and writes
+ * nothing. The page checked permission once for the batch, so it is not
+ * asked again per server.
+ */
+export async function createBulkPowerOperation(device: Device, action: PowerAction, reason: string, caller: Caller, { dryRun, annotate = true }: { dryRun: boolean; annotate?: boolean }): Promise<DevicePowerOperation> {
+  const request = powerRequest(device, action, reason, caller);
+  const body = annotate ? { ...request, metadata: { ...request.metadata, annotations: { [CHANGE_REASON]: reason.trim() } } } : request;
+  if (fixtures) {
+    const created: DevicePowerOperation = { ...body, metadata: { ...body.metadata, name: `${body.metadata.generateName}${Math.random().toString(36).slice(2, 7)}`, uid: crypto.randomUUID(), creationTimestamp: new Date().toISOString() }, status: { phase: 'Pending' } };
+    if (!dryRun) fixtureCreated.unshift(created);
+    return created;
+  }
+  return proxyFetch<DevicePowerOperation>(PROVIDER_PROJECT, `${OPERATIONS}${dryRun ? '?dryRun=All' : ''}`, { method: 'POST', body });
+}
+
+/** The batch's operation on this Device, found by the request ID in its reason: how "Check again" settles a lost reply. */
+export async function findBulkPowerOperation(device: Device, requestId: string): Promise<DevicePowerOperation | undefined> {
+  return (await fetchPowerOperations(device)).find(operation => operation.spec.authority?.serviceRequest?.reason?.includes(requestId));
+}
+
 // ---- Queries ----
 
 export const POWER_QUERY_KEY = [PLUGIN_ID, 'device-power', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
@@ -281,7 +311,10 @@ export function usePowerPermission(enabled: boolean) {
   return useQuery({ queryKey: [...PERMISSION_QUERY_KEY, 'DevicePowerOperation', INVENTORY_NAMESPACE, 'create'], queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
 }
 
+/** The caller's query key, shared with the note composer so one SelfSubjectReview serves both. */
+export const CALLER_KEY = [...POWER_QUERY_KEY, 'caller'] as const;
+
 export function useCaller(enabled: boolean) {
   const read = useInventoryRead(fetchCaller);
-  return useQuery({ queryKey: [...POWER_QUERY_KEY, 'caller'], queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
+  return useQuery({ queryKey: CALLER_KEY, queryFn: read, enabled, retry: false, gcTime: 600_000, staleTime: 600_000 });
 }

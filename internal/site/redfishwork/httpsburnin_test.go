@@ -167,6 +167,15 @@ func (r *burnInTest) runWith(ctx context.Context) (custody.SiteResult, error) {
 }
 
 // run runs the burn-in and has custody check any evidence it returns.
+// restartSite gives the test a new site process: an empty store, and the
+// begun records the cluster kept.
+func (r *burnInTest) restartSite(t *testing.T) {
+	t.Helper()
+	begun := r.runner.Begun
+	r.runner = runner(t, r.bmc.lab)
+	r.runner.Begun = begun
+}
+
 func (r *burnInTest) run(t *testing.T) (custody.SiteResult, ops.CommissioningEvidence) {
 	t.Helper()
 	result, err := r.runWith(context.Background())
@@ -257,7 +266,7 @@ func TestHTTPSBurnInPassesOnTheImagesVerdict(t *testing.T) {
 	r.endpoint.mu.Unlock()
 	config := request.BurnIn
 	if request.Kind != httpsboot.WindowKindBurnIn || request.ImageDigest != burnInImage || request.InstallerDigest != "" || config == nil || config.SystemUUID != uuid ||
-		config.DurationSeconds != 60 || config.Status != nil || config.Report.URL != "https://192.0.2.152/boot/v1/report/"+r.bmc.key || len(request.MACs) == 0 || request.MACs[0] != mac {
+		config.DurationSeconds != 60 || config.Status != nil || config.Report.URL != "https://192.0.2.200/boot/v1/report/"+r.bmc.key || len(request.MACs) == 0 || request.MACs[0] != mac {
 		t.Fatalf("open request %+v", request)
 	}
 	journaled, _ := json.Marshal(entries)
@@ -431,7 +440,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 }
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
-	for _, scenario := range []string{"endpoint-restart", "instance-changed", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
+	for _, scenario := range []string{"window-lost", "window-replaced", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
 		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "finding-not-served", "finding-unpinned", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
@@ -451,10 +460,10 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 				}
 			}
 			switch scenario {
-			case "endpoint-restart":
-				silent(func(l *installLab) { l.endpoint.restart() })
-			case "instance-changed":
-				silent(func(l *installLab) { l.endpoint.reinstance() })
+			case "window-lost":
+				silent(func(l *installLab) { l.endpoint.forget() })
+			case "window-replaced":
+				silent(func(l *installLab) { l.endpoint.replace() })
 			case "heartbeat-lost":
 				// The image runs and then says nothing more.
 				r.worker.StatusStale = 150 * time.Millisecond
@@ -696,7 +705,7 @@ func TestHTTPSBurnInFreshStartOnAnExistingWindowIsUnknown(t *testing.T) {
 	r.bmc.lab.mu.Lock()
 	r.bmc.lab.power = "On"
 	r.bmc.lab.mu.Unlock()
-	r.runner = runner(t, r.bmc.lab)
+	r.restartSite(t)
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
 		t.Fatalf("%+v", result)
@@ -705,9 +714,8 @@ func TestHTTPSBurnInFreshStartOnAnExistingWindowIsUnknown(t *testing.T) {
 }
 
 // A site process that restarts in the middle of a run has an empty store and
-// an admission older than the start window. It still finds the window on
-// the endpoint and undoes the run; it does not refuse it as stale and leave
-// the server running.
+// finds the begun record. It finds the window on the endpoint and undoes the
+// run; it does not run the burn-in again or leave the server running.
 func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r := newBurnInTest(t)
 	first, _ := r.run(t)
@@ -720,10 +728,35 @@ func TestHTTPSBurnInRestartedSiteUndoesALateRun(t *testing.T) {
 	r.bmc.lab.mu.Lock()
 	r.bmc.lab.power = "On"
 	r.bmc.lab.mu.Unlock()
-	r.runner = runner(t, r.bmc.lab)
-	r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+	r.restartSite(t)
 	result, _ := r.run(t)
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
+		t.Fatalf("%+v", result)
+	}
+	r.endedOff(t, result)
+}
+
+// A site process that restarts in the middle of a run and comes back after
+// the operation's deadline still finds the window and undoes the run. The
+// deadline alone would leave the server running the image with its window
+// open.
+func TestHTTPSBurnInRestartedSiteUndoesARunPastItsDeadline(t *testing.T) {
+	r := newBurnInTest(t)
+	first, _ := r.run(t)
+	if first.Phase != ops.PhaseSucceeded {
+		t.Fatalf("%+v", first)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.windows[r.bmc.key].Closed, r.endpoint.windows[r.bmc.key].ReportOpen = false, true
+	r.endpoint.mu.Unlock()
+	r.bmc.lab.mu.Lock()
+	r.bmc.lab.power = "On"
+	r.bmc.lab.mu.Unlock()
+	r.restartSite(t)
+	deadline := r.work.Deadline
+	r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+	result, _ := r.run(t)
+	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeadlineExceeded || len(result.Evidence) != 0 || !strings.Contains(result.Message, "already holds this operation's burn-in window") {
 		t.Fatalf("%+v", result)
 	}
 	r.endedOff(t, result)
@@ -819,8 +852,7 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 		r.bmc.lab.mu.Lock()
 		r.bmc.lab.power = "On"
 		r.bmc.lab.mu.Unlock()
-		r.runner = runner(t, r.bmc.lab)
-		r.work.AdmittedAt = time.Now().Add(-5 * time.Minute)
+		r.restartSite(t)
 		return r
 	}
 	t.Run("never answers", func(t *testing.T) {
@@ -853,15 +885,90 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 	})
 }
 
-func TestHTTPSBurnInRefusesAFreshStartAfterTheStartWindow(t *testing.T) {
-	r := newBurnInTest(t)
-	r.work.AdmittedAt = time.Now().Add(-HTTPSBurnInStartBy - time.Second)
-	result, _ := r.run(t)
-	if result.Reason != custody.ReasonStale || r.writes() != 0 {
-		t.Fatalf("%+v", result)
-	}
-	if opens, _ := r.endpoint.counts(); opens != 0 {
-		t.Fatal("a stale burn-in opened a window")
+// A burn-in no site process began has no begun record. Inside its deadline
+// it runs, however long ago it was admitted, as one created while the site
+// was draining must. Past its deadline it ends as nothing ran, with nothing
+// sent.
+func TestHTTPSBurnInNoProcessBegan(t *testing.T) {
+	t.Run("within the deadline it runs", func(t *testing.T) {
+		r := newBurnInTest(t)
+		r.work.AdmittedAt = time.Now().Add(-3 * time.Hour)
+		if result, _ := r.run(t); result.Phase != ops.PhaseSucceeded {
+			t.Fatalf("%+v", result)
+		}
+	})
+	t.Run("past the deadline nothing ran", func(t *testing.T) {
+		r := newBurnInTest(t)
+		r.bmc.lab.mu.Lock()
+		r.bmc.lab.power = "On"
+		r.bmc.lab.mu.Unlock()
+		deadline := r.work.Deadline
+		r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+		result, _ := r.run(t)
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStale || !strings.Contains(result.Message, "before any site process began it") || r.writes() != 0 {
+			t.Fatalf("%+v, %d writes", result, r.writes())
+		}
+		if custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+			t.Fatalf("custody takes %q as unproven", result.Reason)
+		}
+		if opens, closes := r.endpoint.counts(); opens != 0 || closes != 0 || r.bmc.power() != "On" {
+			t.Fatalf("a burn-in no process began changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
+		}
+	})
+}
+
+// A burn-in found with the begun record, no journal and no window at the
+// endpoint is never reported as nothing ran, whatever the server shows: a
+// server that is off with nothing armed may have run the image before the
+// endpoint lost its window. The worker sends nothing.
+func TestHTTPSBurnInBegunWithNoWindowIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		power           string
+		unreadable      bool
+		armed           bool
+		pastDeadline    bool
+		reason, message string
+	}{
+		{name: "off within the deadline", power: "Off", reason: custody.ReasonStepFailed, message: "That does not show that nothing ran"},
+		{name: "off past the deadline", power: "Off", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the operation's deadline passed"},
+		{name: "on within the deadline", power: "On", reason: custody.ReasonStepFailed, message: "the server is not powered off"},
+		{name: "on past the deadline", power: "On", pastDeadline: true, reason: custody.ReasonDeadlineExceeded, message: "the server is not powered off"},
+		{name: "power state unreadable", power: "Off", unreadable: true, reason: custody.ReasonStepFailed, message: "power state could not be read"},
+		{name: "off with an override pending", power: "Off", armed: true, reason: custody.ReasonStepFailed, message: "has a boot override or HTTP boot URI pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBurnInTest(t)
+			r.bmc.lab.mu.Lock()
+			r.bmc.lab.power = tc.power
+			r.bmc.lab.mu.Unlock()
+			r.bmc.diagBMC.mu.Lock()
+			if tc.unreadable {
+				r.bmc.powerState = new(string)
+			}
+			if tc.armed {
+				r.bmc.enabled, r.bmc.target = "Once", "UefiHttp"
+			}
+			r.bmc.diagBMC.mu.Unlock()
+			if tc.pastDeadline {
+				deadline := r.work.Deadline
+				r.runner.Now = func() time.Time { return deadline.Add(time.Second) }
+			}
+			// An earlier site process recorded that it began the burn-in.
+			if err := r.runner.Begun.Begin(context.Background(), r.work); err != nil {
+				t.Fatal(err)
+			}
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.message) || !strings.Contains(result.Message, "sent nothing") || r.writes() != 0 {
+				t.Fatalf("%+v, %d writes", result, r.writes())
+			}
+			if !custody.Unproven(ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, AdmittedAt: &metav1.Time{Time: r.work.AdmittedAt}}) {
+				t.Fatalf("custody takes %q as proof that nothing ran", result.Reason)
+			}
+			if opens, closes := r.endpoint.counts(); opens != 0 || closes != 0 || r.bmc.power() != tc.power {
+				t.Fatalf("a recovery that found nothing changed something: %d opens, %d closes, power %s", opens, closes, r.bmc.power())
+			}
+		})
 	}
 }
 

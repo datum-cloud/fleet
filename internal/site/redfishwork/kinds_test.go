@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -389,7 +390,7 @@ func runner(t *testing.T, l *lab) *site.Runner {
 	l.store = store
 	config := Config{fixtureSeeds: true, ConsoleRoot: filepath.Dir(l.console), BootRoot: l.bootRoot, Poll: 10 * time.Millisecond, OffGrace: 2 * time.Second}
 	return &site.Runner{
-		Site: "site-example-a", Store: store, Results: site.NewResults(store),
+		Site: "site-example-a", Store: store, Results: site.NewResults(store), Begun: &site.ProcessBeginnings{},
 		Access: site.RedfishAccess{Credentials: credentials{pin: l.pin()},
 			Targets: site.StaticTargets{device: {Device: "server-example-001", Endpoint: l.server.URL, SystemID: "A", SystemUUID: uuid, DiskBytes: diskBytes, Console: filepath.Base(l.console)}}},
 		Kinds: map[string]site.Kind{"DeviceInstallation": Installation{config}, "DeviceWipe": Wipe{config}},
@@ -476,11 +477,33 @@ func TestWipeChecksTheEnrolledDisk(t *testing.T) {
 	if result.Phase != ops.PhaseSucceeded || l.onCount() != 1 {
 		t.Fatalf("result = %+v, %d power-ons", result, l.onCount())
 	}
-	// A disk the site does not enroll is refused before anything is sent.
-	m := newLab(t)
-	s := runner(t, m)
+	requireEvidenceNamesThePlan(t, result, spec)
+	requireWipeRefusedForUnenrolledDisk(t, spec)
+}
+
+// requireEvidenceNamesThePlan checks that the evidence names each drive of the
+// plan and the policy it ran under, so custody can check it against the
+// admitted plan.
+func requireEvidenceNamesThePlan(t *testing.T, result custody.SiteResult, spec ops.DeviceWipeSpec) {
+	t.Helper()
+	var planned []string
+	for _, drive := range spec.Drives {
+		planned = append(planned, drive.Name)
+	}
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || !slices.Equal(evidence.WipedDisks, planned) || evidence.PolicyDigest != spec.Policy.Digest || len(evidence.Steps) == 0 {
+		t.Fatalf("evidence = %s", result.Evidence)
+	}
+}
+
+// requireWipeRefusedForUnenrolledDisk plans a disk the site does not enroll
+// into spec, runs it on a fresh lab and checks that the wipe fails with
+// ReasonTargetDisks and powers nothing on, before anything is sent.
+func requireWipeRefusedForUnenrolledDisk(t *testing.T, spec ops.DeviceWipeSpec) {
+	t.Helper()
 	spec.Drives = []ops.PlannedDrive{overwriteDrive("disk-1")}
-	result, _ = s.Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
+	m := newLab(t)
+	result, _ := runner(t, m).Run(context.Background(), assignment(m, "DeviceWipe", "op-wipe-other", 1, spec))
 	if result.Phase != ops.PhaseFailed || result.Reason != ReasonTargetDisks || m.onCount() != 0 {
 		t.Fatalf("result = %+v", result)
 	}
@@ -783,6 +806,29 @@ func TestAStaffInstallationSendsNothing(t *testing.T) {
 			spec.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "install"}}
 			result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-staff", 1, spec))
 			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonTargetUnsupported || !strings.Contains(result.Message, "staff installation") || l.effectCount() != 0 {
+				t.Fatalf("result = %+v, %v, %d effects", result, err, l.effectCount())
+			}
+		})
+	}
+}
+
+func TestTheAbsentPartnersOptInOverVirtualMediaSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		authority ops.Authority
+		delivery  ops.DeliveryInput
+	}{
+		{"an allocation's virtual media installation", ops.Authority{}, ops.DeliveryInput{Method: ops.DeliveryVirtualMedia}},
+		{"a staff virtual media installation", ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "install"}}, ops.DeliveryInput{Method: ops.DeliveryVirtualMedia}},
+		{"an installation with no delivery", ops.Authority{}, ops.DeliveryInput{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			r := runner(t, l)
+			spec := installSpec()
+			spec.Authority, spec.Delivery, spec.OverwriteMembersWithAbsentPartners = tc.authority, tc.delivery, true
+			result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-partners", 1, spec))
+			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeliveryInputs || !strings.Contains(result.Message, "only a network boot installation") || l.effectCount() != 0 {
 				t.Fatalf("result = %+v, %v, %d effects", result, err, l.effectCount())
 			}
 		})

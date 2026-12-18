@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -15,6 +16,7 @@ import (
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -39,10 +41,12 @@ const leaseName = "fleet-manager.fleet.datumapis.com"
 
 type managerFlags struct {
 	configPath, leaderElectionNamespace string
+	metricsAddress                      string
 	physicalConfig                      string
 	physicalCatalog                     bool
 	physicalLifecycle                   bool
 	physicalUnverifiedHandoff           bool
+	managementSessions                  bool
 	hardwareTelemetryConfigPath         string
 
 	syntheticStaging                                     bool
@@ -54,14 +58,18 @@ type managerFlags struct {
 
 	bootstrapDigestKeyFile string
 	bootstrapPayloads      bool
+
+	uuidCompleterKubeconfig, uuidCompleterProject string
 }
 
 func bindFlags(flags *flag.FlagSet) *managerFlags {
 	f := &managerFlags{}
 	flags.BoolVar(&f.physicalCatalog, "physical-catalog-publication", false, "publish the physical staging provider's granted catalog without synthetic customer lifecycle handlers (requires --physical-site-config)")
 	flags.BoolVar(&f.physicalLifecycle, "physical-customer-lifecycle", false, "serve consumer projects' Machines and Installations on the physical site: bind a Machine to capacity its project is granted, and install on the boot interface and disk that capacity names (requires --physical-catalog-publication)")
-	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server without a verified wipe, and admit its installations; for a site with no physical wipe worker (requires --physical-customer-lifecycle)")
-	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names")
+	flags.BoolVar(&f.managementSessions, "management-sessions", false, "admit consumer projects' MachineManagementSessions, create their DeviceManagementSessions, and give each ready session the relay endpoint its site reports; the site must run the session gateway (requires --physical-customer-lifecycle or --synthetic-staging)")
+	flags.BoolVar(&f.physicalUnverifiedHandoff, "physical-unverified-handoff", false, "bind a physical server that nobody has held yet without a verified wipe, and admit its installations; a server with an earlier holder needs the wipe all the same (requires --physical-customer-lifecycle)")
+	flags.StringVar(&f.physicalConfig, "physical-site-config", "", "YAML file naming the cell reached through the hub, which serves every Device no other site names, and any further cells that serve the Devices installed in named facilities")
+	flags.StringVar(&f.metricsAddress, "metrics-bind-address", ":8080", "address the manager serves controller-runtime metrics on, over plain HTTP; 0 disables them")
 	flags.StringVar(&f.configPath, "config", "", "path to the FleetManager configuration file (authority and project discovery)")
 	flags.StringVar(&f.hardwareTelemetryConfigPath, "hardware-telemetry-config", "", "optional hardware telemetry desired-configuration JSON file; disabled when omitted")
 	flags.StringVar(&f.leaderElectionNamespace, "leader-election-namespace", "", "management-cluster namespace for the leader lease")
@@ -75,7 +83,9 @@ func bindFlags(flags *flag.FlagSet) *managerFlags {
 	flags.StringVar(&f.syntheticDeviceNamespace, "synthetic-device-namespace", "default", "namespace of the Devices, capacities and allocations in the provider project")
 	flags.StringVar(&f.syntheticProviderProjectName, "synthetic-provider-project-name", "", "provider project whose offerings and assignments synthetic staging publishes and allocates from")
 	flags.StringVar(&f.bootstrapDigestKeyFile, "bootstrap-digest-key-file", "", "file holding the coordinator's bootstrap digest key as 64 hexadecimal characters; without it, an installation that names a bootstrap Secret is refused")
-	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission")
+	flags.BoolVar(&f.bootstrapPayloads, "bootstrap-payloads", false, "carry bootstrap payloads through the hub to the physical cell, and admit installations that name a bootstrap Secret; the cell's site must run with --bootstrap-payloads too. The hub then also reports that it carries payloads, so customer installations with a sealed seed (spec.bootstrap) are admitted and delivered to the cell instead of refused at admission. A customer Installation that sets spec.bootstrapConfigRef is refused either way")
+	flags.StringVar(&f.uuidCompleterKubeconfig, "uuid-completer-kubeconfig", "", "Milo kubeconfig of the UUID completer's own identity; with --uuid-completer-project it copies the system UUID discovery observed into Devices that record none; off when omitted")
+	flags.StringVar(&f.uuidCompleterProject, "uuid-completer-project", "", "provider project whose Devices the UUID completer completes (requires --uuid-completer-kubeconfig)")
 	return f
 }
 
@@ -86,11 +96,20 @@ func (f *managerFlags) validate() error {
 	if f.configPath == "" || f.leaderElectionNamespace == "" {
 		return errors.Join(errFlags, errors.New("--config and --leader-election-namespace are required"))
 	}
+	if (f.uuidCompleterKubeconfig == "") != (f.uuidCompleterProject == "") {
+		return errors.Join(errFlags, errors.New("--uuid-completer-kubeconfig and --uuid-completer-project are required together"))
+	}
+	if f.uuidCompleterProject != "" && len(validation.IsDNS1123Subdomain(f.uuidCompleterProject)) != 0 {
+		return errors.Join(errFlags, errors.New("--uuid-completer-project must be a project name"))
+	}
 	if f.physicalConfig != "" && f.syntheticStaging {
 		return errors.Join(errFlags, errors.New("synthetic lifecycle decisions cannot serve a physical site"))
 	}
 	if f.physicalLifecycle && (!f.physicalCatalog || f.syntheticStaging) {
 		return errors.Join(errFlags, errors.New("--physical-customer-lifecycle requires --physical-catalog-publication without --synthetic-staging"))
+	}
+	if f.managementSessions && !f.physicalLifecycle && !f.syntheticStaging {
+		return errors.Join(errFlags, errors.New("--management-sessions requires --physical-customer-lifecycle or --synthetic-staging"))
 	}
 	if f.physicalUnverifiedHandoff && !f.physicalLifecycle {
 		return errors.Join(errFlags, errors.New("--physical-unverified-handoff requires --physical-customer-lifecycle"))
@@ -156,7 +175,7 @@ func main() {
 		})
 	}
 	projects := eventmanager.NewProjects(resolve, verifierFor)
-	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081"}, projects.Aware)
+	mgr, tracker, err := projectdiscovery.NewManager(hostConfig, selection.Provider, ctrl.Options{Scheme: scheme, Cache: eventmanager.ProjectCacheOptions(), LeaderElection: true, LeaderElectionID: leaseName, LeaderElectionNamespace: flags.leaderElectionNamespace, HealthProbeBindAddress: ":8081", Metrics: metricsserver.Options{BindAddress: flags.metricsAddress}}, projects.Aware)
 	must(err)
 	for _, runnable := range selection.LocalRunnables {
 		must(mgr.GetLocalManager().Add(runnable))
@@ -179,7 +198,7 @@ func main() {
 		must(err)
 		providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
 		must(err)
-		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical)
+		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical, customers(selection.Discovery))
 		must(err)
 		// Both need the leader lease: one coordinator writes custody.
 		if physical != nil {
@@ -201,9 +220,18 @@ func main() {
 			}
 			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
+				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
+				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
-				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderProject: providerProject}
+				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
+				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}
+				// A session's route and pin come from its operation; its relay
+				// URL is the endpoint the serving site reports.
+				template.ServeSessions = flags.managementSessions
+				template.Gateways = staging.SiteGateways{Sites: loop.Courier}
 				if flags.physicalLifecycle {
+					// A physical site runs the power worker.
+					template.ServePower = true
 					// The publication record is the project's entitlement to
 					// an image, and Milo authorized the Installation's create.
 					template.Images = &catalog.Catalog{Provider: allocator.Provider, Publisher: tenancy.Project(providerProject.RouteName), Namespace: allocator.Namespace,
@@ -218,6 +246,7 @@ func main() {
 		}
 	}
 	must(eventmanager.Setup(ctx, mgr, projects, setupOptions))
+	must(startUUIDCompleter(mgr.GetLocalManager(), flags, cfg))
 	// Readiness reflects discovery and cache health only. It never depends on
 	// a provider integration, and passing it enables no lifecycle effect.
 	must(projectdiscovery.AddHealthChecks(mgr, selection.Discovery, tracker))

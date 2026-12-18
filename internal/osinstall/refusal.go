@@ -1,11 +1,20 @@
 package osinstall
 
-import "errors"
+import (
+	"errors"
+
+	"go.datum.net/fleet/internal/httpsboot"
+)
 
 // Codes the installer posts with a failed status. Each is [a-z-]{1,32}.
 // Each code belongs to one side of the write: the first group is decided
 // before the target disk is written, the second only once writing may have
 // begun. MayHaveWritten tells them apart.
+//
+// The manager tells a customer that the install disk was not written from a
+// code of the first group, and an installer can be newer or older than it. So
+// a code never moves to after the first write under the same name: a failure
+// there gets a new code, which an older manager reads as unknown.
 const (
 	CodeStatusUnreachable   = "status-unreachable"
 	CodeTrustMismatch       = "trust-root-mismatch"
@@ -44,6 +53,29 @@ const (
 
 	CodeBootstrapDigest      = "bootstrap-digest-mismatch"
 	CodeBootstrapUndecodable = "bootstrap-undecodable"
+
+	CodeWipeInstallTarget  = "wipe-install-target"
+	CodeWipeDiskAbsent     = "wipe-disk-absent"
+	CodeWipeDiskAmbiguous  = "wipe-disk-ambiguous"
+	CodeWipeBootMedia      = "wipe-boot-media"
+	CodeWipeDiskInUse      = "wipe-disk-in-use"
+	CodeWipeDiskChanged    = "wipe-disk-changed"
+	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
+	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
+
+	CodeEraseUnplanned    = "erase-disk-unplanned"
+	CodeEraseDiskSize     = "erase-disk-size"
+	CodeEraseUnauthorized = "erase-not-authorized"
+
+	CodeWipeFailed           = httpsboot.WipeCodeFailed
+	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
+	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
+
+	CodeEraseFailed   = "erase-failed"
+	CodeEraseReadback = "erase-readback-mismatch"
+	CodeEraseRevoked  = "erase-revoked"
+	CodeEraseSilent   = "erase-endpoint-silent"
+	CodeEraseLimit    = "erase-time-limit"
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -119,6 +151,29 @@ var mayHaveWritten = map[string]bool{
 	CodeBootstrapDigest:      false,
 	CodeBootstrapUndecodable: false,
 
+	CodeWipeInstallTarget:  false,
+	CodeWipeDiskAbsent:     false,
+	CodeWipeDiskAmbiguous:  false,
+	CodeWipeBootMedia:      false,
+	CodeWipeDiskInUse:      false,
+	CodeWipeDiskChanged:    false,
+	CodeWipeDiskReadOnly:   false,
+	CodeWipeDiskUnreadable: false,
+
+	CodeEraseUnplanned:    false,
+	CodeEraseDiskSize:     false,
+	CodeEraseUnauthorized: false,
+
+	CodeWipeFailed:           true,
+	CodeWipeRemaining:        true,
+	CodeWipeRefusedAfterWipe: true,
+
+	CodeEraseFailed:   true,
+	CodeEraseReadback: true,
+	CodeEraseRevoked:  true,
+	CodeEraseSilent:   true,
+	CodeEraseLimit:    true,
+
 	CodeWrite:              true,
 	CodeReadback:           true,
 	CodePartitionTable:     true,
@@ -144,8 +199,9 @@ func MayHaveWritten(code string) bool {
 
 // Refusal is an install that stopped, with the code it posts.
 type Refusal struct {
-	Code string
-	Err  error
+	Code     string
+	Err      error
+	Conflict httpsboot.DiskConflict
 }
 
 func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
@@ -153,6 +209,14 @@ func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
 func (r *Refusal) Unwrap() error { return r.Err }
 
 func refuse(code string, err error) error { return &Refusal{Code: code, Err: err} }
+
+func RefusalConflict(err error) httpsboot.DiskConflict {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Conflict
+	}
+	return httpsboot.DiskConflict{}
+}
 
 // RefusalCode returns err's code, or CodeInternal when err is not a
 // Refusal.

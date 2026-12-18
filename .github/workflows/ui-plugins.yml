@@ -34,15 +34,15 @@ jobs:
       run:
         working-directory: ui/${{ matrix.plugin }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       # Installs the version the plugin's packageManager pins. There is no
       # package.json at the repository root, so point at the plugin's.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           package_json_file: ui/${{ matrix.plugin }}/package.json
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: ui/${{ matrix.plugin }}/.nvmrc
           cache: pnpm

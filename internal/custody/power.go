@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,13 +12,27 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PowerDeadline bounds one power operation at the site: the two-minute
-// start-by window, four BMC requests of at most 30 seconds each, the
-// three-minute observation of the outcome, and a minute of margin.
+// PowerDeadline bounds one power operation at the site: two minutes for
+// delivery and the site's checks, four BMC requests of at most 30 seconds each,
+// the three-minute observation of the outcome, and a minute of margin.
 const PowerDeadline = 8 * time.Minute
+
+// GracefulRestartDeadline bounds a graceful restart, whose outcome the site
+// observes for ten minutes while the operating system shuts down: the same
+// delivery, requests and margin as PowerDeadline around the longer window.
+const GracefulRestartDeadline = 15 * time.Minute
+
+// powerDeadline is the deadline of one power operation.
+func powerDeadline(operation ops.Operation) time.Duration {
+	if operation.(*ops.DevicePowerOperation).Spec.Action == ops.PowerGracefulRestart {
+		return GracefulRestartDeadline
+	}
+	return PowerDeadline
+}
 
 // Power refusal reasons. SystemUUIDMismatch and ResetTypeNotOffered are
 // raised by the coordinator and the site worker, NotPoweredOn by the worker
@@ -65,8 +80,9 @@ func DevicePowerOperationKind() Kind {
 		},
 		// Staff operations have generated names. The provider row names its
 		// operations from the Machine generation instead.
-		Naming:   GeneratedName,
-		Deadline: PowerDeadline,
+		Naming:      GeneratedName,
+		Deadline:    PowerDeadline,
+		DeadlineFor: powerDeadline,
 		// A newer pending provider operation for the same allocation
 		// replaces an older one, so only the latest power intent runs.
 		Supersedes: true,
@@ -96,6 +112,12 @@ func PowerRules() []Rule {
 	}
 }
 
+// DiscoveredSystem returns the system discovery read with the Device's
+// recorded system UUID, or nil.
+func DiscoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
+	return discoveredSystem(device)
+}
+
 // discoveredSystem returns the system discovery read with the Device's
 // recorded system UUID, or nil.
 func discoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
@@ -110,6 +132,44 @@ func discoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
 		}
 	}
 	return nil
+}
+
+// PowerReading returns the Device's last known power state and when it was
+// read: the newer of what discovery read and what custody's last succeeded
+// power operation proved. It returns no state when neither read one, or when
+// an operation that proved none finished since, because that operation may
+// have changed the power. The caller decides whether the reading is too old.
+func PowerReading(device *inventory.Device, state *ops.DeviceCustody) (ops.ObservedPowerState, metav1.Time) {
+	var read ops.ObservedPowerState
+	var at metav1.Time
+	if system := discoveredSystem(device); system != nil && ops.ObservedPowerState(system.PowerState).Settled() {
+		read, at = ops.ObservedPowerState(system.PowerState), device.Status.Discovery.Inventory.ObservedAt
+	}
+	// A tie favors the operation's proven state: a discovery read stamped in
+	// the same second cannot be shown to be later.
+	if after := provenPower(state); after != nil && (read == "" || !after.ObservedAt.Before(&at)) {
+		return after.State, after.ObservedAt
+	}
+	// A tie in the one-second timestamps cannot be ordered, so it counts as
+	// an operation that finished after the read.
+	if last := state.Spec.LastResult; last != nil && !last.FinishedAt.Before(&at) {
+		return "", metav1.Time{}
+	}
+	return read, at
+}
+
+// provenPower returns the power state custody's last result proved, when
+// that result is a succeeded power operation with a settled state.
+func provenPower(state *ops.DeviceCustody) *ops.PowerObservation {
+	last := state.Spec.LastResult
+	if last == nil || last.Kind != "DevicePowerOperation" || last.Phase != ops.PhaseSucceeded || last.Evidence == nil {
+		return nil
+	}
+	var evidence ops.PowerEvidence
+	if json.Unmarshal(last.Evidence.Raw, &evidence) != nil || evidence.Power == nil || evidence.Power.After == nil || !evidence.Power.After.State.Settled() {
+		return nil
+	}
+	return evidence.Power.After
 }
 
 // checkPower is power's rule 7: its own inputs, and the discovery facts

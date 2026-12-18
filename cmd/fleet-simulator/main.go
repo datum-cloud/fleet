@@ -25,6 +25,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
+	"go.datum.net/fleet/internal/site/sessionwork"
 	"go.datum.net/fleet/internal/site/simwork"
 	"go.datum.net/fleet/internal/site/siteapi"
 )
@@ -45,7 +46,13 @@ func main() {
 	flag.StringVar(&enrollmentPath, "enrollment-file", "", "required JSON enrollment of the Devices this site serves")
 	flag.BoolVar(&discover, "discover", false, "write fixture discovery for the enrolled Devices, using the in-cluster credential")
 	flag.DurationVar(&discoveryInterval, "discovery-interval", time.Minute, "how often fixture discovery runs")
+	var relay sessionwork.RelayConfig
+	flag.StringVar(&relay.Address, "bmc-session-relay", "", "the BMC session relay's host:port; set it to serve management sessions on the simulated BMCs")
+	flag.StringVar(&relay.CAFile, "bmc-session-relay-ca", "", "PEM roots that trust the BMC session relay's certificate; default the system roots")
+	flag.StringVar(&relay.TokenFile, "bmc-session-relay-token-file", "", "file holding this site's relay token; the relay knows the site by its -site name")
+	flag.StringVar(&relay.Endpoint, "bmc-session-relay-endpoint", "", "the relay's public https URL, which the site reports for customers' connectors")
 	flag.Parse()
+	relay.Site = siteName
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	fail := func(what string, err error) {
@@ -65,14 +72,26 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	results := site.NewResults(store)
-	runner := &site.Runner{Site: siteName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment},
+	runner := &site.Runner{Site: siteName, Store: store, Results: results, Access: fixture.Access{Enrollment: enrollment}, Begun: &site.ProcessBeginnings{},
 		Kinds: map[string]site.Kind{"DeviceInstallation": simwork.Installation{}, "DeviceWipe": simwork.Wipe{}, "DeviceCommissioning": simwork.Commissioning{}}, Payloads: site.StorePayloads{Store: store}}
 	runner.Kinds["DevicePowerOperation"] = simwork.Power{}
+	// Sessions reach the simulated server's BMC, which the power worker and
+	// fixture discovery share.
+	if relay.Enabled() {
+		listener, err := relay.Listener()
+		if err != nil {
+			fail("configure the BMC session relay", err)
+		}
+		bmc := simwork.SessionBMC(store)
+		runner.Kinds[sessionwork.Kind] = sessionwork.Session{Access: runner.Access, Relay: listener, Adapt: func(prepared any) (sessionwork.Connection, bool) {
+			return bmc(prepared)
+		}}
+	}
 	dispatcher := &siteapi.Dispatcher{Runner: runner, Context: ctx, Logger: logger}
 	// The simulator's installs and wipes are simulated, so its declaration
 	// keeps the lifecycle it always had: it starts no DHCP, claims no boot
 	// address and attaches no boot NIC, and offers no virtual media.
-	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return readToken(tokenPath) }), logger)
+	server := newServer(address, siteapi.Handler(dispatcher, store, results, custody.NetworkBootOnly, relay.Endpoint, func() (string, error) { return readToken(tokenPath) }), logger)
 	if discover {
 		api, err := discoveryClient()
 		if err != nil {

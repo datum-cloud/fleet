@@ -44,6 +44,11 @@ type Config struct {
 	Concurrency int `json:"concurrency,omitempty"`
 	// HealthProbeAddress serves /healthz and /readyz; empty disables them.
 	HealthProbeAddress string `json:"healthProbeAddress,omitempty"`
+
+	RefreshForInstallations bool `json:"refreshForInstallations,omitempty"`
+	// RefreshAfterPowerOperations reads a Device's BMC once after a power
+	// operation that ended without proving the server's power state.
+	RefreshAfterPowerOperations bool `json:"refreshAfterPowerOperations,omitempty"`
 }
 
 // LoadConfig reads, defaults and validates a configuration file.

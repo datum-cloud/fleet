@@ -30,4 +30,9 @@ describe('FleetPage', () => {
     expect(screen.getAllByRole('heading', { level: 1 }).map(heading => heading.textContent)).toEqual(['Devices']);
     expect(document.querySelector('.fleet-page-head')).toBeNull();
   });
+
+  it('puts every page on the muted surface, and adds a page\'s own classes to it', () => {
+    render(<MemoryRouter><FleetPage testId="site" className="fleet-site-surface"><p>body</p></FleetPage></MemoryRouter>);
+    expect(screen.getByTestId('site')).toHaveClass('fleet-page-surface', 'fleet-site-surface');
+  });
 });

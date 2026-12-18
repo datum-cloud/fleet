@@ -35,6 +35,9 @@ type ClassSource struct {
 type AccessPolicy struct {
 	ConsoleModes []string `json:"consoleModes,omitempty"`
 	PowerControl bool     `json:"powerControl,omitempty"`
+	// ManagementSessionProfiles are the BMC session profiles a customer may
+	// open on an allocated Machine. Power and Boot need PowerControl.
+	ManagementSessionProfiles []ops.ManagementProfile `json:"managementSessionProfiles,omitempty"`
 }
 
 // SourceReference names the provider object a published consumer object
@@ -205,10 +208,25 @@ type HardwareInterface struct {
 	Speed string `json:"speed,omitempty"`
 }
 type MachineCapacitySpec struct {
-	HTTPSInstall      *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
-	DeviceRef         LocalReference      `json:"deviceRef"`
-	AllocationPolicy  string              `json:"allocationPolicy"`
-	CleaningPolicyRef LocalReference      `json:"cleaningPolicyRef"`
+	HTTPSInstall *HTTPSInstallTarget `json:"httpsInstall,omitempty"`
+	// DeviceClaimRef names the DeviceClaim, the planned rack slot, the
+	// capacity belongs to. It is required and immutable, and the capacity
+	// name is derived from it, so a slot has at most one capacity.
+	DeviceClaimRef LocalReference `json:"deviceClaimRef"`
+	// DeviceRef names the Device attached to the slot. Unset means the
+	// capacity is planned: it is not a real machine, is never available
+	// supply and can never be Enabled. It is set once and then can be neither
+	// changed nor cleared. Read it through HasDevice and DeviceName.
+	DeviceRef *LocalReference `json:"deviceRef,omitempty"`
+	// ExpectedMachineProfileRef is the MachineProfile staff expect the
+	// slot's machine to satisfy. It is a declaration, not evidence, and is
+	// required while no Device is attached.
+	ExpectedMachineProfileRef *LocalReference `json:"expectedMachineProfileRef,omitempty"`
+	// ExpectedDelivery is the date, YYYY-MM-DD, staff expect the machine to
+	// arrive. It is staff information only and is never shown to a consumer.
+	ExpectedDelivery  string         `json:"expectedDelivery,omitempty"`
+	AllocationPolicy  string         `json:"allocationPolicy"`
+	CleaningPolicyRef LocalReference `json:"cleaningPolicyRef"`
 	// ReclaimPolicy is the asset's disposal policy, separate from consumer
 	// release. Retain is the only value.
 	ReclaimPolicy string `json:"reclaimPolicy"`
@@ -230,6 +248,28 @@ type MachineCapacitySpec struct {
 	// ReservedFor, not inside it, so it is still read once the reservation
 	// is cleared. Empty means Retain.
 	ReservationReleasePolicy string `json:"reservationReleasePolicy,omitempty"`
+	// Adoption marks reserved capacity whose server already runs the
+	// consumer's workload, installed by another tool. A Machine of a
+	// reserved-only offering of the project in ReservedFor binds it without
+	// commissioning and without any hardware effect: no power, boot, wipe,
+	// install, network attachment or address claim. Nothing else is ever
+	// given it. Staff set it only while AllocationPolicy is Disabled,
+	// ReservedFor names a Project, the ReservationReleasePolicy is Retain
+	// and no allocation holds the capacity; it cannot change while one
+	// does. The release of an adopted Machine always wipes the server, and
+	// the server rejoins the pool only through a commissioning that passes
+	// after the adoption.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+}
+
+// MachineAdoption is the adoption of a server already in use. BMC discovery
+// records no CPU or memory and Fleet has inspected nothing, so the hardware
+// staff declare is what a Machine's profile is matched against and what the
+// Machine reports.
+type MachineAdoption struct {
+	// Hardware is the declared hardware. CPU architecture and cores and the
+	// memory capacity are required.
+	Hardware Hardware `json:"hardware"`
 }
 
 type HTTPSInstallTarget struct {
@@ -250,6 +290,66 @@ func (s MachineCapacitySpec) ReclaimsOnReservationRelease() bool {
 	return s.ReservationReleasePolicy == ReservationReleaseReclaim
 }
 
+// HasDevice reports whether a Device is attached. Capacity without one is
+// planned and is never treated as a real machine: it is never a candidate,
+// never supply, never Prepared, Healthy or Available, never bound and never
+// the subject of custody or a hardware operation.
+func (s MachineCapacitySpec) HasDevice() bool {
+	return s.DeviceRef != nil && s.DeviceRef.Name != ""
+}
+
+// HasSlot reports whether the capacity names its DeviceClaim. Stored capacity
+// that predates the slot model has none and no longer satisfies the schema:
+// Fleet never allocates from it, offers it or counts it as supply.
+func (s MachineCapacitySpec) HasSlot() bool {
+	return s.DeviceClaimRef.Name != ""
+}
+
+// DeviceName is the attached Device's name, or empty for planned capacity.
+// Callers check HasDevice first; an empty name is never read.
+func (s MachineCapacitySpec) DeviceName() string {
+	if !s.HasDevice() {
+		return ""
+	}
+	return s.DeviceRef.Name
+}
+
+// ConditionDelivered says whether the slot's machine has arrived and been
+// attached. The capacity projector writes it from the DeviceClaim, the Devices
+// recorded at it and the capacity's spec. It is staff information: nothing
+// reads it to decide allocation, supply or what a consumer is told.
+const ConditionDelivered = "Delivered"
+
+// Delivered reasons. ReasonAwaitingDelivery is also the reason a Machine
+// gives while its project's reservation for the requested machine type and
+// Location is on capacity that is not yet on sale.
+const (
+	// ReasonAwaitingDelivery: no identified, non-Retired Device is recorded
+	// at the slot.
+	ReasonAwaitingDelivery = "AwaitingDelivery"
+	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
+	// the slot and it is the model the slot expects. It is not attached.
+	ReasonArrived = "Arrived"
+	// ReasonMismatch: the Device at the slot is not the expected model, or
+	// more than one candidate Device is recorded there.
+	ReasonMismatch = "Mismatch"
+	// ReasonAttached: a Device is attached to the capacity.
+	ReasonAttached = "Attached"
+	// ReasonSlotContested: a Device is attached, and another identified,
+	// non-Retired Device is also recorded at the slot. Delivery stays True;
+	// allocation and availability are unchanged.
+	ReasonSlotContested = "SlotContested"
+	// ReasonSlotMissing: the capacity names no DeviceClaim, so it predates
+	// the slot model. It is never sold; delete it and register it again.
+	ReasonSlotMissing = "SlotMissing"
+	// ReasonDeviceClaimMissing: the slot's DeviceClaim does not exist, so
+	// delivery is Unknown.
+	ReasonDeviceClaimMissing = "DeviceClaimMissing"
+	// ReasonInventoryUnreadable: the DeviceClaim or the Devices could not be
+	// read, so delivery is Unknown.
+	ReasonInventoryUnreadable = "InventoryUnreadable"
+)
+
 type MachineCapacityStatus struct {
 	Hardware   Hardware           `json:"hardware,omitempty"`
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -267,12 +367,19 @@ type MachineCapacityList struct {
 }
 
 type MachineSpec struct {
-	MachineClassRef        LocalReference            `json:"machineClassRef"`
-	MachineProfileRef      LocalReference            `json:"machineProfileRef"`
-	LocationRef            LocalReference            `json:"locationRef"`
-	InitialInstallationRef *LocalReference           `json:"initialInstallationRef,omitempty"`
-	NetworkInterfaces      []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
-	PowerState             string                    `json:"powerState,omitempty"`
+	MachineClassRef        LocalReference  `json:"machineClassRef"`
+	MachineProfileRef      LocalReference  `json:"machineProfileRef"`
+	LocationRef            LocalReference  `json:"locationRef"`
+	InitialInstallationRef *LocalReference `json:"initialInstallationRef,omitempty"`
+	// NetworkInterfaces asks for at most 16 interfaces, as many as the
+	// MachineAllocation records in status.network.
+	NetworkInterfaces []NetworkInterfaceRequest `json:"networkInterfaces,omitempty"`
+	PowerState        string                    `json:"powerState,omitempty"`
+	// RestartRequest asks for one restart of the Machine's server. Each new
+	// value asks for one restart; setting the same value again, or clearing
+	// it, asks for nothing. A value the Machine already carried when Fleet
+	// bound its server asks for nothing either.
+	RestartRequest string `json:"restartRequest,omitempty"`
 	// Creator is the authenticated caller that created the Machine. Fleet's
 	// admission webhooks set it on create and refuse any other value or any
 	// change, so a client cannot choose it.
@@ -288,8 +395,15 @@ type NamespacedReference struct {
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
 }
+
+// NetworkInterfaceRequest asks for one interface on a customer Network.
 type NetworkInterfaceRequest struct {
-	Name          string              `json:"name"`
+	// Name is the profile slot and the Device inventory interface it names,
+	// at most 63 characters, the limit of that interface and of the
+	// MachineAllocation's record. A network owner may take fewer.
+	Name string `json:"name"`
+	// Network is at most 63 characters of namespace and 253 of name, as
+	// Kubernetes allows.
 	Network       NamespacedReference `json:"network"`
 	IPFamilies    []string            `json:"ipFamilies,omitempty"`
 	Addresses     []AddressRequest    `json:"addresses,omitempty"`
@@ -374,6 +488,47 @@ type RequestedHardwareSource struct {
 	ProfileDigest string `json:"profileDigest"`
 }
 
+// ConditionPowerRequestFulfilled says whether the power a Machine asks for,
+// with spec.powerState or spec.restartRequest, was carried out, and if not,
+// why. A Machine that asks for nothing does not have it. The manager's power
+// projector is its only writer.
+const ConditionPowerRequestFulfilled = "PowerRequestFulfilled"
+
+// PowerRequestFulfilled reasons. A customer reads them, so they name nothing
+// about the provider's server, its management controller or its staff.
+const (
+	// ReasonPowerFulfilled: True. The server is in the requested state, or
+	// the request was carried out.
+	ReasonPowerFulfilled = "Fulfilled"
+	// ReasonPowerInProgress: False. Fleet is carrying out the request.
+	ReasonPowerInProgress = "InProgress"
+	// ReasonPowerWaitingForOtherWork: False. Other work on the server comes
+	// first.
+	ReasonPowerWaitingForOtherWork = "WaitingForOtherWork"
+	// ReasonPowerWaitingForReading: Unknown. Fleet has no current reading of
+	// the server's power.
+	ReasonPowerWaitingForReading = "WaitingForPowerReading"
+	// ReasonPowerServerNotResponding: Unknown. Fleet has no current reading
+	// because the server's management controller does not answer.
+	ReasonPowerServerNotResponding = "ServerNotResponding"
+	// ReasonPowerWaitingForProvider: False. The provider must resolve a
+	// problem with the server first.
+	ReasonPowerWaitingForProvider = "WaitingForProvider"
+	// ReasonPowerNotSupported: False. Fleet cannot do this on the server.
+	ReasonPowerNotSupported = "NotSupported"
+	// ReasonPowerRefused: False. The request was refused.
+	ReasonPowerRefused = "Refused"
+	// ReasonPowerFailed: False. The request ended without the requested
+	// result.
+	ReasonPowerFailed = "Failed"
+	// ReasonPowerResultUnknown: Unknown. The request ended and Fleet could
+	// not confirm what it did.
+	ReasonPowerResultUnknown = "ResultUnknown"
+	// ReasonPowerChangedSince: False. The request was carried out, and the
+	// server's power changed afterwards.
+	ReasonPowerChangedSince = "PowerChangedSince"
+)
+
 type MachineStatus struct {
 	Phase                  string                   `json:"phase,omitempty"`
 	Placement              *Placement               `json:"placement,omitempty"`
@@ -413,6 +568,20 @@ type InstallationSpec struct {
 }
 type InstallationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// MachineUID is the Machine this Installation is for, recorded the first
+	// time Fleet finds one of the name spec.machineRef gives. A Machine
+	// recreated under that name is another one, and Fleet does not install on
+	// it for this Installation.
+	MachineUID string `json:"machineUID,omitempty"`
+	// PredecessorUID is the Installation that spec.expectedPredecessor named
+	// when Fleet first resolved it, or None. Another one created later under
+	// that name is not the predecessor.
+	PredecessorUID string `json:"predecessorUID,omitempty"`
+	// LastRunUID is the last Installation that had ended and may have changed
+	// the Machine's server when Fleet first saw this one, or None. Once
+	// another one may have, this one does not run, unless it is the
+	// predecessor.
+	LastRunUID string `json:"lastRunUID,omitempty"`
 	// ResolvedImage is the provider image and digest Fleet admitted.
 	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
 	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`
@@ -468,9 +637,12 @@ type ImageDefinition struct {
 	Digest string `json:"digest"`
 }
 
+// HTTPSInstallArtifacts is what an HTTPS install writes to the disk. It
+// names no installer: a site installs the image with the installer of its
+// own build.
 type HTTPSInstallArtifacts struct {
-	InstallerDigest string `json:"installerDigest"`
-	OSReference     string `json:"osReference"`
+	// OSReference is the https URL or gs:// location of the raw OS image, pinned by digest.
+	OSReference string `json:"osReference"`
 }
 type MachineImageStatus struct {
 	// Resolved is the provider definition, for display. Admission reads
@@ -557,6 +729,41 @@ type MachineAllocationSpec struct {
 	// the capacity's ReservationReleasePolicy decides whether losing the
 	// reservation releases it.
 	ReservedOnly bool `json:"reservedOnly,omitempty"`
+	// Adoption is the capacity's adoption this allocation was made under,
+	// pinned at allocation, so later capacity edits cannot change how it is
+	// treated. An adopted allocation pins the cleaning policy, the drive
+	// manifest and a boot interface, so its release always wipes, and it
+	// pins an install target only when staff declared an HTTPS install
+	// target for the server, and no clean handoff: the disks hold its own
+	// consumer's workload. Fleet runs nothing on its server that the
+	// Machine's owner did not ask for after the bind, and does not attach
+	// its network.
+	Adoption *MachineAdoption `json:"adoption,omitempty"`
+	// MachineGeneration is the Machine's generation when Fleet made the
+	// allocation, InitialRestartRequest its spec.restartRequest then, and
+	// InitialPowerState its spec.powerState. Those values ask for nothing.
+	// An adopted allocation serves powerState only once the Machine's owner
+	// makes it differ from InitialPowerState, so binding a server that runs a
+	// workload changes nothing on it.
+	//
+	// InstallationsAtBind names the Installations that named the Machine
+	// just before it was bound. An adopted allocation installs none of them,
+	// since their owner asked before the bind and did not know which server
+	// the Machine would hold. Nil on an adopted allocation means the record
+	// was not made, and then no Installation is served. One created while
+	// the allocation was being made is in status.installationsSeenAfterBind.
+	MachineGeneration     int64  `json:"machineGeneration,omitempty"`
+	InitialRestartRequest string `json:"initialRestartRequest,omitempty"`
+	InitialPowerState     string `json:"initialPowerState,omitempty"`
+	// InstallationsAtBind is recorded with the allocation, so it is never
+	// rewritten.
+	InstallationsAtBind *[]string `json:"installationsAtBind,omitempty"`
+}
+
+// Adopted reports whether the allocation adopted a server that runs a
+// workload Fleet did not install.
+func (s MachineAllocationSpec) Adopted() bool {
+	return s.Adoption != nil
 }
 
 type CleanHandoff struct {
@@ -599,6 +806,9 @@ type AcceptedContract struct {
 	MachineProfileRef  ContentReference  `json:"machineProfileRef"`
 	CPU                CPURequirement    `json:"cpu"`
 	Memory             MemoryRequirement `json:"memory"`
+	// Access is the offering's management access when Fleet allocated.
+	// A session needs its profile both here and in the current offering.
+	Access AccessPolicy `json:"access,omitempty"`
 }
 
 // ContentReference pins an object's content by its generation and a digest
@@ -626,6 +836,28 @@ const (
 
 type MachineAllocationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// FirstSeenPowerState is the powerState a Machine carried when Fleet
+	// first read an adopted allocation that records no bind-time value,
+	// which only an allocation made before the Machine generation was
+	// recorded lacks. It stands in for that value. Empty means the Machine
+	// asked for no power state then.
+	FirstSeenPowerState *string `json:"firstSeenPowerState,omitempty"`
+	// PowerStateChanged is set once Fleet reads an adopted allocation's
+	// Machine with a powerState other than the bind-time value. From then on
+	// the Machine's powerState is the owner's request, whatever value it
+	// takes, so setting it back to the bind-time value asks for that state.
+	PowerStateChanged bool `json:"powerStateChanged,omitempty"`
+	// InstallationsSeenAfterBind names the Installations that named an
+	// adopted allocation's Machine when Fleet first listed them after the
+	// allocation existed. An adopted allocation installs none of them, so an
+	// Installation created while the Machine was being bound never runs. It
+	// is written once, with the resource version it was decided on. Nil
+	// means the list was not taken yet, and then no Installation is served.
+	InstallationsSeenAfterBind *[]string `json:"installationsSeenAfterBind,omitempty"`
+	// LastRestartRequest is the newest restartRequest Fleet decided to serve.
+	// It is written before the restart operation is created, so a token is
+	// served at most once, whether or not the operation still exists.
+	LastRestartRequest string `json:"lastRestartRequest,omitempty"`
 	// Wipe is the latest DeviceWipe the release created.
 	Wipe *WipeReference `json:"wipe,omitempty"`
 	// BootClaims are the boot claims the allocator made for its
@@ -714,7 +946,7 @@ type InstallationList struct {
 }
 
 func addKnown(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{}, &MachineImage{}, &MachineImageList{}, &MachineImagePublication{}, &MachineImagePublicationList{})
+	s.AddKnownTypes(GroupVersion, &MachineClass{}, &MachineClassList{}, &MachineProfile{}, &MachineProfileList{}, &MachineCapacity{}, &MachineCapacityList{}, &Machine{}, &MachineList{}, &MachineAllocation{}, &MachineAllocationList{}, &Installation{}, &InstallationList{}, &MachineManagementSession{}, &MachineManagementSessionList{}, &MachineImage{}, &MachineImageList{}, &MachineImagePublication{}, &MachineImagePublicationList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -166,10 +167,53 @@ func TestEvidenceIsTypedAndBounded(t *testing.T) {
 	if _, err := kind.Evidence(&ops.DeviceWipe{}, []byte(`{"wipedDisks":["disk-0"]}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{`{"bmcResponse":"raw"}`, `{"wipedDisks":["disk-0"]} {}`, `{"steps":[{"name":""}]}`, fmt.Sprintf(`{"policyDigest":"%0*d"}`, evidenceLimit, 0)} {
+	for _, bad := range []string{`{"bmcResponse":"raw"}`, `{"wipedDisks":["disk-0"]} {}`, `{"steps":[{"name":""}]}`, fmt.Sprintf(`{"policyDigest":"%0*d"}`, wipeEvidenceLimit, 0)} {
 		if _, err := kind.Evidence(&ops.DeviceWipe{}, []byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
+	}
+}
+
+// TestAWipeSucceedsOnlyWithProofForEachPlannedDrive accepts a wipe's success
+// only when its evidence names each planned drive, the pinned policy's
+// digest and its steps. A list of the right length that names one drive
+// twice is not proof for the other.
+func TestAWipeSucceedsOnlyWithProofForEachPlannedDrive(t *testing.T) {
+	kind := DeviceWipeKind()
+	if !kind.EvidenceRequired || kind.ProvesSuccess == nil {
+		t.Fatal("a wipe succeeds with no proof of what it wiped")
+	}
+	drive := func(name string) ops.PlannedDrive {
+		return ops.PlannedDrive{ManifestDrive: ops.ManifestDrive{Name: name, SerialNumber: "serial-" + name}}
+	}
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Name: "policy", Generation: 1, Digest: "sha256:pinned"},
+		Drives: []ops.PlannedDrive{drive("disk-0"), drive("disk-1")}}}
+	// Each row changes one thing in evidence that proves the whole plan.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ops.WipeEvidence)
+		ok     bool
+	}{
+		{"each planned drive", func(*ops.WipeEvidence) {}, true},
+		{"one of two drives", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0"} }, false},
+		{"one drive twice", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-0"} }, false},
+		{"a drive not planned", func(e *ops.WipeEvidence) { e.WipedDisks = []string{"disk-0", "disk-9"} }, false},
+		{"no drive", func(e *ops.WipeEvidence) { e.WipedDisks = nil }, false},
+		{"another policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "sha256:other" }, false},
+		{"no policy", func(e *ops.WipeEvidence) { e.PolicyDigest = "" }, false},
+		{"no steps", func(e *ops.WipeEvidence) { e.Steps = nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "wipe", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-1", "disk-0"}, PolicyDigest: "sha256:pinned"}
+			tc.mutate(&evidence)
+			canonical, err := kind.Evidence(wipe, []byte(encode(t, evidence)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kind.ProvesSuccess(wipe, canonical); (err == nil) != tc.ok {
+				t.Fatalf("proof = %v, want ok %v", err, tc.ok)
+			}
+		})
 	}
 }
 
@@ -218,9 +262,23 @@ func TestCapacityProjection(t *testing.T) {
 			again.UID = "plan-uid-2"
 			in.CurrentPlan = CurrentPlanInput{Plan: &again, Reference: ops.ApprovedPlanReference{PlanReference: pinned.PlanReference, Approval: ApprovalName(&again)}}
 		}, 0, "PlanChanged", metav1.ConditionFalse},
-		"discovery old":           {func(in *CapacityInputs) { in.Discovery.Current = false }, 1, "DiscoveryNotCurrent", metav1.ConditionFalse},
-		"key changed":             {func(in *CapacityInputs) { in.Discovery.KeyDigest = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
-		"serial changed":          {func(in *CapacityInputs) { in.DeviceSerial = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"discovery old":  {func(in *CapacityInputs) { in.Discovery.Current = false }, 1, "DiscoveryNotCurrent", metav1.ConditionFalse},
+		"key changed":    {func(in *CapacityInputs) { in.Discovery.KeyDigest = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"serial changed": {func(in *CapacityInputs) { in.DeviceSerial = "other" }, 1, "IdentityChanged", metav1.ConditionFalse},
+		"wipe proof ended": {func(in *CapacityInputs) {
+			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 1, Ended: "a drive moved"}}
+		}, 2, "WipeProofEnded", metav1.ConditionFalse},
+		"still allocated": {func(in *CapacityInputs) { in.Occupant = "alloc-active" }, 2, "StillAllocated", metav1.ConditionFalse},
+		"used, never wiped": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Held: &ops.HeldServer{Allocation: "alloc-earlier"}}
+		}, 2, "WipeRequired", metav1.ConditionFalse},
+		"used, and the wipe names no serial number": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0"}]}`)
+		}, 2, "WipeRequired", metav1.ConditionFalse},
+		"used, and another operation ran after the wipe": {func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0","serialNumber":"DRIVE-1"}]}`)
+			in.Custody.Fence++
+		}, 2, "WipeRequired", metav1.ConditionFalse},
 		"custody missing":         {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
 		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
 		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},
@@ -245,6 +303,23 @@ func TestCapacityProjection(t *testing.T) {
 			if condition.ObservedGeneration != 3 || condition.Reason == "" {
 				t.Fatalf("%s: condition = %+v", name, condition)
 			}
+		}
+	}
+	// A used server stays Available once a verified wipe is current, for
+	// customers who install nothing, and on a site that asks for no proof.
+	for name, mutate := range map[string]func(*CapacityInputs){
+		"wiped": func(in *CapacityInputs) {
+			in.InstallsNeedWipe, in.Custody = true, wipedCustody(`{"drives":[{"name":"disk-0","serialNumber":"DRIVE-1"}]}`)
+		},
+		"never used": func(in *CapacityInputs) { in.InstallsNeedWipe = true },
+		"no install": func(in *CapacityInputs) {
+			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Held: &ops.HeldServer{Allocation: "alloc-earlier"}}
+		},
+	} {
+		in := base()
+		mutate(&in)
+		if projection := ProjectCapacity(in); !projection.Available() {
+			t.Errorf("%s: %+v", name, projection.Conditions)
 		}
 	}
 	// Serials compare without surrounding space on either side.
@@ -314,3 +389,10 @@ func TestCRDRules(t *testing.T) {
 }
 
 func typesUID(value string) types.UID { return types.UID(value) }
+
+// wipedCustody is free custody of a used server whose last operation is a
+// successful wipe with this evidence.
+func wipedCustody(evidence string) *ops.DeviceCustodySpec {
+	return &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Fence: 4, Held: &ops.HeldServer{Allocation: "alloc-earlier"},
+		LastResult: &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe"}, Fence: 4, Phase: ops.PhaseSucceeded, Evidence: &runtime.RawExtension{Raw: []byte(evidence)}}}
+}

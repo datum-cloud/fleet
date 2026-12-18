@@ -662,6 +662,11 @@
 .inventory-filter-panel .inventory-filter-field { display:grid; gap:6px; font-size:13px; }
 .inventory-filter-panel .field-select { width:100%; }
 .inventory-filter-panel > button { justify-self:start; }
+/* Many filters (Servers): two columns where there is room, scrolling inside the space below the button. */
+.inventory-filter-panel-wide { max-height:var(--radix-popover-content-available-height,80vh); overflow-y:auto; }
+/* A multi-select grows with its chosen values; its neighbour's label stays at the top of the row. */
+.inventory-filter-panel-wide .inventory-filter-field { align-content:start; }
+@media (min-width:640px) { .inventory-filter-panel-wide { grid-template-columns:repeat(2,minmax(0,1fr)); width:min(560px,calc(100vw - 32px)); } .inventory-filter-panel-wide > button { grid-column:1 / -1; } }
 
 /* The list table, joined to the toolbar row above it. */
 .inventory-list-table-root { display:flex; flex-direction:column; gap:12px; min-width:0; }
@@ -759,10 +764,28 @@
 .fleet-table [data-slot="table-container"],.fleet-machines-dense [data-slot="table-container"],.inventory-list-table [data-slot="table-container"] { overflow-x:auto; overscroll-behavior-x:contain; }
 .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
 .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
-/* The Devices list's header cells are sticky to the top with their own colour; the name header keeps both. */
+/* Where header cells are sticky to the top with their own colour, a pinned name header keeps both, so it matches
+   the other header cells instead of taking the body's card colour. A table whose header sits on the card (no
+   sticky header) keeps the card colour throughout. The thead selectors outrank the pinning rules
+   here and in capacity.css (the phone layout, and the name pinned after the selection column). */
+.fleet-table thead th.sticky:first-child,.fleet-machines-dense thead th.sticky:first-child,
+.fleet-table.fleet-phone-columns thead th.sticky:first-child,.fleet-table.fleet-phone-columns[data-select] thead th.sticky:nth-child(2),
 .fleet-inventory .inventory-list-table th:first-child { z-index:11; background:var(--table-header-background, var(--card)); }
 /* On a phone the pinned name wraps instead of truncating, so every name reads in full. */
 @media (max-width:640px) {
   .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
   .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { width:44vw; max-width:44vw; white-space:normal; overflow-wrap:break-word; box-shadow:inset -1px 0 var(--border); }
 }
+/* Slice N3. A server unit carries the Servers list's stage colour (fleet-ui.tsx stageKeyTone) and a health dot;
+   a planned slot with no device is a dashed lime outline; a run of units no record names reads "not recorded".
+   The elevation is a drawing with no datum-ui component, so these stay here, on datum-ui's theme tokens. */
+.inventory-rack-plan[data-stage-tone="ok"] { background:var(--card-tertiary); }
+.inventory-rack-plan[data-stage-tone="inUse"] { background:color-mix(in srgb,var(--foreground) 12%,var(--card)); }
+.inventory-rack-plan[data-stage-tone="info"] { background:color-mix(in srgb,var(--info) 16%,var(--card)); }
+.inventory-rack-plan[data-planned] { border:1px dashed var(--tertiary); background:var(--card); }
+.inventory-rack-plan[data-planned] a { color:var(--muted-foreground); }
+.inventory-rack-plan-stage { flex:none; font-size:10px; color:var(--muted-foreground); }
+.inventory-rack-health-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--muted-foreground); }
+.inventory-rack-health-dot[data-health="ok"] { background:var(--tertiary); }
+.inventory-rack-health-dot[data-health="needs-action"] { background:var(--warning); }
+.inventory-rack-gap { display:flex; align-items:center; min-width:0; padding:0 6px; border:1px dashed var(--border); font-size:10px; font-style:italic; color:var(--muted-foreground); overflow:hidden; white-space:nowrap; }

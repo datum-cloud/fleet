@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -91,6 +92,8 @@ func testKinds() []Kind {
 		switch admission.Operation.(interface{ input() string }).input() {
 		case "refuse":
 			return refuse(reasonTestRefuse, "the test kind refuses this input")
+		case "long":
+			return refuse(reasonTestRefuse, "%s", strings.Repeat("é", 5000))
 		case "undeclared":
 			return refuse("Unlisted", "the test kind refuses with a reason it never declared")
 		case "wait":

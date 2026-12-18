@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/milo"
 	iam "go.miloapis.com/milo/pkg/apis/iam/v1alpha1"
 	services "go.miloapis.com/service-catalog/api/v1alpha1"
@@ -108,5 +109,44 @@ func TestCustomerPreflight(t *testing.T) {
 				t.Fatal("accepted missing caller")
 			}
 		})
+	}
+}
+
+// TestCustomerChecksRefuseARestartRequestOnCreate refuses a Machine created
+// with a restart request: a value present when the Machine is bound asks for
+// nothing, so admission says so instead of accepting a request that never
+// runs.
+func TestCustomerChecksRefuseARestartRequestOnCreate(t *testing.T) {
+	request := func(spec string) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "ns",
+			Resource: metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "machines"},
+			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineClassRef":{"name":"class"},"machineProfileRef":{"name":"profile"}` + spec + `}}`)}}}
+	}
+	if _, err := customerChecks(request(`,"powerState":"Off"`)); err != nil {
+		t.Fatalf("a Machine created with powerState Off: %v", err)
+	}
+	if _, err := customerChecks(request(`,"restartRequest":"restart-1"`)); err == nil {
+		t.Fatal("a Machine created with a restart request was admitted")
+	}
+}
+
+// TestCustomerPreflightNamesFirstBootData refuses first-boot data by name,
+// with the same answer for every Secret name, before it reads anything.
+func TestCustomerPreflightNamesFirstBootData(t *testing.T) {
+	handler := Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) {
+		t.Error("the project was read")
+		return Project{}, errors.New("unavailable")
+	}, Authorize: func(context.Context, Project, authentication.UserInfo, authorization.ResourceAttributes) error {
+		t.Error("a permission was checked")
+		return nil
+	}}
+	actor := authentication.UserInfo{Username: "user", UID: "user-uid", Extra: map[string]authentication.ExtraValue{iam.ParentKindExtraKey: {"Project"}, iam.ParentAPIGroupExtraKey: {"resourcemanager.miloapis.com"}, iam.ParentNameExtraKey: {"customer"}}}
+	for _, secret := range []string{"example-bootstrap", "example-absent"} {
+		response := handler.customerPreflight(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, UserInfo: actor, Namespace: "ns", Name: "request",
+			Resource: metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "installations"},
+			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineRef":{"name":"machine"},"imageRef":{"name":"image"},"bootstrapConfigRef":{"name":"` + secret + `"}}}`)}}})
+		if response.Allowed || response.Result.Message != custody.CustomerBootstrapUnsupported {
+			t.Fatalf("%s: %+v", secret, response.Result)
+		}
 	}
 }

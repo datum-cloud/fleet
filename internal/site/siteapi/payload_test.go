@@ -48,11 +48,11 @@ func TestTheSiteAPICarriesAPayloadBesideItsAssignment(t *testing.T) {
 	store := site.NewStore(nil)
 	kind := &seenPayload{seen: make(chan *site.Payload, 4)}
 	results := site.NewResults(store)
-	runner := &site.Runner{Site: "site-example-a", Store: store, Results: results, Access: access{}, Kinds: map[string]site.Kind{"DeviceTestKind": kind}, Payloads: site.StorePayloads{Store: store}, Poll: 10 * time.Millisecond}
+	runner := &site.Runner{Begun: &site.ProcessBeginnings{}, Site: "site-example-a", Store: store, Results: results, Access: access{}, Kinds: map[string]site.Kind{"DeviceTestKind": kind}, Payloads: site.StorePayloads{Store: store}, Poll: 10 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatcher := &Dispatcher{Runner: runner, Context: ctx}
-	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, func() (string, error) { return token, nil }))
+	server := httptest.NewServer(Handler(dispatcher, store, results, custody.NetworkBootOnly, "", func() (string, error) { return token, nil }))
 	defer server.Close()
 	remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
 	if err != nil {

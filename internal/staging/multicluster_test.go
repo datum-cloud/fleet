@@ -29,6 +29,7 @@ import (
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/multiclustertest"
 	"go.datum.net/fleet/internal/projectdiscovery"
+	"go.datum.net/fleet/internal/tenancy"
 	networkingv1 "go.datum.net/network-services-operator/api/v1alpha"
 	locationsv1alpha1 "go.miloapis.com/locations/api/v1alpha1"
 	quotav1alpha1 "go.miloapis.com/milo/pkg/apis/quota/v1alpha1"
@@ -100,7 +101,7 @@ func testStagingCatalog(t *testing.T, synthetic bool) {
 	offered.UID, offered.Generation = "offering-uid", 1
 	assignment := entitled("everyone", className, []string{profileName})
 	assignment.UID, assignment.Generation = "assignment-uid", 1
-	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceRef: fleetv1.LocalReference{Name: first}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-" + first, UID: "capacity-uid", Labels: map[string]string{"pool": "example"}}, Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: first}, DeviceRef: &fleetv1.LocalReference{Name: first}, LocationRef: &fleetv1.LocalReference{Name: locationName}, AllocationPolicy: "Enabled", CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}, ReclaimPolicy: "Retain"}}
 	claim := func(n int) *fleetv1.Machine {
 		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "m", UID: types.UID(uid(900 + n)), Generation: 1}, Spec: fleetv1.MachineSpec{MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
 	}
@@ -234,6 +235,7 @@ func testStagingCatalog(t *testing.T, synthetic bool) {
 		return m.Status.Phase == "" && len(m.Finalizers) == 0 && len(m.Status.Conditions) == 1 && len(classes.Items) == 0 && capacityStatusWrites.Load() == 0
 	})
 	if !synthetic {
+		followsTheReservedServer(t, ctx, provider, consumerA, identity("consumer-a"))
 		return
 	}
 	// Each consumer's Machine holds one provider server, under its own
@@ -260,4 +262,132 @@ func testStagingCatalog(t *testing.T, synthetic bool) {
 	if get(provider).Status.Power != nil {
 		t.Fatal("power was projected for the provider project")
 	}
+}
+
+// followsTheReservedServer reserves a server for the consumer and checks,
+// through the manager's own watches, that its reserved-only class is
+// withdrawn when the server is taken off sale, returns with it, stays while
+// a Machine holds the server, and goes once that Machine's allocation is
+// Released.
+func followsTheReservedServer(t *testing.T, ctx context.Context, provider, consumer *multiclustertest.Project, project controller.ProjectIdentity) {
+	t.Helper()
+	offered := exampleOffering()
+	offered.Name, offered.UID, offered.Generation, offered.Spec.Capacity.ReservedOnly = dedicatedClass, "dedicated-uid", 1, true
+	reference := tenancy.Project(string(consumer.Name))
+	capacity := &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "capacity-reserved", Labels: map[string]string{"pool": "example"}},
+		Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: "reserved"}, DeviceRef: &fleetv1.LocalReference{Name: "reserved"}, AllocationPolicy: "Enabled", ReservedFor: &reference}}
+	for _, object := range []client.Object{offered, capacity} {
+		if err := provider.Client.Create(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func() bool {
+		return consumer.Client.Get(ctx, client.ObjectKey{Name: dedicatedClass}, &fleetv1.MachineClass{}) == nil
+	}
+	sell := func(policy string) {
+		t.Helper()
+		capacity.Spec.AllocationPolicy = policy
+		if err := provider.Client.Update(ctx, capacity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	multiclustertest.Eventually(t, "the reservation publishes the class", listed)
+	sell("Disabled")
+	multiclustertest.Eventually(t, "taking the server off sale withdraws the class", func() bool { return !listed() })
+	sell("Enabled")
+	multiclustertest.Eventually(t, "putting it back on sale publishes the class", listed)
+
+	held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: "allocation-reserved", Labels: map[string]string{fleetv1.LabelConsumerUID: string(project.UID)}}, Spec: fleetv1.MachineAllocationSpec{
+		ConsumerRef: reference, MachineCapacityRef: fleetv1.NamespacedReference{Namespace: providerNamespace, Name: capacity.Name}, ReservedOnly: true,
+		Accepted: fleetv1.AcceptedContract{MachineOfferingRef: fleetv1.ContentReference{Name: dedicatedClass}},
+	}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive}}
+	sell("Disabled")
+	multiclustertest.Eventually(t, "the class is withdrawn again", func() bool { return !listed() })
+	if err := provider.Client.Create(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	multiclustertest.Eventually(t, "a Machine on the server keeps the class", listed)
+	held.Status.Phase = fleetv1.AllocationReleased
+	if err := provider.Client.Update(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	multiclustertest.Eventually(t, "the class goes once the Machine is released", func() bool { return !listed() })
+}
+
+// TestOfferingStatusFollowsTheMachineThatHoldsItsServer runs the offering
+// status reconciler alone, with no publisher that could wake it. An offering
+// whose only reserved server is off sale lists no project. An allocation made
+// through it lists its project, and the allocation's Release drops it.
+func TestOfferingStatusFollowsTheMachineThatHoldsItsServer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scheme := stagingScheme(t)
+	verify := manager.ProjectVerifierFunc(func(context.Context, controller.ProjectIdentity) error { return nil })
+	projects := manager.NewProjects(func(_ context.Context, name multicluster.ClusterName) (controller.ProjectIdentity, error) {
+		return controller.ProjectIdentity{AuthorityID: consumerA.AuthorityID, RouteName: string(name), UID: types.UID(string(name) + "-uid")}, nil
+	}, func(controller.ProjectIdentity) manager.ProjectVerifier { return verify })
+	discovery := multiclustertest.NewProvider()
+	mgr, _, err := projectdiscovery.NewManager(&rest.Config{Host: "https://host.example.test"}, discovery, ctrlmanager.Options{
+		Scheme: scheme, Cache: manager.ProjectCacheOptions(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	}, projects.Aware)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dedicated := catalogOffering("dedicated", false, "small")
+	dedicated.Spec.Capacity.ReservedOnly = true
+	dedicated.Spec.Capacity.MachineCapacities.Selector = metav1.LabelSelector{MatchLabels: map[string]string{"pool": "dedicated"}}
+	capacity := poolCapacity("capacity-1", "dedicated", consumerA.RouteName)
+	provider := multiclustertest.NewProject(t, catalogProvider.RouteName, multiclustertest.ProjectOptions{
+		Scheme: scheme, Objects: []client.Object{dedicated, sourceProfile("small", 8), capacity},
+		StatusSubresources: []client.Object{&providerv1.MachineOffering{}},
+	})
+	consumer := stagingProject(t, consumerA.RouteName, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "consumer-a-ns"}})
+	providerCluster := provider.NewCluster()
+	if err := setupOfferingStatus(mgr, projects, providerCluster, PublisherOptions{ProviderProject: catalogProvider, ProviderVerifier: verify}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.GetLocalManager().Add(providerCluster); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Setup(ctx, mgr, projects, manager.SetupOptions{HandlersFor: manager.DefaultHandlers}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	discovery.Engage(t, ctx, consumer)
+	listed := func(want ...string) func() bool {
+		return func() bool {
+			current := &providerv1.MachineOffering{}
+			if err := provider.Client.Get(ctx, client.ObjectKey{Name: "dedicated"}, current); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, grant := range current.Status.Reservations {
+				names = append(names, grant.Project)
+			}
+			return equalStrings(names, want)
+		}
+	}
+	multiclustertest.Eventually(t, "the reservation lists its project", listed(consumerA.RouteName))
+	capacity.Spec.AllocationPolicy = "Disabled"
+	if err := provider.Client.Update(ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	multiclustertest.Eventually(t, "the server off sale lists nobody", listed())
+
+	held := dedicatedHold("allocation-1", consumerA)
+	if err := provider.Client.Create(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	multiclustertest.Eventually(t, "the Machine's allocation lists its project", listed(consumerA.RouteName))
+	held.Status.Phase = fleetv1.AllocationReleased
+	if err := provider.Client.Update(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	multiclustertest.Eventually(t, "the Released allocation lists nobody", listed())
 }

@@ -101,6 +101,14 @@ describe('machineState', () => {
     expect(state(machine([c('Ready', 'True')], { deleting: true }), { allocations: [allocation()] })).toMatchObject({ kind: 'Releasing', label: 'Releasing c-1' });
   });
 
+  it('says when the release of a deleted Machine has stopped, not once its allocation is over', () => {
+    const deleted = machine([c('Ready', 'True')], { deleting: true });
+    const reason = (phase: string, stopped: boolean) => state(deleted, { allocations: [allocation({ phase })], releaseStopped: () => stopped }).reason;
+    expect(reason('Releasing', true)).toBe('Deleted, but the release of its server has stopped. The server stays held.');
+    expect(reason('Releasing', false)).toBe('Deleted; Fleet is releasing and wiping its server.');
+    expect(reason('Released', true)).toBe('Deleted; Fleet is releasing and wiping its server.');
+  });
+
   it('reads a deleted Machine whose release Fleet could not prove as release not confirmed', () => {
     const unproven = machine([c('Bound', 'True', 'MachineAllocationActive'), c('Ready', 'False', 'ReleaseUnproven')], { deleting: true });
     expect(state(unproven, { allocations: [allocation({ phase: 'Releasing' })] })).toMatchObject({ kind: 'ReleaseUnproven', short: 'Release not confirmed', attention: 'conflict', label: 'Release not confirmed on c-1' });
@@ -291,7 +299,7 @@ describe('the fixture Machines', () => {
       fixtureProjectMachines(project).map((m) => `${m.metadata.name}: ${machineState({ machine: m, project, offerings, assignments, capacities, profiles, allocations: FIXTURE_ALLOCATIONS }).label}`)
     );
     expect(labels).toEqual([
-      'web-01: Ready on device-synthetic-example-srv-a01-01',
+      'web-01: Ready on example-srv-a01-01-install',
       'old-01: Release not confirmed on central1-baremetal-08',
       'batch-01: Waiting for capacity · no servers in pool',
       'reserved-02: Allocated, not provisioned on central1-baremetal-10',
@@ -333,7 +341,7 @@ describe('reserved-only offerings', () => {
   it('says no server is reserved for the project, and points to the pool, when it holds none', () => {
     const s = state(machine(unpublished), { offerings: [reservedOnly], assignments: [], capacities: [theirs, free] });
     expect(s).toMatchObject({ kind: 'NoGrant', label: 'No server reserved for this project', next: { to: 'capacity', pool: 'pool-a' } });
-    expect(s.reason).toBe('Standard is sold only with a reservation, and no server in pool-a is reserved for this project.');
+    expect(s.reason).toBe('Standard is sold only with a reservation, and this project has no reserved server in pool-a that it can use.');
   });
 
   it('guesses nothing while capacity is unread', () => {

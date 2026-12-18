@@ -29,10 +29,12 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/bmcwork"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/hardware"
 	"go.datum.net/fleet/internal/site/powerwork"
 	"go.datum.net/fleet/internal/site/redfishwork"
+	"go.datum.net/fleet/internal/site/sessionwork"
 	"go.datum.net/fleet/internal/site/vmwork"
 )
 
@@ -235,7 +237,17 @@ type siteOptions struct {
 	// bootstrapPayloads runs assignments whose bootstrap payload federation
 	// delivers beside them. It is a flag for the same reason.
 	bootstrapPayloads bool
+	// drainTimeout is how long a site asked to stop lets running operations
+	// finish before it cancels them.
+	drainTimeout time.Duration
+	// relay is the BMC session relay. Set, a Redfish or hardware site serves
+	// management sessions and reports the relay's public endpoint.
+	relay sessionwork.RelayConfig
 }
+
+// siteStopGrace is how long the manager waits, once it stops, for workers
+// it cancelled: a cancelled burn-in undoes its run before it returns.
+const siteStopGrace = 150 * time.Second
 
 // probeAddress is where the site process answers the lab's closed-boot
 // probe. It is loopback, so only a command run in the site's own Pod
@@ -246,9 +258,18 @@ const probeAddress = "127.0.0.1:8090"
 // the site store, which lives in its memory: its handoff controller runs
 // every delivered assignment and reports fences and results on the
 // handoffs, and it serves network boots and the DHCP reservation feed from
-// the same store. A restart forgets the store; an assignment the
-// coordinator still delivers then runs from its first step. It returns once
-// the context ended and every worker stopped.
+// the same store. A restart forgets the store. The record that the site
+// began an assignment is in the assignment's handoff status and outlives the
+// process: an assignment still delivered after a restart runs from its first
+// step when no site process began it, and is recovered, not run again, when
+// one did.
+//
+// When the context ends the site drains: it starts no worker, lets the
+// running ones finish and publish their results for up to the drain
+// timeout, then stops the manager, which cancels any worker left. It keeps
+// the site lease and serves its listeners until then, so no other site
+// process runs the cell's assignments while it drains. It returns once
+// every worker stopped.
 func serveSite(ctx context.Context, config *rest.Config, options siteOptions) error {
 	scheme := runtime.NewScheme()
 	if err := coordination.AddToScheme(scheme); err != nil {
@@ -263,6 +284,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		LeaderElectionID:              coordination.SiteLease,
 		LeaderElectionNamespace:       options.leaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
+		GracefulShutdownTimeout:       ptr(siteStopGrace),
 	})
 	if err != nil {
 		return err
@@ -272,11 +294,19 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 	if err != nil {
 		return err
 	}
+	relayEndpoint, err := serveSessions(runner, options.relay)
+	if err != nil {
+		return err
+	}
 	// The site may get a payload by name and may not list or watch
 	// payloads, so it reads them from the API server, never a cache.
 	runner.Payloads = coordination.HandoffPayloads{Reader: mgr.GetAPIReader(), Namespace: coordinationNamespace, Cell: options.cell}
+	writer, err := coordination.NewWriter()
+	if err != nil {
+		return err
+	}
 	reconciler := &coordination.SiteReconciler{
-		Client: mgr.GetClient(), Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Writer: writer, Namespace: coordinationNamespace, Cell: options.cell, Runner: runner,
 		Dispatch: options.dispatching, ConfigFiles: []string{options.dispatchFile, options.deliveryFile}, BootstrapPayloads: options.bootstrapPayloads,
 		Delivery: func() ([]custody.OfferedMethod, error) {
 			data, err := os.ReadFile(options.deliveryFile)
@@ -285,6 +315,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 			}
 			return custody.ParseOffered(data)
 		},
+		Relay: func() (string, error) { return relayEndpoint, nil },
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
@@ -313,7 +344,32 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		}
 	}
 	ctrl.Log.Info("site running", "cell", options.cell)
-	return mgr.Start(ctx)
+	return serveUntilDrained(ctx, options.drainTimeout, reconciler.Drain, mgr.Start)
+}
+
+func ptr[T any](value T) *T { return &value }
+
+// serveUntilDrained runs start until ctx ends and drain has returned. drain
+// gets limit to finish in; start is stopped when it returns, whether it
+// finished or ran out of time. start returning by itself ends the drain.
+func serveUntilDrained(ctx context.Context, limit time.Duration, drain, start func(context.Context) error) error {
+	serving, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-serving.Done():
+			return
+		}
+		ctrl.Log.Info("site stopping: no new operation starts, and running ones finish", "limit", limit.String())
+		bounded, cancel := context.WithTimeout(serving, limit)
+		defer cancel()
+		if err := drain(bounded); err != nil && serving.Err() == nil {
+			ctrl.Log.Info("the drain limit passed: cancelling the operations still running; they report no result and the next site process recovers them")
+		}
+		stop()
+	}()
+	return start(serving)
 }
 
 // listener runs one of the site's listeners as a manager runnable. It needs
@@ -353,7 +409,19 @@ func (o siteOptions) dispatching() bool {
 // credential Secret, never a shared credential.
 func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*site.Runner, []func() error, error) {
 	results := site.NewResults(store)
+	resets, err := controllerResets(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	coldReset, err := ipmiColdReset(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
 	if hardwareMode() {
+		wipes, err := deviceWipes(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
 		if options.credentialDir == "" {
 			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
 		}
@@ -361,8 +429,17 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if err != nil {
 			return nil, nil, errors.New("FLEET_BMC_PROXY must be http://host:port or socks5://host:port")
 		}
-		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy)
+		networks, err := bmcNetworks()
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(networks) == 0 {
+			ctrl.Log.Info("FLEET_BMC_NETWORKS is unset: the site refuses every BMC assignment until it names the BMC management networks")
+		}
+		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy, networks)
+		runner.Access = withColdReset(withControllerResets(runner.Access, resets), coldReset)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
+		runner.Kinds[bmcwork.Kind] = bmcwork.Reset{}
 		// Staff OS installs run only at a site configured for the HTTPS
 		// install, on any Device.
 		install, err := hardwareHTTPSInstall(os.Getenv)
@@ -376,6 +453,8 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		// settings and takes none of its own. A site without them refuses
 		// one before it reads a credential.
 		runner.Kinds["DeviceCommissioning"] = redfishwork.HTTPSBurnIn{Boot: install}
+		runner.Kinds["DeviceDiskWipe"] = redfishwork.HTTPSWipe{Boot: install}
+		runner.Kinds["DeviceWipe"] = redfishwork.HTTPSDeviceWipe{Boot: install, Off: !wipes}
 		return runner, hardwareLabProbe(options.labStoreProbe, store, results), nil
 	}
 	runner := &site.Runner{Site: options.cell, Store: store, Results: results}
@@ -413,7 +492,11 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	if err != nil {
 		return nil, nil, err
 	}
-	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}}
+	networks, err := bmcNetworks()
+	if err != nil {
+		return nil, nil, err
+	}
+	access := site.RedfishAccess{Credentials: site.SecretCredentials{Reader: reader, Namespace: namespace, Project: project}, Targets: site.StaticTargets{}, Networks: networks, ControllerResets: resets, ColdReset: coldReset}
 	// A Redfish site that serves no network boot runs power operations only,
 	// on the target each admitted snapshot names. It needs no installer
 	// artifacts, boot evidence or console capture.
@@ -421,9 +504,9 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if options.syncToken != "" || os.Getenv("FLEET_REDFISH_ENROLLMENT") != "" {
 			return nil, nil, errors.New("a Redfish site with an enrollment or a DHCP feed needs FLEET_BOOT_ORIGIN")
 		}
-		access.Snapshot = site.SnapshotKinds("DevicePowerOperation")
+		access.Snapshot = site.SnapshotKinds("DevicePowerOperation", bmcwork.Kind, sessionwork.Kind)
 		runner.Access = access
-		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}}
+		runner.Kinds = map[string]site.Kind{"DevicePowerOperation": powerwork.Power{}, bmcwork.Kind: bmcwork.Reset{}}
 		return runner, nil, nil
 	}
 	work, enrollment, err := redfishConfig()
@@ -479,6 +562,36 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 	return runner, servers, nil
 }
 
+// serveSessions registers the management session worker on a site that
+// reaches its servers over Redfish, when the relay is configured, and
+// returns the relay endpoint the site reports. The worker checks each server
+// again through the site's own Access before every command.
+func serveSessions(runner *site.Runner, config sessionwork.RelayConfig) (string, error) {
+	if !config.Enabled() {
+		return "", nil
+	}
+	if _, redfishSite := runner.Access.(site.RedfishAccess); !redfishSite {
+		return "", errors.New("only a Redfish or hardware site serves BMC management sessions")
+	}
+	listener, err := config.Listener()
+	if err != nil {
+		return "", err
+	}
+	runner.Kinds[sessionwork.Kind] = sessionwork.Session{Access: runner.Access, Relay: listener}
+	return config.Endpoint, nil
+}
+
+// bmcNetworks reads FLEET_BMC_NETWORKS, the comma-separated management
+// networks a site's BMCs live in. A hardware site with none refuses every
+// BMC assignment; a Redfish lab site with none reaches any endpoint.
+func bmcNetworks() ([]netip.Prefix, error) {
+	networks, err := site.ParseNetworks(os.Getenv("FLEET_BMC_NETWORKS"))
+	if err != nil {
+		return nil, fmt.Errorf("FLEET_BMC_NETWORKS: %w", err)
+	}
+	return networks, nil
+}
+
 // enrolledAccess is a Redfish site's access with its enrollment. The HTTPS
 // boot diagnostic reads nothing of the enrollment, so it also runs for a
 // Device absent from it, on the target its admitted snapshot names. Every
@@ -519,7 +632,7 @@ func hardwareLabProbe(enabled bool, store *site.Store, results *site.Results) []
 func redfishKinds(work redfishwork.Config, burnIn string, httpsBoot *redfishwork.HTTPSBoot) map[string]site.Kind {
 	return map[string]site.Kind{"DeviceInstallation": redfishwork.Installation{Config: work}, "DeviceWipe": redfishwork.Wipe{Config: work},
 		"DeviceCommissioning":  redfishwork.Commissioning{Config: work, BurnInDigest: burnIn, HTTPSBoot: httpsBoot},
-		"DevicePowerOperation": powerwork.Power{}}
+		"DevicePowerOperation": powerwork.Power{}, bmcwork.Kind: bmcwork.Reset{}}
 }
 
 // serveProbe answers the lab's questions about the site's store, on
@@ -739,5 +852,5 @@ func httpsBootConfig(getenv func(string) string) (*redfishwork.HTTPSBoot, error)
 	if device == "" {
 		return nil, errors.New("FLEET_HTTPS_BOOT_DEVICE must name the one Device the diagnostic serves")
 	}
-	return &redfishwork.HTTPSBoot{Device: device, BootURL: bootURL, LoaderDigest: digest, RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
+	return &redfishwork.HTTPSBoot{Device: device, BootURL: bootURL, LoaderDigest: digest, RootPEM: string(root), RootSHA256: fingerprint, Trust: trust, Source: source, Evidence: evidence}, nil
 }

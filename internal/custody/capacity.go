@@ -17,6 +17,20 @@ const (
 	ConditionAvailable = "Available"
 )
 
+// ReasonNoDevice is the Prepared reason of planned capacity, which has no
+// Device attached and so is never Prepared, Healthy or Available.
+const ReasonNoDevice = "NoDevice"
+
+// ReasonAdopted is the Prepared reason of capacity whose Device incarnation
+// was adopted, and has not passed a commissioning since: it ran a workload
+// Fleet did not install, so no earlier evidence describes it.
+const ReasonAdopted = "Adopted"
+
+// ReasonAllocationsUnreadable is the Prepared reason when the projector may
+// not read allocations. Whether an allocation adopted the server is then
+// unknown, and unknown is never Prepared.
+const ReasonAllocationsUnreadable = "AllocationsUnreadable"
+
 // CleaningState is what the cleaning policy owner said about a capacity's
 // cleaning policy reference.
 type CleaningState string
@@ -71,6 +85,9 @@ type CapacityInputs struct {
 	// DeviceSerial and DeviceSystemUUID are the Device's recorded identity.
 	DeviceSerial, DeviceSystemUUID string
 	DeviceActive                   bool
+	// NoDevice is true when the capacity has no Device attached: it is
+	// planned, and nothing about it is a real machine.
+	NoDevice bool
 	// DeviceUnidentified is true when the capacity's Device has no hardware
 	// ID (inventory.CapacityBackingError). Such a Device never backs
 	// capacity.
@@ -89,6 +106,21 @@ type CapacityInputs struct {
 	// Duplicate is true when another Device in the provider scope shares
 	// one of the Device's identity aliases.
 	Duplicate bool
+	// AdoptedAt is when the latest allocation that adopted this Device
+	// incarnation was created, or nil when none did. Only a commissioning
+	// that finished after it prepares the server.
+	AdoptedAt *time.Time
+	// AllocationsUnreadable is true when the allocations could not be read
+	// for want of permission, so AdoptedAt is unknown rather than nil.
+	AllocationsUnreadable bool
+	// Occupant is the Active or Releasing allocation that names this Device
+	// incarnation, or "". The allocator and custody give the server to nobody
+	// else while there is one.
+	Occupant string
+	// InstallsNeedWipe is true when the capacity is given only to customers who
+	// install on it. The allocator refuses each of them a used server that no
+	// verified wipe shows clean.
+	InstallsNeedWipe bool
 }
 
 // CapacityProjection is the derived status: the three conditions and the
@@ -127,10 +159,16 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	var prepared metav1.Condition
 	plan := in.CurrentPlan
 	switch {
+	case in.NoDevice:
+		prepared = no(ConditionPrepared, ReasonNoDevice, "no Device is attached; the capacity is planned")
 	case in.DeviceUnidentified:
 		prepared = no(ConditionPrepared, "DeviceUnidentified", "the Device has no hardware ID, so it cannot back capacity")
 	case in.DeviceReplaced:
 		prepared = no(ConditionPrepared, "DeviceReplaced", "the capacity was registered for another incarnation of its Device")
+	case in.AllocationsUnreadable:
+		prepared = no(ConditionPrepared, ReasonAllocationsUnreadable, "the projector may not read allocations, so it cannot tell whether the server was adopted")
+	case in.AdoptedAt != nil && (latest == nil || !latest.FinishedAt.After(*in.AdoptedAt)):
+		prepared = no(ConditionPrepared, ReasonAdopted, "the server was adopted running a workload Fleet did not install; only a commissioning that passes after the adoption prepares it")
 	case latest == nil:
 		prepared = no(ConditionPrepared, "NotCommissioned", "no commissioning has succeeded")
 	case latest.Failed != "":
@@ -167,6 +205,10 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "CustodyMissing", "the Device has no custody")
 	case custody.Holder.Type != ops.HolderNone || custody.ActiveOperation != nil:
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
+	case in.Occupant != "":
+		available = no(ConditionAvailable, "StillAllocated", "custody has no holder, but allocation "+in.Occupant+" still names the server")
+	case unproven(custody) != "":
+		available = no(ConditionAvailable, "WipeProofEnded", unproven(custody))
 	case !in.AllocationPolicyEnabled:
 		available = no(ConditionAvailable, "AllocationDisabled", "the allocation policy is not enabled")
 	case !in.DeviceActive:
@@ -177,11 +219,21 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = condition(ConditionAvailable, metav1.ConditionUnknown, "CleaningPolicyUnknown", "the cleaning policy owner could not be reached")
 	case in.Cleaning != CleaningResolved:
 		available = no(ConditionAvailable, "CleaningPolicyUnresolved", "the cleaning policy reference does not resolve")
+	case in.InstallsNeedWipe && custody.Held != nil && !wiped(custody):
+		available = no(ConditionAvailable, "WipeRequired", "an allocation held the server before, and no verified wipe since is its latest operation")
 	default:
 		available = condition(ConditionAvailable, metav1.ConditionTrue, "Available", "the server can be allocated")
 	}
 	out.Conditions = []metav1.Condition{prepared, healthy, available}
 	return out
+}
+
+// wiped reports whether custody's current result is a successful wipe that
+// proves each drive by serial number. The allocator checks the wipe itself as
+// well, so this can be true for a wipe that it refuses, never the reverse.
+func wiped(spec *ops.DeviceCustodySpec) bool {
+	last := CurrentResult(spec)
+	return last != nil && last.Kind == "DeviceWipe" && last.Phase == ops.PhaseSucceeded && len(wipeProof(last.Name, last.Fence, last.Evidence, last.FinishedAt).DriveSerials) != 0
 }
 
 // DeviceIncarnation is one Device incarnation: its name and the UID the

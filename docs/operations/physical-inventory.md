@@ -13,7 +13,7 @@ take ownership of it.
 
 This package implements a minimal subset of the
 [inventory lifecycle and trust proposal (#63)](https://github.com/datum-cloud/fleet/pull/63).
-It has ten kinds in `fleet.datumapis.com/v1alpha1`, including the
+It has eleven kinds in `fleet.datumapis.com/v1alpha1`, including the
 observational operational `Site` kind; the
 [API boundaries](../architecture/README.md#api-boundaries) table lists them. See the implemented
 [Site–Facility relationship](../development/site-facility-relationship.md) for
@@ -28,7 +28,7 @@ where facts came from on its own labels and annotations.
 
 | Kind | What it is | Writer |
 | --- | --- | --- |
-| `DeviceClaim` | An observational installation plan with expected model, typed placement and Cable references. | Installation planner, through the record's explicitly assigned writer |
+| `DeviceClaim` | An observational installation plan: the hardware model it expects, as a `DeviceType` in the hardware catalog, an optional expected serial, typed placement and Cable references. | Installation planner, through the record's explicitly assigned writer |
 | `Device` | One actual asset, bound to exactly one DeviceClaim when detected hardware is registered. It carries the serial and SMBIOS system UUID, or an explicit marker that neither is on record, the model, an optional BMC endpoint, and interfaces. | The registrar (an operator, for now) |
 | `Facility` / `Rack` | Explicit premises and rack definitions; membership is not free-capacity evidence. | Inventory operator through the environment's existing writer |
 | `Cable` / `PowerFeed` | Typed termination/lane topology and physical supply dependencies. | Inventory operator through the environment's existing writer |
@@ -38,11 +38,40 @@ where facts came from on its own labels and annotations.
 | Aspect | State |
 | --- | --- |
 | CRDs and Go types | Implemented in `config/components/inventory` and `internal/api/inventory/v1alpha1`. |
-| Home | Milo. `config/milo` registers ten CRDs, ten ProtectedResources and five IAM roles (viewer, editor, manager, importer and discoverer). Management and synthetic-staging overlays install none of them. |
-| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
+| Home | Milo. `config/milo` registers eleven CRDs, eleven ProtectedResources and six IAM roles (viewer, editor, manager, importer, discoverer and host reporter). Management and synthetic-staging overlays install none of them. |
+| Staff portal | Nine-kind hardware directory (every inventory kind except PowerPanel and DeviceHostReport) in the Bare Metal provider plugin (`ui/provider`), with permission-aware browsing and limited authorized Facility/Rack creation and portal-owned name edits. See [implementation scope](../development/staff-inventory-ui.md). |
 | Tests | Unit tests run API-server schema, list-type and CEL validation offline for the inventory kinds, including pruning of retired fields. IAM tests check ProtectedResource and role shape and that no metal role grants inventory access. Plugin tests cover browse/detail, partial placement, reconciliation, restricted, pagination and empty states. |
-| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
+| Controllers | [BMC discovery](bmc-discovery.md) writes Device `status` only, from read-only Redfish reads. The optional [UUID completer](../development/imported-device-uuid.md#complete-automatically), off by default, adds a missing `spec.identity.systemUUID` once. Nothing else reconciles inventory: staff browsing is read-only, and no reconciler accepts plans, synchronizes external inventory, or publishes eligibility. Flux applies only operator-reviewed Git records. |
 | Hardware qualification | None. Spec holds operator-entered facts. Device status holds what a BMC reported, compared with spec; BMC discovery is not qualified on vendor hardware. |
+
+## Host hardware reports
+
+A BMC often lists a server's network ports with a MAC address and link state
+and nothing else. A `DeviceHostReport` holds what the server's own operating
+system sees: for each physical port, the card's model, PCI address, PCI vendor
+and device ID, driver, firmware version, speed and link. It names its source,
+`RunningOS` or `BootImage`, and when the host was read.
+
+- **One per Device.** The report has the Device's name and UID. A new reading
+  replaces the old one, and an older reading cannot replace a newer one.
+- **The writer's clock.** `observedAt` comes from the writer, never from the
+  server. A time in the future blocks every later report until that time passes
+  or someone deletes the report.
+- **A recreated Device.** A report stays with one Device UID. When a Device was
+  deleted and created again under the same name, the writer deletes the old
+  report before it creates the new one.
+- **Separate from Device status.** Fleet trusts Device status to prove which
+  server it has, so only BMC discovery writes it. A host report has its own
+  role, and a BMC read never changes it.
+- **Evidence, not proof.** The report carries the SMBIOS UUID the host read.
+  A reader compares that with the Device's UUID before it treats the report as
+  that server's. Nothing uses a report to admit an operation.
+- **Absent means unknown.** A value the host did not report is left out. A
+  report without `networkPorts` did not read them.
+
+The staff portal shows a server's reported ports under its BMC-observed host
+NICs. It hides the ports of a report whose UUID is not the recorded one.
+Nothing writes these reports yet.
 
 ## What registration does and does not do
 
@@ -69,16 +98,17 @@ Milo is the single home. All ten kinds are namespaced objects in the
 MachineCapacities they will back. No copy exists on the Fleet management
 cluster, and no controller syncs them anywhere.
 
-All ten CRDs carry `discovery.miloapis.com/parent-contexts: Project`, so every
+All eleven CRDs carry `discovery.miloapis.com/parent-contexts: Project`, so every
 project control plane serves the kinds. Access is what keeps consumers out:
 
 | Role | Grants |
 | --- | --- |
-| `fleet.datumapis.com-inventory-viewer` | `get`, `list`, `watch` on all ten inventory kinds |
-| `fleet.datumapis.com-inventory-editor` | The viewer role plus `create`, `update`, `patch`, `delete` |
+| `fleet.datumapis.com-inventory-viewer` | `get`, `list`, `watch` on all eleven inventory kinds |
+| `fleet.datumapis.com-inventory-editor` | The viewer role plus `create`, `update`, `patch`, `delete` on every kind except DeviceHostReport |
 | `fleet.datumapis.com-inventory-manager` | The viewer role plus `create`, `update`, `patch`; no deletion or status writes |
 | `fleet.datumapis.com-inventory-importer` | The viewer role plus `create` and `patch`, for server-side apply; no `update`, deletion or status writes |
 | `fleet.datumapis.com-inventory-discoverer` | `get`, `list`, `watch` on Devices and Device status writes only; no spec write and no other kind. For [BMC discovery](bmc-discovery.md). |
+| `fleet.datumapis.com-inventory-host-reporter` | `get`, `list`, `watch` on Devices, and every verb on DeviceHostReports; no Device write. For [host hardware reports](#host-hardware-reports). |
 
 No `metal.datumapis.com` role includes or inherits any inventory role. The consumer,
 claimant, and viewer roles that reach customer projects therefore grant no
@@ -89,7 +119,7 @@ writer.
 
 The manager is a separate least-privilege role for explicitly authorized inventory
 staff; it does not change the existing editor or give staff viewers write access.
-It grants only the ten inventory kinds, never hardware operations, allocation,
+It grants only the ten operator-written inventory kinds, never hardware operations, allocation,
 installation, Metal, networking, billing, or IAM administration. Fleet owns this
 role and its tests; environment-specific groups and project bindings belong in
 the infrastructure repository. The role ships through `config/milo`; shipping a
@@ -108,6 +138,12 @@ writer owns each field. Which kinds an importer writes is the importer's
 decision; Fleet does not encode any source system in the role. Binding it,
 scoped to the provider project, is the explicit opt-in for that identity to
 write.
+
+An importer may pin the Device, Cable and PowerFeed schemas it was reviewed
+against and write nothing while Fleet serves others. A pull request that moves
+one of them gets a warning from `hack/notice-importer-schema.sh`, which never
+blocks it. Release an importer that has reviewed the new schema, then pin it
+with the Fleet build that serves it.
 
 A Project resource selector is project-wide, not a namespace filter. These
 ProtectedResources have Project parents, and a binding's `metadata.namespace`
@@ -142,19 +178,38 @@ in the provider project. The plugin never writes.
 | `claimRef` is required and immutable | Device | A Device binds to exactly one claim, and moving hardware to another installation is not an edit. |
 | `identity` is immutable, including adding missing fields; requires a serial or system UUID, or `unidentified: true` with a reason and neither | Device | Neither proves chassis identity. Hardware handover is not automated. See [Devices without hardware identity](#devices-without-hardware-identity). |
 | An unidentified Device cannot record a `bmc` endpoint | Device | Equipment that cannot be matched to a chassis must not be enrolled as machine capacity. |
-| Serial is optional | DeviceClaim | It is usually unknown at plan time. |
+| `deviceTypeRef` is required and names a `DeviceType` in the same namespace | DeviceClaim | The plan names its model from the hardware catalog. The model's class says what the slot is for; see [Device class and function](#device-class-and-function). |
+| `expectedSerial` is optional | DeviceClaim | It is usually unknown at plan time. |
 | `lifecycle` is required and is `Installation` | DeviceClaim | Every claim describes one installation. |
 | `placement.scope` is required and names exactly its reference: `Facility` takes `facilityRef`; `RackMembership`, `RackUnits` and `NonRackUnitMount` take `rackRef`. Only `RackUnits` takes `position`, `height` and `face`, all three required; only `NonRackUnitMount` takes `mount`, and requires it | DeviceClaim | Partial placement cannot assert rack units. |
 | `placement` is immutable | DeviceClaim | Moving an installation is a new claim, not an edit. |
 | Interface names are unique; MACs are lowercase and colon-separated, appear at most once per Device, and are either mapped to an interface or listed in `unmappedMACAddresses`, not both | Both | Malformed or ambiguous facts are rejected. |
 | The system UUID is in lowercase canonical form | Device | One spelling per identity. |
-| `bmc.endpoint` is an `https` host and optional port, with no credentials, path, query, or fragment | Device | Every inventory viewer can read it, so nothing secret can live in it. |
+| `bmc.endpoint` is `https://IPv4:port`, with no credentials, path, query, or fragment | Device | Every inventory viewer can read it, so nothing secret can live in it. BMC discovery contacts only this form, so a hostname, an IPv6 address or a missing port is refused here rather than accepted and never discovered. A record stored before this rule keeps its endpoint through other edits; changing the endpoint must meet the rule. |
 | `lifecycle` is `Active` (default), `Decommissioning` or `Retired`; `Active` and `Decommissioning` move between each other, only `Decommissioning` moves to `Retired`, and `Retired` is terminal | Device | Retirement is deliberate and one-way. Only an Active Device can be registered as capacity. See [Device lifecycle](../development/inventory-capacity-registration.md#device-lifecycle). |
 | `status` is a separate subresource | All | Device status holds BMC discovery's observations and conditions; see [BMC discovery](bmc-discovery.md#status). Observed identity there is evidence; `spec.identity` stays authoritative. Every other kind's status declares no fields and has no writer. |
 
 The CRDs cannot check that `claimRef` names an existing DeviceClaim, because
 CEL cannot read other objects. Until a registrar enforces it, the operator
 creates the claim first.
+
+A DeviceClaim's model is checked across objects by the registration webhook,
+which `config/milo` installs. A create, or an update that changes
+`deviceTypeRef`, is refused unless:
+
+- the DeviceType exists in the claim's namespace and is not being deleted; and
+- for `RackUnits` placement, `height` equals the model's
+  `modelShape.heightUnits`, when the model records one. A zero-U model cannot
+  take rack units.
+
+Other claim updates do not reach the webhook, except on a claim stored without
+a `deviceTypeRef`: every update to it does. While the registration service is
+down, that claim's finalizers cannot be removed. Delete and re-import such
+claims rather than editing them. Deleting a DeviceType does not
+check the claims that name it. Roots without the registration webhook, such as
+`config/standalone` and `config/milo-synthetic`, do not run these checks; the
+staff portal offers only catalog models when it creates a claim. Record the
+Manufacturer and DeviceType before the claim.
 
 ## Devices without hardware identity
 
@@ -215,8 +270,8 @@ API group and CEL cannot read other objects, so such capacity can still be
 created. It stays ineligible; do not create it.
 
 A marked Device still binds to a DeviceClaim through `claimRef`. Do not bind it
-to a claim whose `expectedIdentity.serial` is set; that claim expects
-identified hardware. Admission cannot check this across objects.
+to a claim whose `expectedSerial` is set; that claim expects identified
+hardware. Admission cannot check this across objects.
 
 Use `unmappedMACAddresses` for MACs detected on the asset that cannot yet be
 attributed to a named port. Do not guess a mapping; #63 requires an
@@ -231,8 +286,10 @@ authenticated, complete NIC mapping before any network path depends on it.
 2. Enter the Facility and Rack facts you actually know. Leave unknown
    dimensions absent. Rack
    membership is not a reserved footprint or evidence of available space.
-3. For each installation, set `DeviceClaim.spec.lifecycle: Installation` and
-   typed placement. Use `Facility` when only the premises are known,
+3. For each installation, record its hardware model as a Manufacturer and
+   DeviceType if the catalog lacks it, giving the model its class. Then set
+   `DeviceClaim.spec.lifecycle: Installation`, `deviceTypeRef` and typed
+   placement. Use `Facility` when only the premises are known,
    `RackMembership` when the rack is known, or explicitly reviewed `RackUnits`
    with position, height and face. Never guess a rack position. Use a new record
    only for a genuinely new installation, not to evade an existing immutable binding.
@@ -241,7 +298,9 @@ authenticated, complete NIC mapping before any network path depends on it.
    was recorded, use the explicit
    [no-hardware-identity marker](#devices-without-hardware-identity); otherwise
    keep the plan and defer registration. Provider host IDs and asset tags are
-   not serials. Use typed `components` and `topologyAuthority: Cable`; put expected
+   not serials. Set the Device's `deviceTypeRef` to the claim's model; a
+   planned server is attached only to a Device of the model its claim names.
+   Use typed `components` and `topologyAuthority: Cable`; put expected
    connections in Cable records, the only topology authority.
    Add PowerFeed facts without inferring usable power or independent redundancy.
 5. Review every reference in the same namespace, component type and position,
@@ -257,8 +316,9 @@ authenticated, complete NIC mapping before any network path depends on it.
    inspect the record before retrying. Portal forms expose only the subset
    documented in the [staff UI scope](../development/staff-inventory-ui.md).
 
-The [complete synthetic six-record example](../../hack/testdata/physical/manual.yaml)
-shows this workflow without external sources or credentials. It includes a partial rack
+The [complete synthetic eight-record example](../../hack/testdata/physical/manual.yaml)
+shows this workflow without external sources or credentials. It includes a
+catalog model with its class, a partial rack
 placement, typed network and power components, and one Cable from a PowerFeed to
 the Device. It is a test fixture, not an automatically installed overlay. Copy
 its shape into private configuration and replace synthetic facts only after
@@ -370,34 +430,75 @@ Network attachment needs a recorded switch interface. A server interface
 cabled to a breakout lane is reported as attachment unknown, because which
 switch interface carries a lane is the switch's configuration.
 
-## Device role
+## Device class and function
 
-`Device.spec.role` says what the asset is for:
+Two fields record what rack equipment is, with the same four values:
 
-| Role | For |
+| Value | For |
 | --- | --- |
 | `server` | A host Fleet can qualify and sell, with or without a BMC recorded yet |
 | `network` | Switches, routers, firewalls and console servers |
 | `power` | PDUs and other power distribution |
 | `passive` | Unpowered rack equipment: patch panels, cable managers, blanking panels |
 
-The role is optional and mutable. Unset means nobody has said; a writer that
-cannot tell leaves it unset rather than guessing. Admission rejects any other
-value. `kubectl get devices` shows it as the **Role** column, and it is a field
-selector:
+- `DeviceType.spec.class` is what kind of hardware a model is. It is the
+  default for every Device of that model.
+- `Device.spec.function` is what one box is deployed as. **Unset means the
+  device is deployed as its DeviceType's class.** Set it only when this box is
+  used differently from its model, such as an appliance model deployed as a
+  router in one rack and a compute host in the next.
+
+A Device's **effective function** is its `spec.function` when set, else its
+DeviceType's class, else none. In Go, `FunctionOf(device, deviceType)` in
+`internal/api/inventory/v1alpha1` returns it, and gives no class when the
+DeviceType passed is not the one the Device names. Every consumer that asks
+what a box does reads the effective function, never the class alone: the
+capacity registration picker, the Servers list's "is this a server" test, and
+facility card counts of PDUs and switches.
+
+A Device with no function whose DeviceType has no class, or that names no
+DeviceType, has **no function**. It is not a server, whatever else it records,
+such as a BMC endpoint. `IsServer(device, deviceType)` is the test the
+registration picker must use, and it excludes such a Device, so an
+unclassified deployment is never offered as capacity. Give the model a class,
+or the box a function, to make it offerable.
+
+The staff portal's Servers pages keep a fallback until every model is
+classified: a Device with no function whose model has no class is listed as a
+server when it records a BMC endpoint or a MachineCapacity names it. A model
+classed as anything but server is never listed. The fallback does not make a
+Device offerable. A Device listed for its BMC endpoint alone gets no
+`ServerStatus`, so its health reads Unknown.
+
+Both fields are optional and mutable. Unset means nobody has said; a writer
+that cannot tell leaves them unset rather than guessing. Admission rejects any
+other value. Both are a default printer column and a field selector:
 
 ```sh
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=power
-kubectl get devices -n <inventory-namespace> --field-selector spec.role=   # no role yet
+kubectl get devicetypes -n <inventory-namespace> --field-selector spec.class=power
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=network
+kubectl get devices -n <inventory-namespace> --field-selector spec.function=   # follows its class
 ```
 
-The role is a typed field rather than a label so admission can check it and
-the field selector can use it. The field selector needs CRD selectable fields,
-which are generally available from Kubernetes 1.32. Milo's API server is 1.37,
-and the tests run envtest 1.37. Registration does not read it yet: a capacity
+A field selector reads one stored field, so it cannot return the effective
+function: a Device with no `spec.function` lists as empty even when its class
+says what it is. To list every Device whose effective function is power, list
+the Devices with `spec.function=power`, then the Devices with no function whose
+`spec.deviceTypeRef.name` names a DeviceType with `spec.class=power`.
+
+The staff Servers page lists a planned slot that has no Device only when the
+slot's DeviceType has class `server`. A slot for a passive, network, power or
+unclassified model is never listed there. A Device is listed when a sale
+record names it or its effective function is `server`.
+
+The fields are typed rather than labels so admission can check them and field
+selectors can use them. Field selectors need CRD selectable fields, which are
+generally available from Kubernetes 1.32. Milo's API server is 1.37, and the
+tests run envtest 1.37. The staff Register picker does not offer a Device
+whose effective function is network, power or passive; an unset one is still
+offered. The registration service does not read either field yet: a capacity
 still needs the identity and BMC checks in
-[capacity registration](../development/inventory-capacity-registration.md),
-not a role.
+[capacity registration](../development/inventory-capacity-registration.md).
 
 ## Replacing hardware
 
@@ -422,7 +523,12 @@ The names and writers match #63:
 - DeviceClaim is a physical installation plan written by the installation
   planner.
 - Device is the canonical asset created only by the registrar.
-- Collectors submit observations and never edit Device identity.
+- Collectors submit observations and never edit Device identity. The optional
+  [UUID completer](../development/imported-device-uuid.md#complete-automatically)
+  is the one exception: once, it copies the system UUID that discovery observed
+  into a Device that records none. Discovery itself still only reports. Where
+  the completer runs, approving a BMC's TLS key also permits that permanent
+  UUID to be recorded without a further review.
 - Status is a protected projection.
 - Serial and SMBIOS UUID are matching evidence, not authenticators.
 - Logical LAGs and VLANs are not ports.
@@ -435,7 +541,10 @@ Still deferred to #63:
 - Trust roots, qualification profiles, enrollment challenges, technician and
   collector attestation, and evidence freshness.
 - Component incarnations and lineage, maintenance, moves, a retirement
-  workflow beyond the recorded Device lifecycle, and adopted custody.
+  workflow beyond the recorded Device lifecycle, and adopted custody beyond
+  [adopted capacity](../development/device-custody.md#adopted-capacity),
+  which binds a server already in use to its project's Machine with no
+  hardware effect and is implemented and tested but not yet run on hardware.
 - The `Accepted`, `Bound`, `IdentityVerified`, `PlacementVerified`,
   `NetworkPathVerified`, and `PowerPathVerified` predicates and any eligibility
   publication.
@@ -473,6 +582,17 @@ not in this repository.
 applied them to the management cluster before Milo became their home. Once that
 environment has moved its records into Milo and stopped reconciling the root, it
 will be removed. New environments must not use it.
+
+### Rolling back without losing inventory
+
+Record the last known-good manager and UI artifacts and Git revisions before a
+rollout, and revert through the same GitOps source rather than patching a live
+writer. Do not downgrade to an older schema once new records exist: retain the
+additive CRDs, typed fields and records. Older software may not display them,
+and missing UI visibility is not permission to delete. Keep `prune: false` and
+`deletionPolicy: Orphan` on inventory sources. Never delete and recreate an
+occupied Device, rewrite its identity or `claimRef`, or release capacity to make
+a rollback appear clean.
 
 ## Compatibility
 

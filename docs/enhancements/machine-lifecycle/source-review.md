@@ -11,7 +11,6 @@ establish which versions Datum deploys.
 - **`milo-os/ipam`:** `ed3f54151a3f0a08014caec150567ed1012007f2`
 - **`milo-os/service-catalog`:** `de3cc40518254f832ad4db4aa104e37bf4ddfe2c`
 - **`datum-cloud/network-services-operator`:** `d7fdc43f852450c447d4b7bb44b564c970582b1a`
-- **`datum-cloud/cloud`:** `cf31b2b71ded321ae95b411cd97765568aa05cde`
 
 The catalog provisioner's ownership check postdates the imported publication
 proposal. This enhancement uses that newer behavior and retains Fleet's separate

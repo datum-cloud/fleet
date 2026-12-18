@@ -161,7 +161,7 @@ func checkDownloads(downloads []ops.DownloadInput) *Refusal {
 			return refuse(ReasonDeliveryInputs, "an installer download name is not a lowercase name")
 		}
 		if !pinned.MatchString(download.Reference) {
-			return refuse(ReasonDownloadUnpinned, "the installer download %q is not pinned by digest", download.Name)
+			return refuse(ReasonDownloadUnpinned, "the installer download %q is not pinned by digest: its reference must end in @sha256:<hex>", download.Name)
 		}
 	}
 	return nil
@@ -214,14 +214,16 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 
 // Offered returns the methods every site serving the Device declares, in
 // the first site's order, and whether every serving site reported a current
-// declaration. A Device no site serves is offered nothing.
+// declaration. A Device no site serves is offered nothing, unless a site can
+// still be found for it. What that site offers is not known yet.
 func Offered(ctx context.Context, sites Sites, device *inventory.Device) ([]OfferedMethod, bool, error) {
 	if sites == nil || device == nil {
 		return nil, true, nil
 	}
 	serving := sites.Serving(device)
 	if len(serving) == 0 {
-		return nil, true, nil
+		placed, ok := sites.(PlacedSites)
+		return nil, !ok || !placed.Unplaced(device), nil
 	}
 	declared := make([][]OfferedMethod, len(serving))
 	for index, site := range serving {
@@ -333,6 +335,13 @@ var NetworkBootOnly = []OfferedMethod{{Method: ops.DeliveryNetworkBoot}}
 func OnlyNetworkBoot(delivery ops.DeliveryInput) *Refusal {
 	if delivery != (ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}) {
 		return refuse(ReasonDeliveryInputs, "this site's workers deliver only network boot")
+	}
+	return nil
+}
+
+func AbsentPartnersNeedNetworkBoot(spec ops.DeviceInstallationSpec) *Refusal {
+	if spec.OverwriteMembersWithAbsentPartners && spec.Delivery.Method != ops.DeliveryNetworkBoot {
+		return refuse(ReasonDeliveryInputs, "only a network boot installation overwrites members whose partners are absent")
 	}
 	return nil
 }

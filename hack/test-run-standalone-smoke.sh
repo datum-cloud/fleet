@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='test-fleet-smoke-') as temporary:
         inner.chmod(0o755)
         binaries = directory / 'bin'
         binaries.mkdir()
-        for tool in ('docker', 'kind', 'kubectl', 'kustomize', 'git'):
+        for tool in ('docker', 'kind', 'kubectl', 'kustomize', 'git', 'openssl'):
             if tool != missing:
                 target = binaries / tool
                 target.write_text(mock)
@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory(prefix='test-fleet-smoke-') as temporary:
 
     case('success', 0)
     case('success', 0)
-    for tool in ('python3', 'docker', 'kind', 'kubectl', 'kustomize', 'git'):
+    for tool in ('python3', 'docker', 'kind', 'kubectl', 'kustomize', 'git', 'openssl'):
         case('missing', 1, missing=tool)
     case('arguments', 1, arguments=('existing-cluster',))
     for value in ('0', '-1', 'oops', '3601'):

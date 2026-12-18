@@ -15,14 +15,15 @@ function show(name: string, inventory: Inventory = fixtureInventory()) {
 const MATCHED = FIXTURE_NAMES.server;
 const MISMATCHED = 'example-srv-a01-02';
 const PENDING = FIXTURE_NAMES.singleFeedServer;
-const hardware = () => screen.getByRole('region', { name: 'Hardware & management' });
+// A server's discovery facts are its BMC and discovery card; another Device's, its Hardware & management tab.
+const hardware = () => screen.queryByRole('region', { name: 'Hardware & management' }) ?? screen.getByRole('region', { name: 'BMC and discovery' });
 const table = (label: string) => within(hardware()).getByRole('table', { name: label });
 const rowOf = (label: string, first: string) => within(table(label)).getAllByRole('row').find(row => within(row).queryAllByRole('cell')[0]?.textContent === first)!;
 const cells = (label: string, first: string) => within(rowOf(label, first)).getAllByRole('cell');
 // Each list item holds one datum-ui Badge, which carries the tone, status and tooltip.
 const chips = () => within(within(hardware()).getByRole('list', { name: 'Discovery conditions' })).getAllByRole('listitem').map(item => item.firstElementChild as HTMLElement);
 const fact = (label: string) => within(hardware()).getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement;
-const header = (container: HTMLElement) => container.querySelector<HTMLElement>('.inventory-fact-strip')!;
+const health = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-testid="fleet-plugin-server-health"]')!;
 
 describe('Device page: expected next to observed identity', () => {
   it('shows spec and discovery side by side, plain when they agree', () => {
@@ -32,9 +33,8 @@ describe('Device page: expected next to observed identity', () => {
     expect(cells('Identity', 'Model').map(cell => cell.textContent)).toEqual(['Model', 'EX-C1', 'Example EX-C1']);
     // Spec records no SKU or power state: the expected cell is blank.
     expect(cells('Identity', 'SKU').map(cell => cell.textContent)).toEqual(['SKU', '', 'SYNTH-SKU-1']);
-    // Power is stated once, in the header strip.
     expect(within(table('Identity')).queryByRole('cell', { name: 'Power' })).toBeNull();
-    expect(within(screen.getByLabelText('Identity', { selector: 'dl' })).getByText('Power state', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^On/);
+    expect(within(screen.getByTestId('fleet-plugin-server-health')).getByText('Power state', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^On/);
     expect(table('Identity').querySelector('[data-tone]')).toBeNull();
     expect(hardware()).not.toHaveTextContent(/verified/i);
     // The table states the system UUID; the plain fact is not repeated.
@@ -95,8 +95,7 @@ describe('Device page: discovery health', () => {
     expect(approval.getAttribute('title')).toMatch(/^PinNotApproved · the observed public key is in status.discovery.tls/);
     expect(fact('Key expiry').querySelector('[data-tone="warning"]')).toHaveTextContent(/ · 1[12] d/);
     expect(chips().find(chip => chip.textContent?.startsWith('✕ Auth'))).toHaveAttribute('data-tone', 'danger');
-    // One chip in the header strip.
-    const chip = header(container).querySelectorAll('.inventory-discovery-chip');
+    const chip = health(container).querySelectorAll('.inventory-discovery-chip');
     expect(chip).toHaveLength(1);
     expect(chip[0]).toHaveTextContent(/^BMC key not approved/);
     expect(chip[0]).toHaveAttribute('data-tone', 'danger');
@@ -151,7 +150,7 @@ describe('Device page before discovery and when Devices are unreadable', () => {
     expect(fact('Discovery').firstElementChild).toHaveClass('inventory-muted');
     expect(within(hardware()).queryByRole('list', { name: 'Discovery conditions' })).toBeNull();
     expect(within(hardware()).queryByRole('table', { name: /Identity|Host NICs|BMC/ })).toBeNull();
-    expect(header(container).querySelector('.inventory-discovery-chip')).toBeNull();
+    expect(health(container).querySelector('.inventory-discovery-chip')).toBeNull();
   });
 
   it.each([

@@ -17,3 +17,20 @@ export function isCapacityRead(url: string) {
 export function isTrafficRead(url: string) {
   return url === '/api/metrics';
 }
+
+// The Server page's summary read: Fleet's ServerStatuses, read for every
+// server, with or without a sale record. Tests that count inventory reads
+// count it apart.
+export function isSummaryRead(url: string) {
+  return /\/serverstatuses\b/.test(url);
+}
+
+/** The Device page's read of what the server itself reported about its network ports. */
+export const isHostReportRead = (url: string) => /\/devicehostreports\/[^/?]+$/.test(url);
+
+// The Server page's Recent operations read: the four operation kinds, read
+// once for every server and filtered to this one. Tests that count inventory
+// reads count it apart.
+export function isOperationsRead(url: string) {
+  return /\/(devicecommissionings|deviceinstallations|devicewipes|devicepoweroperations)\b/.test(url);
+}

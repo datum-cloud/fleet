@@ -18,8 +18,10 @@ the customer service, inventory, and intended coordination contracts.
 | --- | --- | --- |
 | Physical inventory | Plan installations and verify actual equipment, cables, and power connections | [Inventory](../proposals/fleet-management/inventory.md), [bare-metal hardware](../proposals/fleet-management/bare-metal-hardware.md) |
 | Capacity discovery | Discover eligible provider offerings without exposing private inventory or reserving supply | [Capacity publication](../proposals/fleet-management/capacity-publication.md) |
+| Planned capacity | Reserve a server for a project before it is delivered; the project's machines wait until it arrives and is attached | [Planned capacity](../enhancements/planned-capacity/README.md) |
 | Machine allocation | Request hardware in a project through the shared allocator | [Machine allocation and installation](../enhancements/machine-lifecycle/README.md) |
 | Provisioning and access | Perform authorized preparation, installation, power, console, and cleanup work | [Bare-metal provisioning](../proposals/fleet-management/bare-metal-provisioning.md) |
+| BMC access | Open a short-lived Redfish session on a Machine's BMC, limited to the profiles its offering allows, and see the commands it sent | [BMC management sessions](../development/bmc-management-sessions.md), [data path](../development/bmc-session-datapath.md) |
 | OS installation and configuration | Select approved artifacts and retain exact inputs with one configuration writer | [OS configuration](../proposals/fleet-management/os-configuration.md) |
 | Managed clusters | Coordinate membership, logical node identity, replacement, and bounded rollouts | [Cluster lifecycle](../proposals/fleet-management/cluster-lifecycle.md) |
 | Platform node services | Place and update services on managed nodes and report their readiness | [Node services](../proposals/fleet-management/node-services.md) |

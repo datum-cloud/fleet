@@ -1,8 +1,11 @@
 // Package osinstall is fleet-install, the installer the HTTPS OS install
-// boots on a server. It fetches its one-time config, proves it runs on the
-// admitted server and finds exactly the admitted disk, writes a verified OS
-// image to that disk, seeds the installed OS's first-boot report, creates
-// the UEFI boot entry, reports, and powers off.
+// boots on a server. It fetches its config, proves it runs on the admitted
+// server and finds exactly the admitted disk, writes a verified OS image to
+// that disk, seeds the installed OS's first-boot report, creates the UEFI
+// boot entry, reports, and powers off. The config is not single use: the
+// endpoint serves it again to the same capability from the same address
+// until the installer posts its first status, so a fetch whose answer was
+// lost is sent again.
 //
 // Every check that can refuse an install runs before the target disk is
 // opened for writing. All host effects go through Runner, Host, the HTTP
@@ -18,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -61,6 +65,8 @@ type Installer struct {
 	written         writtenDisk
 	efiBefore       efiState
 	bootTouched     bool
+	windowImage     *http.Client
+	overwritten     []httpsboot.OverwrittenMember
 }
 
 // writtenDisk is the target and image once the image is on the disk.
@@ -107,27 +113,44 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err != nil {
 		return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
 	}
-	config, err := in.fetchConfig(ctx, client, configURL)
+	body, asked, err := in.fetchConfigBody(ctx, client, configURL)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoStatus, err)
 	}
+	switch version, _ := httpsboot.ConfigVersion(body); version {
+	case httpsboot.WipeConfigVersion:
+		return in.runWipe(ctx, client, configURL, body)
+	case httpsboot.EraseConfigVersion:
+		return in.runErase(ctx, client, configURL, body, asked)
+	}
+	config, err := installConfig(body, configURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNoStatus, err)
+	}
+	if location, err := url.Parse(config.Image.URL); err == nil {
+		if _, file, ok := httpsboot.ParseWindowPath(location.Path); ok && file == httpsboot.WindowOSImage {
+			if in.windowImage, err = WindowImageClient(in.BootRoot, in.Dial); err != nil {
+				return fmt.Errorf("%w: the baked boot root: %w", ErrNoStatus, err)
+			}
+		}
+	}
 	in.logf("operation %s: started", config.Operation)
-	if err := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
+	if err := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
 		return refuse(CodeStatusUnreachable, err)
 	}
 	if err := in.install(ctx, config, bootMAC); err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, client, config, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code}, shortRetry); postErr != nil {
+		if postErr := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: RefusalConflict(err)}, shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err
 	}
-	written := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+	written := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: in.overwritten}
 	if config.Bootstrap != nil {
 		written.Bootstrap = config.Bootstrap.Digest
 	}
-	if err := in.postStatus(ctx, client, config, written, writtenRetry); err != nil {
+	if err := in.postStatus(ctx, client, config.Status.URL, written, writtenRetry); err != nil {
 		if errors.Is(err, errStatusConflict) {
 			in.logf("operation %s: written, but the endpoint already holds a final state or the installed OS's report; leaving the disk as written: %v", config.Operation, err)
 			return refuse(CodeWrittenConflict, err)
@@ -186,7 +209,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return refuse(CodeEFIVars, err)
 	}
 	in.efiBefore = efiBefore
-	target, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk.Serial, config.TargetDisk.MinBytes)
+	target, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk)
 	if err != nil {
 		return err
 	}
@@ -196,10 +219,13 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return err
 	}
 	in.logf("image verified %s", config.Image.Digest)
-	if err := checkCollisions(ctx, in.Run, target, image.Layout); err != nil {
+	if image.Layout.Family == familyTalos && userData != nil {
+		return refuse(CodeBootstrapNoCloudInit, errors.New("a Talos image takes no cloud-init user data"))
+	}
+	if err := checkCollisions(ctx, in.Run, target, image.Layout, stale); err != nil {
 		return err
 	}
-	again, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk.Serial, config.TargetDisk.MinBytes)
+	again, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk)
 	if err != nil {
 		return err
 	}
@@ -209,9 +235,13 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	if err := in.checkLease(); err != nil {
 		return err
 	}
-	if err := in.writeImage(ctx, image, target, config.Image.Digest); err != nil {
+	for _, member := range stale {
+		in.logf("overwriting stale %s %s, UUID %s%s, with every member on the target", member.Type, member.Device, member.UUID, ofVolume(member.Volume))
+	}
+	if err := in.writeImage(ctx, image, target, config.Image.Digest, stale); err != nil {
 		return err
 	}
+	in.overwritten = overwritten(stale)
 	in.written = writtenDisk{target: target, image: image}
 	if err := in.seed(ctx, config, bootMAC, userData, target, image); err != nil {
 		return in.disarmAfter(ctx, err)

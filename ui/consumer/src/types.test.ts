@@ -11,6 +11,7 @@ import {
   toCatalogOffering,
   toMachineDetail,
   toMachine,
+  type RawMachine,
   type RawMachineProfile,
 } from './types';
 import { FIXTURE_MACHINES, FIXTURE_CLASSES, FIXTURE_PROFILES } from './lib/fixtures';
@@ -354,5 +355,108 @@ describe('powerRequest', () => {
 
   it('never reads a failure from the wire: the Machine carries no failure signal yet', () => {
     expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
+  });
+});
+
+describe('a Machine awaiting delivery', () => {
+  const raw = {
+    metadata: { name: 'gpu-01', namespace: 'default', creationTimestamp: '2026-12-01T00:00:00Z' },
+    spec: { machineClassRef: { name: 'example-reserved' }, machineProfileRef: { name: 'example-gpu' }, locationRef: { name: 'example-location' } },
+    status: {
+      conditions: [
+        { type: 'Accepted', status: 'True' as const, reason: 'SyntheticFixtureAccepted' },
+        { type: 'Bound', status: 'False' as const, reason: 'AwaitingDelivery', message: 'the reserved server for this project is planned; expected 2027-03-01' },
+      ],
+    },
+  };
+
+  it('reads Awaiting delivery: never ready, never an error, and never a date', () => {
+    const machine = toMachine(raw);
+    expect(machine.word).toBe('awaiting-delivery');
+    expect(machineStatus(machine)).toEqual({ tone: 'muted', label: 'Awaiting delivery' });
+    expect(isSettling(machine.word)).toBe(false);
+    expect(machine.phase).toBe('Pending');
+    // The reason's customer word only; the condition message, which could carry a date, is never shown.
+    expect(reasonText(machine.phaseReason, 'Pending')).toEqual({ word: 'Awaiting delivery' });
+    expect(JSON.stringify(machineStatus(machine))).not.toContain('2027');
+  });
+});
+
+describe('a Machine whose status is partly written', () => {
+  const full = FIXTURE_MACHINES[3];
+  // The wire type promises more than an open CRD field or a half-written status holds.
+  const withStatus = (status: object | undefined) => ({ ...full, status }) as RawMachine;
+  const read = (status: object | undefined) => toMachineDetail(withStatus(status));
+
+  it('reads Pending with no status at all, and with an empty one', () => {
+    for (const status of [undefined, {}]) {
+      const machine = read(status);
+      expect(machine).toMatchObject({ name: 'web-1', word: 'pending', addresses: [], interfaces: [] });
+      expect(machine.conditions.every((c) => c.status === 'Unknown')).toBe(true);
+    }
+  });
+
+  it('reads Pending with no conditions', () => {
+    expect(read({ ...full.status, conditions: undefined }).word).toBe('pending');
+  });
+
+  it('shows only the requested hardware that is there', () => {
+    const requested = (requestedHardware: object) => read({ ...full.status, requestedHardware });
+    expect(requested({})).toMatchObject({ cpu: undefined, memory: undefined });
+    expect(requested({ memory: { capacity: '128Gi' } })).toMatchObject({ cpu: undefined, memory: '128Gi' });
+    expect(requested({ cpu: { cores: 24 } })).toMatchObject({ cpu: '24 cores', memory: undefined });
+    expect(requested({ cpu: { architecture: 'amd64', cores: 24 } }).cpu).toBe('24 cores · amd64');
+  });
+
+  it('has no hardware until a part is reported, but knows it has a server', () => {
+    for (const allocatedHardware of [{}, { hardware: {} }, { hardware: { memory: {} } }]) {
+      expect(read({ ...full.status, allocatedHardware })).toMatchObject({ assigned: true, hardware: undefined });
+    }
+    expect(read({ ...full.status, allocatedHardware: undefined })).toMatchObject({ assigned: false, hardware: undefined });
+  });
+
+  it('leaves out null CPU counts and the names of unnamed parts', () => {
+    const hardware = {
+      cpu: { sockets: null, cores: 24, threads: null },
+      gpus: [{ model: 'example' }],
+      disks: [{ capacity: '1Ti' }, { name: 'data' }],
+      interfaces: [{ speed: '25G' }],
+    };
+    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toEqual([
+      { label: 'CPU', value: '24 cores' },
+      { label: 'GPU', value: 'example' },
+      { label: 'Disk', value: '1Ti' },
+      { label: 'Disk data', value: '—' },
+      { label: 'NIC', value: '25G' },
+    ]);
+  });
+
+  it('has no placement until it names a location', () => {
+    expect(read({ ...full.status, placement: {} }).placement).toBeUndefined();
+  });
+
+  it('has no observed power until its state is there', () => {
+    expect(read({ ...full.status, power: {} }).powerObserved).toBeUndefined();
+    expect(read({ ...full.status, power: undefined }).powerObserved).toBeUndefined();
+  });
+
+  it('has no interfaces when the network has none', () => {
+    expect(read({ ...full.status, network: {} }).interfaces).toEqual([]);
+    expect(read({ ...full.status, network: undefined }).addresses).toEqual([]);
+  });
+
+  it('keeps an interface that has no network, addresses or conditions yet', () => {
+    const machine = read({ ...full.status, network: { interfaces: [{ name: 'primary' }, { name: 'storage', addresses: [{ family: 'IPv4' }] }] } });
+    expect(machine.interfaces).toEqual([
+      { name: 'primary', network: undefined, addresses: [], ready: undefined },
+      { name: 'storage', network: undefined, addresses: [], ready: undefined },
+    ]);
+    expect(machine.addresses).toEqual([]);
+  });
+
+  it('reads the same with a condition the portal does not know', () => {
+    const extra = { type: 'PowerRequestFulfilled', status: 'False', reason: 'Waiting', message: 'never shown' };
+    expect(read({ ...full.status, conditions: [extra, ...(full.status?.conditions ?? [])] })).toEqual(toMachineDetail(full));
+    expect(read({ conditions: [extra] }).word).toBe('pending');
   });
 });

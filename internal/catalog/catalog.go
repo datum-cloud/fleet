@@ -44,12 +44,19 @@ const (
 type Refusal struct {
 	Reason  string
 	Message string
+	Wait bool
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
 
 func refuse(reason, format string, args ...any) *Refusal {
 	return &Refusal{Reason: reason, Message: fmt.Sprintf(format, args...)}
+}
+
+func wait(reason, format string, args ...any) *Refusal {
+	refusal := refuse(reason, format, args...)
+	refusal.Wait = true
+	return refusal
 }
 
 // ErrAuthorizationUnavailable is what an Authorizer returns when it could
@@ -101,9 +108,12 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	}
 	local := &fleetv1.MachineImage{}
 	if err := consumer.Client.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.ImageRef.Name}, local); apierrors.IsNotFound(err) {
-		return Image{}, refuse(ReasonImageNotFound, "no MachineImage %q in this namespace", installation.Spec.ImageRef.Name)
+		return Image{}, wait(ReasonImageNotFound, "waiting for MachineImage %q to exist in this namespace", installation.Spec.ImageRef.Name)
 	} else if err != nil {
 		return Image{}, err
+	}
+	if !local.DeletionTimestamp.IsZero() {
+		return Image{}, wait(ReasonImageNotFound, "waiting: MachineImage %q in this namespace is being deleted", local.Name)
 	}
 	notEntitled := refuse(ReasonImageNotEntitled, "MachineImage %q is not published to this project", local.Name)
 	if tenancy.Supported(consumer.Ref) != nil || tenancy.Supported(c.Publisher) != nil {
@@ -123,12 +133,18 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 	}
 	record := &fleetv1.MachineImagePublication{}
 	if err := c.Provider.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: PublicationName(consumer, local, source)}, record); apierrors.IsNotFound(err) {
-		return Image{}, notEntitled
+		return Image{}, wait(ReasonImageNotEntitled, "waiting for MachineImage %q to be recorded as published to this project", local.Name)
 	} else if err != nil {
 		return Image{}, err
 	}
+	if !record.DeletionTimestamp.IsZero() {
+		return Image{}, refuse(ReasonImageNotEntitled, "the record that publishes MachineImage %q to this project is being deleted", local.Name)
+	}
 	if record.Spec != publication(consumer, local, source) {
 		return Image{}, notEntitled
+	}
+	if !source.DeletionTimestamp.IsZero() {
+		return Image{}, refuse(ReasonImageWithdrawn, "MachineImage %q is withdrawn: its provider image is being deleted", local.Name)
 	}
 	if source.Spec.Availability != fleetv1.ImageAvailable {
 		return Image{}, refuse(ReasonImageWithdrawn, "MachineImage %q is withdrawn", local.Name)
@@ -137,7 +153,7 @@ func (c *Catalog) Resolve(ctx context.Context, consumer tenancy.Consumer, instal
 		return Image{}, refuse(ReasonAuthorizationUnavailable, "no image authorizer is configured")
 	}
 	if err := c.Authorize(ctx, installation, local, source); errors.Is(err, ErrAuthorizationUnavailable) {
-		return Image{}, refuse(ReasonAuthorizationUnavailable, "the image-use check could not complete")
+		return Image{}, wait(ReasonAuthorizationUnavailable, "waiting: the image-use check could not complete")
 	} else if err != nil {
 		return Image{}, refuse(ReasonImageNotEntitled, "the creator may not use MachineImage %q", local.Name)
 	}
@@ -218,6 +234,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 	if source.Spec.Definition == nil {
 		return fmt.Errorf("catalog: %s is not a provider definition", name)
 	}
+	if !source.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("catalog: the provider image %s is being deleted", name)
+	}
 	if check != nil {
 		if err := check(source); err != nil {
 			return err
@@ -230,6 +249,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 		}
 		if local.Spec.Source == nil || *local.Spec.Source != (fleetv1.SourceReference{PublisherRef: c.Publisher, Name: name}) {
 			return fmt.Errorf("%w: %s/%s names another source", ErrConflict, namespace, name)
+		}
+		if !local.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("catalog: the copy %s/%s is being deleted", namespace, name)
 		}
 	} else if err != nil {
 		return err
@@ -245,6 +267,9 @@ func (c *Catalog) publish(ctx context.Context, provider client.Client, consumer 
 		}
 		if record.Spec != want {
 			return fmt.Errorf("%w: %s", ErrConflict, record.Name)
+		}
+		if !record.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("catalog: the publication record %s is being deleted", record.Name)
 		}
 	} else if err != nil {
 		return err

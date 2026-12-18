@@ -6,6 +6,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { serverHref } from '../lib/links';
 import { pluginBase } from './device-usage';
+import { ServerActions, serverDetail } from './server-page';
+import { ServerHeader } from './server-cards';
+import { DeviceHeader, deviceCardsDetail } from './device-page';
+import { isServerDevice } from '../lib/server-page';
 import { InventoryNavigation, sections, useReportInventoryCounts, type InventoryCounts } from './inventory-navigation';
 import {
   modelLabel,
@@ -23,7 +27,7 @@ import { catalogLabel } from '../lib/manufacturer-inventory';
 import { InventoryAccessState } from './inventory-access-state';
 import { InventoryManagement } from './inventory-management';
 import { DevicePlacementEdit } from './device-placement-edit';
-import { DevicePowerControl, usePowerTabCount } from './device-power';
+import { usePowerTabCount } from './device-power';
 import type { ManagedKind, ManagedRecord } from '../lib/inventory-management';
 import { InventoryReadAccessContext, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
 import { readFailure } from '../lib/failure';
@@ -32,7 +36,7 @@ import { inventoryHref } from './inventory-location';
 import { RackDetail, RackSummary } from './rack-detail';
 import { devicePlacement, placementFacility, reportedPlacementLabel } from '../lib/device-placement';
 import { facilitySites } from '../lib/site-membership';
-import { deviceCatalog } from '../lib/hardware-catalog';
+import { deviceCatalog, listedTypes } from '../lib/hardware-catalog';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { InventoryDirectoryHeading, InventoryToolbar } from './inventory-directory-heading';
 import { InventoryPageTitle, inventoryDirectoryPath, inventoryReturnSearch } from './inventory-page-title';
@@ -179,7 +183,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const capacity = useDeviceCapacity(section.kind === 'Device' && !inventory.issues?.Device && !unauthenticatedRead(inventory));
   const listedDevices = entries.flatMap(entry => entry.kind === 'Device' ? [entry.record as RawDevice] : []);
   const projectLabel = useProjectLabels([...(capacity.byDevice?.values() ?? [])].flat().flatMap(item => [item.reservedFor, item.machineProject]));
-  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }) : undefined;
+  const usage = (device: RawDevice) => section.kind === 'Device' ? deviceUsage(device, capacity, listedDevices, { projectLabel }, listedTypes(inventory)) : undefined;
   const rows = directoryRows(records, inventory, telemetry, usage);
   const columns = directoryColumns(section.kind, inventory).filter(column => !column.optional || records.some(entry => { const cell = rows.get(entry)?.cells[column.head]; return cell && !cell.pending; }));
   const searchText = (entry: RecordEntry) => {
@@ -233,7 +237,11 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   function detailView(entry: RecordEntry, locationEditor: ReactNode): DetailView {
     const record = entry.record;
     switch (entry.kind) {
-      case 'Device': return deviceDetail(record as RawDevice, helpers, locationEditor, powerCount);
+      case 'Device': {
+        const device = record as RawDevice;
+        const base = deviceDetail(device, helpers, locationEditor, powerCount);
+        return selectedServer ? serverDetail(device, helpers, base, locationEditor) : deviceCardsDetail(device, helpers, base, locationEditor);
+      }
       case 'DeviceClaim': return claimDetail(record as RawDeviceClaim, helpers);
       case 'Cable': return cableDetail(record as PhysicalRecord, helpers);
       case 'PowerFeed': return powerFeedDetail(record as PhysicalRecord, helpers);
@@ -280,6 +288,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
     /> : null;
   const selectedDevice = selected?.kind === 'Device' && !inventory.issues?.Device ? selected.record as RawDevice : undefined;
   const powerCount = usePowerTabCount(selectedDevice);
+  // A Device that is a server gets the Server page (server-page.tsx), by the Servers list's own test.
+  const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedTypes(inventory), !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length) ? selectedDevice : undefined;
   const placementEditor = selected?.kind === 'Device' && !inventory.issues?.Device ? <DevicePlacementEdit key={`${selectedNamespace}/${selectedName}`} device={selected.record as RawDevice} locations={inventory.physical} issues={inventory.issues} /> : null;
   const navigate = useNavigate();
   const base = pluginBase(useLocation().pathname);
@@ -310,8 +320,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   if (unauthenticated) return <InventoryAccessState status={401} />;
   const view = selected ? detailView(selected, placementEditor) : undefined;
   const refresh = onRetry && <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh inventory" title="Refresh inventory" onClick={onRetry} icon={<RefreshCw size={16} aria-hidden="true" />} />;
-  const power = selectedDevice && <DevicePowerControl key={`${selectedNamespace}/${selectedName}`} device={selectedDevice} />;
-  const titleActions = <>{refresh}{management}{power}</>;
+  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}</>;
+  const back = href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`;
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>
     <section className="fleet-inventory" aria-label="Physical inventory">
@@ -319,7 +329,9 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       <div className="inventory-body">
           {inventory.issues?.[section.kind] ? <><InventoryDirectoryHeading section={section} /><InventoryToolbar section={section} onRetry={onRetry} management={management} /><InventoryAccessState status={inventory.issues[section.kind]!.status} onRetry={onRetry} /></> : selectedName !== null ? (
             <>
-              <div ref={heading} tabIndex={-1} className="inventory-record-header"><InventoryPageTitle title={selected ? recordName(selected) : 'Record not found'} category={section} directory={href(section.kind)} description={selected?.kind === 'Rack' ? <RackSummary rack={selected.record as PhysicalRecord} inventory={inventory} /> : view?.summary} actions={titleActions} /></div>
+              {selectedServer && selected ? <ServerHeader device={selectedServer} helpers={helpers} title={recordName(selected)} back={back} backLabel={section.title} actions={titleActions} headingRef={heading} />
+              : selectedDevice && selected ? <DeviceHeader device={selectedDevice} helpers={helpers} title={recordName(selected)} back={back} backLabel={section.title} headingRef={heading} />
+              : <div ref={heading} tabIndex={-1} className="inventory-record-header"><InventoryPageTitle title={selected ? recordName(selected) : 'Record not found'} category={section} directory={href(section.kind)} description={selected?.kind === 'Rack' ? <RackSummary rack={selected.record as PhysicalRecord} inventory={inventory} /> : view?.summary} actions={titleActions} /></div>}
               {selected?.kind === 'Rack' ? <RackDetail rack={selected.record as PhysicalRecord} inventory={inventory} /> : selected && view ? (
                 <>
                   <IssueBanners issues={view.issues} />

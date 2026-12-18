@@ -6,11 +6,11 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { RadioGroup, RadioGroupItem } from '@datum-cloud/datum-ui/radio-group';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { Device } from '../../../shared/fleet-api';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import {
-  capacityNameFor, isServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
-  registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
+  capacityNameFor, offeredServer, POOL_MESSAGE, POOL_PATTERN, registerCapacity, registrationCapacities, registrationChoices, registrationDevices, registrationLocations, registrationPermission,
+  registrationModels, registrationPools, registrationSiteRecords, RegistrationUnknown, searchChoices, type RegistrationChoice,
 } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
@@ -41,11 +41,11 @@ function UnavailableTrigger({ reason }: { reason: string }) {
 export type RegistrationEmpty = { kind: 'unread'; text: string } | { kind: 'no-servers' | 'all-registered' };
 
 /** Undefined while there is something to pick, or the reads have not answered. */
-export function registrationEmpty({ devicesError, capacitiesError, devices, choices }: { devicesError?: unknown; capacitiesError?: unknown; devices?: Device[]; choices?: RegistrationChoice[] }): RegistrationEmpty | undefined {
+export function registrationEmpty({ devicesError, capacitiesError, devices, choices, types }: { devicesError?: unknown; capacitiesError?: unknown; devices?: Device[]; choices?: RegistrationChoice[]; types?: PhysicalRecord[] }): RegistrationEmpty | undefined {
   if (devicesError) return { kind: 'unread', text: `Inventory could not be read: ${readFailure(devicesError).reason}.` };
   if (capacitiesError) return { kind: 'unread', text: `Registered servers could not be read: ${readFailure(capacitiesError).reason}.` };
   if (!devices || !choices || choices.length) return undefined;
-  return { kind: devices.some(device => isServer(device)) ? 'all-registered' : 'no-servers' };
+  return { kind: devices.some(device => offeredServer(device, types)) ? 'all-registered' : 'no-servers' };
 }
 
 // One line in place of the list, saying what to do next: read again, or add servers in Inventory, where they come from.
@@ -77,7 +77,29 @@ export function registrationLocation(locations: ProjectLocation[] | undefined, c
 }
 
 /** The pool picker's value for a pool typed in. Pool names never contain a space. */
-const NEW_POOL = 'new pool';
+export const NEW_POOL = 'new pool';
+
+/** The pool a pool choice names: the one typed for a new pool, else the one picked. */
+export const chosenPool = (choice: string, typed: string) => (choice === NEW_POOL ? typed.trim() : choice);
+
+/**
+ * Where a server is registered: its pool (an existing one, or a new one
+ * typed in) and, when there is more than one usable, its Location. Register
+ * server and Mark as capacity share it.
+ */
+export function PlaceFields({ pools, poolChoice, onPoolChoice, newPool, onNewPool, locations, locationChoice, onLocationChoice, children }: {
+  pools: string[]; poolChoice: string; onPoolChoice: (value: string) => void; newPool: string; onNewPool: (value: string) => void;
+  locations?: ProjectLocation[]; locationChoice: string; onLocationChoice: (value: string) => void; children?: ReactNode;
+}) {
+  const poolValid = POOL_PATTERN.test(chosenPool(poolChoice, newPool));
+  return <div className="fleet-register-pool">
+    {children}
+    <Label>Pool<FieldSelect required value={poolChoice} onValueChange={onPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
+    {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => onNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
+    {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}
+    {(locations?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={onLocationChoice} placeholder="Choose a Location" options={locations!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
+  </div>;
+}
 
 // The servers that can be registered, searchable by name, site and model.
 // Registrable servers come first; the rest are listed, disabled, with what
@@ -144,7 +166,11 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const readLocations = useInventoryRead(registrationLocations);
   const locations = useQuery({ queryKey: ['capacity-registration-locations'], queryFn: readLocations, enabled: reading, retry: false, refetchOnWindowFocus: false });
   const location = registrationLocation(locations.data, locationChoice);
-  const choices = useMemo(() => devices.data && capacities.data ? registrationChoices(devices.data, capacities.data, sites.data) : undefined, [devices.data, capacities.data, sites.data]);
+  // Models exclude a Device whose class is not server; unreadable, they exclude nothing.
+  const readModels = useInventoryRead(registrationModels);
+  const models = useQuery({ queryKey: ['capacity-registration-models'], queryFn: readModels, enabled: reading, retry: false, refetchOnWindowFocus: false });
+  const modelsSettled = !!models.data || models.isError;
+  const choices = useMemo(() => devices.data && capacities.data && modelsSettled ? registrationChoices(devices.data, capacities.data, sites.data, models.data) : undefined, [devices.data, capacities.data, sites.data, models.data, modelsSettled]);
   const pools = useMemo(() => registrationPools(capacities.data ?? []), [capacities.data]);
   useLayoutEffect(() => { scope.startLifecycle(); return () => scope.invalidate(); }, [scope]);
   // The pool starts as the only existing one, or a new one when there is none.
@@ -162,7 +188,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
     else if (choice) setSearch(choice.device.metadata.name);
   }, [open, choices, initialDevice]);
   const available = ready && !!parent && permission.data === true;
-  const pool = poolChoice === NEW_POOL ? newPool.trim() : poolChoice;
+  const pool = chosenPool(poolChoice, newPool);
   const poolValid = POOL_PATTERN.test(pool);
   const dirty = !!selected || !!newPool;
   const dismiss = () => {
@@ -183,8 +209,8 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   }
   const status = message ? <p role="alert">{message}</p> : null;
   const hint = available ? undefined : { id: hintID, text: permission.isPending ? 'Checking registration permission…' : permission.error ? 'Registration unavailable: authorization could not be checked.' : 'Registration denied or unavailable for this session.' };
-  const loading = devices.isPending || capacities.isPending || locations.isPending;
-  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices }) ?? locationsEmpty(locations.error, locations.data);
+  const loading = devices.isPending || capacities.isPending || locations.isPending || models.isPending;
+  const empty = registrationEmpty({ devicesError: devices.error, capacitiesError: capacities.error, devices: devices.data, choices, types: models.data }) ?? locationsEmpty(locations.error, locations.data);
   const blocked = empty?.kind === 'unread';
   const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); if (locations.error || locations.data?.length === 0) void locations.refetch(); };
   const locationLabel = (name: string) => { const found = locations.data?.find(item => item.metadata.name === name); return found ? displayLabel(found) : name; };
@@ -202,12 +228,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
           {loading && !blocked && <p role="status" className="inventory-loading"><Spinner aria-hidden="true" />Loading servers…</p>}
           {empty && <EmptyLine empty={empty} onReadAgain={readAgain} />}
           {choices && !empty && <DevicePicker choices={choices} selected={selectedUID} search={search} onSearch={setSearch} onSelect={choice => setSelected(structuredClone(choice.device))} />}
-          {choices && !empty && <div className="fleet-register-pool">
-            <Label>Pool<FieldSelect required value={poolChoice} onValueChange={setPoolChoice} placeholder="Choose a pool" options={[...pools.map(value => ({ value, label: value })), { value: NEW_POOL, label: 'New pool…' }]} /></Label>
-            {poolChoice === NEW_POOL && <Label>New pool name<Input required value={newPool} maxLength={63} aria-invalid={!!newPool && !poolValid} onChange={event => setNewPool(event.target.value)} placeholder="e.g. general-metal" /></Label>}
-            {poolChoice === NEW_POOL && !!newPool && !poolValid && <p className="fleet-device-picker-missing" role="status">{POOL_MESSAGE}</p>}
-            {(locations.data?.length ?? 0) > 1 && <Label>Location<FieldSelect required value={locationChoice} onValueChange={setLocationChoice} placeholder="Choose a Location" options={locations.data!.map(item => ({ value: item.metadata.name, label: displayLabel(item), hint: displayLabel(item) === item.metadata.name ? undefined : item.metadata.name }))} /></Label>}
-          </div>}
+          {choices && !empty && <PlaceFields pools={pools} poolChoice={poolChoice} onPoolChoice={setPoolChoice} newPool={newPool} onNewPool={setNewPool} locations={locations.data} locationChoice={locationChoice} onLocationChoice={setLocationChoice} />}
           {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}${location ? `, in Location ${locationLabel(location)}` : ''}.`}>
             Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until it is put up for sale. Nothing on the server changes.
           </p>}

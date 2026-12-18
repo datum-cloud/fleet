@@ -121,6 +121,9 @@ describe('issue banners', () => {
     open(RACK('example-rack-a03'));
     const issues = screen.getByRole('region', { name: 'Rack issues' });
     expect(within(issues).getByText(/1 in this rack without a usable unit position/)).toBeInTheDocument();
+    // The header badge says it in words, with no stray glyph, and no banner uses the "planned-slot fallback" jargon.
+    expect(screen.getByRole('link', { name: '1 without a position' })).toBeInTheDocument();
+    expect(issues).not.toHaveTextContent(/fallback/i);
     fireEvent.click(within(issues).getByRole('link', { name: 'Compute a03-01 (position unknown)' }));
     const panel = screen.getByTestId('rack-device-panel');
     expect(panel.querySelector('.inventory-rack-panel-facts')).toHaveTextContent(/Position not recorded/);
@@ -325,5 +328,55 @@ describe('denied records', () => {
 describe('condensed names', () => {
   it.each([['Ethernet 0', 'eth0'], ['Outlet 3', 'O3'], ['Front 12', 'F12'], ['Management', 'mgmt'], ['Serial console', 'console'], ['swp49', 'swp49'], ['PSU 1', 'PSU 1']])('%s → %s', (name, short) => {
     expect(condensedName(name)).toBe(short);
+  });
+});
+
+describe('rack elevation: stages, planned slots and units (slice N3)', () => {
+  it('counts units by what the records say, and never calls a blank unit free', () => {
+    open(RACK());
+    const strip = screen.getByTestId('rack-unit-counts');
+    const value = (key: string) => Number(strip.querySelector(`[data-key="${key}"]`)!.textContent!.match(/(\d+)U/)![1]);
+    expect(value('server') + value('other') + value('planned') + value('unrecorded')).toBe(42);
+    expect(value('server')).toBeGreaterThan(0);
+    expect(strip).toHaveTextContent('Not recorded (unknown, never free)');
+    expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByText(/(?<!not |never )free|available/i)).toBeNull();
+  });
+
+  it('gives each server its stage colour and health dot, and opens All servers filtered to the rack', () => {
+    open(RACK());
+    const front = screen.getByRole('list', { name: 'front recorded placements' });
+    const marked = [...front.querySelectorAll('li[data-health]')];
+    expect(marked.length).toBeGreaterThan(0);
+    // Its stage and health are in the unit's accessible name, so colour is never the only signal.
+    expect(within(marked[0] as HTMLElement).getByRole('link')).toHaveAccessibleName(/stage .+, health (OK|Needs action|Unknown)/);
+    // A switch or patch panel carries no stage.
+    expect(front.querySelector('li[data-health] a[aria-label*="patch panel"]')).toBeNull();
+    const select = screen.getByTestId('rack-select-servers');
+    const target = new URL(select.getAttribute('href')!, 'http://x');
+    expect(target.pathname).toBe('/plugins/metal-datumapis-com');
+    expect([target.searchParams.get('tab'), target.searchParams.getAll('rack')]).toEqual(['all', ['example-rack-a01']]);
+    expect(Number(screen.getByTestId('rack-server-count').textContent)).toBe(marked.length);
+  });
+
+  it('draws a planned slot with no device as a dashed outline that says so', () => {
+    open(RACK('example-rack-a02'));
+    const planned = screen.getByRole('list', { name: 'front recorded placements' }).querySelector('li[data-planned]') as HTMLElement;
+    expect(planned).not.toBeNull();
+    expect(planned).toHaveTextContent(/Planned slot/);
+    expect(planned.getAttribute('data-health')).toBeNull();
+    const strip = screen.getByTestId('rack-unit-counts');
+    expect(strip.querySelector('[data-key="planned"]')).toHaveTextContent('1U');
+  });
+
+  it('shows unreadable Device records as unknown: no planned slots, no 0U, no empty rack', () => {
+    open(RACK(), 'devices-denied');
+    const front = screen.getByRole('list', { name: 'front recorded placements' });
+    // Every plan's device is unknown, so none is drawn as a planned slot with no device.
+    expect(front.querySelector('li[data-planned]')).toBeNull();
+    const strip = screen.getByTestId('rack-unit-counts');
+    for (const key of ['server', 'other', 'planned', 'unrecorded']) expect(strip.querySelector(`[data-key="${key}"]`)).toHaveTextContent(/: \?$/);
+    expect(screen.getByTestId('rack-server-count')).toHaveTextContent('?');
+    expect(screen.getByTestId('rack-servers')).toHaveTextContent('Device records are unavailable');
+    expect(screen.queryByText('No servers recorded in this rack.')).toBeNull();
   });
 });

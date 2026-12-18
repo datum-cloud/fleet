@@ -42,6 +42,7 @@ type HTTPSBurnIn struct {
 var (
 	_ site.Kind         = HTTPSBurnIn{}
 	_ site.InputChecker = HTTPSBurnIn{}
+	_ site.Recoverer    = HTTPSBurnIn{}
 )
 
 // The burn-in's journaled steps, in order. There are never more than ten:
@@ -67,13 +68,6 @@ const burnInStatusStale = 5 * time.Minute
 
 // burnInUndoTimeout bounds the undo of a run that failed or was stopped.
 const burnInUndoTimeout = 2 * time.Minute
-
-// HTTPSBurnInStartBy is how soon after admission a burn-in that has
-// journaled nothing must start, as an install must. The worker checks it
-// itself, after it has looked for a window an earlier site process left:
-// the site store does not outlive the process, so a late start may be a
-// restart in the middle of a run, which has to be undone and not refused.
-const HTTPSBurnInStartBy = HTTPSInstallStartBy
 
 func (k HTTPSBurnIn) statusStale() time.Duration {
 	if k.StatusStale > 0 {
@@ -249,7 +243,31 @@ type burnInRun struct {
 	unsent                 unsentWrites
 }
 
-func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, err error) {
+// RecoverWithin covers the window lookup, the undo and the reads between.
+func (k HTTPSBurnIn) RecoverWithin() time.Duration {
+	return k.windowLookup() + burnInUndoTimeout + time.Minute
+}
+
+// Recover ends a burn-in the site recorded as begun and holds no journal
+// of, or one stopped here that starts again after the deadline: it looks for
+// a window an earlier site process left, undoes the run it finds and reports
+// the outcome unknown. It never reports that nothing ran, as began
+// describes.
+func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
+	if refused != nil {
+		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
+	}
+	_, err := k.run(ctx, work, true)
+	return err
+}
+
+func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (any, error) {
+	return k.run(ctx, work, false)
+}
+
+// run is Run. recovering marks a start the runner found begun by an earlier
+// site process, which only looks for that run and undoes it.
+func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) (evidence any, err error) {
 	plan, refusal := k.plan(work.Assignment)
 	if refusal != nil {
 		return nil, refusal
@@ -270,6 +288,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
+		err = appendCauseOf(burnInFlow.noun, ctx, err, core.leftoverNote(work))
 	}()
 	// A run that finds its own journal follows one that was stopped. Nothing
 	// is resumed: its outcome is unknown, and the undo leaves the server off
@@ -285,15 +304,14 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	}
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
-	late := core.now().After(work.AdmittedAt.Add(HTTPSBurnInStartBy))
-	switch status, found, err := k.lookup(ctx, core, plan, late); {
+	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
 	case err != nil && ctx.Err() != nil:
 		return nil, err
-	case err != nil && late:
-		// Nothing says whether an earlier process sent the server anything,
-		// so nothing is powered off blind.
-		return nil, &site.Cause{Message: "this site process started long after the burn-in was admitted and could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn whether an earlier process began it. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
+	case err != nil && recovering:
+		// Nothing says what the earlier process sent the server, so nothing
+		// is powered off blind.
+		return nil, &site.Cause{Message: "an earlier site process began this burn-in and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
+			" to learn what it left. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
 			"Check that the server is off and its boot override is clear before commissioning again; the burn-in's outcome is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
@@ -303,8 +321,9 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		run.adopted = true
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in; its outcome is unknown"}
 	}
-	if late {
-		return nil, &custody.Refusal{Reason: custody.ReasonStale, Message: "the worker started too long after admission, and the boot endpoint holds no window of this operation to undo; this worker sent nothing"}
+	if recovering {
+		// No window is not proof that nothing ran.
+		return nil, began(ctx, work, burnInFlow.noun)
 	}
 	inspected, phase, mismatches, err := Commissioning{}.preflight(ctx, work, plan.spec)
 	if err != nil {
@@ -335,17 +354,20 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, &run.unsent.root); err != nil {
+	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, ""); err != nil {
+	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
 		return nil, err
 	}
 	verdict, err := k.awaitRunning(ctx, work, core, plan, window)
 	if err != nil {
+		return nil, err
+	}
+	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
 	// The image is running or has refused to: the armed boot is spent, and
@@ -392,7 +414,7 @@ func (k HTTPSBurnIn) Run(ctx context.Context, work *site.Work) (evidence any, er
 	}
 	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
 	evidence, err = k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
-	if note := core.firmwareNote(work); note != "" && err == nil {
+	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}
@@ -411,11 +433,11 @@ func (k HTTPSBurnIn) windowLookup() time.Duration {
 // lookup asks the endpoint for the operation's window. A late start may be
 // a restart in the middle of a run, so it keeps asking an endpoint it cannot
 // reach until windowLookup has passed.
-func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, late bool) (httpsboot.WindowStatus, bool, error) {
+func (k HTTPSBurnIn) lookup(ctx context.Context, core HTTPSInstall, plan burnInPlan, recovering bool) (httpsboot.WindowStatus, bool, error) {
 	until := time.Now().Add(k.windowLookup())
 	for {
-		status, found, err := core.Endpoint.Window(ctx, plan.boot.key)
-		if err == nil || !late || !time.Now().Before(until) {
+		status, found, err := core.endpoint().Window(ctx, plan.boot.key)
+		if err == nil || !recovering || !time.Now().Before(until) {
 			return status, found, err
 		}
 		if err := sleep(ctx, core.poll()); err != nil {
@@ -433,7 +455,7 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			DurationSeconds: int(plan.duration / time.Second),
 			Report:          httpsboot.ReportConfig{URL: httpsboot.ReportURL(core.BootURL.Addr, plan.boot.key), Token: token}, TrustPEM: core.RootPEM}
 		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs, Kind: httpsboot.WindowKindBurnIn,
-			ImageDigest: plan.digest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(httpsboot.MaxReportWindow), work.Deadline), BurnIn: &config}
+			LoaderDigest: core.LoaderDigest, ImageDigest: plan.digest, FetchExpires: fetchExpires, ReportExpires: minTime(now.Add(httpsboot.MaxReportWindow), work.Deadline), BurnIn: &config}
 	}
 	refused := func(err error) string {
 		switch {
@@ -441,6 +463,9 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 			return "the site's boot endpoint serves no burn-in image; deploy it with a burn-in image and its digest, then commission again"
 		case errors.Is(err, httpsboot.ErrBurnInImage):
 			return "the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image"
+		case errors.Is(err, httpsboot.ErrLoaderImage):
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
+				"and nothing was sent to the server. Commission again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the burn-in window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -526,10 +551,10 @@ func (k HTTPSBurnIn) burnInWindow(ctx context.Context, work *site.Work, core HTT
 // running by the end of the fetch window, or a server that powers off
 // first, is an unknown outcome.
 func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}
@@ -537,7 +562,15 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 		if err != nil {
 			return nil, err
 		}
+		if read && !status.Served.Loader && core.now().Before(window.Request.FetchExpires) {
+			if err := core.armedNIC(ctx, work, window, max(core.poll(), time.Second)); err != nil {
+				return nil, err
+			}
+		}
 		if read {
+			if _, err := core.servedLoader(status); err != nil {
+				return nil, err
+			}
 			burnIn := status.BurnIn
 			switch {
 			case status.Closed:
@@ -553,7 +586,7 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 				case status.Served.Loader:
 					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the image never fetched its config"}
 				}
-				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else"}
+				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else" + k.bootNIC(work, core, plan)}
 			}
 		}
 		if read && powerErr == nil {
@@ -574,18 +607,31 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 	}
 }
 
+func (k HTTPSBurnIn) bootNIC(work *site.Work, core HTTPSInstall, plan burnInPlan) string {
+	if plan.boot.bootMAC == "" {
+		return ""
+	}
+	if note := core.otherNIC(work, plan.boot); note != "" {
+		return "; " + note
+	}
+	if _, recorded, err := journalEntry(work, burnInFlow.arm+armNIC); err == nil && !recorded {
+		return "; the BMC listed no HTTP boot option for this window's loader, so the NIC firmware booted from is unknown"
+	}
+	return ""
+}
+
 // awaitVerdict waits for the image's one verdict and proves it: one report,
 // from the source the window is pinned to, for the admitted server, no
-// sooner after the workload began than the plan's duration, on the endpoint
-// instance the window was opened on, after that source fetched every file
+// sooner after the workload began than the plan's duration, in the window
+// this operation opened, after that source fetched every file
 // of the boot. Anything else is an unknown outcome, never a failed burn-in:
 // a lost window, a report window that ends, an image whose last status is
 // stale, or a server that powers off without a verdict.
 func (k HTTPSBurnIn) awaitVerdict(ctx context.Context, work *site.Work, core HTTPSInstall, plan burnInPlan, window installWindow) (*burnInVerdict, error) {
-	connection := conn(work)
+	watch := core.watchPower(work)
 	var offSince time.Time
 	for {
-		power, powerErr := connection.Observe(ctx)
+		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return nil, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
 		}

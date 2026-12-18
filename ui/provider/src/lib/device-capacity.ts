@@ -6,25 +6,26 @@
 
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { CAPACITY_TONE_BADGE, type BadgeType } from '../components/status-badge';
 import type { MachineCapacity, MachineOffering } from '../types';
 import { type ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from './api';
-import { CAPACITY_STATE_LABEL, CAPACITY_STATE_ORDER, capacityState, type CapacityStateContext, type CapacityStateKey, type CapacityStateView } from './capacity-state';
+import { HEALTH_LABEL, STAGE_LABEL, STAGE_ORDER, indexServerStatuses, missingFrom, serverState, summaryForDevice, withContestedSlot, fetchServerStatuses, useSummaryClock, SERVER_STATUS_QUERY_KEY, type MissingSummary, type ServerHealth, type ServerStage, type ServerStateView, type ServerStatusIndex } from './server-status';
 import { ineligibleReason, isServer } from './capacity-registration';
+import { plannedState } from './capacity-state';
+import { effectiveFunction } from './hardware-catalog';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { useInventoryRead } from './inventory-read';
 import { allocationRecords, withBinding } from './reservation';
 import { inOfferingPool } from './offerings';
-import { discoveryCause } from './device-discovery';
 import { readFailure } from './failure';
 
 export { isServer, readFailure };
 
 const REFETCH_INTERVAL_MS = 10_000;
 
-/** The Servers page's states, plus a server no MachineCapacity names. */
-export type UsageKey = CapacityStateKey | 'not-capacity';
+/** A server's stage from Fleet's summary on the Servers page, Unknown without one, or a server no MachineCapacity names. */
+export type UsageKey = ServerStage | 'unknown' | 'not-capacity';
 
 export interface Usage {
   key: UsageKey;
@@ -34,16 +35,15 @@ export interface Usage {
   reason?: string;
   /** What staff do about it. */
   next?: string;
-  /** The conditions as Fleet wrote them: secondary detail. */
-  raw?: string;
-  /** The shared state, when the server is capacity. */
-  state?: CapacityStateView;
+  /** Fleet's health for the server, when it is capacity. */
+  health?: ServerHealth;
+  /** Fleet's summary, when the server is capacity: the Servers page's own badge. */
+  state?: ServerStateView;
 }
 
-/** A capacity's state on the inventory pages: capacityState(), the Servers page's own wording. */
-export function capacityUsage(capacity: MachineCapacity, context: CapacityStateContext = {}): Usage {
-  const state = capacityState(capacity, context);
-  return { key: state.key, label: state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, raw: state.raw, state };
+/** A capacity's usage on the inventory pages: Fleet's summary, as the Servers page shows it. */
+export function capacityUsage(state: ServerStateView): Usage {
+  return { key: state.stage ?? 'unknown', label: state.stage ? state.stageLabel : state.label, tone: CAPACITY_TONE_BADGE[state.tone], reason: state.reason, next: state.next, health: state.health, state };
 }
 
 /** The badge is short, as it repeats down the Devices list; its popover says it in full, with why. */
@@ -56,12 +56,14 @@ export function notCapacity(steps: RegistrationStep[]): Usage {
     : { ...NOT_CAPACITY, next: 'Register server' };
 }
 
-/** Usage the list filter asks for: every server, one capacity state, or not capacity. */
-export type UsageFilter = 'servers' | UsageKey;
+/** Usage the list filter asks for: every server, a health, a stage, or not capacity. */
+export type UsageFilter = 'servers' | 'needs-action' | 'health-unknown' | UsageKey;
 
 export const USAGE_FILTERS: { value: UsageFilter; label: string }[] = [
   { value: 'servers', label: 'All servers' },
-  ...CAPACITY_STATE_ORDER.map(key => ({ value: key, label: CAPACITY_STATE_LABEL[key] })),
+  { value: 'needs-action', label: HEALTH_LABEL.NeedsAction },
+  { value: 'health-unknown', label: `${HEALTH_LABEL.Unknown} health` },
+  ...STAGE_ORDER.map(key => ({ value: key, label: STAGE_LABEL[key] })),
   { value: 'not-capacity', label: 'No sale record' },
 ];
 
@@ -69,6 +71,8 @@ export function matchesUsage(usage: Usage | undefined, filter: string): boolean 
   if (!filter) return true;
   if (!usage) return false;
   if (filter === 'servers') return true;
+  if (filter === 'needs-action') return usage.health === 'NeedsAction';
+  if (filter === 'health-unknown') return usage.health === 'Unknown';
   return usage.key === filter;
 }
 
@@ -117,9 +121,16 @@ export function registrationSteps(device: Device, listed: Device[] = []): Regist
 export interface DeviceCapacityRead {
   /** Capacities in the inventory namespace, by Device name, with their bound Machine. Undefined until read. */
   byDevice?: Map<string, MachineCapacity[]>;
+  /** Planned capacities in the inventory namespace, by their slot (DeviceClaim) name. Undefined until read. */
+  bySlot?: Map<string, MachineCapacity>;
   offerings?: MachineOffering[];
   error?: ApiError | null;
   offeringsError?: ApiError | null;
+  /** Fleet's summaries by Device, and why one is missing when it is. */
+  summaries?: ServerStatusIndex;
+  summariesMissing?: MissingSummary;
+  /** The time summaries are judged against (useSummaryClock). */
+  summariesNow?: number;
   pending: boolean;
   refetch: () => void;
 }
@@ -130,6 +141,16 @@ export function capacitiesByDevice(capacities: MachineCapacity[], allocations?: 
   for (const capacity of capacities) {
     if (capacity.namespace !== INVENTORY_NAMESPACE || !capacity.device) continue;
     index.set(capacity.device, [...(index.get(capacity.device) ?? []), withBinding(capacity, allocations)]);
+  }
+  return index;
+}
+
+/** Planned capacity in the inventory namespace by its slot: a Device recorded there is its candidate, not unregistered. */
+export function plannedBySlot(capacities: MachineCapacity[]): Map<string, MachineCapacity> {
+  const index = new Map<string, MachineCapacity>();
+  for (const capacity of capacities) {
+    if (capacity.namespace !== INVENTORY_NAMESPACE || !capacity.planned || !capacity.deviceClaim || index.has(capacity.deviceClaim)) continue;
+    index.set(capacity.deviceClaim, capacity);
   }
   return index;
 }
@@ -159,17 +180,26 @@ export function useDeviceCapacity(enabled: boolean): DeviceCapacityRead {
   const capacities = useInventoryCapacities(enabled);
   const readAllocations = useInventoryRead(allocationRecords);
   const readOfferings = useInventoryRead(fetchMachineOfferings);
+  const readSummaries = useInventoryRead(fetchServerStatuses);
   const backed = enabled && !!capacities.data?.some(capacity => capacity.namespace === INVENTORY_NAMESPACE);
   const allocations = useQuery({ queryKey: [PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], queryFn: readAllocations, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
   const offerings = useQuery<MachineOffering[], ApiError>({ queryKey: [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], queryFn: readOfferings, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+  const summaries = useQuery({ queryKey: SERVER_STATUS_QUERY_KEY, queryFn: readSummaries, enabled: backed, refetchInterval: REFETCH_INTERVAL_MS, retry: false });
+  const summaryIndex = useMemo(() => indexServerStatuses(summaries.data), [summaries.data]);
+  const now = useSummaryClock();
   const data = capacities.data;
   const bindings = allocations.data;
   const byDevice = useMemo(() => data && capacitiesByDevice(data, bindings), [data, bindings]);
+  const bySlot = useMemo(() => data && plannedBySlot(data), [data]);
   return {
     byDevice,
+    bySlot,
     offerings: offerings.data,
     error: capacities.error,
     offeringsError: offerings.error,
+    summaries: summaryIndex,
+    summariesMissing: missingFrom(summaries),
+    summariesNow: now,
     pending: enabled && capacities.isPending,
     refetch: () => void capacities.refetch(),
   };
@@ -182,39 +212,61 @@ export type DeviceUsage =
   | { kind: 'capacity'; capacity: MachineCapacity; usage: Usage }
   | { kind: 'none'; usage: Usage; steps: RegistrationStep[] };
 
-/** The models of the listed Devices that have a management controller: a Device of one of them is a server too. */
-const serverModels = new WeakMap<Device[], Set<string>>();
-const modelKey = (device: Device) => device.spec.deviceTypeRef?.name ? `type:${device.spec.deviceTypeRef.name}` : `model:${device.spec.identity.manufacturer ?? ''}/${device.spec.identity.model ?? ''}`;
-/** Whether the Device is of a model another listed Device with a management controller has: a server whose BMC is not recorded yet. */
-export function sameModelAsServer(device: Device, listed: Device[]): boolean {
-  let models = serverModels.get(listed);
-  if (!models) {
-    models = new Set(listed.filter(other => isServer(other)).map(modelKey));
-    serverModels.set(listed, models);
-  }
-  return !!(device.spec.deviceTypeRef?.name || device.spec.identity.model) && models.has(modelKey(device));
+/**
+ * Whether a listed Device is a server. Its effective function decides first:
+ * its own, else its hardware model's class. Server is a server; any other
+ * function or class (switch, PDU and so on) is not, even with a BMC or a sale
+ * record.
+ *
+ * Fallback for unclassified models: with no function and a model that has no
+ * class, a Device is a server when it records a BMC endpoint or a
+ * MachineCapacity names it. Go's IsServer has no such fallback. It stays only
+ * until every hardware model is classified, then goes, leaving IsServer alone.
+ *
+ * Undefined when it sets no function and the hardware models could not be read
+ * (`types` undefined), unless a MachineCapacity names it.
+ */
+export function serverDevice(device: Device, types: PhysicalRecord[] | undefined, namedByCapacity = false): boolean | undefined {
+  const effective = effectiveFunction(device, types);
+  if (effective === null) return namedByCapacity ? true : undefined;
+  if (effective) return effective === 'server';
+  return namedByCapacity || !!device.spec.bmc?.endpoint?.trim();
 }
+
+const MODELS_UNREAD = 'Hardware models could not be read, so whether this Device is a server is unknown.';
 
 const NO_BMC: RegistrationStep = { todo: 'Record its BMC endpoint', reason: 'Fleet qualifies a server and checks its health through its management controller.' };
 
-export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'error' | 'pending'>, listed: Device[] = [], context: CapacityStateContext = {}): DeviceUsage | undefined {
+/** `types` are the listed hardware models; undefined means they could not be read. */
+export function deviceUsage(device: Device, read: Pick<DeviceCapacityRead, 'byDevice' | 'bySlot' | 'error' | 'pending' | 'summaries' | 'summariesMissing' | 'summariesNow'>, listed: Device[], context: { projectLabel?: (project: string) => string }, types: PhysicalRecord[] | undefined): DeviceUsage | undefined {
   const capacities = device.metadata.namespace === INVENTORY_NAMESPACE ? read.byDevice?.get(device.metadata.name) ?? [] : [];
-  // A Device of a server's model without a management controller recorded is a server that cannot be registered yet.
-  const noBmc = !isServer(device, capacities.length > 0) && sameModelAsServer(device, listed);
-  if (!isServer(device, capacities.length > 0) && !noBmc) return undefined;
+  // A Device at a planned capacity's slot is that capacity's arrival, attached from the Servers page, never registered on its own.
+  const planned = !capacities.length && device.metadata.namespace === INVENTORY_NAMESPACE ? read.bySlot?.get(device.spec.claimRef?.name ?? '') : undefined;
+  if (planned && !read.error) return { kind: 'capacity', capacity: planned, usage: plannedUsage(planned) };
+  const server = serverDevice(device, types, capacities.length > 0);
+  if (server === undefined) return { kind: 'unreadable', denied: false, reason: MODELS_UNREAD };
+  if (!server) return undefined;
+  // A server without a management controller recorded cannot be registered yet.
+  const noBmc = !isServer(device, capacities.length > 0);
   if (read.error) return { kind: 'unreadable', ...readFailure(read.error) };
   if (!read.byDevice) return { kind: 'pending' };
   if (!capacities.length) {
     const steps = noBmc ? [NO_BMC, ...registrationSteps(device, listed)] : registrationSteps(device, listed);
     return { kind: 'none', usage: notCapacity(steps), steps };
   }
+  // Admission allows one capacity per Device; Fleet's summary says when more than one names it.
   const [capacity] = capacities;
-  // Admission allows one capacity per Device; more than one is a record problem, not a state.
-  if (capacities.length > 1) return { kind: 'capacity', capacity, usage: { key: 'unknown', label: CAPACITY_STATE_LABEL.unknown, tone: 'warning', reason: `${capacities.length} MachineCapacities name this Device: ${capacities.map(item => item.name).join(', ')}` } };
-  return { kind: 'capacity', capacity, usage: capacityUsage(capacity, { ...context, discovery: context.discovery ?? discoveryCause(device) }) };
+  const summary = read.summaries && summaryForDevice(read.summaries, device);
+  return { kind: 'capacity', capacity, usage: capacityUsage(withContestedSlot(serverState(summary, { missing: read.summariesMissing ?? 'pending', projectLabel: context.projectLabel, now: read.summariesNow }), capacity.delivered)) };
 }
 
 /** The usage the list's badge and filter use: undefined for a non-server, or while unread. */
 export function usageOf(entry: DeviceUsage | undefined): Usage | undefined {
   return entry?.kind === 'capacity' || entry?.kind === 'none' ? entry.usage : undefined;
+}
+
+/** A planned capacity's usage: its Delivered state, in the Planned stage. It has no Device, so no summary. */
+export function plannedUsage(capacity: Pick<MachineCapacity, 'deleting' | 'delivered'>): Usage {
+  const view = plannedState(capacity);
+  return { key: 'Planned', label: view.label, tone: CAPACITY_TONE_BADGE[view.tone], reason: view.reason, next: view.next };
 }

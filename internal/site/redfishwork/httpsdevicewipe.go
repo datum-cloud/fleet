@@ -1,0 +1,688 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
+)
+
+// HTTPSDeviceWipe is the release wipe worker of a hardware site. It boots the
+// server once from the HTTPS boot endpoint into the installer, which finds
+// every planned drive by its serial number, waits until the worker has
+// rechecked the fence, the BMC, the server and the boot window, and then
+// overwrites each drive and reads it back. The erase goes on without the
+// worker: a worker that stops leaves it running, and the next one follows it.
+type HTTPSDeviceWipe struct {
+	Boot *HTTPSInstall
+	// Off refuses every wipe as a kind the site has no worker for, and stops
+	// one that an earlier site process began while this was not set.
+	Off          bool
+	OffObserve   time.Duration
+	WindowLookup time.Duration
+	// Follow is how often the worker reads the endpoint while the erase runs.
+	// It defaults to 30 seconds. The BMC is not read meanwhile.
+	Follow time.Duration
+	// Silence is how long the worker waits for the next accepted post of a
+	// running erase. It defaults to httpsboot.EraseSilence and five minutes.
+	Silence time.Duration
+}
+
+var (
+	_ site.Kind         = HTTPSDeviceWipe{}
+	_ site.InputChecker = HTTPSDeviceWipe{}
+	_ site.Resumer      = HTTPSDeviceWipe{}
+)
+
+const (
+	stepReleaseAuthorize = "devicewipe-authorize"
+	stepReleaseErased    = "devicewipe-erased"
+	stepReleaseFinalOff  = "devicewipe-final-off"
+
+	releaseResume = httpsboot.EraseSilence
+
+	releaseIdentityWait = 10 * time.Minute
+)
+
+var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
+	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
+	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe"}
+
+var releaseEvidenceSteps = []string{releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
+
+type releasePlan struct {
+	spec  ops.DeviceWipeSpec
+	disks []httpsboot.EraseDisk
+	boot  installPlan
+}
+
+type releaseRun struct {
+	record                 installRecord
+	adopted, windowRefused bool
+	unsent                 unsentWrites
+}
+
+func (k HTTPSDeviceWipe) offObserve() time.Duration {
+	if k.OffObserve > 0 {
+		return k.OffObserve
+	}
+	return powerOffObserve
+}
+
+func (k HTTPSDeviceWipe) windowLookup() time.Duration {
+	if k.WindowLookup > 0 {
+		return k.WindowLookup
+	}
+	return wipeUndoTimeout
+}
+
+func (k HTTPSDeviceWipe) follow() time.Duration {
+	if k.Follow > 0 {
+		return k.Follow
+	}
+	return 30 * time.Second
+}
+
+func (k HTTPSDeviceWipe) silence() time.Duration {
+	if k.Silence > 0 {
+		return k.Silence
+	}
+	return httpsboot.EraseSilence + httpsboot.EraseLease
+}
+
+func (k HTTPSDeviceWipe) core() HTTPSInstall {
+	core := *k.Boot
+	core.flow = &releaseFlow
+	return core
+}
+
+func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody.Refusal) {
+	var spec ops.DeviceWipeSpec
+	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
+		return releasePlan{}, &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceWipe spec"}
+	}
+	if refusal := wipeBoots(k.Boot); refusal != nil {
+		return releasePlan{}, refusal
+	}
+	if spec.Authority.AllocationRef == nil || spec.Authority.AllocationRef.Name == "" {
+		return releasePlan{}, unsupported("a release wipe names the allocation it cleans up after")
+	}
+	if assignment.Snapshot.Extra[custody.SnapshotWipeDrives] != custody.WipeDrivesAccepted {
+		return releasePlan{}, unsupported("the manager that admitted the wipe does not read evidence for each drive, or gave the wipe no deadline for its drives; nothing was sent")
+	}
+	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
+		return releasePlan{}, refusal
+	}
+	disksUnknown := func(message string) *custody.Refusal {
+		return &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: message}
+	}
+	if _, ok := spec.OverwriteDrives(); !ok {
+		return releasePlan{}, disksUnknown("the plan holds a drive this site cannot overwrite and read back in full")
+	}
+	plan := releasePlan{spec: spec}
+	for _, drive := range spec.Drives {
+		if drive.Protocol != ops.ProtocolNVMe {
+			return releasePlan{}, disksUnknown("drive " + drive.Name + " is not an NVMe drive, and this site erases no other")
+		}
+		plan.disks = append(plan.disks, httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes})
+	}
+	if err := httpsboot.ValidateEraseDisks(plan.disks); err != nil {
+		return releasePlan{}, disksUnknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	systemUUID := strings.ToLower(assignment.Snapshot.SystemUUID)
+	if systemUUID == "" {
+		return releasePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot names no system UUID"}
+	}
+	bootMAC, err := httpsboot.CanonicalMAC(assignment.Snapshot.BootMACAddress)
+	if err != nil {
+		return releasePlan{}, unsupported("the admission snapshot names no boot NIC MAC for the wipe's boot interface")
+	}
+	plan.boot = installPlan{key: httpsboot.WindowKey(assignment.Key()), systemUUID: systemUUID, bootMAC: bootMAC}
+	return plan, nil
+}
+
+func (k HTTPSDeviceWipe) CheckInputs(assignment site.Assignment) *custody.Refusal {
+	if k.Off {
+		return notRun("this site does not erase released servers: its setting for that is off")
+	}
+	_, refusal := k.plan(assignment)
+	return refusal
+}
+
+func (k HTTPSDeviceWipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
+	connection := conn(work)
+	if connection == nil {
+		return unsupported("this site does not reach the server over Redfish")
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return refusal
+	}
+	return wipeBootOffered(connection.System)
+}
+
+func (k HTTPSDeviceWipe) RecoverWithin() time.Duration {
+	return k.windowLookup() + wipeUndoTimeout + time.Minute
+}
+
+func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
+	plan, unplanned := k.plan(work.Assignment)
+	if unplanned != nil {
+		return lostJournal(releaseFlow.noun, "the worker could not read the wipe's plan ("+unplanned.Message+")")
+	}
+	core := k.core()
+	if refused != nil {
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
+		defer cancel()
+		message := "an earlier site process began this release wipe, and this one could not check the server (" + refused.Message + "). It sent the server nothing"
+		if core.endpoint().CloseWindow(closing, plan.boot.key) == nil {
+			return &site.Cause{Message: message + ", and closed the erase window, which stops an erase that still runs; which drives were erased is unknown"}
+		}
+		return &site.Cause{Message: message + ", and the erase window could not be shown closed, so an erase may still run; which drives were erased is unknown"}
+	}
+	run := releaseRun{adopted: true}
+	_, found, err := k.lookup(ctx, work, core, plan, k.windowLookup())
+	switch {
+	case err != nil:
+		return k.undo(ctx, work, core, plan, run, err)
+	case !found:
+		return began(ctx, work, releaseFlow.noun)
+	}
+	return k.undo(ctx, work, core, plan, run, &site.Cause{Message: "an earlier site process began this release wipe and its deadline passed; which drives were erased is unknown"})
+}
+
+func (k HTTPSDeviceWipe) Run(ctx context.Context, work *site.Work) (any, error) {
+	if _, begun, err := journalEntry(work, releaseFlow.record); err != nil {
+		return nil, err
+	} else if begun {
+		return k.Resume(ctx, work)
+	}
+	plan, refusal := k.plan(work.Assignment)
+	if refusal != nil {
+		return nil, refusal
+	}
+	core, run := k.core(), releaseRun{}
+	evidence, err := k.begin(ctx, work, core, plan, &run)
+	return k.settle(ctx, work, core, plan, run, evidence, err)
+}
+
+func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, error) {
+	plan, refusal := k.plan(work.Assignment)
+	if refusal != nil {
+		return nil, refusal
+	}
+	core, run := k.core(), releaseRun{adopted: true}
+	status, found, err := k.lookup(ctx, work, core, plan, releaseResume)
+	if err == nil && !found {
+		return nil, began(ctx, work, releaseFlow.noun)
+	}
+	var evidence any
+	if err == nil {
+		evidence, err = k.resume(ctx, work, core, plan, status)
+	}
+	return k.settle(ctx, work, core, plan, run, evidence, err)
+}
+
+func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, evidence any, err error) (any, error) {
+	if err == nil {
+		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" {
+			return site.Noted{Evidence: evidence, Message: note}, nil
+		}
+		return evidence, nil
+	}
+	if errors.Is(err, site.ErrLeft) {
+		return nil, err
+	}
+	if ctx.Err() != nil && !site.DeadlinePassed(ctx) && !superseded(work) && (run.adopted || work.Journaled(stepReleaseAuthorize)) {
+		return nil, err
+	}
+	if _, requested, _ := journalEntry(work, releaseFlow.window); !run.windowRefused && (requested || run.adopted) {
+		err = k.undo(ctx, work, core, plan, run, err)
+	}
+	if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
+		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
+	}
+	return nil, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work))
+}
+
+func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run *releaseRun) (any, error) {
+	switch status, found, err := core.endpoint().Window(ctx, plan.boot.key); {
+	case err != nil && ctx.Err() != nil:
+		return nil, err
+	case err != nil:
+		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
+	case found && !ownWindow(work, status):
+		return nil, &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
+	case found:
+		run.adopted = true
+		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's erase window, which nothing here opened; which drives were erased is unknown"}
+	}
+	var err error
+	if run.record, err = core.prepareRecord(ctx, work, plan.boot, core.minFetch(), &run.unsent); err != nil {
+		return nil, err
+	}
+	run.record.MACs = []string{plan.boot.bootMAC}
+	if err := work.Step(ctx, site.Step{Name: releaseFlow.record, Payload: run.record, Send: func(context.Context) error { return nil }}); err != nil {
+		return nil, err
+	}
+	window, err := k.window(ctx, work, core, plan, run.record)
+	if err != nil {
+		var refusal *custody.Refusal
+		run.windowRefused = errors.As(err, &refusal)
+		return nil, err
+	}
+	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
+		return nil, err
+	}
+	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
+		return nil, err
+	}
+	if err := core.powerOn(ctx, work, releaseFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+		return nil, err
+	}
+	secret := httpsboot.SecretSHA256(window.BootSecret)
+	if err := k.awaitReady(ctx, work, core, plan, secret, window.Request.FetchExpires); err != nil {
+		return nil, err
+	}
+	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
+		return nil, err
+	}
+	if _, err := core.restore(ctx, work, plan.boot, run.record); err != nil {
+		return nil, unproven("the boot settings restore is unverified", err)
+	}
+	return k.erase(ctx, work, core, plan, secret)
+}
+
+func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, status httpsboot.WindowStatus) (any, error) {
+	erase := status.Erase
+	switch {
+	case status.Kind != httpsboot.WindowKindErase || erase == nil:
+		return nil, &site.Cause{Message: "the boot endpoint's window is not an erase window; which drives were erased is unknown"}
+	case erase.State == "":
+		return nil, &site.Cause{Message: "an earlier site process was interrupted while the server booted for this release wipe; no drive was erased"}
+	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil && status.Closed:
+		return nil, &site.Cause{Message: "an earlier site process was interrupted before it authorized this erase, and the erase window is closed; no drive was erased"}
+	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil:
+		if err := work.Step(ctx, core.restoreStep(work, "", status.BootSecretSHA256)); err != nil {
+			return nil, unproven("the boot settings restore is unverified", err)
+		}
+		return k.erase(ctx, work, core, plan, status.BootSecretSHA256)
+	}
+	return k.finish(ctx, work, core, plan, status.BootSecretSHA256)
+}
+
+func (k HTTPSDeviceWipe) erase(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (any, error) {
+	if err := work.Step(ctx, site.Step{Name: stepReleaseAuthorize, Idempotent: true, Send: func(ctx context.Context) error {
+		return k.authorize(ctx, work, core, plan, secret)
+	}}); err != nil {
+		return nil, unproven("the erase was not authorized", err)
+	}
+	return k.finish(ctx, work, core, plan, secret)
+}
+
+func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) error {
+	if err := k.sameServer(ctx, work, core, "before the erase", 0); err != nil {
+		return err
+	}
+	power, err := conn(work).Observe(ctx)
+	if err != nil || power.State != "On" {
+		return &site.Cause{Message: "the server could not be shown on before the erase", Err: err}
+	}
+	status, read, err := k.read(ctx, work, core, plan, secret, true)
+	if err != nil {
+		return err
+	}
+	if !read {
+		return &site.Cause{Message: "the boot endpoint could not be read before the erase"}
+	}
+	erase := status.Erase
+	if status.Closed || !status.ReportOpen || (erase.State != httpsboot.EraseReady && erase.AuthorizedAt == nil) {
+		return &site.Cause{Message: "the installer is not waiting for the erase"}
+	}
+	if err := plannedOnly(plan, erase.Disks); err != nil {
+		return err
+	}
+	if superseded(work) {
+		return &site.Cause{Message: "a newer operation holds the Device"}
+	}
+	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
+}
+
+func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core HTTPSInstall, when string, within time.Duration) error {
+	another := &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
+	until := core.now().Add(within)
+	for {
+		unread := &site.Cause{Message: "the server's identity could not be read " + when}
+		hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
+		if err == nil {
+			serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
+			sameUUID := strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID)
+			sameSerial := serial == "" || strings.EqualFold(hardware.SerialNumber, serial) || strings.EqualFold(hardware.SKU, serial)
+			switch {
+			case sameUUID && sameSerial:
+				return nil
+			case !sameUUID && hardware.UUID != "", !sameSerial && hardware.SerialNumber != "" && (!sameUUID || hardware.SKU != ""):
+				return another
+			case !sameSerial && hardware.SerialNumber != "":
+				unread = another
+			}
+			err = errors.New("the BMC reports no system UUID, no serial number or no SKU")
+		}
+		if unread != another {
+			unread.Err = err
+		}
+		if !core.now().Before(until) {
+			return unread
+		}
+		waiting := time.NewTimer(core.powerPoll())
+		select {
+		case <-work.Leaving():
+			waiting.Stop()
+			return site.ErrLeft
+		case <-ctx.Done():
+			waiting.Stop()
+			return unread
+		case <-waiting.C:
+		}
+	}
+}
+
+func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
+	if !slices.EqualFunc(plan.disks, disks, func(planned httpsboot.EraseDisk, disk httpsboot.ErasedDisk) bool {
+		return planned.Serial == disk.Serial && planned.SizeBytes == disk.SizeBytes
+	}) {
+		return &site.Cause{Message: "the installer reports other drives than the wipe plans"}
+	}
+	return nil
+}
+
+func (k HTTPSDeviceWipe) lookup(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, within time.Duration) (httpsboot.WindowStatus, bool, error) {
+	until := core.now().Add(within)
+	for {
+		status, found, err := core.endpoint().Window(ctx, plan.boot.key)
+		switch {
+		case err == nil && found && !ownWindow(work, status):
+			return status, false, &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key"}
+		case err == nil:
+			return status, found, nil
+		case !core.now().Before(until):
+			return status, false, &site.Cause{Message: "an earlier site process began this release wipe, and the boot endpoint could not be read for " + within.String() + " to learn what it left; which drives were erased is unknown", Err: err}
+		}
+		select {
+		case <-work.Leaving():
+			return status, false, site.ErrLeft
+		default:
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return status, false, err
+		}
+	}
+}
+
+func (k HTTPSDeviceWipe) window(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, record installRecord) (installWindow, error) {
+	request := func(now, fetchExpires time.Time, _ string) httpsboot.OpenRequest {
+		config := httpsboot.EraseConfig{Version: httpsboot.EraseConfigVersion, Operation: plan.boot.key, SystemUUID: plan.boot.systemUUID, Disks: slices.Clone(plan.disks),
+			LimitSeconds: int64(work.Deadline.Add(-httpsboot.EraseMargin).Sub(now) / time.Second), TrustPEM: core.RootPEM}
+		return httpsboot.OpenRequest{Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs, Kind: httpsboot.WindowKindErase,
+			LoaderDigest: core.LoaderDigest, InstallerDigest: core.InstallerDigest, FetchExpires: fetchExpires, ReportExpires: work.Deadline, Erase: &config}
+	}
+	refused := func(err error) string {
+		switch {
+		case errors.Is(err, httpsboot.ErrLoaderImage), otherImage(err):
+			return "the boot endpoint serves another loader or installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server"
+		case errors.Is(err, httpsboot.ErrWindowConflict):
+			return "the boot endpoint refused the erase window: another window holds the key, the Device or its boot MAC, or it has no room"
+		case errors.Is(err, httpsboot.ErrWindowDenied):
+			return "the boot endpoint refused the site's token for the erase window"
+		case errors.Is(err, httpsboot.ErrWindowInvalid):
+			return "the boot endpoint found the erase window request invalid; an endpoint from before erase windows answers so"
+		case errors.Is(err, httpsboot.ErrInstallsOff):
+			return "the boot endpoint serves no windows"
+		}
+		return ""
+	}
+	window, closed, err := core.openWindow(ctx, work, plan.boot.key, record, request, refused, nil)
+	if err == nil && closed {
+		err = core.lostWindow()
+	}
+	return window, err
+}
+
+func (k HTTPSDeviceWipe) read(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string, patient bool) (httpsboot.WindowStatus, bool, error) {
+	endpoint := core.Endpoint
+	if patient {
+		endpoint = core.endpoint()
+	}
+	status, found, err := endpoint.Window(ctx, plan.boot.key)
+	switch {
+	case errors.Is(err, httpsboot.ErrWindowUnreadable):
+		return status, false, &site.Cause{Message: "the boot endpoint serves a window status this site's build cannot read, so the endpoint runs a newer build: roll the sites before or with the endpoint", Err: err}
+	case err != nil:
+		return status, false, nil
+	case !found || secret == "" || status.BootSecretSHA256 != secret || !ownWindow(work, status):
+		return status, false, core.lostWindow()
+	case status.Kind != httpsboot.WindowKindErase || status.Erase == nil:
+		return status, false, &site.Cause{Message: "the boot endpoint's window is not an erase window; which drives were erased is unknown"}
+	}
+	if _, err := core.servedLoader(status); err != nil {
+		return status, false, err
+	}
+	return status, true, nil
+}
+
+func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string, fetchExpires time.Time) error {
+	watch := core.watchPower(work)
+	var offSince time.Time
+	for {
+		power, powerErr := watch.read(ctx, false)
+		if errors.Is(powerErr, redfish.ErrIdentity) {
+			return &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+		}
+		status, read, err := k.read(ctx, work, core, plan, secret, false)
+		if err != nil {
+			return err
+		}
+		if read {
+			switch erase := status.Erase; {
+			case status.Closed:
+				return &site.Cause{Message: "the erase window closed before the installer was ready; no drive was erased"}
+			case erase.State == httpsboot.InstallerFailed:
+				return k.failed(work, plan, status)
+			case erase.State == httpsboot.EraseReady:
+				return plannedOnly(plan, erase.Disks)
+			case erase.State != "":
+				return &site.Cause{Message: "the installer reports an erase this worker did not authorize"}
+			case !core.now().Before(fetchExpires) && status.Served.Config:
+				return &site.Cause{Message: "the fetch window ended with no installer running: its config was fetched and nothing reported back; no drive was erased"}
+			case !core.now().Before(fetchExpires):
+				return &site.Cause{Message: "the fetch window ended with no installer running: " + core.nothingFetched(ctx, work, plan.boot, status) + "; no drive was erased"}
+			}
+		}
+		if read && powerErr == nil && power.State == "Off" {
+			if offSince.IsZero() {
+				offSince = core.now()
+			}
+			if core.now().Sub(offSince) > core.offGrace() {
+				return &site.Cause{Message: "the server powered off before the installer was ready; no drive was erased"}
+			}
+		} else if powerErr == nil {
+			offSince = time.Time{}
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return err
+		}
+	}
+}
+
+func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (httpsboot.WindowStatus, error) {
+	heard, last := core.now(), time.Time{}
+	for {
+		status, read, err := k.read(ctx, work, core, plan, secret, false)
+		if err != nil {
+			return status, err
+		}
+		if read {
+			erase := status.Erase
+			switch {
+			case erase.State == httpsboot.InstallerFailed:
+				return status, k.failed(work, plan, status)
+			case erase.AuthorizedAt == nil:
+				return status, &site.Cause{Message: "the boot endpoint does not hold the authorization of this erase; which drives were erased is unknown"}
+			case plannedOnly(plan, erase.Disks) != nil:
+				return status, plannedOnly(plan, erase.Disks)
+			case erase.State == httpsboot.EraseDone:
+				return status, nil
+			case status.Closed || !status.ReportOpen:
+				return status, k.partly(work, plan, status, "the erase window closed before every drive was erased")
+			}
+			if erase.LastStatusAt != nil && !erase.LastStatusAt.Equal(last) {
+				heard, last = core.now(), *erase.LastStatusAt
+			}
+		}
+		if core.now().Sub(heard) > k.silence() {
+			return status, k.partly(work, plan, status, "the installer reported nothing for "+k.silence().String())
+		}
+		waiting := time.NewTimer(k.follow())
+		select {
+		case <-work.Leaving():
+			waiting.Stop()
+			return status, site.ErrLeft
+		case <-ctx.Done():
+			waiting.Stop()
+			return status, k.partly(work, plan, status, "the erase did not finish in time")
+		case <-waiting.C:
+		}
+	}
+}
+
+func (k HTTPSDeviceWipe) failed(work *site.Work, plan releasePlan, status httpsboot.WindowStatus) error {
+	code := installerCode(status.Erase.Code)
+	if status.Erase.AuthorizedAt == nil {
+		return &site.Cause{Message: "the installer refused the erase: " + code + "; no drive was erased"}
+	}
+	return k.partly(work, plan, status, "the installer stopped the erase: "+code)
+}
+
+func (k HTTPSDeviceWipe) partly(work *site.Work, plan releasePlan, status httpsboot.WindowStatus, why string) error {
+	if status.Erase == nil || plannedOnly(plan, status.Erase.Disks) != nil {
+		return &site.Cause{Message: why + "; which drives were erased is unknown"}
+	}
+	var done, left []string
+	for _, disk := range status.Erase.Disks {
+		if disk.Complete() {
+			done = append(done, disk.Serial)
+		} else {
+			left = append(left, disk.Serial)
+		}
+	}
+	message := why + fmt.Sprintf("; %d of %d drives were overwritten and read back", len(done), len(plan.disks))
+	if len(left) > 0 {
+		message += ", and not " + strings.Join(left, ", ")
+	}
+	return &site.FailedWith{Err: &site.Cause{Message: message}, Evidence: k.evidence(work, plan, status)}
+}
+
+func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status httpsboot.WindowStatus) ops.WipeEvidence {
+	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, SourceAddress: status.Source}
+	for _, name := range releaseEvidenceSteps {
+		if at, ok := work.JournaledAt(name); ok {
+			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
+		}
+	}
+	for index, disk := range status.Erase.Disks {
+		planned := plan.spec.Drives[index]
+		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: planned.Name, SerialNumber: disk.Serial, CapacityBytes: disk.SizeBytes,
+			Method: ops.MethodOverwrite, Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
+		if disk.Complete() {
+			evidence.WipedDisks = append(evidence.WipedDisks, planned.Name)
+		}
+	}
+	return evidence
+}
+
+func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (any, error) {
+	status, err := k.awaitErased(ctx, work, core, plan, secret)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(status.Erase.Disks, func(disk httpsboot.ErasedDisk) bool { return !disk.Complete() }) {
+		return nil, k.partly(work, plan, status, "the installer reported an erase that did not finish")
+	}
+	if err := work.Step(ctx, site.Step{Name: stepReleaseErased, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
+		return nil, err
+	}
+	if err := work.Step(ctx, site.Step{Name: stepReleaseFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
+		Send: func(ctx context.Context) error { return core.forceOff(ctx, work, k.offObserve(), k.offObserve()) }}); err != nil {
+		return nil, &site.Cause{Message: "every drive was erased, but the server could not be shown powered off, so the wipe is not recorded", Err: err}
+	}
+	if err := k.sameServer(ctx, work, core, "after the erase", releaseIdentityWait); err != nil {
+		return nil, err
+	}
+	evidence := k.evidence(work, plan, status)
+	if err := core.closeVerified(ctx, work, plan.boot); err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return site.Noted{Evidence: evidence, Message: "every drive was erased, but the boot endpoint could not be shown to have closed the erase window, and until it closes by itself the server cannot boot for an install"}, nil
+	}
+	if err := work.Store().DeleteRecord(work.Device, releaseFlow.windowRecord, work.Key()); err != nil {
+		return nil, err
+	}
+	_ = work.Store().DeleteRecord(work.Device, releaseFlow.enrollRecord, work.Key())
+	return k.evidence(work, plan, status), nil
+}
+
+func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, cause error) error {
+	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
+	defer cancel()
+	closing := core.closeStep(plan.boot)
+	if superseded(work) {
+		note := "a newer operation superseded this release wipe and holds the Device, so this worker sent the server nothing more, and "
+		if closing.Send(undo) == nil {
+			return &site.Cause{Message: note + "the erase window was closed, which stops the erase", Err: cause}
+		}
+		return &site.Cause{Message: note + "the erase window could not be shown closed", Err: cause}
+	}
+	var notes []string
+	_, opened, _ := journalEntry(work, releaseFlow.window)
+	windowDone := work.Journaled(releaseFlow.window)
+	secret := core.armedSecretSHA256(undo, work, plan.boot)
+	if work.Step(undo, closing) == nil {
+		_ = work.Store().DeleteRecord(work.Device, releaseFlow.windowRecord, work.Key())
+		notes = append(notes, "the erase window was closed")
+	} else {
+		notes = append(notes, "the erase window could not be shown closed")
+	}
+	if _, armed, _ := journalEntry(work, releaseFlow.arm); armed || run.adopted {
+		switch err := work.Step(undo, core.restoreStep(work, run.record.Style, secret)); {
+		case err == nil:
+			notes = append(notes, "the boot override was cleared")
+		case errors.Is(err, redfish.ErrBootChanged):
+			notes = append(notes, "someone else's boot settings were left in place")
+		default:
+			notes = append(notes, "the boot override could not be shown cleared and may still be armed")
+		}
+	}
+	switch {
+	case !run.adopted && opened && !windowDone:
+		notes = append(notes, "nothing was sent to the server")
+	case superseded(work):
+		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case core.forceOff(undo, work, 0, k.offObserve()) == nil:
+		notes = append(notes, "the server was shown powered off")
+	default:
+		notes = append(notes, "the server could not be shown powered off and may still be running")
+	}
+	if !run.unsent.root && work.Journaled(releaseFlow.enrollRoot) {
+		notes = append(notes, "the boot root the worker enrolled stays enrolled")
+	}
+	return appendCauseOf(releaseFlow.noun, ctx, cause, strings.Join(notes, ", "))
+}

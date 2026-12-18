@@ -3,8 +3,9 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # A MachineCapacity is a server's sale settings. Staff say "put up for sale" and
-# "take off sale", never "enable allocation". A registered capacity is named
-# device-<Device UID>, so sentences name the server from spec.deviceRef.
+# "take off sale", never "enable allocation". A capacity is named from its
+# slot, the DeviceClaim, so sentences name the server from spec.deviceRef, or
+# the slot from spec.deviceClaimRef while the capacity is planned.
 #
 # Rules are tried in order and the first match wins. The activity processor
 # sees failed and dry-run requests too, so every rule requires no dryRun, and a
@@ -18,7 +19,7 @@
 # its type check. Fleet's controllers authenticate as
 # system:<name>@fleet.datumapis.com and read as "Fleet".
 #
-# Some summaries run past 400 characters. The reason suffix alone is about 270,
+# Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
 # links carry the Device's UID so the History tab can find them, and map
 # lookups turn an action or phase into words.
@@ -39,19 +40,28 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
         && has(audit.requestObject.spec.allocationPolicy)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/allocationPolicy')))
+        : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/allocationPolicy' || op.path.startsWith('/spec/allocationPolicy/'))))
         && has(audit.responseObject.spec)
         && audit.responseObject.spec.allocationPolicy == 'Enabled'
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/capacity-pool' in audit.responseObject.metadata.labels
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} put server
-        {{ audit.responseObject.spec.deviceRef.name }} up for sale in pool {{
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} up for sale in
+        pool {{
         audit.responseObject.metadata.labels['fleet.datumapis.com/capacity-pool'] }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -63,16 +73,24 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
         && has(audit.requestObject.spec.allocationPolicy)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/allocationPolicy')))
+        : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/allocationPolicy' || op.path.startsWith('/spec/allocationPolicy/'))))
         && has(audit.responseObject.spec)
         && audit.responseObject.spec.allocationPolicy == 'Enabled'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} put server
-        {{ audit.responseObject.spec.deviceRef.name }} up for
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} up for
         sale{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -84,16 +102,24 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
         && has(audit.requestObject.spec.allocationPolicy)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/allocationPolicy')))
+        : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/allocationPolicy' || op.path.startsWith('/spec/allocationPolicy/'))))
         && has(audit.responseObject.spec)
         && audit.responseObject.spec.allocationPolicy == 'Disabled'
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} took server
-        {{ audit.responseObject.spec.deviceRef.name }} off
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} off
         sale{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -104,19 +130,26 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.locationRef)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/locationRef')))
+        && has(audit.requestObject.spec.locationRef) : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/locationRef' || op.path.startsWith('/spec/locationRef/'))))
         && has(audit.responseObject.spec)
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} set the location of server
-        {{ audit.responseObject.spec.deviceRef.name }} to
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} to
         {{ has(audit.responseObject.spec.locationRef)
         ? audit.responseObject.spec.locationRef.name
         : 'none' }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -127,18 +160,25 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.reservedFor)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/reservedFor')))
+        && has(audit.requestObject.spec.reservedFor) : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/reservedFor' || op.path.startsWith('/spec/reservedFor/'))))
         && has(audit.responseObject.spec)
         && has(audit.responseObject.spec.reservedFor)
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} reserved server
-        {{ audit.responseObject.spec.deviceRef.name }} for project {{
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }} for project {{
         audit.responseObject.spec.reservedFor.name }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -149,16 +189,23 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.reservedFor)
-        : audit.requestObject.exists(op, op.path.startsWith('/spec/reservedFor')))
+        && has(audit.requestObject.spec.reservedFor) : type(audit.requestObject) == list
+        && audit.requestObject.exists(op, op.op != 'test'
+        && (op.path == '/spec/reservedFor' || op.path.startsWith('/spec/reservedFor/'))))
         && has(audit.responseObject.spec)
+        && has(audit.objectRef.name)
       summary: >-
-        {{ link(actor, actorRef) }} ended the reservation of server {{
-        audit.responseObject.spec.deviceRef.name }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} ended the reservation of server
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name : 'in slot ' +
+        audit.responseObject.spec.deviceClaimRef.name }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -169,13 +216,19 @@ spec:
         && !has(audit.objectRef.subresource)
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
+        && has(audit.objectRef.name)
       summary: >-
-        {{ link(actor, actorRef) }} changed the sale settings of server {{
-        audit.responseObject.spec.deviceRef.name }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
+        {{ link(actor, actorRef) }} changed the sale settings of server
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name : 'in slot ' +
+        audit.responseObject.spec.deviceClaimRef.name }}{{ type(audit.requestObject) ==
+        map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -188,13 +241,18 @@ spec:
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} created the sale settings of server
-        {{ audit.responseObject.spec.deviceRef.name }},
+        {{ has(audit.responseObject.spec.deviceRef)
+        ? audit.responseObject.spec.deviceRef.name
+        : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }},
         {{ audit.responseObject.spec.allocationPolicy == 'Enabled' ? 'for sale'
         : 'off sale' }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -216,14 +274,18 @@ spec:
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.metadata)
+        && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} added sale settings {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
+        && type(audit.requestObject.metadata.annotations) == map
         && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations ? ': ' +
+        in audit.requestObject.metadata.annotations &&
+        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
+        == string ? ': ' +
         audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
         : '' }}
 
@@ -232,6 +294,7 @@ spec:
         audit.verb == 'delete'
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
         ? 'Fleet' : link(actor, actorRef) }} deleted sale settings
@@ -245,6 +308,7 @@ spec:
         && !has(audit.objectRef.subresource)
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
+        && has(audit.objectRef.name)
       summary: >-
         {{ link(actor, actorRef) }} changed sale settings
         {{ link(audit.objectRef.name, audit.objectRef) }}

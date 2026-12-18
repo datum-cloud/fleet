@@ -33,23 +33,29 @@ const (
 // resetStep names the one journaled effect.
 const resetStep = "reset"
 
-// Defaults, from #173: the worker must start within two minutes of
-// admission, and the outcome must be observed within three minutes of the
-// command.
+// Defaults, from #173: the outcome must be observed within three minutes of
+// the command. A graceful restart waits for the operating system to shut
+// down first, so it gets ten.
 const (
-	DefaultStartBy        = 2 * time.Minute
-	DefaultObserveTimeout = 3 * time.Minute
-	defaultPoll           = 2 * time.Second
-	defaultOutage         = time.Minute
+	DefaultObserveTimeout         = 3 * time.Minute
+	DefaultGracefulObserveTimeout = 10 * time.Minute
+	defaultPoll                   = 2 * time.Second
+	lastingPoll                   = 10 * time.Second
+	lastingAfter                  = 30 * time.Second
+	defaultOutage                 = time.Minute
 )
 
 // Power is the DevicePowerOperation worker.
 type Power struct {
 	// Poll is how often the worker reads the server while it waits. It
-	// defaults to two seconds.
+	// defaults to two seconds. From 30 seconds past the command on, it reads
+	// every 10 seconds while it waits for a state the server stays in, so a
+	// slower read cannot miss it. A restart not yet seen off is read every
+	// Poll to the end.
 	Poll time.Duration
 	// ObserveTimeout bounds how long after the command the requested state
-	// may take to appear. It defaults to three minutes.
+	// may take to appear. It defaults to three minutes, and to ten for a
+	// graceful restart.
 	ObserveTimeout time.Duration
 	// Outage bounds how long the BMC may be unreadable while the worker
 	// waits. It defaults to one minute.
@@ -58,8 +64,8 @@ type Power struct {
 }
 
 var (
-	_ site.Kind    = Power{}
-	_ site.StartBy = Power{}
+	_ site.Kind      = Power{}
+	_ site.Recoverer = Power{}
 )
 
 func (p Power) now() time.Time {
@@ -69,6 +75,22 @@ func (p Power) now() time.Time {
 	return time.Now().UTC()
 }
 
+// observeWindow is how long after the command the result may take.
+func (p Power) observeWindow(action ops.PowerAction) time.Duration {
+	if action == ops.PowerGracefulRestart {
+		return positive(p.ObserveTimeout, DefaultGracefulObserveTimeout)
+	}
+	return positive(p.ObserveTimeout, DefaultObserveTimeout)
+}
+
+func (p Power) pollAt(sent payload, seenOff bool) time.Duration {
+	lasting := seenOff || sent.Action == ops.PowerOn || sent.Action == ops.PowerForceOff
+	if lasting && p.now().Sub(sent.RequestSentAt) >= lastingAfter {
+		return lastingPoll
+	}
+	return positive(p.Poll, defaultPoll)
+}
+
 func positive(value, fallback time.Duration) time.Duration {
 	if value > 0 {
 		return value
@@ -76,9 +98,22 @@ func positive(value, fallback time.Duration) time.Duration {
 	return fallback
 }
 
-// StartBy is the #173 start window. A worker that starts later, with
-// nothing sent, refuses as Stale.
-func (Power) StartBy() time.Duration { return DefaultStartBy }
+// RecoverWithin is nominal: Recover reads and sends nothing.
+func (Power) RecoverWithin() time.Duration { return time.Minute }
+
+// Recover ends a power operation the site recorded as begun and holds no
+// journal of. An earlier site process may have sent its one command, and
+// nothing the server shows now tells whether it did, so nothing is sent a
+// second time and the outcome is unknown.
+func (Power) Recover(_ context.Context, work *site.Work, _ *custody.Refusal) error {
+	// A journal here is a run this process stopped and found again after
+	// the deadline.
+	if journal, err := work.Store().Journal(work.Device); err == nil && slices.ContainsFunc(journal, func(entry site.Entry) bool { return entry.Operation == work.Key() }) {
+		return &site.Cause{Message: "the operation's deadline passed while the power operation was stopped; it was not continued and its outcome is unknown"}
+	}
+	return &site.Cause{Message: "an earlier site process began this power operation and its journal was lost, so it may have sent the command. " +
+		"Nothing was sent again; read the server's power state and submit a new operation if it is still wanted. The outcome is unknown"}
+}
 
 // payload is what the reset step journals before it is sent: when the one
 // command was sent, the power read before it, and the BMC's reset-time
@@ -191,7 +226,13 @@ func (p Power) Run(ctx context.Context, work *site.Work) (any, error) {
 		}
 	}
 	if result == nil {
-		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command", positive(p.ObserveTimeout, DefaultObserveTimeout))
+		if action == ops.PowerGracefulRestart {
+			// The operating system may be slow to shut down, so the
+			// restart may still happen. The operation ends Failed with
+			// the unproven reason, and nothing is sent again.
+			return nil, refuse(site.ReasonStep, "the restart was not observed within %s of the graceful restart command; the operating system may still restart the server, so the outcome is unknown", p.observeWindow(action))
+		}
+		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command", p.observeWindow(action))
 	}
 	sentAt := sent.RequestSentAt
 	return evidence(&sentAt, sent.Before, result.after, result.proof), nil
@@ -251,8 +292,7 @@ type outcome struct {
 // baseline, a reset time proves nothing: it may be a stale one the BMC hid
 // before the command.
 func (p Power) watch(ctx context.Context, conn *site.RedfishConnection, sent payload) (*outcome, error) {
-	poll := positive(p.Poll, defaultPoll)
-	closes := sent.RequestSentAt.Add(positive(p.ObserveTimeout, DefaultObserveTimeout))
+	closes := sent.RequestSentAt.Add(p.observeWindow(sent.Action))
 	outage := positive(p.Outage, defaultOutage)
 	var failingSince time.Time
 	seenOff := false
@@ -296,7 +336,7 @@ func (p Power) watch(ctx context.Context, conn *site.RedfishConnection, sent pay
 		if !p.now().Before(closes) {
 			return nil, nil
 		}
-		timer := time.NewTimer(poll)
+		timer := time.NewTimer(p.pollAt(sent, seenOff))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

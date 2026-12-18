@@ -79,7 +79,9 @@ def good(label):
     if want['phase'] == 'Failed':
         record = {'phase': 'Failed', 'reason': want['reason'], 'message': want['message'], 'result': None, 'burnIn': None}
     else:
-        record = dict(passed(), resets=['On'], enrollments=[], forged={'status': '404', 'routes': ['other']})
+        record = dict(passed(), resets=['On'], enrollments=[])
+        if label == 'neg-forged-report':
+            record['forged'] = {'status': '404', 'routes': ['other']}
     record.update(dict(want.get('state', ())))
     if want.get('faulted'):
         record.update(FAULTED)
@@ -130,6 +132,15 @@ check('neg-forged-report rejects a forgery that never arrived', steps.cause_prob
 check('neg-forged-report rejects a report recorded from the runtime',
       steps.cause_problem('neg-forged-report', changed(forged, ['reports'], forged['reports'] + [{'outcome': 'rejected-token', 'source': steps.BRIDGE}]), CONFIG) is not None)
 check('neg-forged-report rejects a run that did not pass', steps.cause_problem('neg-forged-report', changed(forged, ['burnIn', 'result'], 'Failed'), CONFIG) is not None)
+
+restarted = good('endpoint-restart')
+check('endpoint-restart rejects a run that did not pass', steps.cause_problem('endpoint-restart', changed(restarted, ['burnIn', 'result'], 'Failed'), CONFIG) is not None)
+check('endpoint-restart rejects a run that failed for a lost window',
+      steps.cause_problem('endpoint-restart', dict(restarted, phase='Failed', reason='StepFailed', message="the boot endpoint no longer holds the burn-in window this operation opened; the burn-in's outcome is unknown"), CONFIG) is not None)
+check('endpoint-restart rejects an endpoint that was not restarted', steps.cause_problem('endpoint-restart', dict(restarted, endpointStarts=0), CONFIG) is not None)
+check('endpoint-restart rejects a window opened again', steps.cause_problem('endpoint-restart', dict(restarted, windowsOpened=2), CONFIG) is not None)
+check('endpoint-restart rejects a report from the runtime',
+      steps.cause_problem('endpoint-restart', changed(restarted, ['reports'], restarted['reports'] + [{'outcome': 'rejected-token', 'source': steps.BRIDGE}]), CONFIG) is not None)
 
 # The suite's phases run every negative the steps know, and no other.
 script = (root / 'hack/multiplane/acceptance-https-burnin.sh').read_text()

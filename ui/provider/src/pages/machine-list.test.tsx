@@ -1,4 +1,5 @@
 import MachineList from './machine-list';
+import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import CapacityList from './capacity-list';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
@@ -36,6 +37,7 @@ function respond({ consumers = 'ok', denied = ['example-project-delta'], allocat
     }
     if (url.includes('/machineallocations?')) return data({ items: allocations });
     if (url.includes('/machinecapacities?')) return data({ items: [...FIXTURE_CAPACITIES, ...FIXTURE_INVENTORY_CAPACITIES] });
+    if (url.includes('/serverstatuses?')) return data({ items: fixtureServerStatuses() });
     if (url.includes('/namespaces/default/devices?')) return data({ items: inventoryFixture.devices });
     if (url.includes('/machineofferings?')) return data({ items: FIXTURE_OFFERINGS });
     if (url.includes('/machineofferingassignments?')) return data({ items: FIXTURE_ASSIGNMENTS });
@@ -63,6 +65,8 @@ function renderPage(entry = MACHINES) {
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug" element={<CapacityList />} />
+          <Route path="/plugins/:slug/servers" element={<CapacityList />} />
+          <Route path="/plugins/:slug/operations" element={<CapacityList />} />
           <Route path="/plugins/:slug/machines" element={<MachineList />} />
           <Route path="/plugins/:slug/offerings" element={<p>Offerings route</p>} />
         </Routes>
@@ -311,7 +315,7 @@ describe('Machine detail', () => {
     expect(disclosure).toContainElement(within(detail).getByText('allocation-web-01'));
     expect(disclosure).toContainElement(within(detail).getByTestId('fleet-plugin-machine-conditions'));
     expect(within(facts).getByTestId('fleet-plugin-machine-power')).toHaveTextContent(/^On/);
-    expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}?pool=example-dc1-metal`);
+    expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}/servers?pool=example-dc1-metal`);
     // The offering is not a primary fact; it sits with the allocation inside the disclosure. The profile stays a fact.
     expect(within(facts).queryByRole('link', { name: 'Example DC1 metal' })).toBeNull();
     expect(facts).not.toHaveTextContent('Offering');
@@ -363,7 +367,7 @@ describe('Machine detail', () => {
     expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAttribute('data-kind', 'ReleaseUnproven');
     // The next step opens the server it holds.
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open central1-baremetal-08');
-    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}?pool=central-metal`);
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/servers?pool=central-metal`);
     // A power transition with no observed time says so.
     const power = within(detail).getByTestId('fleet-plugin-machine-power');
     expect(power).toHaveTextContent(/^Off → On$/);
@@ -513,8 +517,9 @@ describe('Project view', () => {
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
       expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/), expect.stringMatching(/^Age/),
     ]);
-    // Machines and the server reserved for the project with none, ordered by Machine or server name.
-    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(7));
+    // Machines and the servers reserved for the project with none (one of them planned), ordered by Machine or server name.
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(8));
+    expect(within(table).getByText('example-plan-a02-u35').closest('tr')).toHaveTextContent('Awaiting delivery');
     expect(within(table).getAllByTestId('fleet-plugin-machine-link').map((l) => l.textContent)).toEqual(['batch-01', 'old-01', 'reserved-02', 'reserved-05', 'web-01']);
     // A Machine and its server (here on a shared offering) are one row, with the Machine's state alone.
     const web = machineRow(table, 'web-01');
@@ -528,7 +533,7 @@ describe('Project view', () => {
     expect(within(machineRow(table, 'batch-01')).getAllByRole('cell')[2]).toHaveTextContent(/^—$/);
     // A server with no Machine shows its state in the Servers page's words.
     const edge = within(table).getByText('edge1-baremetal-02').closest('tr')!;
-    expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Reserved: Only Example Org / Alpha can use this server.');
+    expect(within(edge).getByTestId('fleet-plugin-capacity-state')).toHaveAttribute('aria-label', 'Offered: Only Example Org / Alpha can use this server.');
     expect(within(edge).queryByTestId('fleet-plugin-machine-link')).toBeNull();
     expect(within(table).queryByRole('columnheader', { name: /Project|Pool/ })).toBeNull();
   });
@@ -555,11 +560,11 @@ describe('Phone columns', () => {
     // Machine, State and Server are the first three, the ones a phone shows before any scroll.
     expect(within(table).getAllByRole('columnheader').slice(0, 3).map((h) => h.textContent?.trim())).toEqual([expect.stringMatching(/^Machine/), expect.stringMatching(/^State/), expect.stringMatching(/^Server/)]);
     project.unmount();
-    renderPage(BASE);
+    renderPage(`${BASE}?tab=all`);
     const servers = await screen.findByTestId('fleet-plugin-capacity-table');
     expect(servers).toHaveClass('fleet-phone-columns');
-    // An unreserved server a Machine uses names that Machine's project in the phone's Project column, since Machine starts off screen.
-    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('.fleet-phone-only [data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
+    // An unreserved server a Machine uses names that Machine's project in the Customer column.
+    await waitFor(() => expect(within(servers).getByText('central1-baremetal-02').closest('tr')!.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toHaveAttribute('href', `${MACHINES}?project=example-project-bravo`));
     const reserved = within(servers).getByText('central1-baremetal-04').closest('tr')!;
     expect(reserved.querySelector('[data-testid="fleet-plugin-capacity-machine-project"]')).toBeNull();
   });
@@ -567,7 +572,7 @@ describe('Phone columns', () => {
 
 describe('Capacity links', () => {
   it("links a bound server's Machine to its detail", async () => {
-    renderPage(BASE);
+    renderPage(`${BASE}?tab=all`);
     await waitFor(() =>
       expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getByRole('link', { name: 'web-01' })).toHaveAttribute(
         'href',

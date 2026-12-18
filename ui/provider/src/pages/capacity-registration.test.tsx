@@ -7,7 +7,7 @@ import type { Device, MachineCapacity, PhysicalRecord } from '../../../shared/fl
 
 const BMC = { endpoint: 'https://192.0.2.10:443' };
 const device: Device = { metadata: { name: 'server-a', namespace: 'default', uid: 'device-1', resourceVersion: '1' }, spec: { claimRef: { name: 'plan' }, bmc: BMC, identity: { model: 'test', serial: 'serial', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
-const registeredCapacity = (name: string, uid: string, pool = 'general-metal'): MachineCapacity => ({ metadata: { name: `device-${uid}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': pool } }, spec: { deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
+const registeredCapacity = (name: string, uid: string, pool = 'general-metal'): MachineCapacity => ({ metadata: { name: `slot-${uid}`, namespace: 'default', labels: { 'fleet.datumapis.com/capacity-pool': pool } }, spec: { deviceClaimRef: { name: `slot-${uid}` }, deviceRef: { name }, allocationPolicy: 'Disabled', cleaningPolicyRef: { name: '' }, reclaimPolicy: 'Retain' } });
 const fetcher = vi.fn<typeof fetch>();
 
 interface ProviderLocation { metadata: { name: string; annotations?: Record<string, string> }; status?: { conditions: { type: string; status: string }[] } }
@@ -188,6 +188,18 @@ it('says where servers come from when inventory has none, in one line, with noth
   expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
 });
 
+it('does not offer registration without a verified host session', async () => {
+  serve({ devices: [] });
+  // No host layout route, so no staff session: the trigger is disabled, says why, and opens nothing.
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CreateCapacityDialog /> }], { initialEntries: ['/plugins/metal-datumapis-com'] });
+  render(<RouterProvider router={router} />);
+  const trigger = await screen.findByRole('button', { name: 'Register server' });
+  expect(trigger).toBeDisabled();
+  expect(trigger).toHaveAccessibleDescription('Registration unavailable: a verified staff session is required.');
+  fireEvent.click(trigger);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('links Inventory to adding a server on a plugin page', async () => {
   serve({ devices: [] });
   const router = createMemoryRouter([{ id: 'layouts/milo.layout', path: '/', loader: () => ({ user: { metadata: { uid: 'operator-1' } } }), element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CreateCapacityDialog /> }] }], { initialEntries: ['/plugins/metal-datumapis-com'] });
@@ -210,7 +222,7 @@ it('leaves no message beside the trigger after a confirmed registration', async 
   fireEvent.click(screen.getByRole('button', { name: 'Register' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.queryByText(/Registered device-device-1/)).toBeNull();
+  expect(screen.queryByText(/Registered plan/)).toBeNull();
 });
 
 it('gives a denied trigger its reason in a popover beside it, not page text or a tooltip', async () => {
@@ -231,7 +243,7 @@ it('visible blur/focus is a no-op for the selected baseline and draft', async ()
   const before = fetcher.mock.calls.length;
   fireEvent(window, new Event('blur')); fireEvent(window, new Event('focus'));
   expect(screen.getByRole('radio', { name: 'server-a' })).toHaveAttribute('data-state', 'checked');
-  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveAttribute('title', expect.stringContaining('device-device-1'));
+  expect(screen.getByTestId('fleet-plugin-register-effect')).toHaveAttribute('title', expect.stringContaining('Creates MachineCapacity plan,'));
   expect(fetcher.mock.calls).toHaveLength(before);
 });
 
@@ -243,7 +255,7 @@ it('keeps unknown completion in the form and prevents retry and rollback', async
     return Response.json({ data: device });
   });
   fireEvent.click(screen.getByRole('button', { name: 'Register' }));
-  expect(await screen.findByText(/Check whether capacity device-device-1 exists/)).toBeInTheDocument();
+  expect(await screen.findByText(/Check whether capacity plan exists/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
   expect(screen.getByRole('radio', { name: 'server-a' })).toHaveAttribute('data-state', 'checked');
   expect(fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);

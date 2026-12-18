@@ -1,0 +1,29 @@
+/* A site's Racks card (site-page.tsx): one row per rack, its name and height, its units as a bar, its devices
+   by function, and the Elevation link. The bar is a drawing datum-ui has no component for, so it stays here
+   on datum-ui's theme tokens, readable in light and dark: used is the foreground's tint, as the elevation's
+   in-use units; planned is the tertiary lime of a planned slot; not recorded is the hatched muted ground the
+   elevation draws for units no record names. */
+.fleet-site-rack-row { display:grid; grid-template-columns:minmax(120px,1fr) minmax(200px,2.4fr) minmax(160px,1.6fr) auto; align-items:center; gap:8px 20px; padding:10px 16px; }
+.fleet-units-bar { display:flex; height:12px; border:1px solid var(--border); border-radius:3px; overflow:hidden; background:repeating-linear-gradient(135deg,transparent 0 4px,var(--border) 4px 6px); }
+.fleet-units-bar > [data-part="used"] { background:color-mix(in srgb,var(--foreground) 62%,var(--card)); }
+.fleet-units-bar > [data-part="planned"] { background:color-mix(in srgb,var(--tertiary) 35%,var(--card-tertiary)); box-shadow:inset 1px 0 var(--card); }
+@media (max-width:640px) {
+  .fleet-site-rack-row { grid-template-columns:1fr auto; }
+  .fleet-site-rack-row > :nth-child(2),.fleet-site-rack-row > :nth-child(3) { grid-column:1 / -1; }
+}
+
+/* The header's secondary line: location, facilities, racks, dot-separated and wrapping as whole facts. */
+.fleet-site-facts { display:flex; flex-wrap:wrap; align-items:center; column-gap:8px; row-gap:2px; font-size:14px; color:var(--muted-foreground); }
+.fleet-site-fact { display:inline-flex; align-items:center; gap:6px; min-width:0; }
+.fleet-site-fact:not(:last-child)::after { content:"\00b7"; margin-left:2px; }
+.fleet-site-fact > svg { flex:none; }
+.fleet-site-facility-list { display:inline-flex; flex-wrap:wrap; column-gap:4px; margin:0; padding:0; list-style:none; }
+.fleet-site-facility-list > li:not(:last-child)::after { content:","; }
+@media (max-width:639px) { .fleet-site-section-aside { flex-basis:100%; margin-left:0; } .fleet-site-header-actions { margin-left:0; } }
+/* The header's two buttons at the design's size: 30px tall, 12px across, 13px text. */
+.fleet-site-header-button { height:30px; padding:0 12px; gap:6px; font-size:13px; }
+/* The site page's cards stand further apart than other pages' sections. */
+.fleet-site-surface { gap:20px; }
+.fleet-site-kind-count { font-size:12px; font-weight:400; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+/* Under the chevron, so the rack name, height and hint line up (an arbitrary-value utility would not reach the portal). */
+.fleet-rack-indent { padding-left:18px; }

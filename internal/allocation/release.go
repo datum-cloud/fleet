@@ -29,9 +29,9 @@ const (
 	maxPlanSteps = 16
 )
 
-// ConditionCleaning is the MachineAllocation condition the release
-// controller sets False while no wipe can be planned, with the reason.
-const ConditionCleaning = "Cleaning"
+// ConditionCleaning is the MachineAllocation condition the release sets False
+// while it cannot go on, with the reason.
+const ConditionCleaning = custody.ConditionCleaning
 
 // ErrWipeFailed means the release created its last wipe step and it failed.
 // The Cleaning gate stays open, and the Device stays in Release.
@@ -46,7 +46,7 @@ var ErrCleaningBlocked = errors.New("a drive cannot be cleaned")
 
 // DefaultCleaningGrace is how long release waits for a drive it cannot clean
 // to reappear before it creates a wipe that will fail.
-const DefaultCleaningGrace = 10 * time.Minute
+const DefaultCleaningGrace = custody.DefaultCleaningGrace
 
 // Release advances the release of an allocation by one step and reports
 // whether it is Released. Callers repeat it while the custody coordinator
@@ -65,8 +65,10 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
 	// An allocation-only allocation pins no boot interface, so no wipe can
 	// clean its server. Its release is refused before anything changes
-	// unless nothing ran under it; the allocation then stays Active.
-	if ours && allocation.Spec.AllocationOnly && holder.Type == ops.HolderAllocation {
+	// unless nothing ran under it; the allocation then stays Active. An
+	// adopted allocation never takes this path: its server ran a workload
+	// Fleet did not install, so its release always wipes.
+	if ours && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() && holder.Type == ops.HolderAllocation {
 		if _, err := a.untouched(ctx, state, allocation); err != nil {
 			return false, err
 		}
@@ -75,12 +77,33 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
+			// It is deleted instead of Released when custody shows that: a
+			// Released allocation is a record that the server was used.
+			if allocation.Spec.Adopted() || a.neverClaimed(ctx, state, allocation) {
+				if err := a.releaseQuota(ctx, allocation, machine); err != nil {
+					return false, err
+				}
+				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
+					return false, err
+				}
+				last, holds, err := a.beforeEnd(ctx, allocation)
+				if err != nil || holds {
+					return false, err
+				}
+				uid, version := allocation.UID, allocation.ResourceVersion
+				if err := a.Provider.Delete(ctx, allocation, client.Preconditions{UID: &uid, ResourceVersion: &version}); apierrors.IsConflict(err) {
+					return false, nil
+				} else if err != nil && !apierrors.IsNotFound(err) {
+					return false, err
+				}
+				return a.released(ctx, last, allocation)
+			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
 		default:
 			// Custody no longer names an Active allocation, so nothing
 			// shows its server was cleaned. The release reports it.
-			return false, ErrCustodyLost
+			return false, a.stopped(ctx, allocation, custody.ReasonCustodyLost, "custody no longer names the allocation, so nothing shows that its server was cleaned", ErrCustodyLost)
 		}
 		if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 			return false, err
@@ -88,9 +111,20 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 			return false, err
 		}
-		return true, a.setPhase(ctx, allocation, fleetv1.AllocationReleased)
+		last, holds, err := a.beforeEnd(ctx, allocation)
+		if err != nil || holds {
+			return false, err
+		}
+		apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
+		if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleased); err != nil {
+			return false, err
+		}
+		return a.released(ctx, last, allocation)
 	}
 	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
+		return false, err
+	}
+	if err := a.resumed(ctx, allocation, custody.ReasonCustodyLost); err != nil {
 		return false, err
 	}
 	if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleasing); err != nil {
@@ -139,6 +173,35 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateQuota)
 	}
 	return false, nil
+}
+
+// beforeEnd reads custody just before a release ends and reports whether the
+// allocation holds the Device after all, because a claim made from an earlier
+// read of the allocation landed since the release began. The release then goes
+// on as one that holds the Device.
+func (a *Allocator) beforeEnd(ctx context.Context, allocation *fleetv1.MachineAllocation) (*ops.DeviceCustody, bool, error) {
+	device := allocation.Spec.DeviceRef.Name
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); client.IgnoreNotFound(err) != nil {
+		return nil, false, err
+	}
+	state.Name = device
+	holder := state.Spec.Holder.AllocationRef
+	return state, holder != nil && holder.Name == allocation.Name, nil
+}
+
+// released ends a release whose allocation is now Released or deleted, and
+// reports that it is done. last is custody as beforeEnd read it, before the
+// allocation changed. A claim can still have landed between that read and the
+// change, so custody is read once more, and a claim that holds the Device for
+// this allocation is undone. With no such claim there is nothing to undo. It
+// returns an error only for a claim that last cannot show to be safe to undo,
+// and the Device then stays held.
+func (a *Allocator) released(ctx context.Context, last *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if err := a.Custody.Unclaim(ctx, last, allocation.Name); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // releaseBootAddresses releases the boot addresses, then detaches the boot
@@ -308,6 +371,27 @@ func (a *Allocator) ReleaseMachine(ctx context.Context, machine Machine) (bool, 
 	return a.Release(ctx, current, machine)
 }
 
+// stopped records why the release cannot go on, and returns cause. A failed
+// write is returned with it, so the release is tried, and recorded, again.
+func (a *Allocator) stopped(ctx context.Context, allocation *fleetv1.MachineAllocation, reason, message string, cause error) error {
+	condition := metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason, Message: custody.BoundMessage(message), LastTransitionTime: metav1.NewTime(a.now())}
+	if !apiMeta.SetStatusCondition(&allocation.Status.Conditions, condition) {
+		return cause
+	}
+	return errors.Join(cause, a.Provider.Status().Update(ctx, allocation))
+}
+
+// resumed removes the Cleaning condition when it gives one of the reasons, or
+// any reason when none is named.
+func (a *Allocator) resumed(ctx context.Context, allocation *fleetv1.MachineAllocation, reasons ...string) error {
+	current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
+	if current == nil || (len(reasons) != 0 && !slices.Contains(reasons, current.Reason)) {
+		return nil
+	}
+	apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
+	return a.Provider.Status().Update(ctx, allocation)
+}
+
 // installing reports whether an installation of this allocation is active
 // or has not ended. A pending one ends once admission refuses it, because
 // installations are admitted only while the allocation holds the Device.
@@ -332,7 +416,9 @@ func (a *Allocator) installing(ctx context.Context, state *ops.DeviceCustody, al
 // a wipe that ended Failed a new step follows, up to maxWipeSteps. Until a
 // wipe succeeds the cleaning gate stays open, so the server is not reused.
 func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
-	if allocation.Spec.AllocationOnly {
+	// An adopted server holds a workload Fleet did not install, so it is
+	// never "untouched": it is always wiped.
+	if allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() {
 		// Nothing ran on the server, so there is nothing to clean and no
 		// wipe is created.
 		return a.untouched(ctx, state, allocation)
@@ -350,6 +436,11 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	}
 	switch wipe.Status.Phase {
 	case ops.PhaseSucceeded:
+		if allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted()) {
+			if err := custody.PhysicalWipeProven(wipe, wipe.Status.Evidence); err != nil {
+				return false, a.stopped(ctx, allocation, custody.ReasonWipeUnproven, fmt.Sprintf("wipe %s: %v", wipe.Name, err), fmt.Errorf("%w: %v", ErrWipeFailed, err))
+			}
+		}
 		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
 		failed, err := a.failedSteps(ctx, allocation.Name, current.Step)
@@ -357,12 +448,26 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 			return false, err
 		}
 		if failed >= maxWipeSteps || current.Step >= maxPlanSteps {
-			return false, fmt.Errorf("%w: %s: %s", ErrWipeFailed, wipe.Status.Reason, wipe.Status.Message)
+			return false, a.stopped(ctx, allocation, custody.ReasonWipeFailed, fmt.Sprintf("wipe %s, the last of %d, ended %s: %s", wipe.Name, current.Step, wipe.Status.Reason, wipe.Status.Message),
+				fmt.Errorf("%w: %s: %s", ErrWipeFailed, wipe.Status.Reason, wipe.Status.Message))
 		}
 		step := current.Step + 1
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
 	}
 	return false, nil
+}
+
+// neverClaimed reports whether custody shows that the allocation never held
+// its Device. A claim writes its mark with the holder, so custody that has no
+// mark, is for the same Device incarnation and is no newer than the
+// allocation was never claimed by it. Anything unread or unclear counts as a
+// claim.
+func (a *Allocator) neverClaimed(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) bool {
+	if state.UID == "" || state.Spec.Held != nil || state.Labels[ops.LabelDeviceUID] != allocation.Labels[fleetv1.LabelDeviceUID] || state.CreationTimestamp.After(allocation.CreationTimestamp.Time) {
+		return false
+	}
+	_, err := a.untouched(ctx, state, allocation)
+	return err == nil
 }
 
 // untouched reports whether nothing ran on an allocation-only allocation's
@@ -421,6 +526,11 @@ func (a *Allocator) untouched(ctx context.Context, state *ops.DeviceCustody, all
 func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAllocation, reference fleetv1.WipeReference) (bool, error) {
 	err := a.wipe(ctx, allocation, reference)
 	if errors.Is(err, errNothingToClean) {
+		// An adopted or physical allocation pinned at least one drive, so a
+		// plan that covers none proves nothing was wiped.
+		if allocation.Spec.Adopted() || allocation.Spec.HTTPSInstall != nil {
+			return false, a.stopped(ctx, allocation, custody.ReasonNoDriveToWipe, "the plan for the server covers no drive, so a wipe would prove nothing", fmt.Errorf("%w: the plan for the server covers no drive", ErrCleaningBlocked))
+		}
 		return true, nil
 	}
 	return false, err
@@ -463,7 +573,7 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	// The allocation's device-uid label records the incarnation it holds;
 	// a Device recreated under the same name is not that server.
 	if string(device.UID) != allocation.Labels[fleetv1.LabelDeviceUID] {
-		return fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost)
+		return a.stopped(ctx, allocation, custody.ReasonDeviceRecreated, "the Device was deleted and recorded again, so it is not shown to be the server the allocation held", fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost))
 	}
 	pin := allocation.Spec.CleaningPolicy
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(device), nil)
@@ -473,9 +583,25 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	if len(plan) == 0 {
 		return errNothingToClean
 	}
-	if blocked := blockedReason(plan); blocked != nil {
+	// A wipe network-boots, the only method it has. Where the site offers
+	// no network boot, or has not reported what it offers, nothing claims a
+	// boot address and no wipe is made.
+	offered, reason := a.offersNetworkBoot(ctx, allocation), ""
+	if current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning); current != nil {
+		reason = current.Reason
+	}
+	switch blocked := blockedReason(plan); {
+	case errors.Is(offered, ErrNoWipeMethod):
+		return a.stopped(ctx, allocation, custody.ReasonNoWipeMethod, "the site offers no network boot, the only method a wipe uses", offered)
+	case offered != nil && reason == custody.ReasonNoWipeMethod:
+		// What the site offers is not known to have changed.
+		return offered
+	case blocked != nil:
 		// The grace runs on the allocator's clock from when the plan first
 		// blocked.
+		if reason != custody.ReasonDriveMissing && reason != custody.ReasonDriveUncovered {
+			apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
+		}
 		blocked.LastTransitionTime = metav1.NewTime(a.now())
 		if changed := apiMeta.SetStatusCondition(&allocation.Status.Conditions, *blocked); changed {
 			if err := a.Provider.Status().Update(ctx, allocation); err != nil {
@@ -488,16 +614,13 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 		}
 		// The drive has stayed uncleanable past the grace: create the wipe,
 		// and admission fails it.
-	} else if apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning) {
-		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
+	default:
+		if err := a.resumed(ctx, allocation); err != nil {
 			return err
 		}
 	}
-	// A wipe network-boots, the only method it has. Where the site offers
-	// no network boot, or has not reported what it offers, nothing claims a
-	// boot address and no wipe is made.
-	if err := a.offersNetworkBoot(ctx, allocation); err != nil {
-		return err
+	if offered != nil {
+		return offered
 	}
 	if current := allocation.Status.Wipe; current == nil || *current != reference {
 		allocation.Status.Wipe = &reference

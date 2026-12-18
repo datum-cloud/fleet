@@ -5,13 +5,13 @@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Link } from 'react-router';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
-import { modelLabel, type Inventory } from '../inventory';
+import type { Inventory } from '../inventory';
 import { deviceConnections, portTiles, type LinkState } from '../lib/device-connections';
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { equipmentDepth } from '../lib/device-depth';
-import { deviceModelLabel } from '../lib/hardware-catalog';
+import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { inventoryHref } from './inventory-location';
 
 /** Where a row sits: "U40", "U20–U21", the mount name, or no position. */
@@ -99,7 +99,7 @@ export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment
         {device?.spec.lifecycle && device.spec.lifecycle !== 'Active' && <span className="inventory-muted"> · {device.spec.lifecycle}</span>}
         {slot.devices.length > 1 && <span className="inventory-muted" title="Multiple devices recorded; the active device is unknown"> · {slot.devices.length} devices</span>}
       </TableCell>
-      <TableCell>{device ? deviceModelLabel(device, inventory) : slot.claim ? <span className="inventory-muted">{modelLabel(slot.claim.spec.expectedIdentity)}</span> : '—'}</TableCell>
+      <TableCell>{device ? deviceModelLabel(device, inventory) : slot.claim ? <span className="inventory-muted">{claimModelLabel(slot.claim, inventory)}</span> : '—'}</TableCell>
       <TableCell>{slot.placement.face ?? '—'}</TableCell>
       <TableCell>{depth}</TableCell>
       <TableCell className="inventory-numeric" title={ports?.title}>{ports?.text ?? '—'}</TableCell>

@@ -2,7 +2,6 @@ package allocation
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,15 +12,17 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var ErrPhysicalInputs = errors.New("physical HTTPS install inputs are not proven")
+
+// ErrImageUnusable means the Installation's image cannot be installed on the
+// Machine's server. Another image may be.
+var ErrImageUnusable = errors.New("the image cannot be installed on the allocated server")
 
 var artifactDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
@@ -30,42 +31,38 @@ func (a *Allocator) cleanHandoff(ctx context.Context, device *inventory.Device, 
 	if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(device), state); err != nil {
 		return nil, err
 	}
-	last := state.Spec.LastResult
-	if !Free(state, device) || last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || last.Fence < 1 || last.Fence != state.Spec.Fence || last.Evidence == nil {
+	last := custody.CurrentResult(&state.Spec)
+	if !Free(state, device) || last == nil || last.Kind != "DeviceWipe" || last.Phase != ops.PhaseSucceeded || last.Fence < 1 || last.Evidence == nil {
 		return nil, fmt.Errorf("%w: no current successful wipe for this device incarnation", ErrPhysicalInputs)
 	}
 	wipe := &ops.DeviceWipe{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: last.Name}, wipe); err != nil {
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: last.Name}, wipe); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("%w: missing admitted wipe", ErrPhysicalInputs)
 		}
 		return nil, err
 	}
-	digest, err := custody.SpecDigest(wipe.Spec)
-	if err != nil {
-		return nil, err
+	if err := custody.WipeProvesHandoff(device, policy, manifest, wipe, last.Fence, last.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPhysicalInputs, err)
 	}
-	if wipe.Labels[ops.LabelDeviceUID] != string(device.UID) || wipe.Spec.DeviceRef.Name != device.Name || wipe.Status.Admission == nil || wipe.Status.Admission.Fence != last.Fence || wipe.Status.Fence != last.Fence || wipe.Status.Phase != ops.PhaseSucceeded || wipe.Status.InputDigest != digest || wipe.Spec.Policy != policy.CleaningPolicyReference || wipe.Spec.Assurance != policy.Spec.Assurance {
-		return nil, fmt.Errorf("%w: wipe does not identify this device, policy, and custody admission", ErrPhysicalInputs)
-	}
-	plan, err := cleaning.Plan(policy.Spec, manifest, cleaning.StorageOf(device), nil)
-	if err != nil || len(plan) == 0 || blockedReason(plan) != nil || !equality.Semantic.DeepEqual(plan, wipe.Spec.Drives) {
-		return nil, fmt.Errorf("%w: wipe does not cover current drives", ErrPhysicalInputs)
-	}
-	var evidence ops.WipeEvidence
-	if err := json.Unmarshal(last.Evidence.Raw, &evidence); err != nil || evidence.PolicyDigest != policy.Digest || len(evidence.Steps) == 0 {
-		return nil, fmt.Errorf("%w: wipe evidence is missing or for another policy", ErrPhysicalInputs)
-	}
-	names := make([]string, 0, len(plan))
-	for _, drive := range plan {
-		names = append(names, drive.Name)
-	}
-	slices.Sort(names)
-	slices.Sort(evidence.WipedDisks)
-	if !slices.Equal(names, evidence.WipedDisks) {
-		return nil, fmt.Errorf("%w: wipe evidence does not account for every drive", ErrPhysicalInputs)
+	if err := custody.PhysicalWipeProven(wipe, last.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPhysicalInputs, err)
 	}
 	return &fleetv1.CleanHandoff{Wipe: last.Name, Fence: last.Fence}, nil
+}
+
+func (a *Allocator) neverHeld(ctx context.Context, device *inventory.Device, unproven error) error {
+	earlier, err := custody.EarlierHolder(ctx, a.Custody.Client, device, "")
+	if errors.Is(err, custody.ErrServerUnknown) {
+		return fmt.Errorf("%w; %w", unproven, err)
+	}
+	if err != nil {
+		return err
+	}
+	if earlier != "" {
+		return fmt.Errorf("%w; %s shows the server had an earlier holder, so it needs a verified wipe", unproven, earlier)
+	}
+	return nil
 }
 
 func pinPhysicalTarget(target *fleetv1.HTTPSInstallTarget, device *inventory.Device, drives []ops.ManifestDrive) (*ops.HTTPSInstallInput, error) {
@@ -118,15 +115,16 @@ func physicalImage(allocation fleetv1.MachineAllocationSpec, request Installatio
 	if allocation.HTTPSInstall == nil && artifacts == nil {
 		return nil
 	}
-	if allocation.HTTPSInstall == nil || artifacts == nil || !artifactDigest.MatchString(artifacts.InstallerDigest) || !artifactDigest.MatchString(request.Image.Definition.Digest) || !slices.Equal(spec.Image.FirmwareModes, []string{fleetv1.FirmwareUEFI}) {
-		return fmt.Errorf("%w: a physical installation needs a UEFI HTTPS image and allocated target", ErrPhysicalInputs)
+	if allocation.HTTPSInstall == nil {
+		return fmt.Errorf("%w: the allocation pins no HTTPS install target", ErrPhysicalInputs)
+	}
+	if artifacts == nil || !artifactDigest.MatchString(request.Image.Definition.Digest) || !slices.Equal(spec.Image.FirmwareModes, []string{fleetv1.FirmwareUEFI}) {
+		return fmt.Errorf("%w: %w: a physical installation needs a UEFI HTTPS image", ErrPhysicalInputs, ErrImageUnusable)
 	}
 	if _, _, err := httpsboot.ParseOSImage(artifacts.OSReference); err != nil || len(artifacts.OSReference) > 512 {
-		return fmt.Errorf("%w: invalid pinned HTTPS OS download", ErrPhysicalInputs)
+		return fmt.Errorf("%w: %w: invalid pinned HTTPS OS download", ErrPhysicalInputs, ErrImageUnusable)
 	}
 	spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: allocation.HTTPSInstall.BootMACAddress}
-	spec.Image.Digest = artifacts.InstallerDigest
-	spec.Image.ManifestDigest = request.Image.Definition.Digest
 	spec.Image.Downloads = []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}
 	return nil
 }

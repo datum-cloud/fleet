@@ -24,7 +24,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,13 +36,14 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/httpsboot/protocoltest"
 )
 
 const (
 	endpointIP   = "192.0.2.10"
 	imageHost    = "images.example"
 	otherMirror  = "mirror-b.example"
-	testUUID     = "f4ae43d8-9887-01df-d311-debf4ad6466b"
+	testUUID     = "0e1d2c3b-4a59-4687-9a8b-7c6d5e4f3021"
 	targetSerial = "S5XXNA0R123456"
 	otherSerial  = "S5XXNA0R999999"
 	bootMAC      = "aa:bb:cc:dd:ee:01"
@@ -169,18 +172,20 @@ func digestOf(b []byte) string {
 
 // memTarget is a disk in memory.
 type memTarget struct {
-	mu       sync.Mutex
-	data     []byte
-	writes   int
-	synced   bool
-	flushed  bool
-	reread   bool
-	closed   bool
-	tamperAt int
-	dev      string
-	size     int64
-	writeErr error
-	onReread func()
+	mu         sync.Mutex
+	data       []byte
+	writes     int
+	synced     bool
+	flushed    bool
+	reread     bool
+	closed     bool
+	tamperAt   int
+	dev        string
+	size       int64
+	writeErr   error
+	onReread   func()
+	onWrite    func(offset int64)
+	dropWrites bool
 }
 
 func (m *memTarget) ReadAt(p []byte, off int64) (int, error) {
@@ -200,8 +205,14 @@ func (m *memTarget) WriteAt(p []byte, off int64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes++
+	if m.onWrite != nil {
+		m.onWrite(off)
+	}
 	if m.writeErr != nil {
 		return 0, m.writeErr
+	}
+	if m.dropWrites {
+		return len(p), nil
 	}
 	n := copy(m.data[off:], p)
 	if m.tamperAt > 0 && off <= int64(m.tamperAt) && int64(m.tamperAt) < off+int64(n) {
@@ -229,35 +240,62 @@ func (m *memTarget) RereadPartitions() error {
 func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
-	opened   []string
-	target   *memTarget
-	openErr  error
-	poweroff int
-	synced   int
+	beforeOpen func(path string)
+	nodes      []string
+	opened     []string
+	targets    map[string]*memTarget
+	target     *memTarget
+	openErr    error
+	poweroff   int
+	synced     int
 }
 
 func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	h.opened = append(h.opened, path)
+	if h.beforeOpen != nil {
+		h.beforeOpen(path)
+	}
 	if h.openErr != nil {
 		return nil, h.openErr
 	}
+	if target, ok := h.targets[path]; ok {
+		return target, nil
+	}
+	if number, ok := strings.CutPrefix(path, "/dev/block/"); ok {
+		for _, target := range h.targets {
+			if target.dev == number {
+				return target, nil
+			}
+		}
+		return nil, fmt.Errorf("no block device %s", number)
+	}
 	return h.target, nil
+}
+func (h *fakeHost) BlockNode(dev string) (string, error) {
+	h.nodes = append(h.nodes, dev)
+	return "/dev/block/" + dev, nil
 }
 func (h *fakeHost) Sync()           { h.synced++ }
 func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {
-	calls     [][]string
-	lsblk     map[string]string
-	lsblkFunc func(path string) (string, bool)
-	blkid     string
-	probe     map[string]probeAnswer
-	wipefs    map[string]string
-	efi       efiFake
-	failOn    string
-	fail      func(call []string) bool
-	efiCreate string
+	sys         fstest.MapFS
+	calls       [][]string
+	lsblk       map[string]string
+	lsblkFunc   func(path string) (string, bool)
+	blkid       string
+	probe       map[string]probeAnswer
+	wipefs      map[string]string
+	efi         efiFake
+	failOn      string
+	fail        func(call []string) bool
+	efiCreate   string
+	efiEntry    string
+	efiOrder    string
+	efiDisks    string
+	efiCapture  string
+	keepOnErase map[string]string
 }
 
 // probeAnswer is what blkid -p prints for one device and its exit code.
@@ -277,6 +315,9 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	if (r.failOn != "" && name == r.failOn) || (r.fail != nil && r.fail(append([]string{name}, args...))) {
 		return nil, &ExitError{Name: name, Code: 1}
 	}
+	if len(args) > 0 && (name == "wipefs" || name == "blkid") {
+		args = append(slices.Clone(args[:len(args)-1]), r.kernelName(args[len(args)-1]))
+	}
 	switch name {
 	case "lsblk":
 		out, ok := r.lsblk[args[len(args)-1]]
@@ -288,7 +329,11 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		}
 		return []byte(out), nil
 	case "wipefs":
-		return []byte(r.wipefs[args[len(args)-1]]), nil
+		dev := args[len(args)-1]
+		if args[0] == "--all" {
+			return []byte(r.erase(dev)), nil
+		}
+		return []byte(r.wipefs[dev]), nil
 	case "blkid":
 		if args[0] == "-p" {
 			answer, ok := r.probe[args[len(args)-1]]
@@ -328,20 +373,68 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	return nil, fmt.Errorf("unexpected command %s", name)
 }
 
+type devLinks struct{ fstest.MapFS }
+
+func (d devLinks) resolve(name string) string {
+	rest, ok := strings.CutPrefix(name, "sys/dev/block/")
+	if !ok {
+		return name
+	}
+	number, below, _ := strings.Cut(rest, "/")
+	for file, data := range d.MapFS {
+		parts := strings.Split(file, "/")
+		if len(parts) == 4 && parts[0] == "sys" && parts[1] == "block" && parts[3] == "dev" && strings.TrimSpace(string(data.Data)) == number {
+			return path.Join("sys/block", parts[2], below)
+		}
+	}
+	return name
+}
+
+func (d devLinks) Open(name string) (fs.File, error)      { return d.MapFS.Open(d.resolve(name)) }
+func (d devLinks) ReadLink(name string) (string, error)   { return d.MapFS.ReadLink(d.resolve(name)) }
+func (d devLinks) Lstat(name string) (fs.FileInfo, error) { return d.MapFS.Lstat(d.resolve(name)) }
+func (d devLinks) Stat(name string) (fs.FileInfo, error)  { return d.MapFS.Stat(d.resolve(name)) }
+func (d devLinks) ReadFile(name string) ([]byte, error)   { return d.MapFS.ReadFile(d.resolve(name)) }
+func (d devLinks) ReadDir(name string) ([]fs.DirEntry, error) {
+	return d.MapFS.ReadDir(d.resolve(name))
+}
+
+func (r *fakeRunner) kernelName(node string) string {
+	number, ok := strings.CutPrefix(node, "/dev/block/")
+	if !ok {
+		return node
+	}
+	for name, file := range r.sys {
+		if strings.HasPrefix(name, "sys/block/") && path.Base(name) == "dev" && strings.TrimSpace(string(file.Data)) == number {
+			return "/dev/" + path.Base(path.Dir(name))
+		}
+	}
+	return "/dev/missing-" + number
+}
+
 func (r *fakeRunner) efiOutput() string {
+	if r.efiCapture != "" {
+		return r.efiCapture
+	}
 	var b strings.Builder
 	b.WriteString("BootCurrent: 0001\nTimeout: 1 seconds\n")
 	if r.efi.next {
 		b.WriteString("BootNext: 0004\n")
 	}
-	if r.efi.created {
+	switch {
+	case r.efi.created:
 		b.WriteString("BootOrder: 0004,0001,0000\n")
-	} else {
+	case r.efiOrder != "":
+		b.WriteString("BootOrder: " + r.efiOrder + "\n")
+	default:
 		b.WriteString("BootOrder: 0001,0000\n")
 	}
 	b.WriteString("Boot0000* UiApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)\n")
 	b.WriteString("Boot0001* UEFI HTTPv4 (MAC:AABBCCDDEE01)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()\n")
-	if r.efi.created {
+	b.WriteString(r.efiDisks)
+	if r.efi.created && r.efiEntry != "" {
+		b.WriteString(r.efiEntry)
+	} else if r.efi.created {
 		fmt.Fprintf(&b, "Boot0004* %s\tHD(%d,GPT,%s,0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)\n", BootLabel, espNumber, espGUID)
 	}
 	return b.String()
@@ -349,12 +442,39 @@ func (r *fakeRunner) efiOutput() string {
 
 // writeCommands are the commands that change a disk, NVRAM or the
 // machine's power.
-var writeCommands = map[string]bool{"sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+var writeCommands = map[string]bool{"wipefs --all": true, "sgdisk": true, "dd": true, "efibootmgr --create": true, "efibootmgr --bootnext": true, "efibootmgr --bootnum": true, "efibootmgr --delete-bootnext": true, "poweroff": true}
+
+func (r *fakeRunner) erase(dev string) string {
+	var out strings.Builder
+	for _, kind := range strings.Fields(r.wipefs[dev]) {
+		fmt.Fprintf(&out, "%s: 8 bytes were erased at offset 0x00000200 (%s): 45 46 49 20 50 41 52 54\n", dev, kind)
+	}
+	if r.keepOnErase[dev] == "" {
+		delete(r.wipefs, dev)
+		delete(r.probe, dev)
+	} else {
+		r.wipefs[dev] = r.keepOnErase[dev]
+	}
+	var kept []string
+	for _, record := range strings.Split(r.blkid, "\n\n") {
+		if !strings.HasPrefix(strings.TrimSpace(record), "DEVNAME="+dev+"\n") && strings.TrimSpace(record) != "" {
+			kept = append(kept, strings.Trim(record, "\n"))
+		}
+	}
+	r.blkid = strings.Join(kept, "\n\n")
+	if r.blkid != "" {
+		r.blkid += "\n"
+	}
+	return out.String()
+}
 
 func (r *fakeRunner) wrote() []string {
 	var out []string
 	for _, call := range r.calls {
 		key := call[0]
+		if key == "wipefs" && len(call) > 1 && call[1] == "--all" {
+			key += " --all"
+		}
 		if key == "efibootmgr" && len(call) > 1 {
 			key += " " + call[1]
 		}
@@ -389,10 +509,13 @@ func nvme(fsys fstest.MapFS, name, serial string, sectors int64, logical int) {
 // fixture is one install against fakes: an endpoint, an image mirror, a
 // server with two NVMe disks, and the commands the installer runs.
 type fixture struct {
+	windowImage   []byte
+	windowGets    int
 	imageGzip     bool
 	runErr        string
 	statusAnswers []int
 	window        *windowModel
+	erase         func(w http.ResponseWriter, body []byte)
 	hangWritten   bool
 	hungPosts     atomic.Int32
 	t             *testing.T
@@ -401,6 +524,7 @@ type fixture struct {
 	image         []byte
 	config        httpsboot.InstallConfig
 	rawConfig     []byte
+	onConfig      func()
 	sys           fstest.MapFS
 	runner        *fakeRunner
 	host          *fakeHost
@@ -409,6 +533,13 @@ type fixture struct {
 	stage         string
 	statuses      []httpsboot.InstallerStatus
 	configGets    int
+	// cutConfigs is how many more config answers are cut part way.
+	cutConfigs int
+	// refusedConfigs is how many more config fetches are answered 503, as
+	// an endpoint process that does not hold the window's installer does.
+	refusedConfigs int
+	// requests is every request the endpoint was sent, as a protocol line.
+	requests      []string
 	imageGets     int
 	imageLength   string
 	mirrorHandler http.Handler
@@ -466,6 +597,7 @@ func newFixture(t *testing.T) *fixture {
 		"/dev/nvme0n1": lsblkJSON("/dev/nvme0n1", `{"path":"/dev/nvme0n1p1","type":"part","mountpoints":[null]}`),
 		"/dev/nvme1n1": lsblkJSON("/dev/nvme1n1"),
 	}}
+	f.runner.sys = f.sys
 	f.runner.blkid = "DEVNAME=/dev/nvme1n1p1\nUUID=3f1c0e8e-1111-2222-3333-444455556666\nTYPE=xfs\nPARTUUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\n" +
 		"DEVNAME=/dev/nvme1n1\nPTUUID=11111111-2222-3333-4444-555555555555\nPTTYPE=gpt\n\n" +
 		"DEVNAME=/dev/nvme0n1p1\nUUID=" + rootFSUUID + "\nTYPE=ext4\nPARTUUID=" + rootGUID + "\n"
@@ -508,15 +640,31 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		if status, err := httpsboot.DecodeInstallerStatus(bytes.NewReader(body)); err == nil && status.State == httpsboot.InstallerWritten {
 			f.hungPosts.Add(1)
 			<-r.Context().Done()
-			return
+			// Returning here would answer 200, and a client that is
+			// hanging up can still read it and take the post as accepted.
+			panic(http.ErrAbortHandler)
 		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	sent, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(sent))
+	f.requests = append(f.requests, protocoltest.Request(f.t, r.Method, r.URL.Path, r.Header.Get("Content-Type"), sent))
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowConfig):
+		// As the endpoint does, the config is served again until the
+		// installer's first status and is gone after it.
 		f.configGets++
-		if f.configGets > 1 {
+		if f.onConfig != nil {
+			f.onConfig()
+		}
+		if f.refusedConfigs > 0 {
+			f.refusedConfigs--
+			w.Header().Set("Connection", "close")
+			http.Error(w, "this endpoint process does not hold the window's boot image", http.StatusServiceUnavailable)
+			return
+		}
+		if f.configGets > 1 && len(f.statuses) > 0 {
 			http.Error(w, "gone", http.StatusGone)
 			return
 		}
@@ -524,9 +672,29 @@ func (f *fixture) serveEndpoint(w http.ResponseWriter, r *http.Request) {
 		if body == nil {
 			body, _ = json.Marshal(f.config)
 		}
+		if f.cutConfigs > 0 {
+			f.cutConfigs--
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write(body[:len(body)/2])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
 		_, _ = w.Write(body)
+	case r.Method == http.MethodGet && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowOSImage) && f.windowImage != nil:
+		f.windowGets++
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.windowImage))
 	case r.Method == http.MethodPost && r.URL.Path == httpsboot.WindowPath(capability, httpsboot.WindowStatusFile):
-		status, err := httpsboot.DecodeInstallerStatus(r.Body)
+		if f.erase != nil {
+			f.erase(w, sent)
+			return
+		}
+		decode := httpsboot.DecodeInstallerStatus
+		if f.rawConfig != nil {
+			if version, _ := httpsboot.ConfigVersion(f.rawConfig); version == httpsboot.WipeConfigVersion {
+				decode = httpsboot.DecodeWipeStatus
+			}
+		}
+		status, err := decode(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -587,7 +755,7 @@ func (f *fixture) serveImage(w http.ResponseWriter, r *http.Request) {
 func (f *fixture) installer() *Installer {
 	image := newImageClient(f.mirror.pool, f.dial, time.Minute, imageHeaderTimeout)
 	return &Installer{
-		Sys:        f.sys,
+		Sys:        devLinks{f.sys},
 		Run:        f.runner,
 		Host:       f.host,
 		BootRoot:   f.endpoint.rootPEM,
@@ -638,6 +806,9 @@ func (f *fixture) assertFailed(err error, code string) {
 		f.t.Fatalf("refused %s (%v); want %s", got, err, code)
 	}
 	want := []httpsboot.InstallerStatus{{State: httpsboot.InstallerStarted}, {State: httpsboot.InstallerFailed, Code: code}}
+	if len(f.statuses) == 2 && httpsboot.ConflictCode(code) {
+		want[1].Conflict = f.statuses[1].Conflict
+	}
 	if fmt.Sprint(f.statuses) != fmt.Sprint(want) {
 		f.t.Fatalf("statuses %v; want %v", f.statuses, want)
 	}
@@ -667,7 +838,7 @@ func (m *windowModel) answer(w http.ResponseWriter, status httpsboot.InstallerSt
 	switch {
 	case m.reported:
 		code = http.StatusConflict
-	case final && status == m.state:
+	case final && status.Equal(m.state):
 	case final:
 		code = http.StatusConflict
 	default:

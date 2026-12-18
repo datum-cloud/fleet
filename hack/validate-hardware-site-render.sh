@@ -42,11 +42,21 @@ assert site["args"] == [
     "--dispatch-file=/etc/fleet-site-delivery/dispatch",
     "--metrics-bind-address=:8082",
     "--health-probe-bind-address=:8083",
+    "--drain-timeout=30m",
 ], site["args"]
+# The kubelet must not kill a draining site: the grace period covers the
+# 30-minute drain and the 150 seconds the site gives cancelled workers.
+assert deployment["strategy"] == {"type": "Recreate"} and deployment["replicas"] == 1, "one site process per cell"
+assert pod["terminationGracePeriodSeconds"] >= 30 * 60 + 150 + 30, pod["terminationGracePeriodSeconds"]
+assert deployment.get("progressDeadlineSeconds", 600) >= pod["terminationGracePeriodSeconds"] + 300, "a rollout that waits out the drain must not be reported failed: %s" % deployment.get("progressDeadlineSeconds")
 assert site["env"] == [
     {"name": "FLEET_SITE_PROVIDER", "value": "hardware"},
     {"name": "FLEET_BMC_PROXY", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-proxy", "key": "url", "optional": True}}},
-], "the site names no Device and no BMC route but one optional proxy for all of them: %s" % site["env"]
+    {"name": "FLEET_BMC_NETWORKS", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-networks", "key": "networks", "optional": True}}},
+    {"name": "FLEET_BMC_CONTROLLER_RESET", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-controller-reset", "key": "mode", "optional": True}}},
+    {"name": "FLEET_BMC_IPMI_RESET", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-bmc-ipmi-reset", "key": "mode", "optional": True}}},
+    {"name": "FLEET_DEVICE_WIPE", "valueFrom": {"configMapKeyRef": {"name": "fleet-site-device-wipe", "key": "mode", "optional": True}}},
+], "the site names no Device and no BMC route but one optional proxy, the BMC networks, two optional BMC reset settings and an optional erase setting, off when absent, for all of them: %s" % site["env"]
 restricted = site["securityContext"]
 assert not restricted.get("privileged") and restricted["allowPrivilegeEscalation"] is False and restricted["readOnlyRootFilesystem"] is True, restricted
 assert restricted["capabilities"] == {"drop": ["ALL"]}, restricted
@@ -69,7 +79,7 @@ def source(path):
 assert source("/etc/fleet-site-delivery") == {"configMap": {"name": "fleet-site-delivery"}}, "both delivery keys, in the directory the site watches"
 assert source("/var/run/fleet/bmc") == {"secret": {"secretName": "fleet-site-bmc", "defaultMode": 0o400}}
 assert site["envFrom"] == [{"configMapRef": {"name": "fleet-site-https-boot", "optional": True}}], "the HTTPS install settings come from one optional ConfigMap: %s" % site["envFrom"]
-assert source("/etc/fleet-https-boot") == {"configMap": {"name": "fleet-site-https-boot-root", "optional": True, "items": [{"key": "root.pem", "path": "root.pem"}]}}, "the boot root comes from its own optional ConfigMap, never the one envFrom imports"
+assert source("/etc/fleet-https-boot") == {"configMap": {"name": "fleet-site-https-boot-root", "optional": True, "items": [{"key": "root.pem", "path": "root.pem"}, {"key": "earlier-roots.pem", "path": "earlier-roots.pem"}]}}, "the boot root comes from its own optional ConfigMap, never the one envFrom imports"
 assert source("/var/run/fleet/https-boot") == {"secret": {"secretName": "fleet-site-https-boot-token", "optional": True, "defaultMode": 0o400, "items": [{"key": "token", "path": "token"}]}}
 token = source("/var/run/secrets/kubernetes.io/serviceaccount")["projected"]
 assert token["defaultMode"] == 0o400 and [next(iter(s)) for s in token["sources"]] == ["serviceAccountToken", "configMap", "downwardAPI"], token

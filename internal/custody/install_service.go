@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -26,7 +28,7 @@ const InstallWindowClosedStep = "install-close"
 
 // ReasonServiceInstallInputs means a staff installation's inputs are not
 // the one shape a staff installation may take: no sealed payload, network
-// boot with no boot network, a UEFI image, one pinned https os download and
+// boot with no boot network, a UEFI image, one pinned https or gs os download and
 // one target disk named by serial.
 const ReasonServiceInstallInputs = "ServiceInstallInputs"
 
@@ -56,7 +58,7 @@ func installationDeadline(operation ops.Operation) time.Duration {
 // TargetDisksUnknown for them, so it is declared from both.
 func installationReasons() []Reason {
 	reasons := []Reason{{Name: ReasonBootstrapUnavailable, RaisedBy: RaisedByCoordinator}, {Name: ReasonImageIncompatible, RaisedBy: RaisedByWorker}, {Name: ReasonBootstrapUnsupported, RaisedBy: RaisedByBoth},
-		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}}
+		{Name: ReasonServiceInstallInputs, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}, {Name: ReasonPredecessorMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonPredecessorUnknown, RaisedBy: RaisedByCoordinator}}
 	reasons = append(reasons, bootstrapReasons...)
 	reasons = append(reasons, networkBootReasons...)
 	for _, reason := range workerReasons {
@@ -72,7 +74,7 @@ func installationReasons() []Reason {
 // target disk.
 func ServiceInstallSerial(spec ops.DeviceInstallationSpec) (string, error) {
 	if len(spec.TargetDisks) != 1 {
-		return "", errors.New("an HTTPS installation names exactly one target disk")
+		return "", fmt.Errorf("an HTTPS installation names exactly one target disk, as %s<drive serial>", httpsboot.TargetDiskPrefix)
 	}
 	return httpsboot.ParseTargetDisk(spec.TargetDisks[0])
 }
@@ -83,7 +85,15 @@ func ServiceInstallImage(spec ops.DeviceInstallationSpec) (imageURL, digest stri
 	if len(spec.Image.Downloads) != 1 || spec.Image.Downloads[0].Name != httpsboot.OSDownloadName {
 		return "", "", errors.New("an HTTPS installation lists exactly one download, named " + httpsboot.OSDownloadName)
 	}
-	return httpsboot.ParseOSImage(spec.Image.Downloads[0].Reference)
+	reference := spec.Image.Downloads[0].Reference
+	if at := strings.LastIndex(reference, "@sha256:"); at < 0 || !verifiedDigest.MatchString(reference[at+1:]) {
+		message := fmt.Sprintf("the %s download reference must end in @sha256:<the image digest>", httpsboot.OSDownloadName)
+		if verifiedDigest.MatchString(spec.Image.Digest) {
+			message += fmt.Sprintf(", such as @%s from spec.image.digest", spec.Image.Digest)
+		}
+		return "", "", errors.New(message)
+	}
+	return httpsboot.ParseOSImage(reference)
 }
 
 // checkServiceInstallation admits a staff installation only in its one
@@ -103,7 +113,7 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 		return refusal
 	}
 	if spec.HTTPSInstall != nil {
-		return refuse(ReasonServiceInstallInputs, "a staff installation cannot use allocation HTTPS install authority")
+		return refuse(ReasonServiceInstallInputs, "a staff installation takes its boot MAC from the Device interface spec.bootInterface names: omit spec.httpsInstall, which only an allocation's installation sets")
 	}
 	return checkHTTPSInstallShape(admission)
 }
@@ -112,6 +122,25 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 // provider Installation incarnation whose deterministic name custody checked.
 const SnapshotInstallationUID = "installationUID"
 
+const (
+	SnapshotInstallOverwritten = "installEvidenceOverwritten"
+	InstallOverwrittenAccepted = "accepted"
+)
+
+func validateOverwrittenMembers(members []ops.OverwrittenMemberEvidence) error {
+	if len(members) == 0 {
+		return nil
+	}
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
+	for _, member := range members {
+		status.Overwritten = append(status.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+	}
+	if err := status.Validate(); err != nil {
+		return fmt.Errorf("an installation's overwritten members: %s", strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	return nil
+}
+
 // CheckHTTPSInstallDispatch repeats the allocation checks against current discovery
 // before the courier releases an admitted physical installation to a site.
 func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inventory.Device, installation *ops.DeviceInstallation) *Refusal {
@@ -119,7 +148,7 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
 	}
 	now := c.now()
-	if refusal := c.identityCurrent(device, now); refusal != nil {
+	if refusal := identityRefusal(device, now, c.config().DiscoveryMaxAge); refusal != nil {
 		return refusal
 	}
 	return checkAllocationHTTPSInstall(ctx, &Admission{Reader: c.Client, Device: device, Operation: installation, Now: now, UnverifiedHandoff: c.Config.UnverifiedHandoff})
@@ -138,8 +167,15 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonDeviceNotActive, "the Device is not Active")
 	}
 	allocation := &metal.MachineAllocation{}
-	if admission.Reader == nil || admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation) != nil {
+	if admission.Reader == nil {
 		return refuse(ReasonHolderMismatch, "the allocation's pinned HTTPS install inputs cannot be read")
+	}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: ref.Name}, allocation); apierrors.IsNotFound(err) {
+		refusal := refuse(ReasonHolderMismatch, "no allocation holds the pinned HTTPS install inputs")
+		refusal.Detail = "allocation " + ref.Name + " does not exist"
+		return refusal
+	} else if err != nil {
+		return undecided(ReasonHolderMismatch, "waiting: the allocation's pinned HTTPS install inputs could not be read: %v", err)
 	}
 	if allocation.Status.Phase != metal.AllocationActive || !allocation.DeletionTimestamp.IsZero() || allocation.Spec.AllocationOnly || allocation.Spec.DeviceRef.Name != device.Name || string(device.UID) == "" || allocation.Labels[ops.LabelDeviceUID] != string(device.UID) || allocation.Spec.HTTPSInstall == nil {
 		return refuse(ReasonHolderMismatch, "no active HTTPS install allocation names this Device incarnation")
@@ -164,13 +200,15 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	if matches != 1 {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device does not name exactly one pinned boot interface")
 	}
-	proof := allocation.Spec.CleanHandoff
-	if (proof == nil && !admission.UnverifiedHandoff) || (proof != nil && (proof.Wipe == "" || proof.Fence < 1)) {
-		return refuse(ReasonTargetDisks, "the allocation does not identify a clean handoff")
+	if refusal := storageUnread(device, ReasonTargetDisks); refusal != nil {
+		return refusal
 	}
 	current, err := cleaning.Manifest(allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device))
 	if err != nil || !slices.Equal(current, allocation.Spec.Drives) {
 		return refuse(ReasonTargetDisks, "complete storage inventory does not match the allocation's cleaned drive manifest")
+	}
+	if refusal := checkCleanHandoff(ctx, admission, allocation); refusal != nil {
+		return refusal
 	}
 	return checkHTTPSInstallShape(admission)
 }
@@ -220,17 +258,25 @@ func checkNoOccupant(ctx context.Context, admission *Admission) *Refusal {
 	return nil
 }
 
+func storageUnread(device *inventory.Device, reason string) *Refusal {
+	if read := cleaning.StorageUnread(device); read != nil {
+		return undecided(reason, "waiting for discovery to read the server's storage, so its disks can be checked: %s", read.Message)
+	}
+	return nil
+}
+
 // checkTargetSerial requires discovery's System to report exactly one drive
 // with the serial, not in a RAID volume. A System whose Storage the BMC did
 // not report is unknown, so the operator's serial stands and the installer's
-// on-host match is the guard.
+// on-host match is the guard. Storage the BMC reports but discovery could not
+// read is undecided, so the installation waits for the next read.
 func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 	system := discoveredSystem(device)
 	if system == nil {
 		return refuse(ReasonTargetDisks, "discovery has not read the system with the recorded UUID, so the target disk cannot be checked")
 	}
 	if system.Storage == nil {
-		return nil
+		return storageUnread(device, ReasonTargetDisks)
 	}
 	var matched []inventory.ObservedDrive
 	for _, drive := range system.Storage.Drives {

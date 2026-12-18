@@ -45,29 +45,38 @@ The one `fleet-manager` Deployment serves every Milo project that consumes the
 `metal` service; see [project discovery](#project-discovery).
 
 The separate `fleet-registration` Deployment serves inert inventory-backed
-capacity admission, the operation creator webhook, and the Machine power
-webhook. `config/components/machine-power-admission` admits a change to a
+capacity admission, the DeviceClaim deletion and hardware model checks, the
+operation creator webhook, the Machine power webhook, and the Machine
+protection webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
 `--machine-power-writer` flag, the manager's Milo identity; unset, every power
 change is refused. `config/milo` includes it, and `config/standalone` enforces
 the same rule with a ValidatingAdmissionPolicy. See
 [Machine power](../docs/development/device-custody.md#machine-power).
+`config/components/machine-protection-admission` refuses an update that removes
+a Machine's protection finalizer from anyone but that same identity; unset,
+every removal is refused, so a deleted Machine is released but does not finish
+deleting. `config/milo` includes it, and the management-plane overlay enforces
+the same rule with a ValidatingAdmissionPolicy. See
+[Machine deletion and protection](../docs/development/device-custody.md#machine-deletion-and-protection).
 The service keeps no state: each capacity create is checked against live
 Devices and capacities in the provider projects. Its TLS trust, read/SAR
 credentials and webhook serving CA are environment-owned; it has no host RBAC
 and mounts no service account token. Read the
 [registration rollout contract](../docs/development/inventory-capacity-registration.md#production-packaging-and-rollout)
 before applying either root: an unavailable service blocks capacity writes,
-operation creates and Machine power changes globally, and nothing else. Pod
+DeviceClaim deletes, DeviceClaim creates and model changes, operation creates,
+Machine power changes and protection finalizer removals globally, and nothing
+else. Pod
 TCP readiness is transport-only; it must not
 enable UI registration. This does not enable production allocation or
 provisioning.
 
 `config/components/service-catalog-staging` is a Kustomize component with
-staging's Bare Metal prices: committed servers and server setup, which
-contracts charge, as billing ServicePricings for `metal.datumapis.com`. Staging's infra enables it
-on `config/milo`; production doesn't, so production has no Bare Metal prices.
-A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
+trial Bare Metal prices: committed servers and server setup, which contracts
+charge, as billing ServicePricings for `metal.datumapis.com`. It is not part of
+`config/milo`; a deploying repository enables it only where it wants these
+prices. A price change is a new `-v2` pricing, since a ServicePricing can't be changed.
 
 `config/components/inventory` registers the operator-written `DeviceClaim` and
 `Device` kinds of `fleet.datumapis.com` in Milo: their CRDs, ProtectedResources,
@@ -96,8 +105,16 @@ its namespace, image digest, Milo kubeconfig Secret and configuration.
 `examples/` holds a synthetic credential Secret and a sidecar container
 snippet. See [BMC discovery](../docs/operations/bmc-discovery.md).
 
+`config/components/device-uuid-completer-admission` and
+`config/components/device-uuid-completer-role` support the optional UUID
+completer. No root includes them. See
+[completing automatically](../docs/development/imported-device-uuid.md#complete-automatically).
+
 `config/standalone` remains a synthetic, same-cluster test environment. It must
-not be referenced by either production root.
+not be referenced by either production root. It includes
+`config/components/bmc-session-relay` with synthetic tokens and a certificate
+the smoke script makes for each run; see
+[Management session](../docs/operations/standalone-smoke.md#management-session).
 
 `config/multiplane` and `config/site` are the Flux source for the local
 multi-plane acceptance only: Flux definitions per local cluster, Milo test
@@ -117,7 +134,7 @@ Two paths under them are roots for a cell cluster of physical servers:
 
 | Root | Destination | Contents |
 | --- | --- | --- |
-| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment, with its image stamped by the publish run. It ships no Namespace, Service, NetworkPolicy, ConfigMap or Secret |
+| `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment of two replicas, with its image stamped by the publish run, its PodDisruptionBudget, and the `config/components/boot-windows` component: the `BootWindow` CRD, the `fleet-boot-windows` Namespace, the endpoint's ServiceAccount, its Role and RoleBinding in that namespace, and the window writer policy. It ships no Service, NetworkPolicy, ConfigMap or Secret, and not the endpoint's own namespace |
 
 The environment supplies the endpoint's namespace, boot address, serving
 certificate, evidence token and everything that exposes it. See
@@ -136,21 +153,72 @@ the variable:
 | `FLEET_BOOT_MAX_WINDOWS` | `4` | Installs and burn-ins open at once, 1 to 64 |
 | `FLEET_BOOT_INSTALLER_DIR` | `/boot/installer` | Where the image holds the installer |
 | `FLEET_BOOT_BURNIN_DIR` | `/boot/burnin` | Where the image holds the burn-in image |
+| `FLEET_BOOT_PREVIOUS_DIR` | `/boot/previous` | Where the image holds the boot files of earlier builds, which the endpoint serves to windows opened under them |
 | `FLEET_BOOT_LOADER_DIGEST` | empty | Optional assertion of the loader's digest, `sha256:<hex>` |
 | `FLEET_BOOT_INSTALLER_DIGEST` | empty | Optional assertion of the installer's digest |
 | `FLEET_BOOT_BURNIN_DIGEST` | empty | Optional assertion of the burn-in image's digest |
+| `FLEET_BOOT_WINDOWS_NAMESPACE` | `fleet-boot-windows` | The namespace that holds the windows and their Secrets. Change it together with the Namespace, the Role and the RoleBinding |
+| `FLEET_BOOT_IMAGE_BUCKETS` | empty | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty refuses every window whose image is `gs://`. See [private OS images](../docs/operations/https-install.md#private-os-images) |
+| `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads for requests on the boot port that present a window's boot secret or capability, or name a MAC from the address the window is pinned to |
+| `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
+| `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
+| `FLEET_BOOT_API_TIMEOUT` | `3s` | How long one request to the cluster's API may take before the endpoint answers 503 |
+| `FLEET_BOOT_LOAD_TIMEOUT` | `2m0s` | The longest one try at loading every window may take, 10 seconds to 30 minutes. The first try gets 10 seconds, and each that runs out of time doubles the next one's up to this |
+| `FLEET_BOOT_SHUTDOWN_DELAY` | `1m15s` | How long a stopping replica, already unready, keeps accepting and serving. At least the time the load balancer takes to stop sending to it |
+| `FLEET_BOOT_SHUTDOWN_TIMEOUT` | `2m0s` | How long the requests in flight then get. `terminationGracePeriodSeconds`, 210 in the bundle, must be the two together plus at least 15 seconds |
 
 An empty value is the same as an unset variable. A malformed value stops the
 endpoint at start with the variable's name in the error. The endpoint
 derives all three digests from the files it serves, so no environment needs
 an assertion: one that names another digest stops the endpoint at start.
 
-`config/boot-https` is supported only from a bundle a branch push
-published. The boot image is not published for a release or a tag, or
-from a branch that does not commit the boot root, so a bundle built from one
-names a boot image that does not exist, the Pod stays
-in `ImagePullBackOff`, and that bundle's site image refuses every HTTPS
-install and burn-in because it carries no boot digests.
+The endpoint keeps its windows as objects in the API of the cluster it runs
+in, so a rollout does not interrupt an install or a burn-in. The Deployment
+runs two replicas and replaces them one at a time, each ready only once it
+has loaded the windows, and a PodDisruptionBudget keeps one serving through
+a node drain. A stopping replica waits for no window: it turns unready,
+serves for 75 more seconds while the load balancer stops sending to it, and
+gives the requests in flight 2 minutes. A replica that is unsure of an
+answer gives 503, which every caller retries. Each image carries the boot
+files of the builds before it, so a rollout that changes the loader, the
+installer or the burn-in image serves the windows opened before it; the
+few cases that can still fail an operation are listed under
+[what can still fail an install](../docs/operations/https-install.md#what-can-still-fail-an-install).
+A startup probe gives a replica five minutes to read its boot files from a
+cold disk before the liveness probe counts. See
+[redeploying the endpoint](../docs/operations/https-install.md#redeploying-the-endpoint)
+and [what the environment changes with this version](../docs/operations/https-install.md#what-the-environment-changes-with-this-version).
+
+`config/components/boot-windows` is the Kustomize component the root
+includes. It holds the `BootWindow` CRD, the `fleet-boot-windows` Namespace,
+the `fleet-boot-https` ServiceAccount,
+a Role and RoleBinding in the `fleet-boot-windows` namespace, and two
+admission policies. One lets only that ServiceAccount's username create a
+window or update its status, and lets nobody update a window in any other
+way. The Role reaches the windows and the Secrets of that namespace, and no
+Secret in the endpoint's own namespace. The Role grants its verbs on every
+Secret in the window namespace, because RBAC cannot limit a create or a
+list by name. So the other policy keeps every other Secret out of that
+namespace: there, only the endpoint creates or updates a Secret, and only
+as the Secret of a window. It selects the namespace by the label
+`boot.fleet.datumapis.com/window-store` on the component's Namespace. The
+environment creates the endpoint's namespace, and whoever applies the root
+needs the right to create a CRD, a Namespace and an admission policy. Both
+policies name the ServiceAccount `fleet-boot-https` in the namespace
+`fleet-boot-https`: an environment that runs the endpoint under another
+name or namespace must patch both policies and the RoleBinding with it. See
+[boot windows in the API](../docs/operations/https-install.md#boot-windows-in-the-api).
+
+Every published bundle names a boot image its own publish run built, and
+its site image carries that image's digests. That image also holds the boot
+files of earlier builds, taken from the image published before it only
+after the publish run verified that image's build record; see
+[the build record of a previous image](../docs/operations/https-boot-diagnostic.md#the-build-record-of-a-previous-image).
+The boot image trusts one boot
+CA and calls one boot address, chosen by what published the bundle: a push
+to `main` or a release tag. Apply `config/boot-https` only in the
+environment that publish line was built for; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
 
 The environment supplies the site's delivery declaration and BMC
 credentials, and the cell name. See
@@ -336,7 +404,7 @@ Devices, namespace and people in the examples below.
 
    ```json
    {"default/server-example-001": {
-     "bmcEndpoint": "https://[2001:db8::31]",
+     "bmcEndpoint": "https://192.0.2.31:443",
      "systemUUID": "00000000-0000-4000-8000-000000000031",
      "bootMACAddress": "02:00:00:00:00:31",
      "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131",
@@ -388,6 +456,74 @@ kustomize build config/overlays/management-plane >/dev/null
 kustomize build config/overlays/synthetic-staging >/dev/null
 ```
 
+## Unverified handoff
+
+The manager's `--physical-unverified-handoff` flag binds a physical server
+that nobody has held yet to a customer with no verified wipe before it, and
+admits that server's installations. Only a release wipes a server, so a new one
+has no wipe to show. The flag must never reach production.
+
+The flag never hands on a used server. A server counts as used when:
+
+- another allocation names it or pinned one of its drives by serial number, in
+  any phase,
+- an installation or a wipe was made on it for another allocation, or
+- its custody, or that of a server with the same system UUID, serial number or
+  drive, is marked as held by another allocation before.
+
+The mark outlives the other records and the Device, so a server whose records
+were deleted, or that was registered again under another name, is still refused.
+See [a used server is remembered](../docs/development/device-custody.md#a-used-server-is-remembered).
+A Device with no system UUID or serial number, or whose drives discovery has not
+read, is not bound either.
+
+Such a server needs a verified wipe with the flag on or off. The allocator
+checks this when it picks a server, custody checks it again in the same write
+that claims it, and once more before it admits or sends each installation. A
+server freed by hand without a wipe is therefore refused, and so is one that
+was bound allocation-only before. While the records cannot be read, nothing is
+bound.
+
+This covers servers that Fleet installs. An allocation-only customer reaches the
+server outside Fleet, and Fleet neither wipes that server nor looks for an
+earlier holder before the bind, so such a customer can read what an earlier
+holder left. The provider must clean a server before it reserves it that way.
+
+What stays the same when a manager with this rule replaces an earlier one that
+ran with the flag:
+
+- The flag is still accepted, so no manager fails to start.
+- An allocation that already holds its server keeps it, and its Machine runs on.
+- An installation that was already sent to the site runs to its end.
+- A new installation for an existing allocation is refused only when the
+  records show that its server had an earlier holder. It waits while the Device
+  does not show which server it is.
+
+`hack/validate-unverified-handoff.sh` renders every Kustomize root under
+`config` and fails if a root turns the flag on, unless the root is on the
+list of lab roots in `hack/unverified-handoff-validator.go`. The production
+roots are `config/milo` and `config/overlays/management-plane`; neither may be
+listed. The list holds one root:
+
+| Lab root | Why it may turn the flag on |
+| --- | --- |
+| `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers which have never been wiped. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
+
+A new root is refused until it is added to that list with its reason. A file
+that names the flag outside a lab root also fails, because a deploying
+repository could include it in a production root. A listed root that no longer
+turns the flag on must be removed from the list. `hack/test-unverified-handoff.sh`
+proves each of these refusals.
+
+The check covers the roots in this repository. A deploying repository that
+adds the flag in its own overlay is outside it, so that repository must run
+the same check on what it renders for production.
+
+The flag only changes an allocation that records no wipe. When an allocation
+does name a wipe, custody reads that wipe before it admits or dispatches an
+installation, with the flag on or off; see
+[allocation HTTPS installations](../docs/operations/site-execution.md#routing-a-providers-physical-devices).
+
 ## Published artifacts
 
 `.github/workflows/publish.yml` publishes the multi-architecture manager image
@@ -395,6 +531,44 @@ as `ghcr.io/datum-cloud/fleet` and then publishes `config` as
 `ghcr.io/datum-cloud/fleet-kustomize`. The bundle publisher stamps the exact
 manager image tag into `config/base/manager`, so an environment consumes one
 matched image and manifest revision.
+
+Images and the bundle are published only from a push to `main` and from a
+release tag (`v*`). A pull request builds every image without pushing it, in
+`.github/workflows/image-build.yml`, and no other branch publishes anything.
+Every image and the bundle carry the same tags:
+
+| Published from | Tags, in order |
+| --- | --- |
+| `main` | `v0.0.0-main-<commit time>`, `v0.0.0-main`, `v0.0.0-<short commit>` |
+| Release tag `v1.2.3` | `v1.2.3`, `v1.2`, `v1`, `latest`, `v0.0.0-<short commit>` |
+
+`<commit time>` is the commit's time in UTC as `YYYYMMDD-HHmmss`, and
+`<short commit>` is the first seven characters of the commit. The first tag in
+each row is the one stamped into the bundle. `v0.0.0-main` and `latest` move
+with each publish; the others name one commit. A deployment that follows the
+development line selects bundle tags that start with `v0.0.0-main-` and takes
+the newest. A deployment that followed a working branch's tags must be
+repointed to that prefix, because no working branch publishes any more.
+
+A publish run publishes every image and then the bundle, or it publishes no
+bundle: each job runs only when the jobs it needs succeeded. A release tag
+needs its own boot root and boot address before it publishes the boot image,
+the site image or the bundle. The other images do not wait for that check,
+and a run that fails it leaves them pushed with no bundle that names them; see
+[the image](../docs/operations/https-boot-diagnostic.md#image).
+
+`hack/validate-workflows.sh` fails when a workflow's trigger names a branch
+other than `main` or a tag other than `v*`, when a workflow that publishes
+can run on anything but a push or a manual run, when the shared
+`datum-cloud/actions` workflows are used at more than one version, or when
+any other action is not pinned by a full commit hash. CI runs it, through
+its self-test:
+
+```sh
+./hack/validate-workflows.sh
+./hack/test-validate-workflows.sh
+./hack/boot-https/test-publish-inputs.sh
+```
 
 The same workflow publishes the portal plugins as
 `ghcr.io/datum-cloud/fleet-consumer-ui-plugin` (cloud-portal) and
@@ -471,7 +645,7 @@ manager runs under its leader lease together with fixture discovery:
 | --- | --- | --- |
 | Secret `fleet-system/fleet-custody-coordinator-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-coordinator-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-coordinator` role in the provider project, as a cert-manager Certificate writes it. Supplied by the environment. |
 | Secret `fleet-system/fleet-release-controller-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-release-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-wipe-requester` role in the provider project. Supplied by the environment. |
-| Secret `fleet-system/fleet-capacity-projector-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-projector-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-capacity-projector` role in the provider project. Supplied by the environment. |
+| Secret `fleet-system/fleet-capacity-projector-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-projector-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-capacity-projector` role in the provider project. The same identity writes each server's `ServerStatus` summary ([server status](../docs/development/server-status.md)). Supplied by the environment. |
 | ConfigMap `fleet-system/fleet-synthetic-site-enrollment`, key `enrollment.json` | `--synthetic-site-enrollment-file` | The Devices the synthetic site serves, keyed `<namespace>/<name>`, each with its BMC endpoint, system UUID, boot MAC address, key digest and disks. The overlay ships a synthetic placeholder for `server-example-001`, and an environment replaces it with the Devices it imports. |
 | `--synthetic-device-namespace` | Default `default` | The namespace of the Devices, capacities and allocations in the provider project. Every enrolled Device must be in it. |
 
@@ -515,9 +689,9 @@ permission on it.
 Bind the provider's people to `metal.datumapis.com-provider` (full access) or
 `metal.datumapis.com-provider-viewer` (read only) in the provider project. The
 manager's identity needs `metal.datumapis.com-controller` in the provider
-project too: the publisher reads offerings, assignments, profiles and capacity
-reservations there and writes assignment and offering status, and it writes
-MachineClasses in consumer projects.
+project too: the publisher reads offerings, assignments, profiles, capacity
+reservations and MachineAllocations there and writes assignment and offering
+status, and it writes MachineClasses in consumer projects.
 
 No project identity is configuration. When a project engages, the manager reads
 its Project through the root Milo credential, rejects missing, deleting, or
@@ -553,7 +727,7 @@ It may provide a third, which the Deployment mounts as optional:
 
 The manager never uses the root endpoint as a project cache. Kubeconfigs,
 service-account tokens, provider credentials, and rendered Secrets remain owned
-by `infra` and must not be added to this repository.
+by the deploying repository and must not be added to this repository.
 
 ### Role bindings
 
@@ -619,6 +793,56 @@ is observational: the manager adds no ServiceConsumer finalizer, so it never
 gates a project's deletion, and it does not confirm platform suspension (it
 drops the consumer library's `Paused` status patch, because Fleet implements no
 suspension).
+
+## Manager metrics
+
+The manager serves controller-runtime metrics over plain HTTP on port `metrics`
+(8080), at `/metrics`. `--metrics-bind-address` moves the port, and `0` turns
+metrics off. A deployment can alert on these series:
+
+| Series | Shows |
+| --- | --- |
+| `controller_runtime_reconcile_total{controller, result}` | Reconciles per controller, by result (`success`, `error`, `requeue`, `requeue_after`) |
+| `controller_runtime_reconcile_errors_total{controller}` | Reconciles that returned an error |
+| `workqueue_depth{name}` | Keys waiting in each controller's queue |
+| `workqueue_longest_running_processor_seconds{name}` | How long the oldest running reconcile has run, so a stuck reconcile shows here |
+| `workqueue_unfinished_work_seconds{name}` | Work in progress that has not finished |
+| `fleet_manager_unsynced_watch_projects{side, group, kind}` | Projects in which the manager has not yet read a kind it watches. `side` is `project` for engaged projects and `provider` for the provider project |
+| `fleet_stranded_servers{state}` | Servers in a state that can keep them out of use, by [state](../docs/development/server-status.md#servers-that-stay-out-of-use). A failed pass keeps the last values |
+| `fleet_server_status_last_pass_timestamp_seconds` | When the server status last read every server. 0 on a replica that does not lead, so use the maximum |
+
+Only the elected leader runs controllers, so a standby replica reports no
+reconciles and no unsynced kinds.
+
+A kind counts as unsynced for a short time after each start. Alert when it
+stays so, for example:
+
+```promql
+max by (side, group, kind) (fleet_manager_unsynced_watch_projects) > 0
+```
+
+held for 15 minutes. Either the kind is not installed there, or the manager
+may not list or watch it. The manager's log names the project. The series
+covers the first read only: it does not rise again when a permission is
+withdrawn or a kind is deleted later.
+
+## Order of CRDs and manager
+
+Install a release's CRDs before its manager. The manager watches every kind
+the release defines, in each engaged project and in the provider project.
+
+The other order also works, for an environment that installs the CRDs only
+once the manager is ready. The manager logs `if kind is a CRD, it should be
+installed before calling Start` with the kind, reports ready, and serves the
+other kinds. It looks for the missing kind every 10 seconds and serves it once
+it is installed, with no restart. Until then
+`fleet_manager_unsynced_watch_projects` counts the projects that lack it.
+A project that serves a kind but denies the manager access keeps `/readyz`
+failing. A kind that is installed but lacks a field this manager needs is
+served with limits: while the Installation definition is an older one, new
+installations wait with reason `MachineNotRecorded`, and those already running
+finish. v0.0.17 and earlier exit or never become
+ready in that order (#701).
 
 ## Current readiness boundary
 

@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +34,7 @@ import (
 )
 
 const (
-	diagURL    = "https://192.0.2.152/boot/v1/ipxe.efi"
+	diagURL    = "https://192.0.2.200/boot/v1/ipxe.efi"
 	diagRoot   = "1111111111111111111111111111111111111111111111111111111111111111"
 	diagLoader = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
@@ -92,6 +94,7 @@ type diagBMC struct {
 	rootPEM                  string
 	noOff                    bool
 	rejectArm, rejectRestore bool
+	acceptNull               bool
 	patches                  []map[string]json.RawMessage
 	resets                   []string
 	firmware                 func(d *diagBMC)
@@ -99,6 +102,7 @@ type diagBMC struct {
 	noETag                   bool
 	secureBoot               *bool
 	lateConsume              bool
+	refuseOrder              string
 	// beforePatch and afterPatch run under the lock around each accepted
 	// or refused Boot PATCH, to inject another actor's writes.
 	beforePatch, afterPatch func(d *diagBMC, enabled string)
@@ -107,10 +111,14 @@ type diagBMC struct {
 	// requireOwner refuses a certificate POST without Oem.Ami.OwnerGuid, as
 	// an AMI MegaRAC BMC does. rejectEnroll answers every POST with it.
 	// onEnroll runs after a POST the BMC applied, before it answers.
-	requireOwner bool
-	rejectEnroll int
-	onEnroll     func()
-	enrollments  []map[string]any
+	requireOwner     bool
+	rejectEnroll     int
+	onEnroll         func()
+	enrollments      []map[string]any
+	removals         int
+	rejectRemove     int
+	rejectRemoveBody []byte
+	removedWith      []string
 	// vendorPEM is the certificate the BMC shipped with, member 1 of
 	// Boot.Certificates. The boot root, once enrolled, is member 2.
 	vendorPEM string
@@ -130,6 +138,16 @@ type diagBMC struct {
 	// collection, listed before the boot root. certificatePageSize, when
 	// set, splits the collection into nextLink pages.
 	extraCertificates, certificatePageSize int
+	dropBodies, booted, unidentified       bool
+	olderCopies                            []string
+	earlierPEM                             string
+	dropAtBoot                             bool
+	stageRemovals, keepStaged              bool
+	staged, pending                        []string
+	stageOnly                              string
+	onRemove                               func()
+	onListStaged, onList                   func()
+	strayDeletes                           []string
 	// resetStatus answers one reset of a type with an HTTP status in place
 	// of 202. resetApplied names the types the BMC applies all the same.
 	resetStatus  map[string]int
@@ -223,7 +241,19 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
-		if !hasEnabled || !hasMode || string(body.Boot["HttpBootUri"]) == "null" || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
+		if raw, ok := body.Boot["BootOrder"]; ok && !hasEnabled && !hasMode && len(body.Boot) == 1 {
+			if d.refuseOrder != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(d.refuseOrder))
+				return
+			}
+			d.etag++
+			json.Unmarshal(raw, &d.bootOrder)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !hasEnabled || !hasMode || (string(body.Boot["HttpBootUri"]) == "null" && !d.acceptNull) || (d.rejectArm && enabled == "Once") || (d.rejectRestore && enabled == "Disabled") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -260,6 +290,22 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.lab.power = "Off"
 			case "On":
 				d.lab.power = "On"
+				d.mu.Lock()
+				d.booted = true
+				switch {
+				case !d.dropAtBoot || d.keepStaged:
+				case len(d.pending) == 0:
+					d.certificate, d.olderCopies, d.dropAtBoot = false, nil, false
+				default:
+					gone := map[string]bool{}
+					for _, id := range d.pending {
+						gone[d.memberBody(id)] = true
+					}
+					d.certificate = d.certificate && !gone[d.rootPEM]
+					d.olderCopies = slices.DeleteFunc(d.olderCopies, func(id string) bool { return gone[d.memberBody(id)] })
+					d.pending, d.dropAtBoot = nil, false
+				}
+				d.mu.Unlock()
 			}
 			d.lab.mu.Unlock()
 		}
@@ -313,7 +359,11 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.mu.Unlock()
 			w.WriteHeader(http.StatusBadRequest)
 		default:
+			if d.certificate {
+				d.olderCopies = append(d.olderCopies, "copy-"+strconv.Itoa(len(d.enrollments)))
+			}
 			d.certificate, d.rootOwner, d.listedAt = true, strings.ToUpper(owner), time.Now().Add(d.listLag)
+			d.booted = false
 			after := d.onEnroll
 			created := d.rootMember(path)
 			d.mu.Unlock()
@@ -325,11 +375,76 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(created)
 		}
 		return
+	case r.Method == http.MethodDelete && d.stageRemovals && strings.HasPrefix(p, path+"/Boot/Certificates/"):
+		d.mu.Lock()
+		if d.onRemove != nil {
+			d.onRemove()
+		}
+		if id := strings.TrimPrefix(p, path+"/Boot/Certificates/"); d.stageOnly != "" && id != d.stageOnly {
+			d.mu.Unlock()
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		d.dropAtBoot = true
+		d.staged = append(d.staged, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
+		d.pending = append(d.pending, strings.TrimPrefix(p, path+"/Boot/Certificates/"))
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		w.Write([]byte(`{"Accepted":{"code":"Base.1.10.Accepted","@Message.ExtendedInfo":[{"MessageId":"Base.1.10.ResetRequired"}]}}`))
+		return
+	case r.Method == http.MethodDelete && p == path+"/Boot/Certificates/2":
+		d.lab.mu.Lock()
+		power := d.lab.power
+		d.lab.mu.Unlock()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.removals++
+		switch {
+		case !d.certificate:
+			w.WriteHeader(http.StatusNotFound)
+		case d.rejectRemove != 0:
+			if d.rejectRemoveBody != nil {
+				w.Header().Set("Server", "AMI MegaRAC Redfish Service")
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(d.rejectRemove)
+			w.Write(d.rejectRemoveBody)
+		default:
+			d.certificate, d.rootOwner = false, ""
+			d.removedWith = append(d.removedWith, d.enabled+" "+string(d.uri)+" "+power)
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	case r.Method == http.MethodDelete && strings.HasPrefix(p, path+"/Boot/Certificates/"):
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		id := strings.TrimPrefix(p, path+"/Boot/Certificates/")
+		if i := slices.Index(d.olderCopies, id); i >= 0 {
+			d.olderCopies = slices.Delete(d.olderCopies, i, i+1)
+			d.removals++
+		} else {
+			d.strayDeletes = append(d.strayDeletes, id)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case r.Method == http.MethodGet && d.earlierPEM != "" && strings.HasPrefix(p, path+"/Boot/Certificates/earlier-"):
+		json.NewEncoder(w).Encode(bodyless(p, d.earlierPEM))
+		return
+	case r.Method == http.MethodGet && strings.HasPrefix(p, path+"/Boot/Certificates/copy-"):
+		json.NewEncoder(w).Encode(bodyless(p, d.rootPEM))
+		return
+	case r.Method == http.MethodGet && p == path+"/Boot/Certificates/unidentified":
+		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "unidentified", "CertificateType": "PEM", "Subject": map[string]string{"CommonName": "synthetic boot root"}})
+		return
 	case r.Method == http.MethodGet && p == path+"/Boot/Certificates":
 		// The shape the AMI BMC serves: Members, their count, no Actions.
 		members := []any{map[string]string{"@odata.id": path + "/Boot/Certificates/1"}}
 		d.mu.Lock()
 		d.lists++
+		if d.onListStaged != nil && len(d.staged) > 0 {
+			d.onListStaged()
+		}
 		if d.failListsFrom > 0 && d.lists >= d.failListsFrom {
 			status := d.failListStatus
 			d.mu.Unlock()
@@ -342,8 +457,17 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if d.certificate && !time.Now().Before(d.listedAt) {
 			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/2"})
 		}
-		size, incomplete := d.certificatePageSize, d.fw != nil && d.fw.incomplete
+		for _, id := range d.olderCopies {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/" + id})
+		}
+		if d.unidentified {
+			members = append(members, map[string]string{"@odata.id": path + "/Boot/Certificates/unidentified"})
+		}
+		size, incomplete, listed := d.certificatePageSize, d.fw != nil && d.fw.incomplete, d.onList
 		d.mu.Unlock()
+		if listed != nil {
+			listed()
+		}
 		collection := map[string]any{"@odata.id": path + "/Boot/Certificates", "Members@odata.count": len(members)}
 		if incomplete {
 			collection["@Message.ExtendedInfo"] = []any{map[string]any{"MessageId": "Ami.1.0.CertificateDataIncomplete", "Severity": "Warning"}}
@@ -366,6 +490,10 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(doc)
 		return
 	case r.Method == http.MethodGet && (p == path+"/Boot/Certificates/1" || strings.HasPrefix(p, path+"/Boot/Certificates/vendor-")):
+		if d.dropBodies {
+			json.NewEncoder(w).Encode(bodyless(p, d.vendorPEM))
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"@odata.id": p, "Id": "1", "CertificateString": d.vendorPEM, "CertificateType": "PEM",
 			"Oem": map[string]any{"Ami": map[string]string{"OwnerGuid": amiVendorOwner}}})
 		return
@@ -428,6 +556,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the owner GUID it was enrolled under. The caller holds the lock.
 func (d *diagBMC) rootMember(system string) map[string]any {
 	member := map[string]any{"@odata.id": system + "/Boot/Certificates/2", "Id": "2", "CertificateString": d.rootPEM, "CertificateType": "PEM"}
+	if d.dropBodies && d.booted {
+		return bodyless(system+"/Boot/Certificates/2", d.rootPEM)
+	}
 	if d.rootOwner != "" {
 		member["Oem"] = map[string]any{"Ami": map[string]string{"OwnerGuid": d.rootOwner}}
 	}
@@ -438,6 +569,24 @@ func (d *diagBMC) counts() (patches int, resets []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.patches), append([]string(nil), d.resets...)
+}
+
+func (d *diagBMC) memberBody(id string) string {
+	if strings.HasPrefix(id, "earlier-") {
+		return d.earlierPEM
+	}
+	return d.rootPEM
+}
+
+func bodyless(path, certificate string) map[string]any {
+	block, _ := pem.Decode([]byte(certificate))
+	pairs := []string{}
+	for _, b := range sha1.Sum(block.Bytes) {
+		pairs = append(pairs, fmt.Sprintf("%02X", b))
+	}
+	return map[string]any{"@odata.id": path, "Id": path[strings.LastIndexByte(path, '/')+1:], "CertificateType": "PEM",
+		"Subject": map[string]string{"CommonName": "synthetic boot root"}, "Issuer": map[string]string{"CommonName": "synthetic boot root"},
+		"Fingerprint": strings.Join(pairs, ":"), "FingerprintHashAlgorithm": "TPM_ALG_SHA1"}
 }
 
 func testRootPEM(t *testing.T) string {
@@ -471,7 +620,7 @@ func newDiagRun(t *testing.T) *diagRun {
 	worker := runner.Kinds["DeviceCommissioning"].(Commissioning)
 	worker.BurnInDigest = ""
 	worker.PowerOffBound = 2 * time.Second
-	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.152")}, LoaderDigest: diagLoader, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
+	worker.HTTPSBoot = &HTTPSBoot{Device: device, BootURL: httpsboot.BootURL{URL: diagURL, Addr: netip.MustParseAddr("192.0.2.200")}, LoaderDigest: diagLoader, RootPEM: bmc.rootPEM, RootSHA256: rootFingerprint(t, bmc.rootPEM), Trust: TrustEnrolled, Source: diagSource, Evidence: evidence, Settle: 30 * time.Millisecond}
 	runner.Kinds["DeviceCommissioning"] = worker
 	spec := planSpec(t, func(plan *ops.CommissioningPlanContent) {
 		plan.BurnIn = ops.CommissioningBurnIn{Method: ops.HTTPSBootDiagnostic, Image: ops.ImageInput{Name: "fleet-https-diagnostic", Digest: diagLoader}, Duration: metav1.Duration{Duration: time.Minute}}
@@ -580,6 +729,23 @@ func TestHTTPSBootDiagnosticDelivered(t *testing.T) {
 	}
 }
 
+func TestHTTPSBootDiagnosticTakesADisabledOverrideAsNone(t *testing.T) {
+	for _, target := range []string{"Cd", "Pxe", "Hdd"} {
+		t.Run(target, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.bmc.set("Disabled", target, nil)
+			r.bmc.firmware = r.deliver(mac, true)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.BurnIn == nil || evidence.BurnIn.HTTPSBoot == nil || !evidence.BurnIn.HTTPSBoot.Restored {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+			if patches, _ := r.bmc.counts(); patches != 2 || string(r.bmc.patches[1]["BootSourceOverrideTarget"]) != `"None"` {
+				t.Fatalf("%d patches %v", patches, r.bmc.patches)
+			}
+		})
+	}
+}
+
 // A BMC that reports no override mode at rest, and allows UEFI, is armed,
 // booted and restored; a consumed override that reads back without a mode is
 // still this diagnostic's to clear.
@@ -659,18 +825,26 @@ func TestHTTPSBootDiagnosticWithoutDelivery(t *testing.T) {
 }
 
 func TestHTTPSBootDiagnosticRefusesBeforeAnyEffect(t *testing.T) {
-	for _, scenario := range []string{"pending-override", "pending-uri", "root-missing", "root-present-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
+	for _, scenario := range []string{"pending-override", "consumed-setup-boot", "disabled-uefi-http", "pending-uri", "root-missing", "root-present-control", "bodyless-root-control", "unidentified-control", "wrong-loader", "plan-digest", "no-uefi-http", "another-device", "secure-boot-on", "no-etag", "no-mode-unoffered"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newDiagRun(t)
 			switch scenario {
 			case "pending-override":
 				r.bmc.enabled, r.bmc.target = "Once", "Pxe"
+			case "consumed-setup-boot":
+				r.bmc.enabled, r.bmc.target = "Disabled", "BiosSetup"
+			case "disabled-uefi-http":
+				r.bmc.enabled, r.bmc.target = "Disabled", "UefiHttp"
 			case "pending-uri":
 				r.bmc.uri = json.RawMessage(`"https://198.51.100.1/other.efi"`)
 			case "root-missing":
 				r.bmc.certificate = false
 			case "root-present-control":
 				r.worker.HTTPSBoot.Trust = TrustUnenrolledControl
+			case "bodyless-root-control":
+				r.worker.HTTPSBoot.Trust, r.bmc.dropBodies, r.bmc.booted = TrustUnenrolledControl, true, true
+			case "unidentified-control":
+				r.worker.HTTPSBoot.Trust, r.bmc.certificate, r.bmc.unidentified = TrustUnenrolledControl, false, true
 			case "wrong-loader":
 				r.evidence.digest = "sha256:" + strings.Repeat("3", 64)
 			case "plan-digest":
@@ -765,6 +939,33 @@ func (c *readCredentials) Lookup(ctx context.Context, device string) (bmcdiscove
 	return c.Credentials.Lookup(ctx, device)
 }
 
+func TestHTTPSBootDiagnosticNamesARootDroppedAtTheBoot(t *testing.T) {
+	for dropped, name := range map[bool]string{true: "dropped", false: "kept"} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiagRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.dropAtBoot = dropped
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || len(evidence.Mismatches) != 1 ||
+				strings.Contains(evidence.Mismatches[0], "the BMC dropped the boot root at this boot; enroll it and run the diagnostic again") != dropped {
+				t.Fatalf("%+v %+v", result, evidence)
+			}
+		})
+	}
+}
+
+func TestHTTPSBootDiagnosticRefusesWhileARemovalWaits(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.Now = fastClock()
+	if err := r.runner.Store.PutRecord(device, 0, rootRemovalRecord, rootRemovalWaiting, rootRemoval{RootSHA256: r.worker.HTTPSBoot.RootSHA256}); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := r.run(t)
+	if patches, resets := r.bmc.counts(); result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "Boot the server once") || patches != 0 || len(resets) != 0 {
+		t.Fatalf("%+v after %d patches, resets %v", result, patches, resets)
+	}
+}
+
 func TestHTTPSBootDiagnosticControlRun(t *testing.T) {
 	r := newDiagRun(t)
 	r.worker.Now = fastClock()
@@ -796,6 +997,7 @@ func TestHTTPSBootDiagnosticFailuresRestoreOnceAndNeverResend(t *testing.T) {
 			case "restore-rejected":
 				r.bmc.rejectRestore = true
 				r.bmc.firmware = r.deliver(mac, true)
+				wantPatches = 3
 			case "evidence-lost":
 				r.bmc.firmware = func(*diagBMC) {
 					r.evidence.mu.Lock()
@@ -852,5 +1054,45 @@ func TestHTTPSBootDiagnosticResumesWithoutSecondPowerOn(t *testing.T) {
 	}
 	if patches, resets := r.bmc.counts(); patches != 2 || !slices.Equal(resets, []string{"GracefulShutdown", "On"}) {
 		t.Fatalf("after resume: %d patches, resets %v", patches, resets)
+	}
+}
+
+func TestTheFakeBMCDropsEveryCopyOfAStagedCertificateAtBoot(t *testing.T) {
+	for name, test := range map[string]struct {
+		delete      []string
+		certificate bool
+		left        []string
+	}{
+		"one earlier copy of two":       {[]string{"earlier-2"}, true, []string{"copy-1"}},
+		"an earlier and the current":    {[]string{"earlier-1", "2"}, false, nil},
+		"the current beside an earlier": {[]string{"2"}, false, []string{"earlier-1", "earlier-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDiagBMC(t)
+			d.stageRemovals, d.earlierPEM, d.olderCopies = true, testRootPEM(t), []string{"earlier-1", "copy-1", "earlier-2"}
+			send := func(method, path, body string) int {
+				request := httptest.NewRequest(method, path, strings.NewReader(body))
+				request.SetBasicAuth("operator", "synthetic-secret")
+				recorder := httptest.NewRecorder()
+				d.ServeHTTP(recorder, request)
+				return recorder.Code
+			}
+			for _, id := range test.delete {
+				if code := send(http.MethodDelete, "/redfish/v1/Systems/A/Boot/Certificates/"+id, ""); code != http.StatusAccepted {
+					t.Fatalf("DELETE %s answered %d", id, code)
+				}
+			}
+			d.mu.Lock()
+			listedBefore := d.certificate && len(d.olderCopies) == 3
+			d.mu.Unlock()
+			if code := send(http.MethodPost, "/redfish/v1/Systems/A/Actions/ComputerSystem.Reset", `{"ResetType":"On"}`); code != http.StatusAccepted {
+				t.Fatalf("reset answered %d", code)
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if !listedBefore || d.certificate != test.certificate || !slices.Equal(d.olderCopies, test.left) {
+				t.Fatalf("before the boot all listed %v; after it enrolled %v, left %v", listedBefore, d.certificate, d.olderCopies)
+			}
+		})
 	}
 }

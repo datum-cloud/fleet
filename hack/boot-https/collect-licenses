@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage="usage: collect-licenses IN_DIR OUT_DIR"
+in=${1:?$usage}
+out=${2:?$usage}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+export LC_ALL=C
+tab=$(printf '\t')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+commit=$(cat "$in/ipxe/COMMIT" 2>/dev/null || true)
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "the iPXE commit is missing or malformed: '$commit'"
+for file in COPYING COPYING.GPLv2 COPYING.UBDL; do
+  [ -s "$in/ipxe/$file" ] || fail "iPXE $commit ships without its $file"
+done
+ipxe_licences=$(tr -s ' \n' '  ' < "$in/ipxe/LICENCES" 2>/dev/null | sed 's/^ *//; s/ *$//; s/ /, /g')
+[ -n "$ipxe_licences" ] || fail "the loader declares no iPXE file licences"
+tarball="ipxe-$commit.tar.gz"
+[ -s "$in/ipxe/$tarball" ] || fail "the corresponding source of iPXE $commit is missing"
+tar -tzf "$in/ipxe/$tarball" > "$work/ipxe.list" || fail "$tarball is not a gzip tar archive"
+[ "$(cut -d/ -f1 "$work/ipxe.list" | sort -u)" = "ipxe-$commit" ] || fail "$tarball does not hold exactly the tree ipxe-$commit"
+grep -qx "ipxe-$commit/src/Makefile" "$work/ipxe.list" || fail "$tarball holds no iPXE build tree"
+for file in general.h crypto.h diag.ipxe root.pem TOOLCHAIN boot-https.Dockerfile; do
+  [ -s "$in/ipxe/build/$file" ] || fail "the loader's build input $file is missing"
+done
+
+snapshot=$(cat "$in/debian/SNAPSHOT" 2>/dev/null || true)
+[[ $snapshot =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "the Debian snapshot is missing or malformed: '$snapshot'"
+table="$in/debian/PACKAGES"
+[ -s "$table" ] || fail "no Debian package table"
+awk -F'\t' 'NF < 4 || $1 == "" || $2 == "" || $3 == "" || $4 == "" { print "FAIL: malformed package row " NR ": " $0; bad = 1 } END { exit bad }' "$table" >&2
+awk -F'\t' '{ print $1 "=" $2 }' "$table" | sort > "$work/table"
+sort "$in/debian/installer-packages" > "$work/installer"
+sort "$in/debian/burnin-packages" > "$work/burnin"
+[ -s "$work/installer" ] || fail "the installer lists no Debian packages"
+[ -s "$work/burnin" ] || fail "the burn-in image lists no Debian packages"
+diff "$work/table" "$work/installer" >&2 || fail "the package table differs from the installer's package list"
+extra=$(comm -23 "$work/burnin" "$work/table" | tr '\n' ' ')
+[ -z "$extra" ] || fail "the burn-in image ships packages the installer does not: $extra"
+
+exceptions="$in/reference-exceptions"
+[ -f "$exceptions" ] || fail "no reference exceptions file"
+: > "$work/exceptions-used"
+
+license_names() {
+  local file=$1
+  if [[ $(head -n 1 "$file") == Format:* ]]; then
+    sed -n 's/^License:[[:space:]]*\([^[:space:]].*\)$/\1/p' "$file" | sed 's/[[:space:]]*$//'
+  else
+    { grep -oE '/usr/share/common-licenses/[A-Za-z0-9._+-]+' "$file" || true; } | sed 's#.*/##; s/\.*$//'
+  fi | sort -u | paste -sd '|' - | sed 's/|/, /g'
+}
+
+rm -rf "$out"
+mkdir -p "$out/ipxe/build" "$out/debian/copyright" "$out/debian/common-licenses"
+printf 'component\tversion\tsource\tsource_version\tships_in\tlicenses\tnotice\n' > "$out/COMPONENTS.tsv"
+printf 'ipxe\t%s\tipxe\t%s\t/boot/ipxe.efi\t%s\tipxe/COPYING\n' "$commit" "$commit" "$ipxe_licences" >> "$out/COMPONENTS.tsv"
+: > "$work/sources"
+packages=0
+while IFS="$tab" read -r package version source source_version built_using; do
+  file="$in/debian/doc/$package/copyright"
+  [ -s "$file" ] || fail "Debian package $package $version ships without its copyright file"
+  cp "$file" "$out/debian/copyright/$package"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if [ -s "$in/debian/common-licenses/$name" ]; then
+      continue
+    fi
+    grep -qxF "$package$tab$name" "$exceptions" || fail "the copyright file of $package names /usr/share/common-licenses/$name, which the image does not carry"
+    printf '%s\t%s\n' "$package" "$name" >> "$work/exceptions-used"
+  done < <(grep -oE '/usr/share/common-licenses/[A-Za-z0-9._+-]+' "$file" | sed 's#.*/##; s/\.*$//' | sort -u)
+  ships=/boot/installer
+  grep -qxF "$package=$version" "$work/burnin" && ships="$ships, /boot/burnin"
+  licenses=$(license_names "$file")
+  printf '%s\t%s\t%s\t%s\t%s\t%s\tdebian/copyright/%s\n' "$package" "$version" "$source" "$source_version" "$ships" \
+    "${licenses:-see copyright file}" "$package" >> "$out/COMPONENTS.tsv"
+  printf '%s\t%s\n' "$source" "$source_version" >> "$work/sources"
+  if [ -n "$built_using" ]; then
+    printf '%s\n' "$built_using" | tr ',' '\n' | sed -n 's/^[[:space:]]*\([^[:space:]]*\)[[:space:]]*(=[[:space:]]*\([^)[:space:]]*\))[[:space:]]*$/\1\t\2/p' >> "$work/sources"
+  fi
+  packages=$((packages + 1))
+done < "$table"
+[ "$packages" -gt 0 ] || fail "read no Debian packages"
+
+while IFS="$tab" read -r package name; do
+  [ -n "$package" ] || continue
+  grep -qxF "$package$tab$name" "$work/exceptions-used" || fail "reference-exceptions lists $package $name, which no shipped copyright file needs; remove it"
+done < "$exceptions"
+
+cp -RL "$in/debian/common-licenses/." "$out/debian/common-licenses/"
+cp "$in/debian/installer-packages" "$out/debian/installer-packages"
+cp "$in/debian/burnin-packages" "$out/debian/burnin-packages"
+{
+  printf 'source\tversion\tsnapshot_url\n'
+  sort -u "$work/sources" | awk -F'\t' '{ print $1 "\t" $2 "\thttps://snapshot.debian.org/package/" $1 "/" $2 "/" }'
+} > "$out/debian/SOURCES.tsv"
+
+cp "$in/ipxe/COPYING" "$in/ipxe/COPYING.GPLv2" "$in/ipxe/COPYING.UBDL" "$in/ipxe/LICENCES" "$in/ipxe/$tarball" "$out/ipxe/"
+cp "$in/ipxe/build/"* "$out/ipxe/build/"
+[ -s "$in/NOTICE" ] || fail "the Go module NOTICE is missing"
+cp "$in/NOTICE" "$out/NOTICE"
+
+cat > "$out/SOURCE-OFFER" <<EOF
+Source code for the HTTPS boot image
+
+The HTTPS boot image serves an iPXE loader and two Linux images, the OS
+installer and the burn-in image, under /boot. They contain programs licensed
+under the GNU General Public License (GPL) and the GNU Lesser General Public
+License (LGPL), among them iPXE, the Linux kernel, BusyBox, the GNU C
+Library, util-linux, kmod, gdisk and efibootmgr. COMPONENTS.tsv lists every
+component with its version, source package, licenses and notice.
+
+iPXE
+
+The complete corresponding source of /boot/ipxe.efi is in ipxe/:
+$tarball is the iPXE source tree at commit $commit, and
+ipxe/build/ holds the configuration headers, the embedded script, the
+trusted root, the toolchain versions and the Dockerfile that compile it.
+ipxe/COPYING, COPYING.GPLv2 and COPYING.UBDL are its license terms, and
+ipxe/LICENCES lists the licences the linked files declare.
+
+Debian packages
+
+/boot/installer and /boot/burnin are built from Debian packages installed
+from the Debian archive snapshot $snapshot. Each package's
+copyright file is in debian/copyright/, and the license texts they refer to
+are in debian/common-licenses/. debian/SOURCES.tsv lists the exact source
+package versions the shipped binaries are built from, including the sources
+a package declares in Built-Using, and where each is published:
+
+  https://snapshot.debian.org/archive/debian/$snapshot/
+
+For at least three years after this image is published, the publisher of
+this image will give any third party a complete machine-readable copy of the
+corresponding source code of every GPL or LGPL component listed in
+COMPONENTS.tsv, on a medium customarily used for software interchange, for a
+charge no more than the cost of physically performing the source
+distribution. To request it, open an issue at
+https://github.com/datum-cloud/fleet/issues naming this image's tag or
+digest.
+EOF
+
+printf 'collected notices for iPXE %s and %s Debian packages from snapshot %s\n' "$commit" "$packages" "$snapshot"

@@ -1,6 +1,6 @@
-# Staging's Bare Metal prices. Staging enables this component on the Milo
-# root (config/milo); production doesn't, so production has no Bare Metal
-# prices until someone adds them deliberately.
+# Trial Bare Metal prices. Nothing in this repository enables this component
+# on the Milo root (config/milo); a deployment that wants these prices adds it
+# deliberately.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 

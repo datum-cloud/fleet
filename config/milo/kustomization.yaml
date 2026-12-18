@@ -8,3 +8,4 @@ resources:
   - ../components/registration-admission
   - ../components/device-operations
   - ../components/machine-power-admission
+  - ../components/machine-protection-admission

@@ -66,7 +66,7 @@ func (f federation) sync() {
 	f.t.Helper()
 	ctx := context.Background()
 	hub := f.hub.Resource(Resource).Namespace(namespace)
-	list, err := hub.List(ctx, metav1.ListOptions{})
+	list, err := hub.List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + f.clusterFor})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -148,8 +148,11 @@ type rig struct {
 	snapshot ops.DeviceSnapshot
 }
 
-func newFixture(t *testing.T) *rig {
-	hubAPI, cellAPI := hubClient(), cellClient(t)
+func newFixture(t *testing.T) *rig { return newCell(t, hubClient(), cellName) }
+
+// newCell is one cell of a hub, which other cells can share.
+func newCell(t *testing.T, hubAPI dynamic.Interface, cellName string) *rig {
+	cellAPI := cellClient(t)
 	store := site.NewStore(nil)
 	snapshot := ops.DeviceSnapshot{BMCEndpoint: "https://[2001:db8::1]", SystemUUID: "00000000-0000-4000-8000-000000000001", BootMACAddress: "02:00:00:00:00:01", BMCPublicKeySHA256: keyDigest}
 	enrollment := fixture.Enrollment{device: {BMCEndpoint: snapshot.BMCEndpoint, SystemUUID: snapshot.SystemUUID, BootMACAddress: snapshot.BootMACAddress, BMCPublicKeySHA256: keyDigest, Disks: []string{"disk-0"}}}
@@ -160,9 +163,19 @@ func newFixture(t *testing.T) *rig {
 		hub: &Hub{BootstrapPayloads: true, API: hubAPI, Namespace: namespace, Cell: cellName},
 		// Dispatch is off, so reconciling a handoff only reports it; a test
 		// runs an assignment's worker itself, with work.
-		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }},
+		cell: &SiteReconciler{BootstrapPayloads: true, Client: cellAPI, Reader: cellAPI, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }, Writer: newWriter(t)},
 		fed:  federation{t: t, hub: hubAPI, cell: cellAPI, clusterFor: cellName},
 	}
+}
+
+// newWriter names a new site process, as site.go does.
+func newWriter(t *testing.T) string {
+	t.Helper()
+	writer, err := NewWriter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writer
 }
 
 // work runs the named handoff's assignment as its worker would, and
@@ -186,6 +199,16 @@ func (f *rig) deliver(name, role string, spec Spec) {
 	if err := f.cell.Client.Create(f.ctx, handoff); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// handoff reads a handoff from the cell's API server.
+func (f *rig) handoff(name string) *MachineAllocationHandoff {
+	f.t.Helper()
+	handoff := &MachineAllocationHandoff{}
+	if err := f.fed.cell.Get(f.ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, handoff); err != nil {
+		f.t.Fatal(err)
+	}
+	return handoff
 }
 
 func (f *rig) wipe(fence int64, uid string) site.Assignment {
@@ -710,7 +733,7 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	store := site.NewStore(nil)
 	results := site.NewResults(store)
 	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
-	f.cell = &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
+	f.cell = &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner}
 	f.observe()
 	f.cell.workers.Wait()
 	if starts := f.cell.starts.Load(); starts != 0 {
@@ -725,6 +748,122 @@ func TestARestartedSiteAdoptsTheResultItAlreadyReported(t *testing.T) {
 	}
 	if again, err := f.hub.Results(f.ctx); err != nil || len(again) != 1 || again[0].Result.Phase != reported[0].Result.Phase {
 		t.Fatalf("the hub no longer holds the result: %+v %v", again, err)
+	}
+}
+
+// staleCache is a cell client whose cache still shows the handoff as it
+// was. Its lists and its writes reach the API server.
+type staleCache struct {
+	ctrlclient.Client
+	was *MachineAllocationHandoff
+}
+
+func (c staleCache) Get(_ context.Context, _ ctrlclient.ObjectKey, object ctrlclient.Object, _ ...ctrlclient.GetOption) error {
+	c.was.DeepCopyInto(object.(*MachineAllocationHandoff))
+	return nil
+}
+
+// resultTheCacheHasNotShown has the site write a result, and leaves the
+// site's cache at the handoff as it was before that write. It returns the
+// handoff with the result.
+func (f *rig) resultTheCacheHasNotShown() *MachineAllocationHandoff {
+	f.t.Helper()
+	name := f.deliverWipe(f.wipe(3, "00000000-0000-4000-8000-000000000308"))
+	if err := f.work(name); err != nil {
+		f.t.Fatal(err)
+	}
+	was := f.handoff(name)
+	f.observe()
+	wrote := f.handoff(name)
+	if was.Status.Observation.Result != nil || wrote.Status.Observation.Result == nil {
+		f.t.Fatalf("the result is not the last write: %+v, then %+v", was.Status.Observation, wrote.Status.Observation)
+	}
+	f.cell.Client = staleCache{f.fed.cell, was}
+	return wrote
+}
+
+// TestAResultIsWrittenOnce: a reconcile whose cache is behind the site's own
+// write of a result does not write it again.
+func TestAResultIsWrittenOnce(t *testing.T) {
+	f := newFixture(t)
+	wrote := f.resultTheCacheHasNotShown()
+	f.observe()
+	if after := f.handoff(wrote.Name); after.ResourceVersion != wrote.ResourceVersion {
+		t.Fatalf("the site wrote the result again: %+v", after.Status.Observation)
+	}
+}
+
+// TestAResultAnotherWriterTookIsWrittenAgain: a reconcile whose cache is
+// behind writes a result again that another writer cleared, or replaced with
+// a result of another fence. Only a result of this assignment's fence stands.
+func TestAResultAnotherWriterTookIsWrittenAgain(t *testing.T) {
+	for name, take := range map[string]func(*CellStatus){
+		"cleared":  func(status *CellStatus) { status.Observation = nil },
+		"replaced": func(status *CellStatus) { status.Observation.Result.Fence-- },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			wrote := f.resultTheCacheHasNotShown()
+			taken := wrote.DeepCopy()
+			take(&taken.Status)
+			if err := f.fed.cell.Status().Update(f.ctx, taken); err != nil {
+				t.Fatal(err)
+			}
+			f.observe()
+			if after := f.handoff(wrote.Name).Status.Observation; after == nil || !sameObservation(*after, *wrote.Status.Observation) {
+				t.Fatalf("the handoff carries %+v, not the site's result", after)
+			}
+		})
+	}
+}
+
+// progress stores a progress result of the assignment's running worker, and
+// has the site put it on the named handoff.
+func (f *rig) progress(name string, assignment site.Assignment) {
+	f.t.Helper()
+	progress := custody.SiteResult{Site: cellName, Device: "server-example-001", Operation: assignment.Operation, Fence: assignment.Fence, Phase: ops.PhaseDispatched}
+	if err := f.results.Progress(device, progress); err != nil {
+		f.t.Fatal(err)
+	}
+	f.observe()
+	if f.handoff(name).Status.Observation.Progress == nil {
+		f.t.Fatal("the running worker's progress is not on the handoff")
+	}
+}
+
+// TestAnotherProcessesResultIsKept: two site processes overlap, and the
+// other one wrote the assignment's result. A reconcile whose cache shows
+// neither that result nor its own last write keeps the result until the
+// coordinator has answered it. Its own worker still runs, and the handoff
+// carries the worker's progress neither beside that result nor after the
+// answer.
+func TestAnotherProcessesResultIsKept(t *testing.T) {
+	for answered, kept := range map[string]bool{"false": true, "true": false} {
+		t.Run("answered "+answered, func(t *testing.T) {
+			f, other := newFixture(t), newFixture(t)
+			assignment := f.wipe(3, "00000000-0000-4000-8000-000000000311")
+			name := f.deliverWipe(assignment)
+			was := f.handoff(name)
+			f.progress(name, assignment)
+			if err := other.work(other.deliverWipe(assignment)); err != nil {
+				t.Fatal(err)
+			}
+			other.observe()
+			handoff := f.handoff(name)
+			handoff.Labels[AnsweredLabel] = answered
+			if err := f.fed.cell.Update(f.ctx, handoff); err != nil {
+				t.Fatal(err)
+			}
+			handoff.Status = other.handoff(name).Status
+			if err := f.fed.cell.Status().Update(f.ctx, handoff); err != nil {
+				t.Fatal(err)
+			}
+			f.cell.Client = staleCache{f.fed.cell, was}
+			f.observe()
+			if after := f.handoff(name).Status.Observation; (after.Result != nil) != kept || after.Began == nil || after.Progress != nil {
+				t.Fatalf("the handoff carries %+v", after)
+			}
+		})
 	}
 }
 
@@ -751,7 +890,7 @@ func TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet(t *testing.T) {
 	if err := off.Deliver(f.ctx, assignment, &payload); !errors.Is(err, ErrBootstrapUnsupported) {
 		t.Fatalf("a hub without the setting: %v", err)
 	}
-	cellOff := &SiteReconciler{Client: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: f.runner}
+	cellOff := &SiteReconciler{Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: f.runner}
 	if err := cellOff.work(f.ctx, assignment); !errors.Is(err, ErrBootstrapUnsupported) {
 		t.Fatalf("a cell without the setting: %v", err)
 	}
@@ -765,5 +904,134 @@ func TestFederationCarriesASecretInstallationsPayloadOnlyWhenSet(t *testing.T) {
 	}
 	if result, found, _ := f.results.Get(device, assignment.Operation, assignment.Fence); !found || result.Phase != ops.PhaseSucceeded {
 		t.Fatalf("result %+v, found %v", result, found)
+	}
+}
+
+// TestTheHubReadsTheSiteRelayEndpoint reads the relay endpoint the site
+// publishes on the report handoff, follows its changes, and counts a
+// missing, invalid or unreadable one as none.
+func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
+	f := newFixture(t)
+	if _, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || reported {
+		t.Fatalf("an unobserved report has an endpoint: %v %v", reported, err)
+	}
+	f.fed.sync()
+	f.observe()
+	if _, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || reported {
+		t.Fatalf("a site with no relay reported one: %v %v", reported, err)
+	}
+	endpoint := "https://relay.cell-example-a.example.com"
+	var unreadable error
+	f.cell.Relay = func() (string, error) { return endpoint, unreadable }
+	f.observe()
+	if got, reported, err := f.hub.RelayEndpoint(f.ctx, device); err != nil || !reported || got != endpoint {
+		t.Fatalf("endpoint = %q, %v, %v", got, reported, err)
+	}
+	endpoint = "https://relay-2.cell-example-a.example.com:8443"
+	f.observe()
+	if got, reported, _ := f.hub.RelayEndpoint(f.ctx, device); !reported || got != endpoint {
+		t.Fatalf("a changed endpoint = %q, %v", got, reported)
+	}
+	for _, invalid := range []string{"http://relay.example.com", "https://relay.example.com/path", ""} {
+		endpoint = invalid
+		f.observe()
+		if got, reported, _ := f.hub.RelayEndpoint(f.ctx, device); reported {
+			t.Fatalf("%q was published as %q", invalid, got)
+		}
+	}
+	endpoint, unreadable = "https://relay.example.com", errors.New("unreadable")
+	f.observe()
+	if _, reported, _ := f.hub.RelayEndpoint(f.ctx, device); reported {
+		t.Fatal("an unreadable endpoint keeps the last one")
+	}
+	// The delivery declaration and the relay endpoint are read apart.
+	if _, known, _ := f.hub.DeliveryMethods(f.ctx, device); known {
+		t.Fatal("a relay endpoint declared delivery methods")
+	}
+}
+
+// TestProgressReachesTheHubUntilTheFinalResult: a running worker's progress
+// is reported on its handoff, is never answered, is never adopted as a
+// result by a restarted site, and gives way to the final result.
+func TestProgressReachesTheHubUntilTheFinalResult(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000309")
+	if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	progress := custody.SiteResult{Site: cellName, Device: "server-example-001", Operation: assignment.Operation, Fence: 3, Phase: ops.PhaseDispatched, Evidence: json.RawMessage(`{"progress":1}`)}
+	if err := f.results.Progress(device, progress); err != nil {
+		t.Fatal(err)
+	}
+	f.observe()
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || reported[0].Result.Phase != ops.PhaseDispatched || string(reported[0].Result.Evidence) != `{"progress":1}` {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if err := f.hub.Forget(f.ctx, reported[0]); err != nil {
+		t.Fatal(err)
+	}
+	if answered := f.handoff(AssignmentName(assignment)).Labels[AnsweredLabel]; answered != "" {
+		t.Fatal("progress answered the assignment")
+	}
+
+	// A site that lost its store does not take the progress for a result.
+	store := site.NewStore(nil)
+	results := site.NewResults(store)
+	runner := &site.Runner{Site: cellName, Store: store, Results: results, Access: f.runner.Access, Kinds: f.runner.Kinds, Poll: 10 * time.Millisecond}
+	restarted := &SiteReconciler{BootstrapPayloads: true, Client: f.cell.Client, Reader: f.cell.Client, Namespace: namespace, Cell: cellName, Runner: runner, Dispatch: func() bool { return false }}
+	previous := f.cell
+	f.cell = restarted
+	f.observe()
+	if _, found, _ := results.Get(device, assignment.Operation, 3); found {
+		t.Fatal("a restarted site adopted progress as the result")
+	}
+	f.cell = previous
+
+	final := progress
+	final.Phase, final.Evidence = ops.PhaseFailed, nil
+	if _, err := f.results.Put(device, final); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := f.results.Progressed(device, assignment.Operation, 3); found {
+		t.Fatal("the final result left the progress behind")
+	}
+	f.observe()
+	reported, err = f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || reported[0].Result.Phase != ops.PhaseFailed {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if observation := f.handoff(AssignmentName(assignment)).Status.Observation; observation == nil || observation.Progress != nil {
+		t.Fatalf("observation = %+v", observation)
+	}
+}
+
+func TestAnAnsweredProgressResultIsNoLongerReported(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000311")
+	if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	name := AssignmentName(assignment)
+	f.progress(name, assignment)
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || !site.Progressing(reported[0].Result.Phase) {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if err := f.hub.Answer(f.ctx, reported[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if answered := f.handoff(name).Labels[AnsweredLabel]; answered != "true" {
+		t.Fatal("the stale progress result was not answered")
+	}
+	if reported, err := f.hub.Results(f.ctx); err != nil || len(reported) != 0 {
+		t.Fatalf("an answered progress result is still reported: %+v, %v", reported, err)
+	}
+	f.observe()
+	if observation := f.handoff(name).Status.Observation; observation != nil && observation.Progress != nil {
+		t.Fatalf("the cell still reports progress: %+v", observation.Progress)
 	}
 }

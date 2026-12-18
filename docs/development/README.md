@@ -23,13 +23,27 @@ caller-preserving allocation admission, replayable Milo event adapters, and
 production provider integration are not implemented.
 Inert [inventory-backed capacity registration](inventory-capacity-registration.md)
 now has a stateless caller-preserving admission service that checks live
-Devices, one capacity per Device through a Device-derived name, a Device
+Devices, one capacity per slot through a DeviceClaim-derived name, a Device
 lifecycle (`Active`, `Decommissioning`, terminal `Retired`), an opt-in Device
 deletion protection component that admits deletes only for Retired Devices or
 a deleting namespace, and a session-fenced default-namespace Device picker. It admits only Disabled/Retain records with cleaning explicitly
-unconfigured, and governs only capacity that carries the registration marker;
-synthetic, hand-made and legacy capacity and all capacity status writes are not
-routed to it. Deployment trust inputs and live Milo acceptance remain required.
+unconfigured, and governs every capacity write, status writes included; roots
+that create capacity without registration do not install it. Deployment trust
+inputs and live Milo acceptance remain required. Capacity named for its Device
+by earlier releases is removed before upgrading and registered again after;
+see [Upgrading from Device-named capacity](inventory-capacity-registration.md#upgrading-from-device-named-capacity).
+
+[Planned capacity](../enhancements/planned-capacity/README.md) is
+**implemented**. Staff register capacity for a rack slot before its server
+arrives, with no Device and an expected machine profile, and reserve it for a
+project. The reserved-only offering is published to that project, whose
+Machines are accepted, claim quota and wait with reason `AwaitingDelivery`,
+unbound. The capacity projector reports the slot's `Delivered` condition from
+the Devices recorded at its DeviceClaim. Staff attach the Device once, through
+the registration webhook, and enable the capacity as before; a waiting Machine
+then binds it. A DeviceClaim that capacity names cannot be deleted. The
+[enhancement](../enhancements/planned-capacity/README.md#implementation-history)
+lists what is not yet done.
 
 [Device custody and operations](device-custody.md) is **implemented** through
 Increment C, the cutover. Every mode allocates, installs and releases on
@@ -40,6 +54,18 @@ smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 (Increment D) are implemented, and both multi-plane runs verify them.
 The [power kind's control plane](device-custody.md#device-power-operations)
 is implemented on the same custody, and nothing creates power operations yet.
+[Management sessions](device-custody.md#device-management-sessions) are
+implemented on the same custody: the kind, the stop rule for stoppable kinds,
+the site's relay endpoint, the site worker, and progress results that publish
+a session's connection. The Fleet provider for Metal creates them for a
+customer's `MachineManagementSession`.
+
+The [server status summary](server-status.md) is **implemented and verified
+against envtest**: a read-only `ServerStatus` per physical server, written by
+the capacity projector's identity after each capacity pass, with the nine
+lifecycle stages, health with reasons, the next step and who holds the server.
+It is not yet verified in a live Milo environment, and the staff UI does not
+read it yet.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
@@ -63,6 +89,23 @@ Device's own credential and connect only to its approved TLS key.
 Redfish Interface Emulator and a lab-only libvirt adapter, and that run passes
 every phase on custody too. They are not qualified against a physical BMC or server, and the
 production manager does not use them.
+
+The [BMC session data path](bmc-session-datapath.md) is **implemented and
+tested in process**: the customer's connector, the session relay, the site
+gateway, and the virtual Redfish service it serves. A site with its
+[relay flags](../operations/bmc-session-relay.md) set runs it for each session,
+and `config/components/bmc-session-relay` packages the relay.
+
+The customer's [BMC management session API](bmc-management-sessions.md) is
+**implemented behind a flag and verified end to end** in the standalone smoke:
+`MachineManagementSession`, the session profiles on an offering, admission and
+status in fleet-manager with `--management-sessions`, the connection joined
+from the operation's progress and the site's relay endpoint, the session
+roles, and the connector's use of the API through datumctl or a kubeconfig.
+The smoke's `session` phase opens a session with the real connector, power
+cycles the simulated server, sets a one-time network boot, and deletes the
+Machine, which stops the session before the release's wipe. No physical site
+has served a session yet.
 
 Machine and Installation creator admission is **implemented** and not packaged in any root.
 Two webhooks that the registration server serves record the authenticated
@@ -138,8 +181,10 @@ The implemented alpha surface follows the current machine-allocation proposal:
 
 - consumer projects create `Machine` objects with required
   `machineClassRef`, `machineProfileRef`, and `locationRef` names;
-- provider projects publish `MachineCapacity` objects whose immutable
-  `deviceRef` names the separately owned physical inventory record;
+- provider projects publish `MachineCapacity` objects named for their
+  DeviceClaim, the rack slot, whose `deviceRef`, set at registration or once
+  by a later attach and then immutable, names the separately owned physical
+  inventory record;
 - Fleet owns `MachineAllocation` records in the provider project. Each is named
   `alloc-` and 16 hex characters of the SHA-256 of the consumer UID and
   the Machine UID, its spec is immutable, and `Released` is terminal; and
@@ -531,7 +576,10 @@ runs the custody coordinator loop and fixture discovery under its leader lease.
 It is event-driven: claim, class, profile, Machine, namespace, and deletion
 events route exact work; it adds no periodic re-sync. One synthetic Machine is
 exclusively bound, competing claims remain pending, release must complete before
-finalizer removal, and release wakes waiting claims for reuse. Public conditions
+finalizer removal, and release wakes waiting claims for reuse. Only the manager
+may remove that finalizer, and a Machine that disappears without a release is
+released anyway; see
+[Machine deletion and protection](device-custody.md#machine-deletion-and-protection). Public conditions
 say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
 caller-preserving authorization.
 
@@ -590,12 +638,83 @@ allocator selects again. An `Active` allocation that lost custody is not repaire
 
 Installation admission creates a `DeviceInstallation` named from the allocation
 and the Installation UID. The Installation's predecessor must be the Machine's
-current installation, and bootstrap data goes through the sealed store. Response-loss
+current installation, and bootstrap data goes through the sealed store. An
+Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
+conditions, for a condition that clears by itself: its MachineImage does not exist
+yet or is being deleted (`ImageNotFound`), the image's publication record is not
+written yet (`ImageNotEntitled`), the image-use check could not complete
+(`AuthorizationUnavailable`, retried with backoff), or the predecessor it names is
+an Installation of the same Machine that has not finished (`PredecessorInstalling`).
+A MachineImage event, a Machine event, the predecessor's status change or the
+result of another installation on the server wakes it. It fails for an
+outcome that cannot change: a withdrawn or incompatible image, a provider image
+or publication record that is being deleted, a denial, or a
+predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
 and only then returns the Device to `None`. The allocation, installations and
 wipes remain as the fence history. See [Cutover](device-custody.md#cutover-increment-c)
 for the gates, wipe steps and recovery.
+
+One Installation runs on a Machine at a time. While another has not ended, a
+new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
+follows that one). One asked for while its Machine is being deleted waits for
+the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
+
+- `machineUID`: the Machine it found under the name in `machineRef`. An
+  Installation may be created before its Machine. If the recorded Machine is
+  deleted and another takes its name, the Installation is refused
+  `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
+  Installation cannot be told apart from one the Installation was waiting for.
+- `predecessorUID`: the Installation that `expectedPredecessor` named, or
+  `None`. Another one created later under that name is not the predecessor,
+  and neither is one that failed under the name of the current installation.
+- `lastRunUID`: the last Installation that may have changed the server, or
+  `None`.
+
+Once another Installation may have changed the server since, a waiting one is
+refused, unless that other one is its predecessor. The reason is
+`PredecessorMismatch` if the other succeeded, and `PredecessorUnknown` if it
+failed without proof that it changed nothing. Only three failures are such
+proof: custody never admitted the operation, custody withdrew it before
+delivery, or no site process began it. A deadline, rejected evidence or any
+refusal by the site is not. After an unknown result the customer creates a new
+Installation, which may overwrite the server.
+
+Two Installations created at the same moment can both get a
+`DeviceInstallation`. Each records the last one that had run, and custody,
+which admits one at a time, refuses the one whose record is no longer true.
+`currentInstallationRef` names the last one that succeeded, in the order
+custody ran them. One made by an earlier Fleet whose Installation is gone has
+no name to show there. A request created more than the clock-skew margin after
+it finished may replace it.
+
+The Installation CRD must be updated before the manager: Fleet creates no
+operation until the API stores these fields, and the Installation waits
+(`MachineNotRecorded`).
+
+When Fleet cannot start an installation yet and tries again, the Installation is
+`Pending` with a reason: `SiteUnavailable`, `AddressUnavailable`, `ServerBusy`,
+or `InstallationDelayed` for anything else. The message never carries the
+underlying error, which can name an internal address; the manager logs it. Once
+the `DeviceInstallation` exists, the Installation reports it and keeps its
+resolved image, even if the Machine is deleted. While the operation waits for
+admission, the Installation says that it waits for the server, or a fixed
+sentence written for the customer; the operation's status says why. A refusal as
+`UnsupportedInstallation` says whether another image would help, or the provider
+must act first, and the manager logs the error.
+
+When an installation fails, the Installation has a fixed sentence for the
+operation's reason, never the operation's own message. It says what happened,
+what is known of the server's disks, and what the customer can do. "Nothing was
+installed" appears only when custody never admitted the operation or withdrew it
+before delivery. `Stale` does not count, because an older site can lack the
+record that it began. An installer code that comes before the first write says
+that this installation did not write the install disk, and a few codes, such as a
+checksum mismatch, have their own sentence. A reason or code that the manager
+does not know gets a general sentence. A test fails when a reason has none. An
+Installation that failed under an earlier manager keeps its old text. Staff
+[read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
@@ -603,6 +722,28 @@ coordinator is the only writer of custody and operation status. Provider health,
 availability and observation timestamps supplied to the library must come from a
 trusted, authenticated provider-status path; this increment does not establish
 that path.
+
+[Adopted capacity](device-custody.md#adopted-capacity) is **implemented and
+verified** by tests against a real API server with the simulator site, and by
+admission and CRD validation tests. A server already running a customer's
+workload is marked with `MachineCapacity.spec.adoption` and bound by a
+reserved-only Machine of its project, with no commissioning and no hardware
+effect from the marker through the bind. After the bind the customer powers,
+restarts and reinstalls it as any bound Machine, and Fleet starts nothing on
+it by itself; its network is not attached until the system that manages its
+switch ports hands them over. A reinstall needs an install target staff
+declared for the server, checked against discovery, and an Installation created after the bind: one that existed when the Machine was bound is refused. Its release always wipes, and it returns to
+the pool only through a commissioning that passes afterwards. No run at a site
+or on hardware has exercised any of this, and with two adopted servers in one
+project which Machine binds which server is not pinned.
+
+The [customer restart](device-custody.md#customer-power), `spec.restartRequest`,
+is **implemented and verified** by the same tests and by CRD and admission
+tests, for every Machine: each new value runs one `GracefulRestart` where
+discovery saw the BMC offer it, and one `ForceRestart` otherwise. The
+simulator proves the restart. No physical BMC has run a `GracefulRestart` for
+Fleet, and the Redfish worker treats it as it treats `ForceRestart`, which is
+not proven on hardware either for a customer request.
 
 ## Network lifecycle adapter
 
@@ -728,16 +869,17 @@ Each DeviceClaim is an observational installation claim with typed, immutable
 placement, and Cable records are the only topology authority; no move or
 replacement handover is automated. Records live in the provider project in
 Milo. `config/components/inventory` holds their CRDs, ProtectedResources, and
-the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`
-and `-discoverer` roles. `config/milo` and `config/milo-synthetic` include it;
+the `fleet.datumapis.com-inventory-viewer`, `-editor`, `-manager`, `-importer`,
+`-discoverer` and `-host-reporter` roles. `config/milo` and `config/milo-synthetic` include it;
 `config/inventory` and `config/standalone` install the CRDs only.
 
 Records carry no attribution fields: resource audit logs record who changed a
 record and `metadata.creationTimestamp` records when it was created. CEL requires
 a Device serial or system UUID, or the explicit `identity.unidentified` marker
 with a reason and neither, and keeps a Device's `claimRef` and identity immutable,
-rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint that is an
-`https` host and optional port, with no credentials, path, query, or fragment. Device status has one writer, read-only
+rejects duplicate or ambiguous MACs, and accepts only a BMC endpoint of the
+form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
+path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
 No metal role grants inventory access.
@@ -758,9 +900,56 @@ reservation, deletion safety, adoption or new hardware-effect path is establishe
 
 [Activity policies](activity-policies.md) are **implemented and tested
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
-so each change reads as a sentence with actor and reason. No Milo applies them
-yet, and Milo records Fleet's API groups without request bodies, so until infra
-changes both only the shorter sentences appear.
+so each change reads as a sentence with actor and reason. Deployments that
+record only audit metadata get shorter sentences without request details.
+
+## Boot endpoint windows
+
+The HTTPS boot endpoint keeps each install and burn-in window as a
+`BootWindow` object in the API of the cluster it runs in, with the window's
+plaintext values in a Secret beside it. This is **implemented and tested
+against an API server**, and `config/boot-https` deploys it: two replicas
+replaced one at a time, each serving every open window, each answering 503
+when it cannot be sure. An install in flight survives a rollout of the
+endpoint. The tests run the endpoint binary's own listeners as two processes
+over one API server: the process that opened a window stops, before or after
+the loader fetch, and the other serves the rest of the install; a process
+started while the API server is away answers 503 and serves once it is back.
+A replica told to stop serves a window while it is unready; a kernel
+download it cuts is fetched again by the rendered script from the other
+replica; an open is repeated and made across two replicas with different
+installers. Each process also serves the boot files of the builds its
+image carries: a window opened under the build before is served its loader,
+kernel, initrd and config by a process on the next build alone, a window is
+never served the kernel, initrd or config of another build, and an image no
+process holds is answered 503. A window's loader address always answers
+with a loader built for the window's boot root and address, and the window
+records which one it sent. An install whose worker is a build ahead of a
+replica still in service completes, with its requests alternating between
+the two and with every request of a step sent to the older replica for
+three minutes. The requests each image sends and the answers it depends
+on are pinned as files; see
+[compatibility between generations](https-install-contract.md#compatibility-between-generations).
+The image build that carries those files is tested for the first
+build, an image from before the layout, the limit and every mismatch. The
+site worker sends every call the endpoint could not answer
+again, and the handlers are tested with writes whose answers are lost, an
+API server that does not answer and a cache that is behind.
+
+Not established: the lab acceptance suites have not run since the change,
+including their new phase that restarts the endpoint mid-install, and no
+rollout has been observed on hardware or behind a real load balancer. No
+published image has carried an earlier build's files yet: the carrying
+build was run locally against images built here, with a stand-in loader,
+and the publish run's lookup of the previous image has run only against a
+stubbed registry. The rollout tests stand a connection-level balancer in
+front of real endpoint processes and run the rendered script in an
+interpreter of the commands it uses, with the loader's pauses read from the
+shipped loader script: no firmware and no iPXE ran them. What a rollout can
+still fail is listed under
+[what can still fail an install](../operations/https-install.md#what-can-still-fail-an-install).
+See
+[redeploying the endpoint](../operations/https-install.md#redeploying-the-endpoint).
 
 ## Build, test, and run
 
@@ -777,6 +966,56 @@ its job, because each skip here means a missing tool or envtest assets.
 Render, kustomize and script checks run in their own jobs. The documentation
 link check needs ripgrep and fails without it.
 
+A pull request also builds every published image without pushing it. Images
+and the Kustomize bundle are published only from `main` and from release tags;
+the [published artifacts](../../config/README.md#published-artifacts) section
+lists their tags. A release tag publishes only when its commit is on `main`:
+the publish workflows check this first and fail without publishing anything
+otherwise.
+
+`NOTICE` lists the licenses of the third-party Go modules in Fleet's binaries,
+of the pinned idrac_exporter and its Go modules, and of the npm packages in the
+portal plugins. A change to `go.mod`, a portal plugin's lockfile or the pinned
+idrac_exporter revision needs `task notice`, which runs `hack/notice.sh` with
+Go, jq and the plugins' pinned pnpm. CI fails a pull request whose `NOTICE`
+differs from a fresh generation, and a release tag with a stale `NOTICE`
+publishes nothing.
+
+Run it with a standard Go install. go-licenses fails to classify the standard
+library when `GOROOT` sits inside the module cache, which is where a toolchain
+Go downloads by itself lives.
+
+An npm package that ships no license file fails the script. Add its upstream
+license text, with the copyright line, as
+`hack/notice-licenses/<name>@<version>`, with `/` in the name written as `%`.
+The script also fails when a file there names no installed package version.
+
+The boot image carries its own notices in `/usr/share/doc/fleet-boot-https/`,
+outside the `/boot` tree it serves. The Dockerfile's `licenses` stage builds
+them from the image's own inputs with `hack/boot-https/collect-licenses`:
+`COMPONENTS.tsv` lists iPXE and every Debian package in the installer and
+burn-in images with its version, source package and licenses; `ipxe/` holds
+iPXE's license files, the source tree of the pinned commit and the loader's
+build inputs; `debian/` holds each package's copyright file, the license
+texts they refer to and `SOURCES.tsv`, the source package versions on the
+pinned Debian snapshot; `SOURCE-OFFER` is the written offer for the Debian
+sources; `NOTICE` is the file above. The stage fails the build, and so the
+publish, when a shipped package has no copyright file, a copyright file names
+a license text the image lacks, or iPXE's license files or source are missing.
+A copyright file that names a license text Debian never shipped goes in
+`build/boot-https/license-reference-exceptions` as package and file name;
+the stage also fails on an entry no copyright file needs.
+`hack/boot-https/test-collect-licenses.sh` tests these checks.
+
+An image also serves the boot files of earlier builds under
+`/boot/previous`, and carries each one's license folder from the image
+that built it under `previous/` in the same notices folder.
+`BOOT-FILES.tsv` there lists every file under `/boot` with the license
+folder that covers it, and `hack/boot-https/check-boot-notices` fails the
+build when a served boot file has no entry or its folder lacks its notices
+or source. See
+[boot files of earlier builds](../operations/https-boot-diagnostic.md#boot-files-of-earlier-builds).
+
 The manager's multi-project envtest test needs envtest binaries. CI installs
 them; locally, run:
 
@@ -786,6 +1025,11 @@ go test -race ./...
 ```
 
 `task test:envtest` runs the same command.
+
+Without `KUBEBUILDER_ASSETS`, every test that needs an API server skips itself,
+and `go test` still prints `ok` for the package. Add `-v` and look for
+`--- SKIP` before you count such a run as a pass. A `-run` filter that matches
+no test also prints `ok`, followed by `[no tests to run]`.
 
 `hack/validate-activity-policies.sh` checks the ActivityPolicies match their
 generator; `task activity:test` also runs their sentence tests in the pinned
@@ -800,7 +1044,7 @@ runtime_token_file=$(mktemp)
 chmod 600 "$runtime_token_file"
 openssl rand -hex 32 >"$runtime_token_file"
 cat >"$state_dir/enrollment.json" <<'JSON'
-{"default/server-example-001": {"bmcEndpoint": "https://[2001:db8::31]", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
+{"default/server-example-001": {"bmcEndpoint": "https://192.0.2.31:443", "systemUUID": "00000000-0000-4000-8000-000000000031", "bootMACAddress": "02:00:00:00:00:31", "bmcPublicKeySHA256": "3131313131313131313131313131313131313131313131313131313131313131", "disks": ["disk-0"]}}
 JSON
 go run ./cmd/fleet-simulator \
   --runtime-token-file="$runtime_token_file" \

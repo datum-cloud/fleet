@@ -142,6 +142,19 @@ func (c *Client) SetUserAgent(userAgent string) error {
 	return nil
 }
 
+func anonymousRegistryPath(p string) bool {
+	name, ok := strings.CutPrefix(p, "/registries/")
+	if !ok || !strings.HasSuffix(name, ".json") || strings.Contains(name, "..") || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func cleanPath(p string) (string, error) {
 	if (p != "/redfish/v1" && !strings.HasPrefix(p, "/redfish/v1/")) || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\ ") {
 		return "", fmt.Errorf("%w: unexpected resource path", ErrIdentity)
@@ -159,16 +172,39 @@ type guard struct {
 	next             http.RoundTripper
 }
 
+// CloseIdleConnections closes the transport's idle connections, so the
+// next request opens a new one and checks the pin again.
+func (g guard) CloseIdleConnections() {
+	if closer, ok := g.next.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+// CloseIdleConnections closes the client's idle connections. A long-lived
+// caller that replaces the client calls it on the old one, so no connection
+// to the BMC stays open behind it.
+func (c *Client) CloseIdleConnections() {
+	if c.config.HTTPClient != nil {
+		c.config.HTTPClient.CloseIdleConnections()
+	}
+}
+
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	u := r.URL
-	if _, err := cleanPath(u.Path); err != nil || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
+	allowed, _ := r.Context().Value(registryFetch{}).(bool)
+	anonymous := allowed && r.Method == http.MethodGet && u.RawQuery == "" && anonymousRegistryPath(u.Path)
+	if _, err := cleanPath(u.Path); (err != nil && !anonymous) || u.Scheme != g.scheme || u.Host != g.host || u.User != nil || u.Fragment != "" || (u.RawQuery != "" && r.Method != http.MethodGet) {
 		if r.Body != nil {
 			r.Body.Close()
 		}
 		return nil, fmt.Errorf("%w: unexpected resource path", ErrIdentity)
 	}
 	r = r.Clone(r.Context())
-	if g.authenticateRoot != nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
+	if anonymous {
+		r.Header.Del("Authorization")
+		r.Header.Del("X-Auth-Token")
+	}
+	if g.authenticateRoot != nil && r.Context().Value(anonymousRead{}) == nil && r.Method == http.MethodGet && strings.TrimSuffix(u.Path, "/") == "/redfish/v1" && r.Header.Get("Authorization") == "" {
 		g.authenticateRoot(r)
 	}
 	r.Header.Set("OData-Version", "4.0")
@@ -189,6 +225,12 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // bodyLimit raises the response bound for the requests of one context.
 type bodyLimit struct{}
+
+type registryFetch struct{}
+
+func withRegistryFetch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, registryFetch{}, true)
+}
 
 func withBodyLimit(ctx context.Context, limit int64) context.Context {
 	return context.WithValue(ctx, bodyLimit{}, limit)
@@ -249,8 +291,10 @@ func classify(err error) error {
 	}
 	// Transport failure, unreadable or oversized response, or a body gofish
 	// cannot decode as the expected schema.
-	return errors.New("redfish: transport failure or unreadable response")
+	return errTransport
 }
+
+var errTransport = errors.New("redfish: transport failure or unreadable response")
 
 // connect reads the service root once and binds the
 // stateless basic-auth client to each call's context.
@@ -292,6 +336,9 @@ type System struct {
 	noOnce       bool
 	qualifiedPXE bool
 	uefiOverride bool
+	// overrideModes is the BootSourceOverrideMode@Redfish.AllowableValues
+	// list, nil when the System reports none.
+	overrideModes []string
 }
 
 func (s System) ExplicitPXEOnce() bool { return s.qualifiedPXE }
@@ -313,6 +360,9 @@ type Power struct {
 	// reset. It is zero when the BMC reports none or an unreadable time.
 	LastResetTime time.Time `json:"lastResetTime,omitzero"`
 	etag          string
+	// mode is the BootSourceOverrideMode the System reports, sent back with
+	// a boot override: some BMCs refuse an override that omits it.
+	mode string
 }
 
 // resetAction holds the annotations gofish decodes into unexported fields.
@@ -432,6 +482,7 @@ func (c *Client) Identify(ctx context.Context, t Target) (System, error) {
 		sys.BootMode = "BIOS"
 	}
 	sys.uefiOverride = uefiOverride(string(s.Boot.BootSourceOverrideMode), raw.Boot.Modes)
+	sys.overrideModes = raw.Boot.Modes
 	return sys, nil
 }
 
@@ -451,7 +502,7 @@ func observe(api *gofish.APIClient, sys System) (Power, error) {
 	}
 	lastReset, _ := time.Parse(time.RFC3339, s.LastResetTime)
 	return Power{State: string(s.PowerState), OverrideEnabled: string(s.Boot.BootSourceOverrideEnabled),
-		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), LastResetTime: lastReset.UTC(), etag: s.ODataEtag}, nil
+		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), LastResetTime: lastReset.UTC(), etag: s.ODataEtag, mode: string(s.Boot.BootSourceOverrideMode)}, nil
 }
 
 // Observe reads the retained System again and re-checks its identity.
@@ -464,8 +515,8 @@ func (c *Client) Observe(ctx context.Context, sys System) (Power, error) {
 }
 
 // SetBootOnce observes the System, sends exactly one PATCH of the one-time
-// boot override (conditional on the observed ETag when the BMC provides one),
-// and reads it back. A refused precondition is returned, not retried.
+// boot override (conditional on the observed ETag when the BMC provides one,
+// and carrying the boot mode the System reports), and reads it back. A refused precondition is returned, not retried.
 func (c *Client) SetBootOnce(ctx context.Context, sys System, target string) error {
 	if !contains(sys.BootTargets, target) {
 		return fmt.Errorf("%w: boot override target %s", ErrUnsupported, target)
@@ -482,7 +533,14 @@ func (c *Client) SetBootOnce(ctx context.Context, sys System, target string) err
 	if before.etag != "" {
 		headers["If-Match"] = before.etag
 	}
-	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": map[string]string{"BootSourceOverrideTarget": target, "BootSourceOverrideEnabled": "Once"}}, headers)
+	boot := map[string]string{"BootSourceOverrideTarget": target, "BootSourceOverrideEnabled": "Once"}
+	// The System's own boot mode goes with the override, unchanged. Some
+	// BMCs, AMI MegaRAC among them, answer 400 to an override without it. A
+	// mode the System does not list as allowed is left out, as before.
+	if before.mode != "" && (sys.overrideModes == nil || contains(sys.overrideModes, before.mode)) {
+		boot["BootSourceOverrideMode"] = before.mode
+	}
+	resp, err := api.PatchWithHeaders(sys.Path, map[string]any{"Boot": boot}, headers)
 	schemas.DeferredCleanupHTTPResponse(resp)
 	if err != nil {
 		return classify(err)

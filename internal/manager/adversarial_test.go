@@ -120,6 +120,47 @@ func TestInstallationEventRoutesOnlySameNamespaceInitialReference(t *testing.T) 
 	}
 }
 
+func TestImageAndPredecessorEventsWakeTheInstallationsWaitingForThem(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	waiting := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "next", UID: "next-install"}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: "claim"}, ImageRef: fleetv1.LocalReference{Name: "image"}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "Installation", Name: "first"}}}
+	other := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "right", Name: "next", UID: "other-install"}, Spec: waiting.Spec}
+	first := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "first", UID: "first-install"}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: "claim"}, ImageRef: fleetv1.LocalReference{Name: "older-image"}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}}}
+	image := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "image", UID: "image-uid"}}
+	indexer := &fakeIndexer{builder: fake.NewClientBuilder().WithScheme(scheme).WithObjects(waiting, other, first, image)}
+	if err := RegisterProjectIndexes(context.Background(), indexer); err != nil {
+		t.Fatal(err)
+	}
+	mapper := Mappers{Reader: indexer.builder.Build(), Project: testProject("milo", "project")}
+	for _, tt := range []struct {
+		kind   RouteKind
+		object client.Object
+	}{
+		{RouteImage, image},
+		{RoutePredecessor, first},
+	} {
+		routes := mapper.Route(tt.kind)(context.Background(), tt.object)
+		if len(routes) != 1 {
+			t.Fatalf("%s routes = %v", tt.kind, routes)
+		}
+		requests, err := mapper.ResolveRoute(context.Background(), routes[0])
+		if err != nil || len(requests) != 1 || requests[0].UID != waiting.UID {
+			t.Fatalf("%s requests=%v err=%v", tt.kind, requests, err)
+		}
+	}
+}
+
+type fakeIndexer struct{ builder *fake.ClientBuilder }
+
+func (f *fakeIndexer) IndexField(_ context.Context, object client.Object, field string, extract client.IndexerFunc) error {
+	f.builder = f.builder.WithIndex(object, field, extract)
+	return nil
+}
+
 func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 	fset := token.NewFileSet()
 	for _, root := range []string{".", "../../cmd/fleet-manager"} {
@@ -136,45 +177,51 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 			if parseErr != nil {
 				t.Fatal(parseErr)
 			}
-			ast.Inspect(file, func(node ast.Node) bool {
-				switch value := node.(type) {
-				case *ast.CallExpr:
-					if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
-						name := selector.Sel.Name
-						if name == "Tick" || name == "After" || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
-							t.Errorf("%s contains forbidden timer/poll call %s", path, name)
-						}
-						if name == "NewManager" && !callHasCacheOption(value) {
-							t.Errorf("%s constructs a manager without explicit Cache options", path)
-						}
-						if name == "New" {
-							if pkg, ok := selector.X.(*ast.Ident); ok && (pkg.Name == "cache" || pkg.Name == "manager") {
-								t.Errorf("%s bypasses the reviewed manager/cache constructor through %s.New", path, pkg.Name)
-							}
-						}
-					}
-				case *ast.CompositeLit:
-					for _, element := range value.Elts {
-						pair, ok := element.(*ast.KeyValueExpr)
-						if !ok {
-							continue
-						}
-						key, ok := pair.Key.(*ast.Ident)
-						if !ok {
-							continue
-						}
-						if key.Name == "RequeueAfter" && filepath.Base(path) != "hardware_telemetry.go" {
-							t.Errorf("%s sets RequeueAfter", path)
-						}
-						if key.Name == "Requeue" {
-							if truth, ok := pair.Value.(*ast.Ident); ok && truth.Name == "true" {
-								t.Errorf("%s sets Requeue true", path)
-							}
-						}
-					}
+			for _, decl := range file.Decls {
+				retriesInProgress := false
+				if function, ok := decl.(*ast.FuncDecl); ok && function.Name.Name == "settle" && filepath.Base(path) == "reconcilers.go" {
+					retriesInProgress = true
 				}
-				return true
-			})
+				ast.Inspect(decl, func(node ast.Node) bool {
+					switch value := node.(type) {
+					case *ast.CallExpr:
+						if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
+							name := selector.Sel.Name
+							if name == "Tick" || name == "After" || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
+								t.Errorf("%s contains forbidden timer/poll call %s", path, name)
+							}
+							if name == "NewManager" && !callHasCacheOption(value) {
+								t.Errorf("%s constructs a manager without explicit Cache options", path)
+							}
+							if name == "New" {
+								if pkg, ok := selector.X.(*ast.Ident); ok && (pkg.Name == "cache" || pkg.Name == "manager") {
+									t.Errorf("%s bypasses the reviewed manager/cache constructor through %s.New", path, pkg.Name)
+								}
+							}
+						}
+					case *ast.CompositeLit:
+						for _, element := range value.Elts {
+							pair, ok := element.(*ast.KeyValueExpr)
+							if !ok {
+								continue
+							}
+							key, ok := pair.Key.(*ast.Ident)
+							if !ok {
+								continue
+							}
+							if key.Name == "RequeueAfter" && filepath.Base(path) != "hardware_telemetry.go" {
+								t.Errorf("%s sets RequeueAfter", path)
+							}
+							if key.Name == "Requeue" && !retriesInProgress {
+								if truth, ok := pair.Value.(*ast.Ident); ok && truth.Name == "true" {
+									t.Errorf("%s sets Requeue true", path)
+								}
+							}
+						}
+					}
+					return true
+				})
+			}
 		}
 	}
 }

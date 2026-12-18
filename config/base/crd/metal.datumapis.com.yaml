@@ -78,6 +78,10 @@ spec:
                         maxItems: 8
                         items: {type: string}
                       powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -166,6 +170,9 @@ spec:
     - {name: Policy, type: string, jsonPath: .spec.allocationPolicy}
     - {name: Location, type: string, jsonPath: .spec.locationRef.name}
     - {name: Reserved, type: string, jsonPath: .spec.reservedFor.name}
+    - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Delivered, type: string, jsonPath: '.status.conditions[?(@.type=="Delivered")].reason'}
+    - {name: Available, type: string, jsonPath: '.status.conditions[?(@.type=="Available")].status'}
     schema:
       openAPIV3Schema:
         type: object
@@ -175,18 +182,41 @@ spec:
           metadata: {type: object}
           spec:
             type: object
-            required: [deviceRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
+            required: [deviceClaimRef, allocationPolicy, cleaningPolicyRef, reclaimPolicy]
             x-kubernetes-validations:
-            - rule: >-
-                self.deviceRef == oldSelf.deviceRef
-              message: physical-device identity is immutable
+            - rule: self.deviceClaimRef == oldSelf.deviceClaimRef
+              message: deviceClaimRef is immutable; a capacity belongs to one slot
+            - rule: '!has(oldSelf.deviceRef) || (has(self.deviceRef) && self.deviceRef == oldSelf.deviceRef)'
+              message: deviceRef is set once; an attached Device can be neither changed nor cleared
+            - rule: has(self.deviceRef) || self.allocationPolicy == 'Disabled'
+              message: capacity with no Device is planned and must stay Disabled
+            - rule: has(self.deviceRef) || has(self.expectedMachineProfileRef)
+              message: expectedMachineProfileRef is required while no Device is attached
             - rule: self.cleaningPolicyRef.name != '' || self.allocationPolicy == 'Disabled'
               message: unconfigured cleaning policy is permitted only for Disabled records
+            - rule: '!has(self.adoption) || (has(self.deviceRef) && self.allocationPolicy == ''Disabled'' && (!has(self.reservationReleasePolicy) || self.reservationReleasePolicy == ''Retain''))'
+              message: adopted capacity has a Device, stays Disabled and keeps the Retain reservation release policy
             properties:
+              # The DeviceClaim, the planned slot, the capacity belongs to.
+              # The capacity name is derived from it.
+              deviceClaimRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # The Device attached to the slot. Unset means planned: never
+              # available supply and never Enabled. Set once, then immutable.
               deviceRef:
                 type: object
                 required: [name]
                 properties: {name: {type: string, minLength: 1}}
+              # What staff expect the slot's machine to satisfy; a
+              # declaration, not evidence.
+              expectedMachineProfileRef:
+                type: object
+                required: [name]
+                properties: {name: {type: string, minLength: 1, maxLength: 253}}
+              # Staff information only; never shown to a consumer.
+              expectedDelivery: {type: string, format: date}
               allocationPolicy: {type: string, enum: [Enabled, Disabled], default: Disabled}
               httpsInstall:
                 type: object
@@ -225,6 +255,36 @@ spec:
               # beside reservedFor so it is still read after the reservation
               # is cleared.
               reservationReleasePolicy: {type: string, enum: [Retain, Reclaim], default: Retain}
+              # Marks a reserved server already running the consumer's
+              # workload: a reserved-only Machine of the reserved Project
+              # binds it without commissioning and with no hardware effect.
+              # Registration admission sets the rest of the rules: a Project
+              # reservation, a resolving cleaning policy, and no allocation
+              # holding the capacity.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
           status:
             type: object
             properties:
@@ -284,6 +344,14 @@ spec:
                 (!has(self.creator) && !has(oldSelf.creator)) ||
                 (has(self.creator) && has(oldSelf.creator) && self.creator == oldSelf.creator)
               message: creator is immutable
+            # A new restart request takes the one power operation of its
+            # update, so a powerState changed in the same update would be
+            # dropped without a word.
+            - rule: >-
+                !has(self.restartRequest) ||
+                (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
+                (has(self.powerState) ? self.powerState : '') == (has(oldSelf.powerState) ? oldSelf.powerState : '')
+              message: ask for a restart and change powerState in separate updates; the restart takes the update's one power operation
             properties:
               creator:
                 type: object
@@ -298,17 +366,18 @@ spec:
               initialInstallationRef: {type: object, properties: {name: {type: string}}}
               networkInterfaces:
                 type: array
+                maxItems: 16
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
                 items:
                   type: object
                   required: [name, network]
                   properties:
-                    name: {type: string, minLength: 1}
+                    name: {type: string, minLength: 1, maxLength: 63}
                     network:
                       type: object
                       required: [name]
-                      properties: {namespace: {type: string}, name: {type: string}}
+                      properties: {namespace: {type: string, maxLength: 63}, name: {type: string, maxLength: 253}}
                     ipFamilies:
                       type: array
                       maxItems: 2
@@ -325,9 +394,11 @@ spec:
                           classRef:
                             type: object
                             required: [name]
-                            properties: {name: {type: string, minLength: 1}}
+                            properties: {name: {type: string, minLength: 1, maxLength: 63}}
                     reclaimPolicy: {type: string, enum: [Delete, Retain], default: Delete}
               powerState: {type: string, enum: ["On", "Off"]}
+              # Each new value asks for one restart of the server.
+              restartRequest: {type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'}
           status:
             type: object
             x-kubernetes-validations:
@@ -437,9 +508,21 @@ spec:
             - {rule: 'self == oldSelf', message: MachineAllocation identity and endpoints are immutable}
             # Every allocation pins its boot and install inputs, except one
             # marked allocation-only, which pins neither and an empty drive
-            # manifest.
-            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && has(self.targetDisks)'
-              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither
+            # manifest, and an adopted one, which pins target disks only with
+            # the HTTPS install target its capacity declares.
+            - rule: 'has(self.allocationOnly) && self.allocationOnly ? !has(self.bootInterface) && !has(self.targetDisks) : has(self.bootInterface) && (has(self.targetDisks) || has(self.adoption))'
+              message: an allocation pins a boot interface and target disks unless it is allocation-only, which pins neither, or adopted, which pins target disks only with an HTTPS install target
+            # An adopted allocation pins the drives its release wipes and no
+            # clean handoff: its disks hold its own consumer's workload. It
+            # installs only on a disk staff declared for the server, so it
+            # pins target disks exactly when it pins an HTTPS install target.
+            # The Machine generation it was bound at is not a rule here: an
+            # allocation stored before that field existed carries none, and
+            # any rule it fails would refuse its status and finalizer updates
+            # while it releases. The allocator binds a generation and the
+            # schema's minimum keeps it positive.
+            - rule: '!has(self.adoption) || (!(has(self.allocationOnly) && self.allocationOnly) && size(self.drives) > 0 && !has(self.cleanHandoff) && has(self.targetDisks) == has(self.httpsInstall))'
+              message: an adopted allocation pins at least one drive to wipe, no clean handoff, and target disks only with an HTTPS install target
             properties:
               # No spec holds an object UID. The allocation's name hashes the
               # consumer and Machine UIDs, and its labels record them.
@@ -506,6 +589,19 @@ spec:
                     required: [capacity]
                     properties:
                       capacity: {type: string, minLength: 1}
+                  # The offering's management access when Fleet allocated.
+                  access:
+                    type: object
+                    properties:
+                      consoleModes:
+                        type: array
+                        maxItems: 8
+                        items: {type: string}
+                      powerControl: {type: boolean}
+                      managementSessionProfiles:
+                        type: array
+                        maxItems: 3
+                        items: {type: string, enum: [Observe, Power, Boot]}
               hardware: {type: object, x-kubernetes-preserve-unknown-fields: true}
               authority:
                 type: object
@@ -599,6 +695,46 @@ spec:
                     capacityBytes: {type: integer, minimum: 0}
                     rule: {type: string, maxLength: 63}
               allocationOnly: {type: boolean}
+              # The capacity's adoption, pinned at allocation.
+              adoption:
+                type: object
+                required: [hardware]
+                properties:
+                  # Declared, not inspected: BMC discovery records no CPU or
+                  # memory. CPU and memory are required; the rest of the
+                  # hardware shape is optional.
+                  hardware:
+                    type: object
+                    required: [cpu, memory]
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      cpu:
+                        type: object
+                        required: [architecture, cores]
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          architecture: {type: string, minLength: 1, maxLength: 63}
+                          cores: {type: integer, format: int64, minimum: 1}
+                      memory:
+                        type: object
+                        required: [capacity]
+                        properties:
+                          capacity: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's generation and restart request when the
+              # allocation was made. That restart request asks for nothing.
+              # An adopted allocation serves powerState only once it differs
+              # from initialPowerState, whatever the generation.
+              machineGeneration: {type: integer, format: int64, minimum: 1}
+              initialRestartRequest: {type: string, minLength: 1, maxLength: 63}
+              # The Machine's powerState when the allocation was made. An
+              # adopted allocation serves powerState only once it differs.
+              initialPowerState: {type: string, enum: ["On", "Off"]}
+              # The Installations that named the Machine just before it was
+              # bound. An adopted allocation installs none of them.
+              installationsAtBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
               cleanHandoff:
                 type: object
                 required: [wipe, fence]
@@ -626,8 +762,27 @@ spec:
             x-kubernetes-validations:
             - rule: "!has(oldSelf.phase) || oldSelf.phase != 'Released' || self.phase == 'Released'"
               message: a released MachineAllocation is terminal
+            - rule: "!has(oldSelf.installationsSeenAfterBind) || (has(self.installationsSeenAfterBind) && self.installationsSeenAfterBind == oldSelf.installationsSeenAfterBind)"
+              message: installationsSeenAfterBind is written once
             properties:
               phase: {type: string, enum: [Pending, Active, Releasing, Released, Unknown]}
+              # The powerState a Machine carried when Fleet first read an
+              # adopted allocation that records no bind-time value, empty for
+              # none.
+              firstSeenPowerState: {type: string, enum: ["", "On", "Off"]}
+              # Set once the Machine's powerState differed from that value;
+              # the Machine's powerState is then the owner's request.
+              powerStateChanged: {type: boolean}
+              # The Installations that named an adopted allocation's Machine
+              # when Fleet first listed them after the allocation existed.
+              # An adopted allocation installs none of them. Written once.
+              installationsSeenAfterBind:
+                type: array
+                maxItems: 256
+                items: {type: string, minLength: 1, maxLength: 253}
+              # The newest restartRequest Fleet decided to serve, written
+              # before its operation is created.
+              lastRestartRequest: {type: string, minLength: 1, maxLength: 63}
               wipe:
                 type: object
                 required: [name, step]
@@ -739,6 +894,15 @@ spec:
             type: object
             properties:
               phase: {type: string}
+              machineUID:
+                type: string
+                description: The first Machine Fleet found under the name in machineRef. Fleet never installs on another Machine of that name for this Installation.
+              predecessorUID:
+                type: string
+                description: The Installation expectedPredecessor named when Fleet first resolved it, or None. Another one created later under that name is not the predecessor.
+              lastRunUID:
+                type: string
+                description: The last Installation that may have changed the Machine's server when Fleet first saw this one, or None.
               resolvedImage:
                 type: object
                 required: [name, digest]
@@ -746,6 +910,91 @@ spec:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
               completedAt: {type: string, format: date-time}
+              conditions:
+                type: array
+                items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machinemanagementsessions.metal.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: metal.datumapis.com
+  names: {kind: MachineManagementSession, listKind: MachineManagementSessionList, plural: machinemanagementsessions, singular: machinemanagementsession, shortNames: [mms]}
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources: {status: {}}
+    additionalPrinterColumns:
+    - {name: Machine, type: string, jsonPath: .spec.machineRef.name}
+    - {name: Profile, type: string, jsonPath: .spec.profile}
+    - {name: Phase, type: string, jsonPath: .status.phase}
+    - {name: Expires, type: string, jsonPath: .status.expiresAt}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion: {type: string}
+          kind: {type: string}
+          metadata: {type: object}
+          spec:
+            type: object
+            # A different Machine, profile, key or lifetime is a new session.
+            x-kubernetes-validations:
+            - {rule: 'self == oldSelf', message: a management session is immutable}
+            required: [machineRef, profile, clientPublicKey]
+            properties:
+              machineRef:
+                type: object
+                required: [name]
+                properties:
+                  name: {type: string, minLength: 1, maxLength: 253}
+              profile: {type: string, enum: [Observe, Power, Boot]}
+              # "ed25519:" and the standard base64 of 32 bytes.
+              clientPublicKey: {type: string, pattern: '^ed25519:[A-Za-z0-9+/]{43}=$'}
+              ttl:
+                type: string
+                default: 15m
+                x-kubernetes-validations:
+                - {rule: 'duration(self) >= duration("1m") && duration(self) <= duration("1h")', message: a session lasts from one minute to one hour}
+          status:
+            type: object
+            properties:
+              phase: {type: string, enum: [Pending, Ready, Ending, Ended]}
+              expiresAt: {type: string, format: date-time}
+              connection:
+                type: object
+                required: [relayURLs, routeID, gatewayPin]
+                properties:
+                  relayURLs:
+                    type: array
+                    minItems: 1
+                    maxItems: 8
+                    items: {type: string, minLength: 1, maxLength: 512}
+                  routeID: {type: string, pattern: '^[A-Za-z0-9_-]{16,128}$'}
+                  gatewayPin: {type: string, pattern: '^[a-f0-9]{64}$'}
+              result:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: {type: string, enum: [Succeeded, Failed, Cancelled]}
+                  reason: {type: string, maxLength: 128}
+                  message: {type: string, maxLength: 1024}
+                  endedAt: {type: string, format: date-time}
+                  steps:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [action, sentAt, proven]
+                      properties:
+                        action: {type: string, enum: ['On', ForceOff, ForceRestart, PowerCycle, BootOncePxe, BootOnceHdd]}
+                        sentAt: {type: string, format: date-time}
+                        proven: {type: boolean}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -793,10 +1042,9 @@ spec:
                 properties:
                   httpsInstall:
                     type: object
-                    required: [installerDigest, osReference]
+                    required: [osReference]
                     properties:
-                      installerDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
-                      osReference: {type: string, maxLength: 512, pattern: '^https://.+@sha256:[0-9a-f]{64}$'}
+                      osReference: {type: string, maxLength: 512, pattern: '^(https|gs)://.+@sha256:[0-9a-f]{64}$'}
                   family: {type: string, minLength: 1, maxLength: 63}
                   version: {type: string, minLength: 1, maxLength: 63}
                   architecture: {type: string, minLength: 1, maxLength: 63}

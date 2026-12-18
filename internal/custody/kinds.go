@@ -5,15 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/sealed"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -26,8 +29,6 @@ import (
 const (
 	// InstallationDeadline matches the Redfish executor's install bound.
 	InstallationDeadline = 40 * time.Minute
-	// WipeDeadline matches the Redfish executor's cleanup bound.
-	WipeDeadline = 40 * time.Minute
 )
 
 // Kind-specific refusal reasons.
@@ -90,18 +91,61 @@ var networkBootReasons = []Reason{{Name: ReasonBootInterfaceUnknown, RaisedBy: R
 // a kind with none is refused for good.
 func checkNetworkBoot(ctx context.Context, admission *Admission, kind, bootInterface string, network *ops.BootNetworkInput) *Refusal {
 	found := false
+	var named []string
 	for _, iface := range admission.Device.Spec.Interfaces {
-		if iface.Name == bootInterface && iface.MACAddress != "" {
+		if iface.MACAddress == "" {
+			continue
+		}
+		named = append(named, quoteBounded(iface.Name))
+		if iface.Name == bootInterface {
 			found = true
 		}
 	}
 	if !found {
-		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %q with a MAC address", bootInterface)
+		if len(named) == 0 {
+			return refuse(ReasonBootInterfaceUnknown, "the Device records no interface with a MAC address, so spec.bootInterface %s names none", quoteBounded(bootInterface))
+		}
+		return refuse(ReasonBootInterfaceUnknown, "the Device records no interface %s with a MAC address: spec.bootInterface names one of the Device's spec.interfaces, which with a MAC address are %s", quoteBounded(bootInterface), interfaceList(named))
 	}
 	if network == nil {
 		return nil
 	}
 	return checkAddressClaim(ctx, admission, kind, *network)
+}
+
+const (
+	maxListedInterfaces     = 8
+	maxListedInterfaceBytes = 620
+)
+
+func interfaceList(named []string) string {
+	var listed []string
+	size := 0
+	for _, name := range named {
+		if len(listed) == maxListedInterfaces || size+len(name) > maxListedInterfaceBytes {
+			break
+		}
+		listed = append(listed, name)
+		size += len(name) + len(", ")
+	}
+	if len(listed) == 0 {
+		return fmt.Sprintf("%d interfaces", len(named))
+	}
+	out := strings.Join(listed, ", ")
+	if rest := len(named) - len(listed); rest > 0 {
+		out += fmt.Sprintf(" and %d more", rest)
+	}
+	return out
+}
+
+const maxQuotedName = 72
+
+func quoteBounded(name string) string {
+	quoted := strconv.QuoteToASCII(name)
+	if len(quoted) > maxQuotedName {
+		return quoted[:maxQuotedName] + "..."
+	}
+	return quoted
 }
 
 // checkAddressClaim requires an operation's recorded address to still be
@@ -119,12 +163,17 @@ func checkAddressClaim(ctx context.Context, admission *Admission, kind string, n
 		refusal.Retry = true
 		return refusal
 	} else if err != nil {
-		return refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		refusal := refuse(ReasonBootAddressMismatch, "the boot address claim %s does not hold %s: %v", claim.Name, network.Address, err)
+		// Only an allocation's installation shows its message to a customer.
+		if installation, ok := admission.Operation.(*ops.DeviceInstallation); ok && allocationName(installation) != "" {
+			refusal.Detail, refusal.Message = refusal.Message, "the network address set aside for this installation is no longer reserved for it, so nothing was installed"
+		}
+		return refusal
 	}
 	return nil
 }
 
-const evidenceLimit = 4096
+const installationEvidenceLimit = 8 << 10
 
 var gv = ops.GroupVersion
 
@@ -188,6 +237,12 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "only a staff installation names a bootstrap Secret")
 				}
 			}
+			if installation.Spec.OverwriteMembersWithAbsentPartners && !serviceInstallation(installation) {
+				return refuse(ReasonServiceInstallInputs, "only a staff installation overwrites members whose partners are absent")
+			}
+			if refusal := AbsentPartnersNeedNetworkBoot(installation.Spec); refusal != nil {
+				return refusal
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal
@@ -211,13 +266,18 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
 				}
 				payload := &ops.SealedPayload{}
-				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); err != nil {
-					// Like every kind check, a read that fails refuses: the
-					// operation ends Failed and nothing is sent.
+				if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: reference.Ref}, payload); apierrors.IsNotFound(err) {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload cannot be read")
+				} else if err != nil {
+					return undecided(ReasonBootstrapUnavailable, "waiting: the sealed bootstrap payload could not be read: %v", err)
 				}
 				if sealed.Verify(payload, installation.Name, *reference) != nil {
 					return refuse(ReasonBootstrapUnavailable, "the sealed bootstrap payload does not match the operation")
+				}
+			}
+			if allocationName(installation) != "" {
+				if refusal := checkPredecessor(ctx, admission); refusal != nil {
+					return refusal
 				}
 			}
 			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
@@ -232,7 +292,7 @@ func DeviceInstallationKind() Kind {
 			return nil
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method)}
+			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method), SnapshotInstallOverwritten: InstallOverwrittenAccepted}
 			if admission.Operation.(*ops.DeviceInstallation).Spec.HTTPSInstall != nil && admission.Row.Creator == CreatorMetalProvider && admission.Row.Authority == AuthorityAllocation {
 				extra[SnapshotInstallationUID] = admission.Operation.GetLabels()[ops.LabelInstallationUID]
 			}
@@ -247,12 +307,18 @@ func DeviceInstallationKind() Kind {
 			return extra
 		},
 		Reasons: installationReasons(),
-		Evidence: StrictEvidence(evidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
+		Evidence: StrictEvidence(installationEvidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 			if err := validateVerifiedBootstrap(operation.(*ops.DeviceInstallation), evidence.InstallerVerifiedBootstrap); err != nil {
 				return err
 			}
 			if err := validateFirstBoot(evidence.FirstBoot); err != nil {
 				return err
+			}
+			if err := validateOverwrittenMembers(evidence.OverwrittenMembers); err != nil {
+				return err
+			}
+			if evidence.OverwriteMembersWithAbsentPartners && !operation.(*ops.DeviceInstallation).Spec.OverwriteMembersWithAbsentPartners {
+				return errors.New("the evidence records overwriteMembersWithAbsentPartners, which the installation did not set")
 			}
 			return validateSteps(evidence.Steps)
 		}),
@@ -280,6 +346,7 @@ func DeviceWipeKind() Kind {
 			return WipeName(allocationName(operation), operation.(*ops.DeviceWipe).Spec.Step)
 		},
 		Deadline:      WipeDeadline,
+		DeadlineFor:   wipeDeadline,
 		BootInterface: func(operation ops.Operation) string { return operation.(*ops.DeviceWipe).Spec.BootInterface },
 		Check: func(ctx context.Context, admission *Admission) *Refusal {
 			wipe := admission.Operation.(*ops.DeviceWipe)
@@ -292,16 +359,49 @@ func DeviceWipeKind() Kind {
 			if refusal := checkWipePlan(ctx, admission); refusal != nil {
 				return refusal
 			}
-			return uncleanableDrive(wipe)
-		},
-		Reasons: append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}}, networkBootReasons...), workerReasons...),
-		Evidence: StrictEvidence(evidenceLimit, func(_ ops.Operation, evidence *ops.WipeEvidence) error {
-			if len(evidence.WipedDisks) > 16 {
-				return errors.New("evidence records at most 16 disks")
+			if refusal := uncleanableDrive(wipe); refusal != nil {
+				return refusal
 			}
-			return validateSteps(evidence.Steps)
-		}),
+			return checkWipeTime(wipe)
+		},
+		SnapshotExtra: wipeSnapshot,
+		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
+		Evidence:      StrictEvidence(wipeEvidenceLimit, validateWipeEvidence),
+		// A wipe's success frees its server for the next holder, so it
+		// counts only with proof for each drive the wipe was admitted to
+		// clean.
+		EvidenceRequired: true,
+		ProvesSuccess:    TypedProof(proveWipe),
 	}
+}
+
+// proveWipe accepts a wipe's success only when its evidence proves the
+// admitted plan: the pinned policy's digest, at least one step, and each
+// planned drive by name, compared as sorted lists. A list of the right length
+// is not enough. The CRD already holds the plan to one drive or more and the
+// digest to a sha256 value, so a bare empty plan or digest is not checked
+// here. The clean handoff also refuses an empty plan. Evidence that names
+// drives by serial number, as every wipe of a physical server's does, must
+// prove each of them too.
+func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
+	wipe := operation.(*ops.DeviceWipe)
+	if evidence.PolicyDigest != wipe.Spec.Policy.Digest || len(evidence.Steps) == 0 {
+		return errors.New("the wipe's evidence is missing or for another policy")
+	}
+	names := make([]string, 0, len(wipe.Spec.Drives))
+	for _, drive := range wipe.Spec.Drives {
+		names = append(names, drive.Name)
+	}
+	wiped := slices.Clone(evidence.WipedDisks)
+	slices.Sort(names)
+	slices.Sort(wiped)
+	if !slices.Equal(names, wiped) {
+		return errors.New("the wipe's evidence does not account for every drive")
+	}
+	if len(evidence.Drives) != 0 {
+		return WipeProvesDrives(wipe, evidence)
+	}
+	return nil
 }
 
 // checkWipePlan admits a wipe only if its plan is exactly what the shared
@@ -317,6 +417,9 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	allocation := &metal.MachineAllocation{}
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: reference.Name}, allocation); err != nil {
 		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
+	}
+	if refusal := storageUnread(admission.Device, ReasonPlanMismatch); refusal != nil {
+		return refusal
 	}
 	pin := allocation.Spec.CleaningPolicy
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(admission.Device), nil)
@@ -348,12 +451,12 @@ func uncleanableDrive(wipe *ops.DeviceWipe) *Refusal {
 // for them.
 func DefaultRegistry() (*Registry, error) {
 	registry := NewRegistry()
-	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind()} {
+	for _, kind := range []Kind{DeviceInstallationKind(), DeviceWipeKind(), DevicePowerOperationKind(), DeviceCommissioningKind(), DeviceDiskWipeKind(), DeviceBMCResetKind(), DeviceManagementSessionKind()} {
 		if err := registry.Register(kind); err != nil {
 			return nil, err
 		}
 	}
-	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules()) {
+	for _, rule := range slices.Concat(DefaultRules(), CommissioningRules(), PowerRules(), DiskWipeRules(), BMCResetRules(), SessionRules()) {
 		if err := registry.AddRule(rule); err != nil {
 			return nil, err
 		}
