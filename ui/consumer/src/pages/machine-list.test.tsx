@@ -324,6 +324,30 @@ describe('MachineList', () => {
     expect(within(available).getByText('general-purpose-24c-128g')).toBeInTheDocument();
   });
 
+  it('suggests a machine name that deploys unchanged, and a new one on reopening', async () => {
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    const open = async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Deploy general-purpose-24c-128g from standard-metal in us-central-1' })
+      );
+      const form = await screen.findByTestId('fleet-plugin-deploy-form');
+      expect(form).toHaveTextContent("Also the server's hostname.");
+      return (within(form).getByRole('textbox') as HTMLInputElement).value;
+    };
+    const first = await open();
+    expect(first).toMatch(/^machine-[0-9a-hjkmnp-tv-z]{5}$/);
+    fireEvent.keyDown(screen.getByTestId('fleet-plugin-deploy-form'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('fleet-plugin-deploy-form')).toBeNull());
+    const second = await open();
+    expect(second).not.toBe(first);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    await waitFor(() =>
+      expect(createMock).toHaveBeenCalledWith(expect.objectContaining({ name: second }), expect.anything())
+    );
+  });
+
   it('deploys from a profile card with that profile chosen', async () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();

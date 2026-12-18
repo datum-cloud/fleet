@@ -972,6 +972,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		Spec: ops.DeviceInstallationSpec{
 			OperationEnvelope: a.envelope(allocation, a.ProviderCreator),
 			Image:             ops.ImageInput{Name: image.Name, Digest: image.Definition.Digest, FirmwareModes: slices.Clone(image.Definition.FirmwareModes)},
+			Hostname:          machineHostname(allocation.Spec.MachineRef.Name),
 			BootInterface:     allocation.Spec.BootInterface,
 			TargetDisks:       slices.Clone(allocation.Spec.TargetDisks),
 		},
@@ -986,6 +987,10 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
+		// One created before installations recorded a hostname has none.
+		if existing.Spec.Hostname == "" {
+			operation.Spec.Hostname = ""
+		}
 		return sameInstallation(operation, request.Bootstrap != nil, existing)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
@@ -1099,6 +1104,15 @@ func (a *Allocator) SkewMargin() time.Duration {
 		return custody.DefaultSkewMargin
 	}
 	return a.Custody.SkewMargin()
+}
+
+// machineHostname is the hostname a Machine's installations record: its
+// name, or none when the installer could not write that name as a hostname.
+func machineHostname(machine string) string {
+	if !httpsboot.ValidHostname(machine) {
+		return ""
+	}
+	return machine
 }
 
 // sameInstallation returns an existing installation only if it is the one

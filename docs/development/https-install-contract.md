@@ -461,11 +461,14 @@ the installer and the site worker.
 
 What uses them so far:
 
-- **`hostname`.** The worker sends the Device's name when every
-  dot-separated label of it is a valid hostname label, and sends none
-  otherwise. The installer writes it to the seed's `meta-data` as
-  `local-hostname`, a quoted YAML string. Without it, `meta-data` holds
-  `instance-id` only and the image's default hostname applies.
+- **`hostname`.** An installation for a customer's Machine records the
+  Machine's name, and the worker sends that. For a staff installation that
+  records no hostname, it sends the Device's name. It sends none when any
+  dot-separated label of the name is not a valid hostname label, and never
+  sends the Device's name for a customer's Machine. The installer writes it
+  to the seed's `meta-data` as `local-hostname`, a quoted YAML string.
+  Without it, `meta-data` holds `instance-id` only and the image's default
+  hostname applies.
 - **`report.expires`.** The installer copies it into
   `/etc/fleet/report.json` as `expires` when the config carries it. No
   worker sends it yet.
