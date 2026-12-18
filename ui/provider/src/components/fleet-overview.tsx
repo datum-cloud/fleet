@@ -404,7 +404,7 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
 function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: { code: string; name?: string }; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
   return (
     // A tinted band over the white body: the code and name with the status at the right, then the power or the hint, small and muted.
-    <CardHeader className="fleet-card-head">
+    <CardHeader className="fleet-card-head fleet-card-band">
       <div className="flex items-start gap-2">
         {/* The title opens the site's page: every server and every other device there. The code reads large, the name muted. */}
         <Text as="h3" className="fleet-card-title min-w-0" title={tooltip}>
@@ -469,7 +469,7 @@ function PowerLine({ facility }: { facility: FacilitySummary }) {
  */
 function CardFoot({ allTo, base }: { allTo?: string; base: string }) {
   return (
-    <CardFooter className="fleet-card-foot">
+    <CardFooter className="fleet-card-foot fleet-card-band">
       {allTo && <Link to={allTo}><Server aria-hidden="true" />{W.card.allServers}</Link>}
       <Link to={`${base}/inventory?kind=Rack`}><Rows3 aria-hidden="true" />{W.card.elevations}</Link>
       <Link to={`${base}/inventory?kind=PowerFeed`}><Zap aria-hidden="true" />{W.card.feedsLink}</Link>
@@ -505,7 +505,7 @@ function UnplacedCard({ items, linked }: { items: OverviewItem[]; linked: Linker
         <Text size="xs" textColor="muted">{W.card.unplacedHint}</Text>
       </CardHead>
       <div className="fleet-card-body flex flex-col"><ServerRows items={unplaced} scope={scope} linked={linked} site={W.card.unplaced} /></div>
-      <CardFooter className="fleet-card-foot">
+      <CardFooter className="fleet-card-foot fleet-card-band">
         <Link to={all.to}><Server aria-hidden="true" />{W.card.allServers}</Link>
       </CardFooter>
     </Card>

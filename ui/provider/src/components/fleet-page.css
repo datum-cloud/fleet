@@ -5,8 +5,19 @@
  * column, as is its plugin outlet, so the surface grows to fill the rest of
  * the window and no white shows below a short page.
  */
-.fleet-page-surface { flex:1 0 auto; min-height:100%; background:var(--muted); }
+.fleet-page-surface { flex:1 0 auto; min-height:100%; background:var(--card); }
 .dark .fleet-page-surface { background:var(--background); }
+
+/*
+ * On the white page a card stands out by a clear border, a shade stronger
+ * than --border, and a faint shadow; its tinted head and foot bands carry the
+ * structure. The band is the muted token in light; in dark, where muted is
+ * the card's own colour, a shade of the text over the card.
+ */
+.fleet-page-surface [data-slot="card"] { border-color:color-mix(in srgb, var(--foreground) 14%, var(--card)); box-shadow:0 1px 2px rgb(0 0 0 / 0.05); }
+.dark .fleet-page-surface [data-slot="card"] { box-shadow:none; }
+.fleet-card-band { background:var(--muted); }
+.dark .fleet-card-band { background:color-mix(in srgb, var(--foreground) 5%, var(--card)); }
 @media (min-width:640px) { .fleet-page-surface { padding:20px 28px 40px; } }
 
 /*
