@@ -3,11 +3,7 @@ name: activity-policies
 # the pinned activitytool image. hack/validate-activity-policies.sh, in the ci
 # workflow's harness job, checks the YAML matches its generator.
 on:
-  pull_request:
-    paths:
-      - config/milo/activity/**
-      - test/activity-policies/**
-      - .github/workflows/activity-policies.yml
+  workflow_call:
   push:
     branches: [main]
     paths:

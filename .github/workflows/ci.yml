@@ -318,3 +318,49 @@ jobs:
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
     - name: Run disposable standalone smoke
       run: ./hack/run-standalone-smoke.sh
+  # A pull request runs every one of these whatever it changes. A push to main
+  # runs them from their own triggers instead.
+  image-build:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/image-build.yml
+  notice:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/notice.yml
+  pnpm-policy:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/pnpm-policy.yaml
+  ui-plugins:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/ui-plugins.yml
+  activity-policies:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/activity-policies.yml
+  dhcp-isolated:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/dhcp-isolated.yml
+  # The one check a merge requires. It runs whatever the other jobs do, because
+  # GitHub counts a skipped required check as passed. Every job above is in its
+  # needs, and hack/validate-workflows.sh fails when one is missing.
+  required:
+    name: ci / Build and test
+    if: always() && github.event_name != 'push'
+    needs:
+    - go-test
+    - checks
+    - harness
+    - boot-https-root
+    - boot-https-build
+    - boot-https-image
+    - standalone-smoke
+    - image-build
+    - notice
+    - pnpm-policy
+    - ui-plugins
+    - activity-policies
+    - dhcp-isolated
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS" && jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS"

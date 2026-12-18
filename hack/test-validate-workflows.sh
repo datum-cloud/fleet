@@ -46,6 +46,19 @@ jobs:
       - uses: actions/checkout@$hash # v6
       - name: Local
         uses: ./.github/actions/local
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"
+  required:
+    name: ci / Build and test
+    if: always()
+    needs:
+    - test
+    - lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"
 WORKFLOW
 }
 write "$work/good"
@@ -75,6 +88,8 @@ refuses "two versions of the shared workflows" "more than one version" publish.y
 refuses "an action pinned by tag" "full commit hash" ci.yml "s/checkout@$hash/checkout@v6/"
 refuses "an action pinned by a short hash" "full commit hash" ci.yml "s/checkout@$hash/checkout@0000001/"
 refuses "a shared workflow on a branch" "full commit hash" publish.yml 's/publish-docker.yaml@v1.2.3/publish-docker.yaml@main/'
+refuses "a job the required check leaves out" "leaves out: lint" ci.yml '/^    - lint$/d'
+refuses "no required check" "no such job" ci.yml '/name: ci \/ Build and test/d'
 mkdir "$work/empty"
 if "$here/validate-workflows.sh" "$work/empty" >/dev/null 2>&1; then fail "a directory with no workflow passed"; fi
 echo "PASS validate-workflows: $case_n broken workflows refused"

@@ -8,7 +8,9 @@
 #     hand, and never on a pull request or a release event;
 #   - every use of the shared datum-cloud/actions workflows is at one
 #     version;
-#   - every other action is pinned by a full commit hash.
+#   - every other action is pinned by a full commit hash;
+#   - ci.yml has the job named `ci / Build and test`, which a merge requires,
+#     and that job needs every other job in the file.
 set -euo pipefail
 dir=${1:-$(cd "$(dirname "$0")/.." && pwd)/.github/workflows}
 failed=0
@@ -39,6 +41,20 @@ for workflow in "$dir"/*.yml "$dir"/*.yaml; do
     esac
   done < <(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' "$workflow" || true)
 done
+if [ -e "$dir/ci.yml" ]; then
+  unneeded=$(awk '
+    /^jobs:/ { jobs = 1; next }
+    /^[^[:space:]#]/ { jobs = 0 }
+    jobs && /^  [A-Za-z0-9_-]+:/ { job = $1; sub(/:.*/, "", job); seen[job] = 1; list = 0 }
+    jobs && /^    name: ci \/ Build and test$/ { required = job }
+    jobs && /^    [A-Za-z]/ { list = ($0 ~ /^    needs:$/) }
+    jobs && list && /^    +- / { needs[job "/" $2] = 1 }
+    END {
+      if (required == "") { print "(no such job)"; exit }
+      for (job in seen) if (job != required && !((required "/" job) in needs)) print job
+    }' "$dir/ci.yml" | sort | tr '\n' ' ')
+  [ -z "$unneeded" ] || bad "ci.yml: the job named \`ci / Build and test\` must need every other job, but leaves out: $unneeded"
+fi
 [ "$found" -gt 0 ] || bad "no workflow found in $dir"
 if [ -n "${versions-}" ]; then
   distinct=$(sort -u "$versions" | tr '\n' ' ')

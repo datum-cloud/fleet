@@ -11,11 +11,7 @@ name: Image build
 # not built here, because the ci workflow's boot-https-image job already
 # builds all of it for both platforms on every pull request.
 on:
-  pull_request:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  workflow_call:
 
 permissions:
   contents: read

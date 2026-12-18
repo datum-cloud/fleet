@@ -118,7 +118,7 @@ func writeValidationRepo(t *testing.T, workflow string) string {
 	files := map[string][]byte{
 		"Taskfile.yaml":                              []byte("version: '3'\n"),
 		".github/milo-acceptance-policy.json":        []byte(validGitHubPolicy),
-		".github/workflows/ci.yml":                   []byte("jobs:\n  validate:\n    steps:\n      - run: go run ./test/acceptance/milo/cmd validate --root .\n"),
+		".github/workflows/ci.yml":                   []byte("jobs:\n  validate:\n    steps:\n      - run: go run ./test/acceptance/milo/cmd validate --root .\n  required:\n    needs: [validate, lint]\n"),
 		".github/workflows/milo-acceptance.yml":      []byte(workflow),
 		"test/acceptance/milo/README.md":             []byte("acceptance\n"),
 		"test/acceptance/milo/github-environment.md": []byte("settings\n"),

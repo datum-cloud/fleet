@@ -570,6 +570,12 @@ its self-test:
 ./hack/boot-https/test-publish-inputs.sh
 ```
 
+A merge requires one check, `ci / Build and test`. It is the last job in
+`.github/workflows/ci.yml`, and it passes only when every other job there
+passes. `hack/validate-workflows.sh` also fails when a job in that file is
+missing from its `needs`. To add a check that a merge must pass, add a job to
+that file, or have it call a workflow of its own.
+
 The same workflow publishes the portal plugins as
 `ghcr.io/datum-cloud/fleet-consumer-ui-plugin` (cloud-portal) and
 `ghcr.io/datum-cloud/fleet-provider-ui-plugin` (staff-portal), and stamps their

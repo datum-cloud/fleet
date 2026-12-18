@@ -1,11 +1,6 @@
 name: Isolated DHCP consumer
 on:
-  pull_request:
-    paths:
-      - config/site/dhcp/isolated/**
-      - config/site/dhcp/isolated-example/**
-      - hack/dhcp/**
-      - .github/workflows/dhcp-isolated.yml
+  workflow_call:
   push:
     branches: [main]
     paths:

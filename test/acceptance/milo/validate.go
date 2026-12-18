@@ -193,7 +193,13 @@ func ValidateRepository(root string) error {
 }
 
 func validateCIWorkflow(body []byte) error {
-	var document workflowDocument
+	var document struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
 	if err := yaml.Unmarshal(body, &document); err != nil {
 		return fmt.Errorf("decode CI workflow: %w", err)
 	}
