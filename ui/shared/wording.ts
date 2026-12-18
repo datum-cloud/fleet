@@ -631,6 +631,40 @@ export const HOLDER_WORDS: Record<HolderKey, { staff: string; customer: null }> 
  * with the reason in `notBuilt`; the slice that builds each is named so the
  * reason goes away with it.
  */
+/**
+ * The Device page for a network, power or passive Device: the Server page's
+ * header and cards (SERVER_PAGE.cards), with these cards of its own.
+ */
+export const DEVICE_PAGE = {
+  actions: { label: 'Device actions', power: 'Power' },
+  health: {
+    fromBmc: 'From the BMC discovery conditions',
+    none: 'Fleet reads no health for this device',
+  },
+  ports: { title: 'Ports and cabling' },
+  outlets: {
+    title: 'Outlets and feeds',
+    port: 'Outlet or inlet',
+    type: 'Type',
+    powers: 'Connected to',
+    cable: 'Cable',
+    draw: 'Draw',
+    peersUnknown: 'Cable records cannot be read, so what each outlet connects to is unknown.',
+    noCables: 'No cable is recorded on any outlet or inlet.',
+  },
+  management: {
+    title: 'Management',
+    address: 'Management address',
+    providerHost: 'Provider host',
+    bmc: 'BMC',
+  },
+  records: {
+    device: 'Device',
+    model: 'Hardware model',
+    slot: 'Planned slot',
+  },
+} as const;
+
 export const SERVER_PAGE = {
   kind: 'Server',
   ladder: { label: 'Lifecycle stage', current: 'current stage', since: (age: string) => `since ${age}` },

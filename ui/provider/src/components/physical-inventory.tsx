@@ -8,6 +8,7 @@ import { serverHref } from '../lib/links';
 import { pluginBase } from './device-usage';
 import { ServerActions, serverDetail } from './server-page';
 import { ServerHeader } from './server-cards';
+import { DeviceHeader, deviceCardsDetail } from './device-page';
 import { isServerDevice } from '../lib/server-page';
 import { InventoryNavigation, sections, useReportInventoryCounts, type InventoryCounts } from './inventory-navigation';
 import {
@@ -26,7 +27,7 @@ import { catalogLabel } from '../lib/manufacturer-inventory';
 import { InventoryAccessState } from './inventory-access-state';
 import { InventoryManagement } from './inventory-management';
 import { DevicePlacementEdit } from './device-placement-edit';
-import { DevicePowerControl, usePowerTabCount } from './device-power';
+import { usePowerTabCount } from './device-power';
 import type { ManagedKind, ManagedRecord } from '../lib/inventory-management';
 import { InventoryReadAccessContext, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
 import { readFailure } from '../lib/failure';
@@ -239,7 +240,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       case 'Device': {
         const device = record as RawDevice;
         const base = deviceDetail(device, helpers, locationEditor, powerCount);
-        return selectedServer ? serverDetail(device, helpers, base, locationEditor) : base;
+        return selectedServer ? serverDetail(device, helpers, base, locationEditor) : deviceCardsDetail(device, helpers, base, locationEditor);
       }
       case 'DeviceClaim': return claimDetail(record as RawDeviceClaim, helpers);
       case 'Cable': return cableDetail(record as PhysicalRecord, helpers);
@@ -319,8 +320,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   if (unauthenticated) return <InventoryAccessState status={401} />;
   const view = selected ? detailView(selected, placementEditor) : undefined;
   const refresh = onRetry && <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh inventory" title="Refresh inventory" onClick={onRetry} icon={<RefreshCw size={16} aria-hidden="true" />} />;
-  const power = selectedDevice && <DevicePowerControl key={`${selectedNamespace}/${selectedName}`} device={selectedDevice} />;
-  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}{power}</>;
+  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}</>;
+  const back = href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`;
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>
     <section className="fleet-inventory" aria-label="Physical inventory">
@@ -328,7 +329,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       <div className="inventory-body">
           {inventory.issues?.[section.kind] ? <><InventoryDirectoryHeading section={section} /><InventoryToolbar section={section} onRetry={onRetry} management={management} /><InventoryAccessState status={inventory.issues[section.kind]!.status} onRetry={onRetry} /></> : selectedName !== null ? (
             <>
-              {selectedServer && selected ? <ServerHeader device={selectedServer} helpers={helpers} title={recordName(selected)} back={href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`} backLabel={section.title} actions={titleActions} headingRef={heading} />
+              {selectedServer && selected ? <ServerHeader device={selectedServer} helpers={helpers} title={recordName(selected)} back={back} backLabel={section.title} actions={titleActions} headingRef={heading} />
+              : selectedDevice && selected ? <DeviceHeader device={selectedDevice} helpers={helpers} title={recordName(selected)} back={back} backLabel={section.title} headingRef={heading} />
               : <div ref={heading} tabIndex={-1} className="inventory-record-header"><InventoryPageTitle title={selected ? recordName(selected) : 'Record not found'} category={section} directory={href(section.kind)} description={selected?.kind === 'Rack' ? <RackSummary rack={selected.record as PhysicalRecord} inventory={inventory} /> : view?.summary} actions={titleActions} /></div>}
               {selected?.kind === 'Rack' ? <RackDetail rack={selected.record as PhysicalRecord} inventory={inventory} /> : selected && view ? (
                 <>

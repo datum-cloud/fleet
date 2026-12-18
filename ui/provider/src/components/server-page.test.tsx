@@ -191,12 +191,14 @@ describe('Server page: cards below the top cards', () => {
 });
 
 describe('Device page for a Device that is not a server', () => {
-  it('keeps the plain Device page: no server header or cards, the Location tab', () => {
+  it('gets the device header and cards: no server cards, no tabs', () => {
     show('example-leaf-a01');
     expect(screen.queryByTestId('fleet-plugin-server-header')).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-server-cards')).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-server-actions')).toBeNull();
-    expect(within(screen.getByRole('tablist', { name: /details$/ })).getByRole('tab', { name: 'Location' })).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-device-header')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-device-cards')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).toBeNull();
   });
 });
 

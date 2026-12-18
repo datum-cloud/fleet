@@ -66,7 +66,7 @@ field or view.
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
    (always `default`), the UID and a per-record verification row are not
    shown. No page has a general History tab; it returns when an activity
-   timeline exists. A Device's Operations tab lists its power operations. The breadcrumb is the way back; there is no separate back link.
+   timeline exists. A Device's Recent operations card lists its operations. The breadcrumb is the way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -82,7 +82,8 @@ field or view.
    | Claim | Placement, expected hardware (its DeviceType, linked when readable), expected serial and registered devices. A registered device of another DeviceType, or of none, is red, with the reason as tooltip and accessible text. No lifecycle badge or registration count; the Planned connections tab appears only when the plan names Cables |
 
 3. **Secondary detail goes in tabs held in the URL** (`?tab=`), for example
-   a Device's Location and Hardware & management. Tabs hold
+   a Facility's Racks and Cables. A Device has cards instead (see
+   [Device page cards](#device-page-cards-implemented-in-the-ui)). Tabs hold
    only what the primary view does not already show. A tab label carries its count, or `?` when the collection is
    unreadable. A count that needs checking (`17+` when incomplete, `?` with a
    reason) is amber, with the reason as its tooltip and in the tab's
@@ -155,7 +156,7 @@ field or view.
 
 Write controls stay available but quiet: display-name editing and Refresh sit
 in the header actions, and reported-location correction is on the Device's
-Location tab. Their dialogs, task pages, dirty-dismiss confirmation and
+Location card. Their dialogs, task pages, dirty-dismiss confirmation and
 unknown-outcome handling are unchanged.
 
 The building blocks are in `ui/provider/src/components/inventory-record-layout.tsx`
@@ -821,7 +822,9 @@ picture of the device and a dense table of its components. Top to bottom:
    records are unavailable to you." There is no legend: each state is its
    glyph and words in place, and "· catalog unavailable" joins the count
    line when the catalog cannot be read.
-4. **Tabs:** Location and Hardware & management, below, then the
+4. **Cards:** the picture and table sit in a card of the Device's page, with
+   Identity, Location and the rest (see
+   [Device page cards](#device-page-cards-implemented-in-the-ui)), then the
    **Record** section.
 
 **MAC addresses.** A recorded network interface whose name matches a
@@ -832,7 +835,7 @@ in Hardware & management. Once BMC discovery has read the host NICs, a
 recorded MAC that no host NIC reports is amber, with "No host NIC reports
 this MAC address" as its tooltip and accessible text.
 
-**Installed hardware.** The Device header links directly to Hardware & management.
+**Installed hardware.** A server's Hardware card shows it.
 Capacity inventory comes only from `MachineCapacity.status.hardware`: exactly one
 capacity in the inventory namespace must reference this Device by name and its
 registration annotation must match the Device UID. A missing record or observation,
@@ -870,7 +873,10 @@ with the reason. So every Cable that names the Device appears in the table.
 
 The tabs carry no component counts or badges.
 
-The Device's tabs are **Location** and **Hardware & management**.
+The Device's tabs were **Location** and **Hardware & management**. Their
+facts are now on the Location card and, for a server, the BMC and discovery
+card; the Location card names placement, report, planned slot and depth
+as their own rows.
 Location states each fact once: **Placement** holds only
 the basis, units, height and face ("Reported · U2 · 1U · front"), because
 the header names the facility and rack and depth has its own fact; the
@@ -1133,7 +1139,8 @@ page (asset-clarity proposal §3 "The Server page", slice 6), laid out as a
 header and one column of cards. It keeps the Device page's URL
 (`inventory?kind=Device&record=…`). The proposal's own route,
 `/servers/<device>`, needs a new host page registration and is left for later.
-Non-server Devices keep the Device page.
+Network, power and passive Devices get the same header and cards, chosen by
+function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 
 - **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
   in `lib/server-page.ts`); see
@@ -1205,6 +1212,50 @@ and `server-page-history`.
   card reads the four operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
+
+### Device page cards (implemented in the UI)
+
+A Device that is not a server opens the Server page's layout: the same
+header and the same `SiteSection` cards, one card per topic, no tabs and no
+hint sentences (`components/device-page.tsx`). It shares the header, the
+Identity, Location and Recent operations cards and the collapsed cards with
+the Server page (`components/server-cards.tsx`).
+
+- **Header** (`DeviceHeader`). The name, a badge for the Device's function
+  (Network, Power or Passive), a lifecycle badge when the record is not
+  Active, and a health badge. Fleet reads health for these Devices only from
+  the BMC discovery conditions (Reachable, Authenticated, IdentityMatched),
+  so a Device without a BMC reads Unknown. Below, one muted line of model,
+  facility › rack › units and power state or draw. The one action is
+  **Power ▾**, shown only when the Device has a BMC.
+- **Cards by function.** The function is the Device's own, else its hardware
+  model's class (`effectiveFunction`). An unclassified Device gets every card
+  that has something to show.
+
+  | Function | Cards |
+  | --- | --- |
+  | Network | Identity, Location, Management, Ports and cabling, Recent operations |
+  | Power | Identity, Location, Management, Outlets and feeds, Recent operations |
+  | Passive | Identity, Location |
+
+  **Ports and cabling** is the Device page's picture and component table,
+  the Server page's Components and cabling card. **Outlets and feeds** lists
+  each inlet, then each outlet, with what its Cable reaches, linked, and the
+  draw when telemetry reports one (`portRows` in `lib/server-page.ts`). When
+  no outlet or inlet has a Cable, one line says so and the column is left
+  out. **Management** shows the management address and provider host and
+  appears only when one is recorded. **Recent operations** appears only when
+  the Device has operations.
+- **Missing values** read "Not recorded". A card with nothing to show is
+  left out.
+- **History and Records** are collapsed cards at the bottom, as on the
+  Server page. Records names the Device, its hardware model and its planned
+  slot.
+- **Issues.** A location issue's Review link goes to the Location card;
+  other issues have no link, since the tabs they pointed at are gone.
+
+`device-page.test.tsx` covers the header, the cards for each function, the
+collapsed cards and the issue links.
 
 ### Names
 

@@ -4,10 +4,10 @@
 // only lays the summary and the records out as the page's rows, so tests can
 // check them without rendering.
 
-import type { Device, ObservedNetworkInterface, PhysicalRecord } from '../../../shared/fleet-api';
+import type { Device, ObservedNetworkInterface, PhysicalComponent, PhysicalRecord } from '../../../shared/fleet-api';
 import { HOLDER_WORDS, SERVER_PAGE, STAGES, type StageKey, type StageWords } from '../../../shared/wording';
 import type { Inventory } from '../inventory';
-import { deviceConnections, interfaceAddresses, linkStateWords, peerName, type ConnectionLink } from './device-connections';
+import { cableName, deviceConnections, interfaceAddresses, linkStateWords, peerName, type ConnectionLink } from './device-connections';
 import { hostNics, linkState, speedWords, staleReason } from './device-discovery';
 import { feedCapacity, ratingWords } from './power-capacity';
 import { psuFeeds } from './power-paths';
@@ -165,6 +165,50 @@ export function uplinkRows(device: Device, inventory: Inventory): UplinkRow[] | 
       speed: speedWords(nic?.speedMbps) ?? WORDS.notReported,
       link: state?.label ?? WORDS.notReported,
       ...(state?.tone && { linkTone: 'warning' as const }),
+    };
+  });
+}
+
+// ---- A Device's ports, for the non-server Device page ----
+
+export interface PortRow {
+  componentID: string;
+  port: string;
+  type: PhysicalComponent['type'];
+  /** "leaf-a01 › swp3", or why no peer is known. */
+  peer: string;
+  /** The peer record to link to, a Device or a PowerFeed, when it is readable. */
+  peerRecord?: { kind: 'Device' | 'PowerFeed'; namespace?: string; name: string };
+  attention?: 'conflict' | 'none' | 'unavailable';
+  /** The Cable's own name, when one is recorded. */
+  cable?: string;
+  mac?: string;
+}
+
+/**
+ * One row per recorded component of the given types, with what its Cable
+ * reaches. Undefined when Cables cannot be read, so the page says peers are
+ * unknown rather than listing every port as uncabled.
+ */
+export function portRows(device: Device, inventory: Inventory, types: PhysicalComponent['type'][]): PortRow[] | undefined {
+  const connections = deviceConnections(device, inventory);
+  if (connections.cableAccess === 'denied') return undefined;
+  const macs = interfaceAddresses(device).byComponent;
+  const namespace = device.metadata.namespace;
+  return (device.spec.components ?? []).filter(component => types.includes(component.type)).map(component => {
+    const links = connections.links.filter(link => link.componentID === component.id);
+    const peer = peerWords(links);
+    const cabled = peer.attention ? undefined : links.find(link => link.state === 'cabled');
+    const far = cabled?.peer;
+    return {
+      componentID: component.id,
+      port: component.name,
+      type: component.type,
+      peer: peer.peer,
+      ...(peer.attention && { attention: peer.attention }),
+      ...(far?.name && (far.kind === 'Device' || far.kind === 'PowerFeed') && { peerRecord: { kind: far.kind, namespace, name: far.name } }),
+      ...(cabled?.cable && { cable: cableName(cabled.cable) }),
+      ...(macs.get(component.id) && { mac: macs.get(component.id) }),
     };
   });
 }
