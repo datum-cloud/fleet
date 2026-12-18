@@ -381,12 +381,22 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
     facilities: [...placement.facilities.values()],
     racks: (placement.records ?? []).filter((record) => record.kind === 'Rack').map((rack) => ({ name: rack.metadata.name, label: rack.metadata.name, facility: rack.spec.facilityRef?.name ?? '' })),
   }), [siteKey, tab, placement.facilities, placement.records]);
+  // A total is shown only once every collection it counts was read: a read still loading or denied leaves it out, never 0.
+  // Servers are the Devices, planned slots and hardware models joined to the sale records; a site's servers also need the placements that pin them to it.
+  const serversRead = !isLoading && !error && !!rows && (!!namespace || (devicesRead.loaded && !devicesRead.failed && !!slotsRead.records && !!modelsRead.types));
   const pageTotals = useMemo(() => {
-    if (!contextBarSlot || isLoading || error || !rows) return undefined;
-    if (fleetScope) return contextTotals({ sites: new Set(fleetScope.facilities.map(siteKeyOf)).size, racks: fleetScope.racks.length, servers: overviewItems.length });
-    if (site && pinned) return contextTotals({ racks: site.racks.length, servers: applyServerQuery(overviewItems, { view: 'all', facets: { facility: pinned }, group: 'none' }).length });
+    if (!contextBarSlot) return undefined;
+    if (fleetScope) return contextTotals({
+      ...(placement.read('Site', 'Facility') && { sites: new Set(fleetScope.facilities.map(siteKeyOf)).size }),
+      ...(placement.read('Rack') && { racks: fleetScope.racks.length }),
+      ...(serversRead && { servers: overviewItems.length }),
+    });
+    if (site && pinned) return contextTotals({
+      ...(placement.read('Site', 'Facility', 'Rack') && { racks: site.racks.length }),
+      ...(serversRead && placement.read('Site', 'Facility', 'Rack', 'DeviceClaim') && { servers: applyServerQuery(overviewItems, { view: 'all', facets: { facility: pinned }, group: 'none' }).length }),
+    });
     return undefined;
-  }, [contextBarSlot, isLoading, error, rows, fleetScope, overviewItems, site, pinned]);
+  }, [contextBarSlot, serversRead, fleetScope, overviewItems, site, pinned, placement.read]);
   // Site > Facility > Rack > Device. Units come from Inventory's placements; without the planned slots or the Devices they stay unknown.
   const racksByFacility = useMemo(() => {
     if (!site || !devicesRead.list || !modelsRead.types || !placement.records) return undefined;

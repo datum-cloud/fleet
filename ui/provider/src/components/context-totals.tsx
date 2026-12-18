@@ -22,13 +22,19 @@ export interface ContextTotal {
 
 const fmt = (value: number) => value.toLocaleString('en-US');
 
-/** The counts for a page: Total Sites (on the Sites page only), Total Racks and Total Servers. */
-export function contextTotals({ sites, racks, servers }: { sites?: number; racks: number; servers: number }): ContextTotal[] {
-  return [
-    ...(sites === undefined ? [] : [{ key: 'sites', label: W.totalSites, count: sites }]),
+/**
+ * The counts for a page: Total Sites (on the Sites page only), Total Racks and
+ * Total Servers. A count left undefined is unknown, because its collection is
+ * still loading or could not be read, and is left out rather than shown as 0.
+ * With none known there is nothing to show.
+ */
+export function contextTotals({ sites, racks, servers }: { sites?: number; racks?: number; servers?: number }): ContextTotal[] | undefined {
+  const totals = [
+    { key: 'sites', label: W.totalSites, count: sites },
     { key: 'racks', label: W.totalRacks, count: racks },
     { key: 'servers', label: W.totalServers, count: servers },
-  ];
+  ].flatMap((total) => (total.count === undefined ? [] : [{ ...total, count: total.count }]));
+  return totals.length ? totals : undefined;
 }
 
 /** The totals, rendered into the host's breadcrumb slot. */

@@ -5,7 +5,7 @@
 // Device carries, so a denied read never hides a server.
 
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -15,11 +15,14 @@ const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
 const PLURALS = { Site: 'sites', Facility: 'facilities', Rack: 'racks', DeviceType: 'devicetypes', PowerFeed: 'powerfeeds' } as const;
 
-export async function placementRecords(): Promise<{ records: PhysicalRecord[]; claims: DeviceClaim[]; failed: boolean }> {
+/** A collection the placement read lists: a physical record kind, or the installation plans. */
+export type PlacementCollection = keyof typeof PLURALS | 'DeviceClaim';
+
+export async function placementRecords(): Promise<{ records: PhysicalRecord[]; claims: DeviceClaim[]; failed: boolean; unread: PlacementCollection[] }> {
   if (USE_FIXTURES) {
     const fixture = (await fleetScale())?.physical ? undefined : (await import('./inventory-fixtures')).inventoryFixture;
     const records = (await fleetScale())?.physical ?? fixture!.physical;
-    return { records, claims: fixture?.claims ?? [], failed: false };
+    return { records, claims: fixture?.claims ?? [], failed: false, unread: [] };
   }
   const [claims, ...results] = await Promise.allSettled([
     fetchInventoryCollection<DeviceClaim>('deviceclaims'),
@@ -30,6 +33,8 @@ export async function placementRecords(): Promise<{ records: PhysicalRecord[]; c
     records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
     claims: claims.status === 'fulfilled' ? claims.value : [],
     failed: [claims, ...results].some((result) => result.status === 'rejected'),
+    unread: [['DeviceClaim', claims] as const, ...Object.keys(PLURALS).map((kind, i) => [kind as PlacementCollection, results[i]] as const)]
+      .flatMap(([kind, result]) => (result.status === 'rejected' ? [kind] : [])),
   };
 }
 
@@ -203,8 +208,12 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
   };
 }
 
-/** The placement records, read once; `failed` says some could not be read. */
-export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; records?: PhysicalRecord[]; loaded: boolean; failed: boolean } {
+/**
+ * The placement records, read once; `failed` says some could not be read.
+ * `read(...kinds)` is true once the read answered and every named collection
+ * in it was read, so a count over those collections is a real count.
+ */
+export function useServerPlacement(enabled: boolean): { placementOf: (device?: Device, hints?: PlacementHints) => ServerPlacement; facilities: Map<string, FacilitySummary>; records?: PhysicalRecord[]; loaded: boolean; failed: boolean; read: (...kinds: PlacementCollection[]) => boolean } {
   const read = useQuery({
     queryKey: [PLUGIN_ID, 'server-placement', PROVIDER_PROJECT, INVENTORY_NAMESPACE],
     queryFn: placementRecords,
@@ -215,5 +224,7 @@ export function useServerPlacement(enabled: boolean): { placementOf: (device?: D
   });
   const placementOf = useMemo(() => placementIndex(read.data?.records, read.data?.claims), [read.data]);
   const facilities = useMemo(() => facilitySummaries(read.data?.records), [read.data]);
-  return { placementOf, facilities, records: read.data?.records, loaded: !!read.data, failed: read.isError || !!read.data?.failed };
+  const data = read.data;
+  const readAll = useCallback((...kinds: PlacementCollection[]) => !!data && kinds.every((kind) => !data.unread.includes(kind)), [data]);
+  return { placementOf, facilities, records: data?.records, loaded: !!data, failed: read.isError || !!data?.failed, read: readAll };
 }

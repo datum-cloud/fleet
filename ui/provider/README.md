@@ -301,7 +301,12 @@ Machine reads **In use**; API phase names stay in popovers.
   gets the page's totals there as muted "Label: N" pairs
   (`components/context-totals.tsx`): on Sites, the fleet's Total Sites,
   Total Racks and Total Servers; on a site's page, that site's Total Racks
-  and Total Servers; on other pages, none. A host
+  and Total Servers; on other pages, none. A total shows only once every
+  collection it counts has been read: while one is loading, or when it is
+  denied, that total is left out rather than shown as 0. Sites need the Sites
+  and Facilities, racks the Racks, servers the Devices, planned slots and
+  hardware models, and a site's servers also every placement collection that
+  pins them to it. A host
   without the slot passes nothing, and Sites puts the fleet totals first, on a card of their own with
   when they were read at its right. The standalone harness puts the slot at
   the right of its page list. Then comes one control row, a full-width toolbar snug under the breadcrumb row on the card's colour with a hairline under it: View, Sort and Status as compact

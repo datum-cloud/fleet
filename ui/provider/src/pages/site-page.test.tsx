@@ -9,7 +9,7 @@ import { fleetScaleFixture, fleetScaleServerStatuses, FLEET_SCALE_PROJECT_LABELS
 import { toMachineCapacity, toMachineOffering } from '../types';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectOptions } from '../test/field-select';
@@ -288,6 +288,74 @@ describe('a site page', () => {
     expect(totals.sites).toBe(String(new Set(facilities.map(siteOf)).size));
     expect(totals.racks).toBe(String(fixture.physical.filter((r) => r.kind === 'Rack').length));
     expect(Number(totals.servers)).toBeGreaterThan(0);
+    slot.remove();
+  }, 60_000);
+
+  /** Answers the named collections with 403, or holds them unanswered until `release` is called. */
+  function withReads({ deny = [], hold = [] }: { deny?: string[]; hold?: string[] }) {
+    const answer = fetcher.getMockImplementation()!;
+    const held: (() => void)[] = [];
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (deny.some((plural) => url.includes(`/${plural}?`))) return Response.json({ error: 'forbidden' }, { status: 403 });
+      if (hold.some((plural) => url.includes(`/${plural}?`))) await new Promise<void>((resolve) => held.push(resolve));
+      return answer(input, init);
+    });
+    return { release: () => held.splice(0).forEach((resolve) => resolve()) };
+  }
+  const fleetSites = () => {
+    const sites = fixture.physical.filter((r) => r.kind === 'Site');
+    return new Set(fixture.physical.filter((r) => r.kind === 'Facility').map((r) => sites.find((site) => site.spec.facilityRefs?.some((ref) => ref.name === r.metadata.name))?.metadata.name ?? r.metadata.name)).size;
+  };
+  const fleetRacks = () => fixture.physical.filter((r) => r.kind === 'Rack').length;
+
+  it('leaves Total Sites and Total Racks out of the breadcrumb while the racks are loading, rather than showing 0', async () => {
+    const reads = withReads({ hold: ['racks'] });
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(BASE, slot);
+    // The servers are listed, but the planned slots read racks too, so no count is known yet and none is shown.
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(within(slot).queryByTestId('fleet-plugin-context-totals')).toBeNull();
+    reads.release();
+    await waitFor(() => expect(slotTotals(slot)).toEqual({ sites: String(fleetSites()), racks: String(fleetRacks()), servers: String(fixture.devices.length) }), { timeout: 10_000 });
+    slot.remove();
+  }, 60_000);
+
+  it('leaves Total Sites and Total Racks out of the breadcrumb when sites, facilities and racks are denied', async () => {
+    withReads({ deny: ['sites', 'facilities', 'racks'] });
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(BASE, slot);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-placement-unread')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(slotTotals(slot)).toHaveProperty('servers'), { timeout: 10_000 });
+    expect(Object.keys(slotTotals(slot))).toEqual(['servers']);
+    expect(slot).not.toHaveTextContent(/Total (Sites|Racks)/);
+    slot.remove();
+  }, 60_000);
+
+  it('keeps Total Sites but leaves Total Racks out when only racks are denied, and a site\'s page shows no rack or server total', async () => {
+    withReads({ deny: ['racks'] });
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(BASE, slot);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-placement-unread')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(slotTotals(slot)).toHaveProperty('servers'), { timeout: 10_000 });
+    expect(slotTotals(slot)).toEqual({ sites: String(fleetSites()), servers: String(fixture.devices.length) });
+    slot.remove();
+    cleanup();
+    // A site's servers are pinned to it through its racks, so without them neither count is known.
+    const siteSlot = document.body.appendChild(document.createElement('div'));
+    renderAt(`${BASE}/sites/example-site-central`, siteSlot);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-placement-unread')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(within(siteSlot).queryByTestId('fleet-plugin-context-totals')).toBeNull();
+    siteSlot.remove();
+  }, 60_000);
+
+  it('leaves Total Servers out of the breadcrumb when the Devices are denied', async () => {
+    withReads({ deny: ['devices'] });
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(BASE, slot);
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-capacity-devices-unread')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(slotTotals(slot)).toHaveProperty('racks'), { timeout: 10_000 });
+    expect(Object.keys(slotTotals(slot))).toEqual(['sites', 'racks']);
     slot.remove();
   }, 60_000);
 
