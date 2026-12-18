@@ -364,7 +364,8 @@ func ownedByDiagnostic(b redfish.BootSettings, uri string) bool {
 // ownedOverride reports a one-time UefiHttp override, pending or consumed by
 // firmware, in UEFI mode or in none: a BMC may report no mode, and the URI
 // the caller matches is what proves the override is the operation's. Only
-// the arm's own read-back requires UEFI.
+// the arm's own read-back requires UEFI. A consumed override keeps its
+// target on some BMCs and goes back to None, Cd, Pxe or Hdd on others.
 func ownedOverride(b redfish.BootSettings) bool {
 	if b.OverrideMode != "UEFI" && b.OverrideMode != "" {
 		return false
@@ -373,7 +374,7 @@ func ownedOverride(b redfish.BootSettings) bool {
 	case "Once":
 		return b.OverrideTarget == "UefiHttp"
 	case "Disabled":
-		return b.OverrideTarget == "UefiHttp" || b.OverrideTarget == "None" || b.OverrideTarget == ""
+		return slices.Contains([]string{"UefiHttp", "None", "", "Cd", "Pxe", "Hdd"}, b.OverrideTarget)
 	}
 	return false
 }

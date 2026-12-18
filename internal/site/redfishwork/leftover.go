@@ -11,6 +11,9 @@ import (
 
 const clearLeftoverSuffix = "-clear-leftover"
 
+const pendingOverride = "another boot override or HTTP boot URI is pending, and Fleet cannot show that it is its own, so it was left in place. " +
+	"If nobody needs it, set BootSourceOverrideEnabled to Disabled, BootSourceOverrideTarget to None and HttpBootUri to null or an empty string on the BMC, then try again"
+
 type leftoverPayload struct {
 	URI   string             `json:"uri"`
 	Style redfish.ClearStyle `json:"style"`
@@ -18,7 +21,7 @@ type leftoverPayload struct {
 
 func (k HTTPSInstall) leftover(b redfish.BootSettings) bool {
 	_, windowURL := bootURISecret(b.URI, k.BootURL)
-	return b.URIState == redfish.URIValue && windowURL && b.OverrideTarget == "UefiHttp" && ownedOverride(b)
+	return b.URIState == redfish.URIValue && windowURL && ownedOverride(b)
 }
 
 func (k HTTPSInstall) leftoverURI(stored string) string {

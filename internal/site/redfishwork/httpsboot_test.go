@@ -1,6 +1,7 @@
 package redfishwork
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -102,6 +103,7 @@ type diagBMC struct {
 	noETag                   bool
 	secureBoot               *bool
 	lateConsume              bool
+	consumedTarget           string
 	refuseOrder              string
 	// beforePatch and afterPatch run under the lock around each accepted
 	// or refused Boot PATCH, to inject another actor's writes.
@@ -326,7 +328,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				d.fw.post(d)
 			}
 			if once && !d.lateConsume {
-				d.set("Disabled", d.target, nil)
+				d.set("Disabled", cmp.Or(d.consumedTarget, d.target), nil)
 			}
 			firmware := d.firmware
 			d.mu.Unlock()
