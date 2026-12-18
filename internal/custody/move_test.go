@@ -60,6 +60,14 @@ func TestAnOperationWaitsUntilASiteServesTheDevice(t *testing.T) {
 			}
 			return e.wipe(device, allocation, 1)
 		},
+		"install": func(e *env, device *inventory.Device) ops.Operation {
+			allocation := "alloc-" + device.Name
+			e.allocation(device, allocation, metal.AllocationActive)
+			if err := e.coord.Claim(e.ctx, device.Name, device.UID, allocation); err != nil {
+				t.Fatal(err)
+			}
+			return e.installation(device, allocation, uid(702))
+		},
 		"BMC reset": func(e *env, device *inventory.Device) ops.Operation { return e.bmcReset(bmcResetSpec(device)) },
 	}
 	n := 1790

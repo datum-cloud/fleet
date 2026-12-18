@@ -56,3 +56,43 @@ func TestNoInstallationUntilTheSiteDeclaresItsMethods(t *testing.T) {
 		t.Fatalf("install = %v, %v", operation, err)
 	}
 }
+
+// unplaced is facility routing that has not placed the Device yet, as before
+// the first pass after a restart.
+type unplaced struct{ custody.Sites }
+
+func (unplaced) Serving(*inventory.Device) []string { return nil }
+
+func (unplaced) Unplaced(*inventory.Device) bool { return true }
+
+// unserved is static routing that gives the Device no site.
+type unserved struct{ unplaced }
+
+func (unserved) Unplaced(*inventory.Device) bool { return false }
+
+func TestAnUnplacedServerKeepsTheRequestWaiting(t *testing.T) {
+	e := startEnv(t)
+	e.server(1)
+	allocation, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := e.allocator.Sites
+	request := Installation{Image: image(), Installation: e.installation(1, "debian-12", "")}
+	for _, test := range []struct {
+		sites         custody.Sites
+		install, wipe error
+	}{{unplaced{placed}, ErrDeliveryUnknown, ErrDeliveryUnknown}, {unserved{unplaced{placed}}, ErrNoDeliveryMethod, ErrNoWipeMethod}} {
+		e.allocator.Sites = test.sites
+		if _, err := e.allocator.Install(e.ctx, allocation, request); !errors.Is(err, test.install) {
+			t.Errorf("%T: install = %v, want %v", test.sites, err, test.install)
+		}
+		if err := e.allocator.offersNetworkBoot(e.ctx, allocation); !errors.Is(err, test.wipe) {
+			t.Errorf("%T: wipe = %v, want %v", test.sites, err, test.wipe)
+		}
+	}
+	e.allocator.Sites = placed
+	if _, err := e.allocator.Install(e.ctx, allocation, request); err != nil {
+		t.Fatalf("install once placed = %v", err)
+	}
+}

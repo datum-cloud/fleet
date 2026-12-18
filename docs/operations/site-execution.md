@@ -223,6 +223,12 @@ stop goes to every cell that holds it, but if the Device has moved, the result
 is not recorded and the operation ends at its deadline. To avoid this, let every
 running operation end before you move a Device or list a new facility site.
 
+A manager rollback has the same cost. An earlier manager drops the recorded
+cell from custody it writes, and records none for what it admits. After you
+roll forward with `facilitySites` set, an operation admitted in between ends at
+its deadline unless its cell already received it. Let running operations end
+before you roll forward.
+
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,
 so a deployed file that still carries either must drop it before the manager
