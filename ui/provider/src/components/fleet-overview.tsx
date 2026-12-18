@@ -110,9 +110,12 @@ export function FleetOverview({
   listHref,
   choice,
   onChoose,
+  totals,
 }: {
   items: OverviewItem[];
   facilities: Map<string, FacilitySummary>;
+  /** What sits between the toolbar and the cards: the fleet totals card, on a host with no breadcrumb slot. */
+  totals?: ReactNode;
   /** All servers with these facets. */
   listHref: (facets: Facets, group?: ServerQuery['group']) => string;
   choice: OverviewChoice;
@@ -123,7 +126,7 @@ export function FleetOverview({
   const operations = useMemo(() => operationsOf(items), [items]);
   return (
     <div className="flex flex-col gap-3" data-testid="fleet-plugin-overview">
-      <Capacity items={items} facilities={facilities} linked={linked} choice={choice} onChoose={onChoose} />
+      <Capacity items={items} facilities={facilities} linked={linked} choice={choice} onChoose={onChoose} totals={totals} />
       {operations.length > 0 && <RunningNow operations={operations} linked={linked} />}
     </div>
   );
@@ -156,13 +159,13 @@ function SiteSearch({ site, onSearch }: { site: string; onSearch: (value: string
   );
 }
 
-function Capacity({ items, facilities, linked, choice, onChoose }: { items: OverviewItem[]; facilities: Map<string, FacilitySummary>; linked: Linker; choice: OverviewChoice; onChoose: (change: Partial<OverviewChoice>) => void }) {
+function Capacity({ items, facilities, linked, choice, onChoose, totals }: { items: OverviewItem[]; facilities: Map<string, FacilitySummary>; linked: Linker; choice: OverviewChoice; onChoose: (change: Partial<OverviewChoice>) => void; totals?: ReactNode }) {
   const cards = choice.view === 'cards';
   return (
     <section className="fleet-overview-capacity flex flex-col gap-3" aria-labelledby="fleet-plugin-overview-capacity-heading" data-testid="fleet-plugin-overview-capacity">
       {/* Between the page's h1 and the cards' h3s; the cards need no visible title over them. */}
       <h2 id="fleet-plugin-overview-capacity-heading" className="sr-only">{W.capacity}</h2>
-      {/* View, Sort, Status and a search, as the reference's control row. Sort, Status and search choose cards; the table picks its rows. */}
+      {/* View, Sort, Status and a search, as the reference's toolbar under the breadcrumb. Sort, Status and search choose cards; the table picks its rows. */}
       <div className="fleet-overview-controls" data-testid="fleet-plugin-overview-controls">
         <Choice label={W.view} value={choice.view} options={[{ value: 'cards', label: W.cards }, { value: 'table', label: W.table }]} onChange={(view) => onChoose({ view })} />
         {cards ? <>
@@ -173,6 +176,7 @@ function Capacity({ items, facilities, linked, choice, onChoose }: { items: Over
           <Choice label={W.by} value={choice.rows} options={[{ value: 'facility', label: W.bySite }, { value: 'model', label: W.byModel }, { value: 'offering', label: W.byOffering }]} onChange={(rows) => onChoose({ rows })} />
         )}
       </div>
+      {totals}
       {cards
         ? <FacilityCards items={items} facilities={facilities} linked={linked} choice={choice} />
         : <Card className="min-w-0 gap-0 overflow-hidden rounded-md py-0 shadow-none"><CapacityTable items={items} facilities={facilities} linked={linked} rows={choice.rows} /></Card>}

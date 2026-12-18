@@ -304,7 +304,7 @@ Machine reads **In use**; API phase names stay in popovers.
   and Total Servers; on other pages, none. A host
   without the slot passes nothing, and Sites puts the fleet totals first, on a card of their own with
   when they were read at its right. The standalone harness puts the slot at
-  the right of its page list. Then comes one control row: View, Sort and Status as compact
+  the right of its page list. Then comes one control row, a full-width toolbar snug under the breadcrumb row on the card's colour with a hairline under it: View, Sort and Status as compact
   selects and a plain datum-ui search input, kept in the address as
   `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
   as a grid of compact cards (or, with `overview=table`, a table by site,

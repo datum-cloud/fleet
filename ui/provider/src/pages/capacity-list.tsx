@@ -464,7 +464,6 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       )}
       {/* The totals first, just under the breadcrumb, as the reference's totals line: the fleet's on Overview, servers by stage on All servers. */}
       {contextBarSlot && pageTotals && <ContextTotals slot={contextBarSlot} totals={pageTotals} />}
-      {!contextBarSlot && !isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && !siteKey && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
 
@@ -508,7 +507,9 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       )}
 
       {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && (
-        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview} />
+        <FleetOverview items={overviewItems} facilities={placement.facilities} listHref={listHref} choice={overviewChoice} onChoose={chooseOverview}
+          // A host without the breadcrumb slot gets the fleet totals on a card, under the toolbar.
+          totals={contextBarSlot ? undefined : <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />} />
       )}
 
       {(!siteKey || site) && !isLoading && !error && rows && rows.length > 0 && tab === 'all' && shown && facetLists && counts && (siteKey
