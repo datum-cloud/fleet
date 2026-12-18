@@ -84,6 +84,34 @@ func TestHTTPSInstallClearsALeftoverOverrideOfFleets(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallClearsAConsumedOverrideTheBMCReset(t *testing.T) {
+	for _, target := range []string{"None", "", "Cd", "Pxe", "Hdd"} {
+		t.Run("target "+target, func(t *testing.T) {
+			r := newInstallRun(t)
+			uri, _ := leftoverURI(t, "192.0.2.200")
+			r.bmc.leaveOverride(t, uri)
+			r.bmc.target = target
+			result, _ := r.run(t)
+			if _, state := leftoverJournaled(t, r.runner.Store, stepInstallRecord+clearLeftoverSuffix); result.Phase != ops.PhaseSucceeded || state != site.StepDone || !r.restored() {
+				t.Fatalf("%+v, clearing %s", result, state)
+			}
+		})
+	}
+}
+
+func TestHTTPSInstallRestoresAnOverrideTheBMCResetAfterTheBoot(t *testing.T) {
+	for _, target := range []string{"None", "Cd", "Pxe", "Hdd"} {
+		t.Run(target, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.consumedTarget = target
+			result, _ := r.run(t)
+			if patches, _ := r.bootRequests(); result.Phase != ops.PhaseSucceeded || len(patches) != 2 || !r.restored() {
+				t.Fatalf("%+v after patches %v", result, patches)
+			}
+		})
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -98,19 +126,22 @@ func TestHTTPSInstallStillRefusesAnotherBootOverride(t *testing.T) {
 	own, secret := leftoverURI(t, "192.0.2.200")
 	ownPath := httpsboot.BootSecretPath(secret)
 	for name, leave := range map[string]func(*installRun){
-		"another endpoint": func(r *installRun) { r.bmc.leaveOverride(t, foreign) },
-		"another path":     func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200/boot/v1/other.efi") },
-		"another target": func(r *installRun) {
-			own, _ := leftoverURI(t, "192.0.2.200")
-			r.bmc.leaveOverride(t, own)
-			r.bmc.target = "None"
-		},
-		"armed for another boot": func(r *installRun) { r.bmc.leaveOverride(t, foreign); r.bmc.enabled = "Once" },
-		"continuous":             func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.enabled = "Continuous" },
-		"legacy mode":            func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.mode = "Legacy" },
-		"another port":           func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200:8443"+ownPath) },
-		"a trailing dot":         func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200."+ownPath) },
-		"userinfo":               func(r *installRun) { r.bmc.leaveOverride(t, "https://user@192.0.2.200"+ownPath) },
+		"another endpoint":         func(r *installRun) { r.bmc.leaveOverride(t, foreign) },
+		"another path":             func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200/boot/v1/other.efi") },
+		"a consumed setup boot":    func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.target = "BiosSetup" },
+		"a consumed USB boot":      func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.target = "Usb" },
+		"a person's network boot":  func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.enabled, r.bmc.target = "Once", "Pxe" },
+		"a person's disk boot":     func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.enabled, r.bmc.target = "Once", "Hdd" },
+		"armed with no target":     func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.enabled, r.bmc.target = "Once", "None" },
+		"another endpoint, reset":  func(r *installRun) { r.bmc.leaveOverride(t, foreign); r.bmc.target = "Pxe" },
+		"the public loader, reset": func(r *installRun) { r.bmc.leaveOverride(t, installBootURL.URL); r.bmc.target = "None" },
+		"a target with no URI":     func(r *installRun) { r.bmc.set("Disabled", "UefiHttp", nil) },
+		"armed for another boot":   func(r *installRun) { r.bmc.leaveOverride(t, foreign); r.bmc.enabled = "Once" },
+		"continuous":               func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.enabled = "Continuous" },
+		"legacy mode":              func(r *installRun) { r.bmc.leaveOverride(t, own); r.bmc.mode = "Legacy" },
+		"another port":             func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200:8443"+ownPath) },
+		"a trailing dot":           func(r *installRun) { r.bmc.leaveOverride(t, "https://192.0.2.200."+ownPath) },
+		"userinfo":                 func(r *installRun) { r.bmc.leaveOverride(t, "https://user@192.0.2.200"+ownPath) },
 		"a percent-encoded path": func(r *installRun) {
 			r.bmc.leaveOverride(t, "https://192.0.2.200"+strings.Replace(ownPath, "/b/", "/%62/", 1))
 		},
@@ -124,7 +155,8 @@ func TestHTTPSInstallStillRefusesAnotherBootOverride(t *testing.T) {
 			leave(r)
 			result, _ := r.run(t)
 			patches, resets := r.bootRequests()
-			if result.Phase != ops.PhaseFailed || (result.Reason != ReasonUnsupportedTarget && name != "legacy mode") || len(patches) != 0 || len(resets) != 0 || strings.Contains(result.Message, "Fleet cleared") {
+			if result.Phase != ops.PhaseFailed || (result.Reason != ReasonUnsupportedTarget && name != "legacy mode") || len(patches) != 0 || len(resets) != 0 || strings.Contains(result.Message, "Fleet cleared") ||
+				(name != "legacy mode" && result.Message != pendingOverride) {
 				t.Fatalf("%+v after patches %v and resets %v", result, patches, resets)
 			}
 		})

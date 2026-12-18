@@ -627,15 +627,19 @@ and the server off.
 without its cleanup can leave its HTTP boot URI and override on the server.
 Before an install, a disk wipe or a burn-in reads anything else, it looks for
 one of Fleet's own: an `HttpBootUri` that is a loader URL of this site's boot
-endpoint, of any window, with the target `UefiHttp`, armed or consumed. It
-clears it with the same PATCH the restore sends, guarded by the ETag of that
-read, and journals `install-clear-leftover` (`diskwipe-` or `netburnin-` for
-the other two) with the old URI, its boot secret left out. The run's result
-message says that the override was cleared, and when, whether the run then
-succeeds or fails. A URI anywhere else, or
-another target, is still refused as before. When the BMC refuses the clear,
-the run fails with nothing else sent: no window, no enrollment and no power
-action.
+endpoint, of any window, with a one-time override that is armed with the
+target `UefiHttp`, or consumed. A consumed override reads `Disabled`, with the
+target `UefiHttp`, or with `None`, no target, `Cd`, `Pxe` or `Hdd` on a BMC
+that resets it after the boot. The boot secret in the URI shows that Fleet set
+it. The run clears the override with the same PATCH the restore sends, guarded
+by the ETag of that read, and journals `install-clear-leftover` (`diskwipe-`
+or `netburnin-` for the other two) with the old URI, its boot secret left out.
+The run's result message says that the override was cleared, and when, whether
+the run then succeeds or fails. A URI anywhere else, another target such as
+`BiosSetup`, or an override armed for anything but `UefiHttp` is still
+refused, and the refusal names the three settings to clear by hand. When the
+BMC refuses the clear, the run fails with nothing else sent: no window, no
+enrollment and no power action.
 
 On any failure after the window opens, the site closes the window. If it
 armed the override and the restore is not done, it sends the restore again,
