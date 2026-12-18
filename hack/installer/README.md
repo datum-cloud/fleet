@@ -124,7 +124,8 @@ In order, and before anything is written:
      its partitions, or when it belongs to no volume group. If one is on
      another device, it refuses `target-disk-member` naming that device,
      its NVMe serial and the volume group. If one is on no device it can
-     see, or no metadata names the volume group, it refuses too.
+     see, or no metadata names the volume group, it refuses too, unless the
+     installation opted in to absent partners, below.
    - **md RAID.** It reads the member's superblock (0.90, 1.0, 1.1 or
      1.2), and every other device's. The member is overwritten when no
      other device carries the array's UUID and the target holds every
@@ -132,10 +133,29 @@ In order, and before anything is written:
      count is the newest on the target fill a slot, so a leg that was
      failed and replaced cannot stand in for its replacement. A member of the array on another device is
      refused, naming that device and its NVMe serial. A degraded array whose
-     missing members are on no device it can see is refused as well. A
+     missing members are on no device it can see is refused as well, unless
+     the installation opted in to absent partners, below. A
      physical volume inside the array's data area is then traced as LVM
      above, so a volume group that spans the array and another disk is
      refused.
+   - **Absent partners.** A staff installation can set
+     `spec.overwriteMembersWithAbsentPartners`, which reaches the installer
+     as `targetDisk.overwriteMembersWithAbsentPartners` in `config.json`.
+     With it, a member whose other members are on no device the installer
+     can see is overwritten: an md member of a degraded array, whatever the
+     generations on the target, and a physical volume whose volume group
+     names physical volumes that are on no visible device. A member with a
+     partner on another visible device is still refused, naming that
+     device. A physical volume whose volume group's metadata is on no
+     visible device is still refused: with no metadata, the installer
+     cannot tell which visible physical volumes share its group. Without
+     the opt-in, every refusal above stands, and its message names the
+     opt-in where the opt-in would change it. An allocation's installation
+     cannot set it: the API server, admission and the site worker each
+     refuse it. The installation's evidence records
+     `overwriteMembersWithAbsentPartners: true` when it was set. Use it
+     only when the server's other disks have been wiped or removed, since
+     the installer cannot tell a missing disk from a disk that is gone.
    - **In use.** Anything active, mounted, held or open is refused as
      before: an active LV or an assembled array stacks a device on the
      partition, which lsblk shows (`target-disk-in-use`), and the write

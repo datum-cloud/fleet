@@ -306,8 +306,9 @@ type BootstrapConfig struct {
 
 // TargetDiskConfig names the one disk the installer writes.
 type TargetDiskConfig struct {
-	Serial   string `json:"serial"`
-	MinBytes int64  `json:"minBytes"`
+	Serial                             string `json:"serial"`
+	MinBytes                           int64  `json:"minBytes"`
+	OverwriteMembersWithAbsentPartners bool   `json:"overwriteMembersWithAbsentPartners,omitempty"`
 }
 
 // ImageConfig is the OS image: an https URL and its sha256.

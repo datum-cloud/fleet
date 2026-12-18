@@ -357,7 +357,8 @@ type DeviceInstallationSpec struct {
 	// it when it creates the operation, and it never changes. Admission
 	// requires it; the schema leaves it optional so installations stored
 	// before it existed stay valid.
-	Delivery DeliveryInput `json:"delivery"`
+	Delivery                           DeliveryInput `json:"delivery"`
+	OverwriteMembersWithAbsentPartners bool          `json:"overwriteMembersWithAbsentPartners,omitempty"`
 }
 
 type HTTPSInstallInput struct {
@@ -531,8 +532,9 @@ type InstallationEvidence struct {
 	// FirstBoot is the report the installed OS posted from its first boot,
 	// as the boot endpoint received it and the worker checked it. A staff
 	// installation succeeds only with it.
-	FirstBoot          *FirstBootEvidence          `json:"firstBoot,omitempty"`
-	OverwrittenMembers []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
+	FirstBoot                          *FirstBootEvidence          `json:"firstBoot,omitempty"`
+	OverwrittenMembers                 []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
+	OverwriteMembersWithAbsentPartners bool                        `json:"overwriteMembersWithAbsentPartners,omitempty"`
 }
 
 type OverwrittenMemberEvidence struct {

@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -71,6 +72,36 @@ func TestOnlyAProviderRestartCarriesARestartRequest(t *testing.T) {
 		{"staff restart", staff("ForceRestart", nil), true},
 		{"staff request", staff("ForceRestart", "restart-1"), false},
 		{"staff graceful", staff("GracefulRestart", nil), false},
+	} {
+		if errs := validateSpec(t, crd, test.object); (len(errs) == 0) != test.admissible {
+			t.Errorf("%s: admitted = %v, errors: %v", test.name, len(errs) == 0, errs)
+		}
+	}
+}
+
+func TestOnlyAStaffInstallationOverwritesMembersWithAbsentPartners(t *testing.T) {
+	crd := loadCRDs(t)["DeviceInstallation"]
+	installation := func(authority map[string]any, optIn any) map[string]any {
+		spec := map[string]any{"creator": map[string]any{"username": "staff@example.com"}, "deviceRef": map[string]any{"name": "node7"}, "authority": authority,
+			"image": map[string]any{"name": "example-os", "digest": "sha256:" + strings.Repeat("ab", 32)}, "bootInterface": "primary", "targetDisks": []any{"serial:EXAMPLE-SN"},
+			"delivery": map[string]any{"method": "NetworkBoot"}}
+		if optIn != nil {
+			spec["overwriteMembersWithAbsentPartners"] = optIn
+		}
+		return map[string]any{"apiVersion": "fleet.datumapis.com/v1alpha1", "kind": "DeviceInstallation", "metadata": map[string]any{"name": "install-example", "namespace": "default"}, "spec": spec}
+	}
+	staff := map[string]any{"serviceRequest": map[string]any{"reason": "staff request"}}
+	allocation := map[string]any{"allocationRef": map[string]any{"name": "allocation-example"}}
+	for _, test := range []struct {
+		name       string
+		object     map[string]any
+		admissible bool
+	}{
+		{"staff with the opt-in", installation(staff, true), true},
+		{"staff without the opt-in", installation(staff, nil), true},
+		{"allocation without the opt-in", installation(allocation, nil), true},
+		{"allocation with the opt-in off", installation(allocation, false), true},
+		{"allocation with the opt-in", installation(allocation, true), false},
 	} {
 		if errs := validateSpec(t, crd, test.object); (len(errs) == 0) != test.admissible {
 			t.Errorf("%s: admitted = %v, errors: %v", test.name, len(errs) == 0, errs)

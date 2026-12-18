@@ -109,6 +109,19 @@ Three fields are easy to get wrong:
   `BootInterfaceUnknown`. The refusal lists up to eight of the interface names
   the Device has with a MAC, and counts the rest.
 
+One optional field changes what the installer overwrites.
+`overwriteMembersWithAbsentPartners: true` lets it overwrite a stale md or
+LVM member on the target whose other members are on no disk it can see,
+such as one half of an old mirror whose other disk was wiped. A member with
+a partner on another visible disk is refused all the same. Only a staff
+installation sets it: the CRD refuses it beside `allocationRef`, admission
+refuses it with `ServiceInstallInputs`, and the site worker refuses it
+before it opens a window. The worker sends it to the installer as
+`targetDisk.overwriteMembersWithAbsentPartners`, and the installation's
+evidence records `overwriteMembersWithAbsentPartners: true`. Custody refuses
+evidence that records it for an installation that did not set it. See
+[installer step 7](../../hack/installer/README.md#what-the-installer-does).
+
 ## Admission
 
 Custody's operations table gains one row:
@@ -506,7 +519,8 @@ Two constraints bind the later steps:
   "hostname": "server-example",
   "targetDisk": {
     "serial": "S5XXNA0R123456",
-    "minBytes": 8589934592
+    "minBytes": 8589934592,
+    "overwriteMembersWithAbsentPartners": true
   },
   "image": {
     "url": "https://cloud.debian.org/images/cloud/bookworm/<build>/debian-12-generic-amd64-<build>.raw",

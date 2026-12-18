@@ -347,6 +347,90 @@ func TestStaleArrayIsOverwrittenOnlyWhenOneGenerationHoldsEveryRole(t *testing.T
 	})
 }
 
+func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
+	const optInHint = "unless a staff installation sets overwriteMembersWithAbsentPartners"
+	cases := []struct {
+		name    string
+		optIn   bool
+		setup   func(*fixture) []httpsboot.OverwrittenMember
+		refused []string
+	}{
+		{"an md member with no other member visible, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.seedTarget(p3)
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}}
+		}, nil},
+		{"an md member from an older generation with no other member visible, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 0, 40))
+			p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 1, 12))
+			f.seedTarget(p3, p4)
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}, {Device: p4, Type: "linux_raid_member", UUID: arrayUUID}}
+		}, nil},
+		{"an md member with a live member on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(mdMemberBytes(arrayUUID, 2, 1))
+			return nil
+		}, []string{"md array " + arrayUUID, "nvme1n1p2", otherSerial}},
+		{"an md member with no other member visible, not opted in", false, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			return nil
+		}, []string{"1 of its 2 members are on the target", optInHint}},
+		{"a physical volume whose partner is on no visible disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			p3 := f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.seedTarget(p3)
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0"}}
+		}, nil},
+		{"a physical volume whose partner is on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			text := vgText("vg0", pvA, pvB, pvC)
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, text))
+			f.otherPartition(lvmPVBytes(pvB, text))
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", otherSerial}},
+		{"a physical volume whose partner is on no visible disk, not opted in", false, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			return nil
+		}, []string{"physical volume " + dashedPV(pvC), optInHint}},
+		{"a physical volume whose volume group's metadata is on no visible disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, ""))
+			return nil
+		}, []string{"its volume group's metadata"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.config.TargetDisk.OverwriteMembersWithAbsentPartners = c.optIn
+			want := c.setup(f)
+			err := f.run()
+			if c.refused == nil {
+				if err != nil {
+					t.Fatalf("install: %v\n%s", err, f.log.String())
+				}
+				f.assertWrittenWith(want)
+				for _, member := range want {
+					at := int64(4096)
+					length := mdSuperBytes
+					if member.Type == "LVM2_member" {
+						at, length = sectorBytes, sectorBytes
+					}
+					f.assertErased(member.Device, at, length)
+				}
+				return
+			}
+			f.assertFailed(err, CodeDiskMember)
+			f.assertNoWrite()
+			f.assertNoDownload()
+			for _, want := range c.refused {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%v does not name %q", err, want)
+				}
+			}
+			if c.optIn && strings.Contains(err.Error(), optInHint) {
+				t.Errorf("%v offers the opt-in the installation already set", err)
+			}
+		})
+	}
+}
+
 func TestEraseOutsideTheTargetWritesNothing(t *testing.T) {
 	for name, start := range map[string]int{
 		"past the end":        diskBytes / sectorBytes,

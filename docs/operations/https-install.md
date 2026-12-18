@@ -910,7 +910,20 @@ target, and nothing has it active, mounted or open. The installer reads
 the LVM and md metadata itself and never activates anything. It refuses
 `target-disk-member` when a member is on another disk, naming that device,
 its NVMe serial and the volume group or array, and when a member is on no
-disk it can see. A `written` install lists the members it overwrote in the
+disk it can see.
+
+An old OS mirrored across two disks still leaves a degraded array on the
+target after a [disk wipe](../development/device-custody.md#device-disk-wipes)
+clears the other disk: its partner is now on no disk the installer can see,
+which it refuses. When staff know the other members are gone, a staff
+installation sets `spec.overwriteMembersWithAbsentPartners: true`, and the
+installer overwrites a member whose partners are on no visible disk. It
+still refuses a member with a partner on another visible disk, and an LVM
+physical volume whose volume group's metadata it cannot read anywhere. Only
+a staff installation can set it; an allocation's installation is refused.
+The installation's evidence records `overwriteMembersWithAbsentPartners`.
+
+A `written` install lists the members it overwrote in the
 `BootWindow`'s `status.installer.overwritten` and in the installation's
 evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).

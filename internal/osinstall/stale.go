@@ -440,16 +440,17 @@ func partitionStart(sys fs.FS, target disk, name string) (int64, error) {
 }
 
 type stalePlan struct {
-	sys     fs.FS
-	target  disk
-	disks   []disk
-	mine    []traced
-	others  []traced
-	members []staleMember
+	sys            fs.FS
+	target         disk
+	absentPartners bool
+	disks          []disk
+	mine           []traced
+	others         []traced
+	members        []staleMember
 }
 
-func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMember, error) {
-	plan := stalePlan{sys: sys, target: target}
+func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartners bool) ([]staleMember, error) {
+	plan := stalePlan{sys: sys, target: target, absentPartners: absentPartners}
 	for _, device := range own {
 		if len(device.Members) == 0 {
 			continue
@@ -532,6 +533,12 @@ func (p *stalePlan) incomplete(member, kind, uuid, volume, missing string) error
 		Err:      fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of %s, and %s on no other disk the installer can see; it overwrites only volumes with every member on the target", member, p.target.Serial, kind, uuid, volume, missing)}
 }
 
+func (p *stalePlan) absent(member, kind, uuid, volume, missing string) error {
+	refusal := p.incomplete(member, kind, uuid, volume, missing).(*Refusal)
+	refusal.Err = fmt.Errorf("%w, unless a staff installation sets overwriteMembersWithAbsentPartners", refusal.Err)
+	return refusal
+}
+
 func (p *stalePlan) traceLVM() error {
 	mine := map[string]traced{}
 	for _, found := range p.mine {
@@ -596,7 +603,10 @@ func (p *stalePlan) traceLVM() error {
 				if other, ok := others[member]; ok {
 					return p.reaches(found.name, typeLVM, uuid, "volume group "+vg.name, other, dashedPV(member))
 				}
-				return p.incomplete(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
+				if p.absentPartners {
+					continue
+				}
+				return p.absent(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
 			}
 		}
 		start, err := partitionStart(p.sys, p.target, found.name)
@@ -653,12 +663,15 @@ func (p *stalePlan) traceMD() error {
 				active++
 			}
 		}
-		if a.raidDisks <= 0 || active < a.raidDisks {
+		if a.raidDisks <= 0 || (active < a.raidDisks && !p.absentPartners) {
 			counted := fmt.Sprintf("%d of its %d members are on the target", active, a.raidDisks)
 			if a.mixed {
 				counted = fmt.Sprintf("only %d of its %d members on the target are from its newest generation, event count %d", active, a.raidDisks, a.events)
 			}
-			return p.incomplete(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
+			if a.raidDisks <= 0 {
+				return p.incomplete(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
+			}
+			return p.absent(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
 		}
 		for _, member := range a.members {
 			start, err := partitionStart(p.sys, p.target, member.name)
