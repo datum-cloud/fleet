@@ -39,6 +39,7 @@ resources:
   - devicemanagementsession-policy.yaml
   - devicecommissioningplan-policy.yaml
   - devicecommissioningplanapproval-policy.yaml
+  - assetnote-policy.yaml
   - devicecustody-policy.yaml
   - cleaningpolicy-policy.yaml
   - machineoffering-policy.yaml

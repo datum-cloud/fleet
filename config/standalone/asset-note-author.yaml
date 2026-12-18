@@ -1,0 +1,26 @@
+# The note author rule. Milo projects ignore admission policies, so Milo uses
+# the note author webhooks, which write the caller into spec.author. A plain
+# cluster has no mutating webhook, so this policy refuses a create whose
+# author is not the caller instead. A caller is its username, plus its UID
+# when its credential carries one. The CRD keeps the spec immutable.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: fleet-asset-note-author}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [assetnotes]
+  validations:
+    - expression: "object.spec.author.username == request.userInfo.username && (has(object.spec.author.uid) ? object.spec.author.uid : '') == (has(request.userInfo.uid) ? request.userInfo.uid : '')"
+      message: spec.author must be the authenticated caller's username, and UID when it has one
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: fleet-asset-note-author}
+spec:
+  policyName: fleet-asset-note-author
+  validationActions: [Deny]

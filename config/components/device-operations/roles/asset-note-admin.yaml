@@ -1,0 +1,15 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-asset-note-admin
+  annotations:
+    kubernetes.io/display-name: Fleet Asset Note Admin
+    kubernetes.io/description: Write notes and delete any note, for example one written on the wrong record. Deleting a note does not erase its text, because the audit log keeps the note as it was created, so a secret written in a note must still be rotated. Nobody can change a note.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+    - name: fleet.datumapis.com-asset-note-viewer
+  includedPermissions:
+    - fleet.datumapis.com/assetnotes.create
+    - fleet.datumapis.com/assetnotes.delete

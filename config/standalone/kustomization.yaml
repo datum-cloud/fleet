@@ -14,6 +14,7 @@ resources:
   - fixtures.yaml
   - site.yaml
   - machine-power.yaml
+  - asset-note-author.yaml
   - smoke-cronjobs.yaml
   - bmc-session-relay.yaml
 # The simulator site serves management sessions through the relay, and the
