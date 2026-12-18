@@ -296,8 +296,20 @@ Machine reads **In use**; API phase names stay in popovers.
   a list filter, a view or a grouping (or `tab=all`) is sent to All servers,
   and `tab=operations` to Operations, so links made before still open. The
   pages draw no visible heading (the host's breadcrumb names them; an
-  `sr-only` h1 stays for screen readers). Sites puts the fleet totals first, on a card of their own with
-  when they were read at its right, then one control row: View, Sort and Status as compact
+  `sr-only` h1 stays for screen readers). A host that passes the page
+  `contextBarSlot` (an element at the right of staff-portal's breadcrumb row)
+  gets the page's totals there as muted "Label: N" pairs
+  (`components/context-totals.tsx`): on Sites, the fleet's Total Sites,
+  Total Racks and Total Servers; on a site's page, that site's Total Racks
+  and Total Servers; on other pages, none. A total shows only once every
+  collection it counts has been read: while one is loading, or when it is
+  denied, that total is left out rather than shown as 0. Sites need the Sites
+  and Facilities, racks the Racks, servers the Devices, planned slots and
+  hardware models, and a site's servers also every placement collection that
+  pins them to it. A host
+  without the slot passes nothing, and Sites puts the fleet totals first, on a card of their own with
+  when they were read at its right. The standalone harness puts the slot at
+  the right of its page list. Then comes one control row, a full-width toolbar snug under the breadcrumb row on the card's colour with a hairline under it: View, Sort and Status as compact
   selects and a plain datum-ui search input, kept in the address as
   `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
   as a grid of compact cards (or, with `overview=table`, a table by site,

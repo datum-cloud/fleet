@@ -10,7 +10,7 @@ import ProjectMachineDetail from './pages/project-machine-detail';
 import './preview.css';
 import { InventoryPreviewContext } from './components/inventory-session-boundary';
 import { applyPreviewTheme, initialPreviewTheme, PreviewThemeToggle } from './preview-theme';
-import { PreviewNav } from './preview-nav';
+import { PreviewNav, WithPreviewSlot } from './preview-nav';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -32,10 +32,10 @@ const router = createBrowserRouter([
     path: '/plugins/:slug',
     element: <PreviewNav />,
     children: [
-      { index: true, element: <CapacityList /> },
-      { path: 'sites/:site', element: <CapacityList /> },
-      { path: 'servers', element: <CapacityList /> },
-      { path: 'operations', element: <CapacityList /> },
+      { index: true, element: <WithPreviewSlot page={CapacityList} /> },
+      { path: 'sites/:site', element: <WithPreviewSlot page={CapacityList} /> },
+      { path: 'servers', element: <WithPreviewSlot page={CapacityList} /> },
+      { path: 'operations', element: <WithPreviewSlot page={CapacityList} /> },
       { path: 'machines', element: <MachineList /> },
       { path: 'profiles', element: <MachineProfileList /> },
       { path: 'offerings', element: <MachineOfferingList /> },

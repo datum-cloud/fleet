@@ -4,10 +4,24 @@
    datum-ui's Select and Input have no size, so the compact 32px height is set here too. */
 
 /* View, Sort, Status and the search on one line; the search wraps under them only on a narrow screen. */
-.fleet-overview-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-.fleet-overview-controls [data-slot="select-trigger"] { height:32px; min-height:32px; width:auto; gap:6px; padding:4px 10px; }
-.fleet-overview-search { height:32px; width:14rem; max-width:100%; margin-left:auto; }
+.fleet-overview-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
+/* The same compact sizes as the site page's Servers card controls: 30px, 13px type, the card's colour with a thin border. */
+.fleet-overview-controls label > span:first-child { font-size:13px; }
+.fleet-overview-controls [data-slot="select-trigger"] { height:30px; min-height:30px; width:auto; gap:6px; padding:0 10px; font-size:13px; }
+.fleet-overview-search { height:30px; width:14rem; max-width:100%; margin-left:auto; font-size:13px; }
+.fleet-overview-controls [data-slot="select-trigger"], .fleet-overview-search { background:var(--card); border:1px solid var(--border); box-shadow:none; }
 @media (max-width:639px) { .fleet-overview-search { width:100%; margin-left:0; } }
+
+/* A toolbar snug under the host's breadcrumb row, edge to edge: when the overview opens the page, the row cancels the page
+   surface's padding, takes the cards' band tint (on the white page; in dark, the card's colour against the background),
+   and ends in a hairline. Anything above it on the page (an alert) leaves it in the flow. */
+.fleet-page-surface > div[data-testid="fleet-plugin-overview"]:first-of-type .fleet-overview-controls {
+  margin:-16px -16px 8px; padding:8px 16px; background:var(--muted); border-bottom:1px solid var(--border);
+}
+@media (min-width:640px) {
+  .fleet-page-surface > div[data-testid="fleet-plugin-overview"]:first-of-type .fleet-overview-controls { margin:-20px -28px 8px; padding:8px 28px; }
+}
+.dark .fleet-page-surface > div[data-testid="fleet-plugin-overview"]:first-of-type .fleet-overview-controls { background:var(--card); }
 
 /* Cards three to a row when the page has room for them (1040px, so a card stays about 330px wide), then two, then one: sized by the
    content width beside the host's navigation, not the window, so a card never runs off the right. */
@@ -28,13 +42,23 @@
 
 /* The site cards: rounded like the site page's, the code large with the name muted and the status badge,
    then dense label and value rows split by hairlines, as before the restyle. */
-.fleet-card-head { padding:6px 12px; border-bottom:1px solid var(--border); }
+/* Head and foot are tinted bands (.fleet-card-band, fleet-page.css) around the white body. The card clips them to its rounded corners. */
+.fleet-facility-card { overflow:hidden; }
+.fleet-card-head { display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:2px; padding:8px 12px; border-bottom:1px solid var(--border); }
+.fleet-card-head > * { width:100%; }
+.fleet-card-sub, .fleet-card-sub * { font-size:12px; line-height:1.4; }
+.fleet-card-power { display:flex; flex-wrap:wrap; align-items:center; column-gap:6px; color:var(--muted-foreground); }
 .fleet-card-title { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:8px; font-size:17px; font-weight:600; line-height:1.3; }
 .fleet-card-name { font-size:13px; font-weight:400; color:var(--muted-foreground); }
 .fleet-card-body { padding:0 12px; }
 .fleet-card-row { padding:2px 0; border-bottom:1px solid var(--border); }
 .fleet-card-row:last-child { border-bottom:0; }
-.fleet-card-foot { padding:4px 12px; border-top:1px solid var(--border); }
+.fleet-card-foot { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); margin-top:auto; padding:0; border-top:1px solid var(--border); }
+.fleet-card-foot > a { display:flex; align-items:center; justify-content:center; gap:6px; min-width:0; padding:6px 8px; font-size:12px; color:var(--foreground); text-decoration:none; white-space:nowrap; }
+.fleet-card-foot > a + a { border-left:1px solid var(--border); }
+.fleet-card-foot > a:hover { text-decoration:underline; }
+.fleet-card-foot > a:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.fleet-card-foot svg { flex:none; width:13px; height:13px; color:var(--muted-foreground); }
 .fleet-facility-card [data-testid="fleet-plugin-count-chip"] { font-size:12px; line-height:18px; padding:0 6px; }
 /* The fleet totals on their own card above the tabs. */
 .fleet-totals-card { display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:10px 16px; }

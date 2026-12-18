@@ -84,7 +84,7 @@ export function Panel({ title, count, aside, children, testId, flush = false }: 
   const id = useId();
   return (
     <Card role="region" aria-labelledby={id} className="min-w-0 gap-0 overflow-hidden rounded-md py-0 shadow-none" data-testid={testId}>
-      <div className="flex min-h-8 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-1">
+      <div className="fleet-card-band flex min-h-8 flex-wrap items-center gap-2 border-b px-3 py-1">
         <Text as="h2" id={id} size="sm" weight="semibold">{title}</Text>
         {count}
         {aside && <span className="ml-auto flex flex-wrap items-center gap-2">{aside}</span>}

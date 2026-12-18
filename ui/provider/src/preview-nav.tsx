@@ -4,7 +4,9 @@
 // `portal.nav/platform` entry; the harness has no host, so it draws the same
 // items as one row of links above the page. Federated pages never import this.
 
-import { Link, Outlet, useLocation, useParams } from 'react-router';
+import { useState, type ComponentType } from 'react';
+import { Link, Outlet, useLocation, useOutletContext, useParams } from 'react-router';
+import type { HostPageProps } from './components/context-totals';
 import manifest from '../public/plugin-manifest.json';
 
 type NavItem = { id: string; title: string; path: string };
@@ -32,6 +34,8 @@ export function PreviewNav() {
   const base = `/plugins/${slug}`;
   const pages = previewPages();
   const active = activePreviewPage(pathname, base, pages.map(page => page.path));
+  // staff-portal's breadcrumb row ends in an element it passes each page as contextBarSlot; the nav row stands in for it.
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   return <>
     <nav className="fleet-preview-nav" aria-label="Plugin pages (preview only)">
       {pages.map(page => (
@@ -39,8 +43,15 @@ export function PreviewNav() {
           {page.title}
         </Link>
       ))}
+      <div ref={setSlot} className="fleet-preview-slot" />
     </nav>
     {/* staff-portal's <main>: white, a flex column filling the rest of the window; its plugin outlet is flex-1 too. */}
-    <main className="fleet-preview-main"><Outlet /></main>
+    <main className="fleet-preview-main"><Outlet context={slot} /></main>
   </>;
+}
+
+/** A page given the nav row's slot, as staff-portal gives it the breadcrumb row's. */
+export function WithPreviewSlot({ page: Page }: { page: ComponentType<HostPageProps> }) {
+  const slot = useOutletContext<HTMLElement | null>();
+  return <Page contextBarSlot={slot} />;
 }

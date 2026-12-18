@@ -31,7 +31,7 @@ export function SiteSection({ id, title, count, hint, aside, testId, children }:
   const headingId = `${id ?? testId}-title`;
   return (
     <Card id={id} role="region" aria-labelledby={headingId} className="min-w-0 scroll-mt-4 gap-0 overflow-hidden rounded-lg py-0 shadow-none" data-testid={testId}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3">
+      <div className="fleet-card-band flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3">
         <Text as="h2" id={headingId} size="lg" weight="semibold">{title}</Text>
         {count !== undefined && <Text size="xs" textColor="muted" className="rounded-full bg-muted px-2 py-0.5 tabular-nums" data-testid="fleet-plugin-site-section-count">{count}</Text>}
         {hint && <Text size="xs" textColor="muted">{hint}</Text>}
