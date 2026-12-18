@@ -443,6 +443,11 @@ export const FLEET_OVERVIEW_WORDS = {
   /** The three pages the rail lists under Infrastructure, as their headings read. */
   pages: { overview: 'Sites', all: 'All servers', operations: 'Operations' },
   totals: 'Fleet totals',
+  /** The totals in the portal's breadcrumb row: its accessible name, and the counts the Sites page adds to a site's. */
+  inThisView: 'Totals for this page',
+  totalSites: 'Total Sites',
+  totalRacks: 'Total Racks',
+  totalServers: 'Total Servers',
   servers: 'Servers',
   inUse: 'In use',
   free: 'Free',

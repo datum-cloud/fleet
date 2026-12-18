@@ -74,9 +74,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function renderAt(entry: string) {
+function renderAt(entry: string, contextBarSlot?: HTMLElement) {
+  const page = <CapacityList contextBarSlot={contextBarSlot} />;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/servers', element: <CapacityList /> }, { path: '/plugins/:slug/operations', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: page }, { path: '/plugins/:slug/servers', element: page }, { path: '/plugins/:slug/operations', element: page }, { path: '/plugins/:slug/sites/:site', element: page }], { initialEntries: [entry] });
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -95,6 +96,7 @@ const summary = () => Object.fromEntries([
 ].filter(([, value]) => value !== undefined && value !== null));
 // Radix tabs switch on mouse down.
 const openKind = (fn: string) => act(() => { fireEvent.mouseDown(screen.getByTestId(`fleet-plugin-site-tab-${fn}`), { button: 0 }); });
+const slotTotals = (slot: HTMLElement) => Object.fromEntries([...slot.querySelectorAll('[data-total]')].map((item) => [item.getAttribute('data-total'), item.getAttribute('data-count')]));
 const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').map((row) => row.getAttribute('data-device'));
 
 describe('a site page', () => {
@@ -256,6 +258,37 @@ describe('a site page', () => {
     // Other equipment carries no hint sentence.
     expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
     expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
+  }, 60_000);
+
+  it('puts the site\'s totals in the host\'s breadcrumb slot when the host passes one', async () => {
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(`${BASE}/sites/example-site-central`, slot);
+    await waitFor(() => expect(within(slot).getByTestId('fleet-plugin-context-totals')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
+    const totals = slotTotals(slot);
+    // The same counts the page's own sections show.
+    const { racks, servers } = summary();
+    expect(totals).toEqual({ racks, servers });
+    expect(within(slot).getByTestId('fleet-plugin-context-totals')).toHaveTextContent(/^Total Racks:\d+Total Servers:\d+$/);
+    slot.remove();
+  }, 60_000);
+
+  it('rolls the fleet up in the breadcrumb slot on the Sites page, in place of the Fleet totals card', async () => {
+    const slot = document.body.appendChild(document.createElement('div'));
+    renderAt(BASE, slot);
+    await waitFor(() => expect(within(slot).getByTestId('fleet-plugin-context-totals')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.queryByTestId('fleet-plugin-overview-totals')).toBeNull();
+    const totals = slotTotals(slot);
+    expect(Object.keys(totals)).toEqual(['sites', 'racks', 'servers']);
+    expect(within(slot).getByTestId('fleet-plugin-context-totals')).toHaveTextContent(/^Total Sites:\d+Total Racks:\d+Total Servers:[\d,]+$/);
+    // A Site counts once for all its facilities, a facility no Site groups counts on its own, and a Site none of whose facilities is recorded not at all.
+    const facilities = fixture.physical.filter((r) => r.kind === 'Facility').map((r) => r.metadata.name);
+    const sites = fixture.physical.filter((r) => r.kind === 'Site');
+    const siteOf = (facility: string) => sites.find((site) => site.spec.facilityRefs?.some((ref) => ref.name === facility))?.metadata.name ?? facility;
+    expect(totals.sites).toBe(String(new Set(facilities.map(siteOf)).size));
+    expect(totals.racks).toBe(String(fixture.physical.filter((r) => r.kind === 'Rack').length));
+    expect(Number(totals.servers)).toBeGreaterThan(0);
+    slot.remove();
   }, 60_000);
 
   it('opens Operations as its own page, where an old ?tab=operations address lands, and Sites has no tab line', async () => {

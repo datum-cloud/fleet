@@ -26,7 +26,7 @@ import { joinServers } from '../lib/server-list';
 import { indexServerStatuses, missingFrom, plannedRowState, serverState, summaryForCapacity, summaryForDevice, useServerStatuses, useSummaryClock, withContestedSlot, type MissingSummary, type RawServerStatus } from '../lib/server-status';
 import { applyServerQuery, FACET_KEYS, facetOptions, facetValues, groupServers, readServerQuery, viewCounts, writeServerQuery, type FacetValue, type ServerQuery } from '../lib/server-facets';
 import { useServerPlacement } from '../lib/server-placement';
-import { siteEquipment, siteScope } from '../lib/site-scope';
+import { siteEquipment, siteKeyOf, siteScope, type SiteScope } from '../lib/site-scope';
 import { siteRacks, type RackFunction } from '../lib/site-racks';
 import { effectiveFunction } from '../lib/hardware-catalog';
 import { equipmentPlacements } from '../lib/device-placement';
@@ -40,6 +40,7 @@ import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type Serv
 import type { MachineCapacity, MachineOffering } from '../types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
+import { ContextTotals, contextTotals, type HostPageProps } from '../components/context-totals';
 import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
 import { capacityRowKey, OperationsContext } from '../components/capacity-table';
@@ -76,7 +77,7 @@ function readOverviewChoice(params: URLSearchParams): OverviewChoice {
   };
 }
 
-export default function CapacityList() {
+export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const { data: all, isLoading, error, refetch } = useMachineCapacities();
   // Filters live in the address, so a filtered view can be shared. Offerings
   // link here with the namespace and pool their selector names.
@@ -374,6 +375,18 @@ export default function CapacityList() {
       : undefined),
     [site, devicesRead.list, modelsRead.types, placement.loaded, placement.failed, placement.placementOf, namedDevices],
   );
+  // ---- The totals in the portal's breadcrumb row: the Sites page's roll up the fleet, a site page's that site. ----
+  const fleetScope = useMemo((): SiteScope | undefined => (siteKey || tab !== 'overview' ? undefined : {
+    key: '', title: '', locations: [],
+    facilities: [...placement.facilities.values()],
+    racks: (placement.records ?? []).filter((record) => record.kind === 'Rack').map((rack) => ({ name: rack.metadata.name, label: rack.metadata.name, facility: rack.spec.facilityRef?.name ?? '' })),
+  }), [siteKey, tab, placement.facilities, placement.records]);
+  const pageTotals = useMemo(() => {
+    if (!contextBarSlot || isLoading || error || !rows) return undefined;
+    if (fleetScope) return contextTotals({ sites: new Set(fleetScope.facilities.map(siteKeyOf)).size, racks: fleetScope.racks.length, servers: overviewItems.length });
+    if (site && pinned) return contextTotals({ racks: site.racks.length, servers: applyServerQuery(overviewItems, { view: 'all', facets: { facility: pinned }, group: 'none' }).length });
+    return undefined;
+  }, [contextBarSlot, isLoading, error, rows, fleetScope, overviewItems, site, pinned]);
   // Site > Facility > Rack > Device. Units come from Inventory's placements; without the planned slots or the Devices they stay unknown.
   const racksByFacility = useMemo(() => {
     if (!site || !devicesRead.list || !modelsRead.types || !placement.records) return undefined;
@@ -450,7 +463,8 @@ export default function CapacityList() {
         <p className="fleet-empty-line" data-testid="fleet-plugin-site-not-found">{SITE_PAGE_WORDS.notFound} <Link to={pluginRoot} className="fleet-link">{SITE_PAGE_WORDS.back}</Link></p>
       )}
       {/* The totals first, just under the breadcrumb, as the reference's totals line: the fleet's on Overview, servers by stage on All servers. */}
-      {!isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
+      {contextBarSlot && pageTotals && <ContextTotals slot={contextBarSlot} totals={pageTotals} />}
+      {!contextBarSlot && !isLoading && !error && rows && rows.length > 0 && tab === 'overview' && <FleetTotals items={overviewItems} listHref={listHref} updated={updated} />}
       {!isLoading && !error && rows && rows.length > 0 && tab === 'all' && !siteKey && <StatStrip top label={SERVER_LIST_WORDS.stageTotals} items={stageTotals} testId="fleet-plugin-server-stage-totals" />}
 
 
