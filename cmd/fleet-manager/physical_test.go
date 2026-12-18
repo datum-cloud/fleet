@@ -76,7 +76,7 @@ func TestPhysicalCellServesTheDevicesNoSiteNames(t *testing.T) {
 		return config
 	}
 	sites := delivery.NewSites()
-	if err := sites.Attach(syntheticSite, nil, "central-metal-01"); err != nil {
+	if err := sites.Attach(syntheticSite, nil, "example-metal-01"); err != nil {
 		t.Fatal(err)
 	}
 	if err := route("https://hub.example.test").attach(sites, false); err != nil {
@@ -88,7 +88,7 @@ func TestPhysicalCellServesTheDevicesNoSiteNames(t *testing.T) {
 	if got := serving("server-example-001"); len(got) != 1 || got[0] != "cell-example" {
 		t.Fatalf("an unnamed Device is served by %v", got)
 	}
-	if got := serving("central-metal-01"); len(got) != 1 || got[0] != syntheticSite {
+	if got := serving("example-metal-01"); len(got) != 1 || got[0] != syntheticSite {
 		t.Fatalf("a named Device is served by %v", got)
 	}
 	if err := route("https://hub.example.test").attach(sites, false); err == nil {

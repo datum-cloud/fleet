@@ -392,9 +392,7 @@ Source SHA-256:
 Inspected Physical Devices (`IqwfB`), Locations (`IReVL`), Site Detail (`fbmDU`),
 Rack Detail (`Kick4`), Rack Elevation (`i8lb9P`), Cable Plant (`qLV4T`), device
 create/edit (`owtU7`, `txtZw`), site registration (`lj6gc`), add-device panel
-(`vSVae`), non-racked equipment (`GcX1u`), and cable creation (`zFUzi`). Native
-exports of Devices, Rack Detail and Cable Plant are retained locally under
-`/tmp/fleet-pencil-reference/`; they are not runtime assets.
+(`vSVae`), non-racked equipment (`GcX1u`), and cable creation (`zFUzi`).
 
 | Design pattern | Before this phase | Local implementation |
 | --- | --- | --- |
@@ -1210,7 +1208,7 @@ and `server-page-history`.
 
 ### Names
 
-Views never show a generated resource name (`netbox-ca213d185ea9153b853f295e`,
+Views never show a generated resource name (`netbox-00000000000000000000295e`,
 or any name with a run of twelve or more hex digits, or a UID) by default.
 `humanName()` in `ui/provider/src/lib/display-names.ts`, the single home for
 name condensing, uses the display name, or the resource name when it reads as a

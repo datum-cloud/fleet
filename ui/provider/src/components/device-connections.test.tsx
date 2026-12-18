@@ -537,17 +537,17 @@ describe('DeviceConnections', () => {
   });
 
   it('never shows generated resource names by default, and tells same-named records apart', () => {
-    const hostA = 'netbox-30ba6ae0ee289bda385a7a96';
-    const hostB = 'netbox-41cb7bf1ff39acebb496b8a7';
+    const hostA = 'netbox-000000000000000000007a96';
+    const hostB = 'netbox-00000000000000000000b8a7';
     // Imported records: one with its generated name copied into displayName, the rest with none.
     const imported = (name: string) => device(name, [C('eth0', 'NetworkPort')], { displayName: name, identity: { manufacturer: 'Example Networks', model: 'EX-1' } });
     const pdu = device('pdu-a.rack-01.ex1', [C('out-1', 'PowerOutlet', 'Outlet 1')], { displayName: undefined });
-    const SUBJECT = 'netbox-0f1e2d3c4b5a69788796a5b4';
+    const SUBJECT = 'netbox-00000000000000000000a5b4';
     const subject = device(SUBJECT, [C('eth0', 'NetworkPort'), C('eth1', 'NetworkPort'), C('psu-1', 'PowerInlet', 'PSU1-A')], { displayName: undefined, identity: { model: 'EX-9' } });
     const records = [
-      cable('netbox-ca213d185ea9153b853f295e', 'Copper', D(SUBJECT, 'eth0'), D(hostA, 'eth0'), 'netbox-ca213d185ea9153b853f295e'),
-      cable('netbox-77aa13d185ea9153b853a1c0', 'Copper', D(SUBJECT, 'eth1'), D(hostB, 'eth0'), ''),
-      cable('netbox-99bb13d185ea9153b853b2d1', 'Power', D(SUBJECT, 'psu-1'), D('pdu-a.rack-01.ex1', 'out-1'), ''),
+      cable('netbox-00000000000000000000295e', 'Copper', D(SUBJECT, 'eth0'), D(hostA, 'eth0'), 'netbox-00000000000000000000295e'),
+      cable('netbox-00000000000000000000a1c0', 'Copper', D(SUBJECT, 'eth1'), D(hostB, 'eth0'), ''),
+      cable('netbox-00000000000000000000b2d1', 'Power', D(SUBJECT, 'psu-1'), D('pdu-a.rack-01.ex1', 'out-1'), ''),
     ];
     const view = show(subject, data(undefined, [subject, imported(hostA), imported(hostB), pdu], records));
     expect(view.container.textContent).not.toMatch(/netbox-/);

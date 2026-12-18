@@ -1128,7 +1128,7 @@ func TestHTTPSInstallSendsTheDeviceNameAsHostname(t *testing.T) {
 		{"labels of 63 characters", strings.Repeat("a", 63) + "." + strings.Repeat("b", 63), strings.Repeat("a", 63) + "." + strings.Repeat("b", 63)},
 		{"a single label over 63 characters", long, ""},
 		{"a later label over 63 characters", "server-example-001." + long, ""},
-		{"a lab Device name", "netbox-9c765be1930a10a29c01702d", "netbox-9c765be1930a10a29c01702d"},
+		{"a generated Device name", "netbox-00000000000000000000702d", "netbox-00000000000000000000702d"},
 		{"uppercase", "Server-Example-001", ""},
 		{"an underscore", "server_example_001", ""},
 		{"a leading hyphen", "-server-example-001", ""},
