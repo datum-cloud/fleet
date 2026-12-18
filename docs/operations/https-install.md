@@ -922,6 +922,10 @@ still refuses a member with a partner on another visible disk, and an LVM
 physical volume whose volume group's metadata it cannot read anywhere. Only
 a staff installation can set it; an allocation's installation is refused.
 The installation's evidence records `overwriteMembersWithAbsentPartners`.
+Set it only once a release that carries it has rolled out to the manager,
+the boot endpoint and every site. The installer and custody both decode
+strictly, so an older one refuses an opted-in config or evidence and the
+install fails closed.
 
 A `written` install lists the members it overwrote in the
 `BootWindow`'s `status.installer.overwritten` and in the installation's
