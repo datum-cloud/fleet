@@ -87,6 +87,8 @@ repository, such as a repository variable or a patch in the deploying
 repository. `hack/validate-ip-literals.sh` fails CI on an unlisted IPv4 literal
 and on an unlisted global or unique local IPv6 literal.
 `hack/validate-deployment-names.sh` fails CI on rack, cluster and domain names
-in the form real deployments use, and on links to the private infrastructure
-repository. Neither catches a bare site code, a serial number, a MAC address or
-a person's name, so check for those yourself.
+in the form real deployments use, on a vendor-assigned MAC address, on a
+generated `netbox-` record name that does not start with eight zeros, and on
+links to the private infrastructure repository. Neither catches a bare site
+code, a serial number, a MAC address without separators or a person's name, so
+check for those yourself.

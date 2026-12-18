@@ -22,7 +22,7 @@ export function displayLabel(record: Named): string {
   return recordedName(record) || record.metadata.name;
 }
 
-// Resource names that importers generate (`netbox-ca213d185ea9153b853f295e`),
+// Resource names that importers generate (`netbox-00000000000000000000295e`),
 // and UIDs. They identify a record but mean nothing to a reader. The test
 // applies to resource names only: a recorded display name is someone's choice
 // (a twelve-digit asset number) and is used as given. One that merely repeats

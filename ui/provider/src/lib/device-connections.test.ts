@@ -275,24 +275,24 @@ describe('name condensation', () => {
   const record = (name: string, displayName?: string) => ({ metadata: { name }, spec: { displayName } });
 
   it('prefers display names and human resource names, never generated ones', () => {
-    expect(isGeneratedName('netbox-ca213d185ea9153b853f295e')).toBe(true);
+    expect(isGeneratedName('netbox-00000000000000000000295e')).toBe(true);
     expect(isGeneratedName('00000000-0000-4000-8000-000000000001')).toBe(true);
     expect(isGeneratedName('pdu-a.rack-01.ex1')).toBe(false);
-    expect(humanName(record('netbox-30ba6ae0ee289bda385a7a96', 'Leaf 1'))).toBe('Leaf 1');
+    expect(humanName(record('netbox-000000000000000000007a96', 'Leaf 1'))).toBe('Leaf 1');
     expect(humanName(record('pdu-a.rack-01.ex1'))).toBe('pdu-a.rack-01.ex1');
     // Importers often copy the generated name into displayName.
-    expect(humanName(record('netbox-30ba6ae0ee289bda385a7a96', 'netbox-30ba6ae0ee289bda385a7a96'))).toBeUndefined();
-    const imported = device('netbox-30ba6ae0ee289bda385a7a96', [], { displayName: undefined, identity: { manufacturer: 'Example Networks', model: 'EX-1' } });
+    expect(humanName(record('netbox-000000000000000000007a96', 'netbox-000000000000000000007a96'))).toBeUndefined();
+    const imported = device('netbox-000000000000000000007a96', [], { displayName: undefined, identity: { manufacturer: 'Example Networks', model: 'EX-1' } });
     expect(deviceTitle(imported)).toBe('Example Networks EX-1');
   });
 
   it('names unnamed records by kind and medium, and disambiguates records that would read the same', () => {
     const host = (name: string) => device(name, [C('eth0', 'NetworkPort')], { displayName: undefined });
     const subject = device('server-09', [C('eth0', 'NetworkPort'), C('eth1', 'NetworkPort'), C('eth2', 'NetworkPort')]);
-    const data = inv([subject, host('netbox-30ba6ae0ee289bda385a7a96'), host('netbox-41cb7bf1ff39acebb496b8a7'), host('rack9-host')], [
-      { ...cable('netbox-ca213d185ea9153b853f295e', 'Copper', [['l1', D('server-09', 'eth0'), D('netbox-30ba6ae0ee289bda385a7a96', 'eth0')]]) },
-      { ...cable('netbox-77aa13d185ea9153b853a1c0', 'Copper', [['l1', D('server-09', 'eth1'), D('netbox-41cb7bf1ff39acebb496b8a7', 'eth0')]]) },
-      { ...cable('netbox-99bb13d185ea9153b853b2d1', 'Fibre', [['l1', D('server-09', 'eth2'), D('rack9-host', 'eth0')]]) },
+    const data = inv([subject, host('netbox-000000000000000000007a96'), host('netbox-00000000000000000000b8a7'), host('rack9-host')], [
+      { ...cable('netbox-00000000000000000000295e', 'Copper', [['l1', D('server-09', 'eth0'), D('netbox-000000000000000000007a96', 'eth0')]]) },
+      { ...cable('netbox-00000000000000000000a1c0', 'Copper', [['l1', D('server-09', 'eth1'), D('netbox-00000000000000000000b8a7', 'eth0')]]) },
+      { ...cable('netbox-00000000000000000000b2d1', 'Fibre', [['l1', D('server-09', 'eth2'), D('rack9-host', 'eth0')]]) },
     ]);
     const { links } = deviceConnections(subject, data);
     const names = viewNames(links);

@@ -252,7 +252,5 @@ re-reconciled at the same revision on a fresh request. It is recorded as
 with no applied revision, or another applied revision during bootstrap, fails.
 The earlier check sampled the hub only after the cell converged. It treated any
 gated observation with r1 applied as "applied before its dependency was Ready",
-which it cannot show. The second fresh run of this change,
-`/tmp/fleet-multiplane.XjeuF8`, failed on that false positive: its first hub
-sample came after the hub had applied r1. That run had created no allocation,
-handoff or effect, and was discarded with `teardown.sh --discard-unknown`.
+which it cannot show: the first hub sample can come after the hub has applied
+r1.
