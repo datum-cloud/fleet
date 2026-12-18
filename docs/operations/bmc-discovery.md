@@ -138,6 +138,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `miloKubeconfig` | required | Path of the Milo project kubeconfig. |
 | `deviceNamespaces` | required | Project namespaces whose Devices are read. |
 | `credentialNamespace` | `$POD_NAMESPACE` | Local namespace of the credential Secrets. |
+| `bmcNetworks` | any address | The [BMC management networks](#bmc-management-networks), as a list of IPv4 CIDRs. Discovery connects to no BMC outside them. |
 | `localKubeconfig` | in-cluster | Kubeconfig for the local cluster. |
 | `interval` | `1h` | Re-discovery period after a completed attempt. At least `1m`. |
 | `retryBase` | `30s` | First retry after an uncertain attempt; doubles up to `interval`. |
@@ -147,6 +148,45 @@ and volume snippet to merge into that pod's template. In that case:
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
 | `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
 | `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after a power operation that ended without proving the server's power state. See [After a power operation](#after-a-power-operation). Needs the role in [Milo access](#milo-access). |
+
+### BMC management networks
+
+Discovery connects to the address a Device's `spec.bmc.endpoint` names, so a
+wrong or altered record can point it at any host its network reaches. Set
+`bmcNetworks` to the networks that hold BMCs:
+
+```yaml
+bmcNetworks: [192.0.2.0/24, 198.51.100.0/25]
+```
+
+Discovery then refuses an endpoint outside them before it opens a connection
+or uses the credential, for scheduled reads, `--once` and `--capture` alike.
+The Device reports why: `Reachable` and `Discovered` are False with reason
+`OutsideManagementNetworks`, and earlier observations are kept. `--capture`
+exits with an error. After the record is corrected, discovery reads the new
+endpoint at once.
+
+The endpoint is always an IPv4 address, never a name, and discovery follows no
+redirect and no link to another host, so the address it checks is the one it
+connects to. Discovery has no proxy setting and ignores the proxy environment
+variables.
+
+| `bmcNetworks` | What discovery does |
+| --- | --- |
+| Left out | Connects to any BMC address, as before the setting existed, and logs at start that it is unrestricted. |
+| One or more networks | Connects only to addresses inside them. |
+| An empty list, or a value that is not an IPv4 network with its host bits zero, or `0.0.0.0/0` | Does not start. |
+
+**Update the image before you set it.** Discovery reads its configuration
+strictly, so an image older than this setting does not start when the key is
+present. Roll out an image that knows the setting, then add the key. To go
+back to an older image, remove the key first. Discovery reads its
+configuration at start only, so a change takes effect when the pod restarts.
+
+The networks use the same form as a hardware site's
+[own list](site-execution.md#bmc-management-networks), which is a separate
+setting. Keep the two in step: a network missing here leaves its Devices
+without current discovery, and a network missing there stops the site's BMC work.
 
 ### Milo access
 
@@ -460,7 +500,7 @@ unknown, not zero.
 
 | Type | Reasons |
 | --- | --- |
-| `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid` |
+| `Reachable` | `ServiceRootRead`; `ServiceRootUnreadable` (handshake completed, anonymous read failed); False `ConnectFailed`, `EndpointInvalid`, `OutsideManagementNetworks` (no connection was made) |
 | `Authenticated` | `CredentialAccepted`; False `PinNotApproved`, `PinMismatch`, `CredentialRejected`, `CredentialConflict`, `CredentialInvalid`; Unknown `NotAttempted`, `ReadFailed`, `InventoryAccessDenied`, `BMCRedfishStuck` |
 | `Discovered` | `InventoryRead`; False for a definite refusal, including `InventoryAccessDenied` on a required read and `BMCRedfishStuck`; Unknown `Unreachable`, `ReadFailed`, `BMCSystemUnanswered` |
 | `IdentityMatched` | `Matched`; False `SystemUUIDMismatch`, `SerialMismatch`, `ModelMismatch`; Unknown `NotObserved`, `StaleObservation`, `AmbiguousSystem` |
@@ -695,6 +735,9 @@ and firmware inventory. Never read: `NetworkAdapters` and their ports, sessions.
   and the server receives no request;
 - the decision table: no credential is sent without an approved pin, on a
   mismatch, or with a conflicting or malformed Secret;
+- that an endpoint outside `bmcNetworks` gets no connection from a scheduled
+  read, `--once` or `--capture`, and that a redirect from a BMC inside them is
+  not followed;
 - that a failed attempt keeps earlier observations and reports Unknown;
 - identity comparison, including SKU, model prefixes, UUID selection and
   stale endpoints, and that it never changes spec;

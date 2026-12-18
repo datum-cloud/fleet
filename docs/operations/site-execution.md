@@ -534,8 +534,8 @@ Over Redfish, the site's credentials go only to the BMC whose key an operator
 approved. IPMI has no such key, so for an IPMI reset the networks are what
 limits which hosts the site logs in to.
 
-[BMC discovery](bmc-discovery.md) is a separate process and does not read this
-setting.
+[BMC discovery](bmc-discovery.md#bmc-management-networks) is a separate process
+and does not read this setting. It has its own, `bmcNetworks`.
 
 A Redfish lab site reads the same variable and applies it when set. Unset,
 it reaches any endpoint, as the lab's emulated BMC needs no list.

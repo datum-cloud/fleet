@@ -585,7 +585,7 @@ func serveSessions(runner *site.Runner, config sessionwork.RelayConfig) (string,
 // networks a site's BMCs live in. A hardware site with none refuses every
 // BMC assignment; a Redfish lab site with none reaches any endpoint.
 func bmcNetworks() ([]netip.Prefix, error) {
-	networks, err := site.ParseNetworks(os.Getenv("FLEET_BMC_NETWORKS"))
+	networks, err := redfish.ParseNetworks(os.Getenv("FLEET_BMC_NETWORKS"))
 	if err != nil {
 		return nil, fmt.Errorf("FLEET_BMC_NETWORKS: %w", err)
 	}

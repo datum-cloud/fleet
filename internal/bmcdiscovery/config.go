@@ -13,6 +13,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/redfish"
 )
 
 // Config is the discovery configuration file, usually a mounted ConfigMap.
@@ -30,6 +32,10 @@ type Config struct {
 	// LocalKubeconfig reaches that cluster. Empty uses the in-cluster
 	// service account.
 	LocalKubeconfig string `json:"localKubeconfig,omitempty"`
+	// BMCNetworks are the management networks the BMCs live in, as IPv4 CIDRs.
+	// A BMC endpoint outside them is never connected to. Unset, discovery
+	// connects to any endpoint a Device names.
+	BMCNetworks []string `json:"bmcNetworks,omitempty"`
 	// Interval is the re-discovery period after a completed attempt.
 	Interval metav1.Duration `json:"interval,omitempty"`
 	// RetryBase is the first backoff after an uncertain attempt; it doubles
@@ -84,6 +90,22 @@ func (c *Config) Default() {
 	}
 }
 
+// networks parses BMCNetworks. A list that is set but names no network is an
+// error, so an emptied list cannot lift the limit unnoticed.
+func (c Config) networks() (redfish.Networks, error) {
+	if c.BMCNetworks == nil {
+		return nil, nil
+	}
+	networks, err := redfish.ParseNetworks(strings.Join(c.BMCNetworks, ","))
+	if err != nil {
+		return nil, fmt.Errorf("bmcNetworks: %w", err)
+	}
+	if len(networks) == 0 {
+		return nil, errors.New("bmcNetworks must name at least one network; leave it out to connect to any endpoint")
+	}
+	return networks, nil
+}
+
 // Validate rejects an incomplete or out-of-range configuration.
 func (c Config) Validate() error {
 	var errs []error
@@ -94,6 +116,9 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(ns) == "" {
 			errs = append(errs, errors.New("deviceNamespaces must not contain an empty name"))
 		}
+	}
+	if _, err := c.networks(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Interval.Duration < time.Minute || c.RetryBase.Duration <= 0 || c.RetryBase.Duration > c.Interval.Duration ||
 		c.MinContactInterval.Duration < 0 || c.MinContactInterval.Duration > c.Interval.Duration || c.RequestTimeout.Duration <= 0 {

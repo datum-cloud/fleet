@@ -3,6 +3,10 @@ project: example-provider-project
 miloKubeconfig: /var/run/fleet/milo/kubeconfig
 deviceNamespaces: [default]
 # credentialNamespace defaults to the pod's namespace ($POD_NAMESPACE).
+# Set bmcNetworks to the networks that hold BMCs. Unset, discovery connects to
+# any BMC address a Device names. An image older than this setting refuses to
+# start with it, so update the image first.
+# bmcNetworks: [192.0.2.0/24, 198.51.100.0/25]
 interval: 1h
 retryBase: 30s
 minContactInterval: 1m
