@@ -72,10 +72,14 @@ var (
 		Name: "fleet_delivery_oldest_waiting_for_site_timestamp_seconds",
 		Help: "Unix time since which the oldest operation waiting for a site could have been admitted; 0 if none waits.",
 	})
+	lastPass = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_delivery_last_pass_timestamp_seconds",
+		Help: "Unix time the leading coordinator last completed a pass without an error; 0 if it has not, or this manager does not lead.",
+	})
 )
 
 func init() {
-	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite)
+	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite, lastPass)
 }
 
 type Answerer interface {
@@ -902,6 +906,9 @@ func (l *Loop) Pass(ctx context.Context) error {
 			failed = errors.Join(failed, fmt.Errorf("server status: %w", err))
 		}
 	}
+	if failed == nil {
+		lastPass.Set(float64(time.Now().Unix()))
+	}
 	return failed
 }
 
@@ -949,11 +956,13 @@ func (l *Loop) exportWaiting() {
 }
 
 // Run makes passes until the context ends. It then reports no operation
-// waiting for a site, because another coordinator may lead.
+// waiting for a site and no completed pass, because another coordinator may
+// lead.
 func (l *Loop) Run(ctx context.Context) error {
 	defer func() {
 		l.waiting = nil
 		l.exportWaiting()
+		lastPass.Set(0)
 	}()
 	interval := l.Interval
 	if interval <= 0 {
