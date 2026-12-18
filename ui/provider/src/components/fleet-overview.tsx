@@ -376,25 +376,33 @@ function facetChips(items: OverviewItem[], facet: 'model' | 'offering', scope: F
   return { chips: chips.slice(0, TOP), more: Math.max(chips.length - TOP, 0), distinct: chips.filter((c) => c.key !== NONE_KEY).length };
 }
 
-/** The rows every card has: servers by stage, models, offerings and running work. Health is the head's pill. */
-function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; scope: Facets; linked: Linker; site: string }) {
+/**
+ * The rows every card has: servers by stage, models, offerings and running work. Health is the head's pill. With
+ * `siteTo`, every row and chip opens the site's page rather than All servers filtered to it.
+ */
+function ServerRows({ items, scope, linked, site, siteTo }: { items: OverviewItem[]; scope: Facets; linked: Linker; site: string; siteTo?: string }) {
   const all = linked(scope);
-  const stages = [...STAGES.map((s) => ({ key: s.key as string, label: s.staff })), { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord }]
-    .map((stage) => chip(stage.key, stage.label, 'unknown', linked({ ...scope, stage: [stage.key] })));
-  const models = facetChips(items, 'model', scope, linked);
-  const offerings = facetChips(items, 'offering', scope, linked);
+  const to = (list: string) => siteTo ?? list;
+  const toSite = (chips: Count[]) => (siteTo ? chips.map((c) => ({ ...c, to: siteTo })) : chips);
+  const stages = toSite([...STAGES.map((s) => ({ key: s.key as string, label: s.staff })), { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord }]
+    .map((stage) => chip(stage.key, stage.label, 'unknown', linked({ ...scope, stage: [stage.key] }))));
+  const modelChips = facetChips(items, 'model', scope, linked);
+  const offeringChips = facetChips(items, 'offering', scope, linked);
+  const models = { ...modelChips, chips: toSite(modelChips.chips) };
+  const offerings = { ...offeringChips, chips: toSite(offeringChips.chips) };
   const operations = operationsOf(items);
   const moreWord = (more: number) => more > 0 && <Text size="xs" textColor="muted" className="ml-1">{W.card.more(more)}</Text>;
   return <>
-    <CardRow site={site} label={W.card.servers} value={<Num value={all} />} to={all.to}><CountChipGroup items={stages} /></CardRow>
-    <CardRow site={site} label={W.card.models} value={fmt(models.distinct)} to={all.to}><CountChipGroup items={models.chips} />{moreWord(models.more)}</CardRow>
+    {/* The count reads like the other rows' counts; the chevron is the link. */}
+    <CardRow site={site} label={W.card.servers} value={<span data-count={all.count}>{fmt(all.count)}</span>} to={to(all.to)}><CountChipGroup items={stages} /></CardRow>
+    <CardRow site={site} label={W.card.models} value={fmt(models.distinct)} to={to(all.to)}><CountChipGroup items={models.chips} />{moreWord(models.more)}</CardRow>
     {/* Offerings only where a server has one: a row of "No offering" alone says nothing. */}
     {offerings.chips.some((c) => c.key !== NONE_KEY) && (
-      <CardRow site={site} label={W.card.offerings} to={linked(scope, 'offering').to}><CountChipGroup items={offerings.chips} />{moreWord(offerings.more)}</CardRow>
+      <CardRow site={site} label={W.card.offerings} to={to(linked(scope, 'offering').to)}><CountChipGroup items={offerings.chips} />{moreWord(offerings.more)}</CardRow>
     )}
     {operations.length > 0 && (
-      <CardRow site={site} label={W.card.running} to={linked({ ...scope, operation: operations }).to}>
-        <CountChipGroup items={operations.map((key) => chip(key, OPERATION_WORDS[key], 'info', linked({ ...scope, operation: [key] })))} />
+      <CardRow site={site} label={W.card.running} to={to(linked({ ...scope, operation: operations }).to)}>
+        <CountChipGroup items={toSite(operations.map((key) => chip(key, OPERATION_WORDS[key], 'info', linked({ ...scope, operation: [key] }))))} />
       </CardRow>
     )}
   </>;
@@ -427,6 +435,8 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   const base = pluginBase(useLocation().pathname);
   const scope: Facets = { facility: [facility.name] };
   const all = linked(scope);
+  // Every row opens the site's page for now; the foot keeps its own links.
+  const siteTo = `${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`;
   const placed = items.filter((item) => item.values.facility?.key === facility.name);
   const racksWithServers = new Set(placed.flatMap((item) => (item.placement?.rack ? [item.placement.rack.name] : []))).size;
   const racks = Math.max(facility.racks.length, racksWithServers);
@@ -438,13 +448,13 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   return (
     <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "EXC1" large with "Example EXC" muted beside or under it; a facility recorded with no code reads by its site's code, and the tooltip carries all three. */}
-      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
+      <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={siteTo} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
       {/* Physical first: the racks, then the servers in them, their models and offerings. */}
       <div className="fleet-card-body flex flex-col">
-        <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
+        <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={siteTo}>
           {racks ? <CountChipGroup items={rackChips} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
         </CardRow>
-        <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
+        <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} siteTo={siteTo} />
       </div>
       <CardFoot allTo={all.to} base={base} />
     </Card>

@@ -237,13 +237,14 @@ describe('Servers › Overview at fleet scale', () => {
     const links = [screen.getByTestId('fleet-plugin-overview-totals'), screen.getByTestId('fleet-plugin-overview')].flatMap((part) => [...part.querySelectorAll('a')]);
     for (const link of links) {
       const marked = link.matches('[data-count]') ? link : link.querySelector('[data-count]');
-      if (!marked) continue;
+      // A site card's rows and chips open its site's page, not a filtered list.
+      if (!marked || link.getAttribute('href')!.includes('/sites/')) continue;
       out.set(link.getAttribute('href')!, Number(marked.getAttribute('data-count')));
     }
     return [...out.entries()].map(([href, count]) => ({ href, count }));
   }
 
-  it('opens on Overview, and every number opens All servers filtered to exactly that many rows', async () => {
+  it('opens on Overview: every total and Unplaced number opens All servers filtered to exactly that many rows, and a site card\'s rows open its site', async () => {
     const view = renderAt(BASE);
     // Four facilities, then the servers still on the dock that nothing places.
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card').map((card) => card.dataset.facility)).toEqual(['example-exa1', 'example-exb1', 'example-exb2', 'example-exc1', '-']), { timeout: 5000 });
@@ -252,9 +253,17 @@ describe('Servers › Overview at fleet scale', () => {
     expect(screen.queryAllByTestId('fleet-plugin-future')).toHaveLength(0);
     expect(screen.queryAllByTestId('fleet-plugin-not-tracked')).toHaveLength(0);
     expect(screen.queryAllByTestId('fleet-plugin-facility-empty')).toHaveLength(0);
+    // Each facility card's rows and chips all open that site's page, the title too; the foot keeps its own links.
+    for (const card of screen.getAllByTestId('fleet-plugin-facility-card').slice(0, -1)) {
+      const site = card.querySelector('[data-testid="fleet-plugin-facility-site-link"]')!.getAttribute('href');
+      expect(site).toMatch(/\/sites\//);
+      const body = [...card.querySelectorAll('.fleet-card-body a')].map((link) => link.getAttribute('href'));
+      expect(body.length).toBeGreaterThan(3);
+      expect(new Set(body)).toEqual(new Set([site]));
+    }
     const numbers = overviewNumbers();
-    // Totals, and each facility card's servers, stages, sale state, health, models, offerings and running chips.
-    expect(numbers.length).toBeGreaterThan(40);
+    // The totals, and the Unplaced card's servers, stages, models, offerings and running chips.
+    expect(numbers.length).toBeGreaterThan(10);
     for (const { href, count } of numbers) {
       await act(() => view.router.navigate(href));
       await waitFor(() => expect(total(), href).toBe(count), { timeout: 5000 });
