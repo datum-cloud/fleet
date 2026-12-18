@@ -10,6 +10,8 @@
 .fleet-server-cards > * { min-width:0; }
 @media (min-width:768px) { .fleet-server-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .fleet-server-card-wide,.fleet-server-card-full { grid-column:1 / -1; } }
 @media (min-width:1200px) { .fleet-server-cards { grid-template-columns:repeat(3,minmax(0,1fr)); } .fleet-server-card-wide { grid-column:span 2; } }
+/* A Device that is not a server has two cards side by side at most: Identity and Location, or Management below them. */
+@media (min-width:1200px) { .fleet-device-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .fleet-server-card-wide > *,.fleet-server-card-full > *,.fleet-server-cards > [role="region"] { height:100%; }
 .fleet-server-card-full > [data-testid$="-card"],.fleet-server-card-full > [data-testid="fleet-plugin-server-records"] { height:auto; }
 /* Power feeds and Firmware stacked in the column beside Hardware. */

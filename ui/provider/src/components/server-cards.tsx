@@ -44,11 +44,14 @@ import './server-page.css';
 const W = SERVER_PAGE.cards;
 const FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
+/** Which page a shared card is on: its anchor and test id carry it. */
+export type CardScope = 'server' | 'device';
 /** A card's anchor, for an issue's Review link. */
-export const serverCardId = (key: string) => `fleet-server-${key}`;
-const HEALTH_KEY: Record<ServerHealth, keyof typeof HEALTH_WORDS> = { OK: 'ok', NeedsAction: 'needs-action', Unknown: 'unknown' };
-const NONE = <Text size="sm" textColor="muted">{W.notRecorded}</Text>;
-const or = (value: ReactNode) => value === undefined || value === null || value === '' ? NONE : value;
+export const cardId = (scope: CardScope, key: string) => `fleet-${scope}-${key}`;
+export const serverCardId = (key: string) => cardId('server', key);
+export const HEALTH_KEY: Record<ServerHealth, keyof typeof HEALTH_WORDS> = { OK: 'ok', NeedsAction: 'needs-action', Unknown: 'unknown' };
+export const NONE = <Text size="sm" textColor="muted">{W.notRecorded}</Text>;
+export const or = (value: ReactNode) => value === undefined || value === null || value === '' ? NONE : value;
 const age = (now: number, at?: string) => { const time = at ? Date.parse(at) : NaN; return Number.isFinite(time) ? ageWords(Math.max(0, now - time)) : undefined; };
 
 /** The server's stage, as the summary says or, without a current one, as the records imply. */
@@ -60,7 +63,7 @@ function useStage(device: RawDevice) {
 }
 
 /** Where the Device is: its facility, rack and units, reported or planned. */
-function usePlace(device: RawDevice, helpers: DetailHelpers) {
+export function usePlace(device: RawDevice, helpers: DetailHelpers) {
   return useMemo(() => {
     const projected = devicePlacement(device, helpers.inventory);
     const placement = projected?.placement;
@@ -72,23 +75,26 @@ function usePlace(device: RawDevice, helpers: DetailHelpers) {
   }, [device, helpers.inventory]);
 }
 
-/** The header: back link, name with stage and health, then model · location · power, and the actions at the right. */
+/** The header: back link, name with stage and health, then model · location · power, and the Power action. */
 export function ServerHeader({ device, helpers, title, back, backLabel, actions, headingRef }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions: ReactNode; headingRef?: React.Ref<HTMLDivElement> }) {
   const { stage, label, health } = useStage(device);
+  return <RecordHeader device={device} helpers={helpers} title={title} back={back} backLabel={backLabel} actions={actions} headingRef={headingRef} scope="server"
+    badges={<>{stage && label && <Pill tone={stageTone(stage)}>{label}</Pill>}<Pill tone={healthTone(health)}>{HEALTH_WORDS[HEALTH_KEY[health]].staff}</Pill></>}
+    power={powerWord(comparedSystem(device)?.powerState)} />;
+}
+
+/** The header every Device page shares: back link, name and badges, then model · location · power, and its actions at the right. */
+export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: string; scope: CardScope }) {
   const { placement, facility, units } = usePlace(device, helpers);
-  const power = powerWord(comparedSystem(device)?.powerState);
   const named = (kind: 'Facility' | 'Rack', name?: string) => { const record = name ? helpers.find(kind, device.metadata.namespace, name)?.record : undefined; return record ? displayLabel(record as PhysicalRecord) : name; };
   const where = [named('Facility', facility), named('Rack', placement?.rackRef?.name), units ?? (placement?.mount && W.place.mount(placement.mount))].filter(Boolean).join(' › ');
-  return <div ref={headingRef} tabIndex={-1} className="inventory-record-header flex flex-col gap-2" data-testid="fleet-plugin-server-header">
+  return <div ref={headingRef} tabIndex={-1} className="inventory-record-header flex flex-col gap-2" data-testid={`fleet-plugin-${scope}-header`}>
     <Link to={back} className="fleet-link inline-flex w-fit items-center gap-1 text-sm"><ArrowLeft size={14} aria-hidden="true" />{backLabel}</Link>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <Text as="h1" className="text-3xl font-bold leading-tight tracking-tight">{title}</Text>
-          <span className="inline-flex items-center gap-1" data-testid="fleet-plugin-server-badges">
-            {stage && label && <Pill tone={stageTone(stage)}>{label}</Pill>}
-            <Pill tone={healthTone(health)}>{HEALTH_WORDS[HEALTH_KEY[health]].staff}</Pill>
-          </span>
+          <span className="inline-flex items-center gap-1" data-testid={`fleet-plugin-${scope}-badges`}>{badges}</span>
         </div>
         <div className="fleet-site-facts">
           <span className="fleet-site-fact"><Server size={14} aria-hidden="true" /><span className="sr-only">{W.model}: </span>{deviceModelLabel(device, helpers.inventory)}</span>
@@ -96,22 +102,22 @@ export function ServerHeader({ device, helpers, title, back, backLabel, actions,
           {power && <span className="fleet-site-fact"><Power size={14} aria-hidden="true" /><span className="sr-only">{W.power}: </span>{power}</span>}
         </div>
       </div>
-      <div className="fleet-site-header-actions ml-auto flex flex-wrap items-center gap-2">{actions}</div>
+      {actions && <div className="fleet-site-header-actions ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   </div>;
 }
 
-function Facts({ rows }: { rows: FactRow[] }) {
+export function Facts({ rows }: { rows: FactRow[] }) {
   return <div className="px-4 py-3"><FactRows rows={rows} /></div>;
 }
 
 /** What is not reported, as one muted line instead of a row each. */
-function Missing({ text }: { text?: string }) {
+export function Missing({ text }: { text?: string }) {
   return text ? <Text as="p" size="xs" textColor="muted" className="px-4 pb-3" data-testid="fleet-plugin-server-missing">{text}</Text> : null;
 }
 
 /** "6 × A, 3 × B": equal values counted, in first-seen order. */
-function tally(values: string[]): string {
+export function tally(values: string[]): string {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
   return [...counts].map(([value, count]) => count > 1 ? `${count} × ${value}` : value).join(', ');
@@ -120,10 +126,10 @@ function tally(values: string[]): string {
 const bytes = (value?: number) => !value ? undefined : value >= 1e12 ? `${(value / 1e12).toFixed(2)} TB` : `${Math.round(value / 1e9)} GB`;
 const quantity = (value?: string) => value?.replace(/^(\d+(?:\.\d+)?)([KMGTP])i$/, '$1 $2iB');
 
-interface Column<T> { head: string; cell: (row: T) => ReactNode; empty?: (row: T) => boolean }
+export interface Column<T> { head: string; cell: (row: T) => ReactNode; empty?: (row: T) => boolean }
 
 /** A card's table: a column whose every cell is empty is left out, so a table never shows a column of Not reported. */
-function CardTable<T>({ label, columns, rows, rowKey }: { label: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T, index: number) => string }) {
+export function CardTable<T>({ label, columns, rows, rowKey }: { label: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T, index: number) => string }) {
   const shown = columns.filter(column => !column.empty || rows.some(row => !column.empty!(row)));
   return <div className="min-w-0 overflow-x-auto"><Table aria-label={label} className="inventory-dense-table">
     <TableHeader><TableRow>{shown.map(column => <TableHead key={column.head}>{column.head}</TableHead>)}</TableRow></TableHeader>
@@ -132,7 +138,7 @@ function CardTable<T>({ label, columns, rows, rowKey }: { label: string; columns
 }
 
 /** A card that opens on demand, with the same frame and heading as every other card. Its body mounts only when open. */
-function CollapsibleCard({ id, title, testId, children }: { id: string; title: string; testId: string; children: ReactNode }) {
+export function CollapsibleCard({ id, title, testId, children }: { id: string; title: string; testId: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const headingId = useId();
   return <Card id={id} role="region" aria-labelledby={headingId} className="min-w-0 scroll-mt-4 gap-0 overflow-hidden rounded-lg py-0 shadow-none" data-testid={testId}>
@@ -147,12 +153,12 @@ function CollapsibleCard({ id, title, testId, children }: { id: string; title: s
   </Card>;
 }
 
-function IdentityCard({ device, helpers }: { device: RawDevice; helpers: DetailHelpers }) {
+export function IdentityCard({ device, helpers, scope = 'server' }: { device: RawDevice; helpers: DetailHelpers; scope?: CardScope }) {
   const I = W.identity;
   const identity = device.spec.identity;
   const catalog = deviceCatalog(device, helpers.inventory);
   const system = comparedSystem(device);
-  return <SiteSection id={serverCardId('identity')} title={I.title} testId="fleet-plugin-server-identity">
+  return <SiteSection id={cardId(scope, 'identity')} title={I.title} testId={`fleet-plugin-${scope}-identity`}>
     <Facts rows={[
       { label: I.model, value: catalog ? helpers.reference('DeviceType', device.metadata.namespace, catalog.model.metadata.name)
         : <span title={device.spec.deviceTypeRef ? I.catalogUnavailable : I.observation}>{deviceModelLabel(device, helpers.inventory)}</span> },
@@ -165,14 +171,14 @@ function IdentityCard({ device, helpers }: { device: RawDevice; helpers: DetailH
 }
 
 /** Where it is, and how the records say so: the reported placement or the planned slot, its depth, and the editor that corrects it. */
-function LocationCard({ device, helpers, editor }: { device: RawDevice; helpers: DetailHelpers; editor?: ReactNode }) {
+export function LocationCard({ device, helpers, editor, scope = 'server' }: { device: RawDevice; helpers: DetailHelpers; editor?: ReactNode; scope?: CardScope }) {
   const P = W.place;
   const { projected, placement, facility, units, sites } = usePlace(device, helpers);
   const namespace = device.metadata.namespace;
   const rack = placement?.rackRef?.name;
   const report = projected?.basis === 'Reported placement' ? device.spec.reportedPlacement : undefined;
   const depth = deviceDepth(device, helpers.inventory);
-  return <SiteSection id={serverCardId('location')} title={P.title} testId="fleet-plugin-server-location"
+  return <SiteSection id={cardId(scope, 'location')} title={P.title} testId={`fleet-plugin-${scope}-location`}
     aside={<span className="flex flex-wrap items-center gap-3">{editor}{rack && <Link to={helpers.href('Rack', namespace, rack)} className="fleet-link text-sm">{P.elevation}</Link>}</span>}>
     <Facts rows={[
       { label: P.site, value: sites.length ? <span className="inline-flex flex-wrap gap-x-2">{sites.map(site => <span key={site.metadata.name}>{helpers.reference('Site', namespace, site.metadata.name)}</span>)}</span> : NONE },
@@ -240,8 +246,8 @@ function useUplinkTraffic(rows: UplinkRow[] | undefined): (row: UplinkRow) => st
 }
 
 const UNKNOWN_WORDS = new Set<string>([SERVER_PAGE.hardware.notRecorded, SERVER_PAGE.hardware.notReported, '—', '']);
-const blank = (value?: string) => value === undefined || UNKNOWN_WORDS.has(value);
-const muted = (value?: string) => blank(value) ? <Text size="sm" textColor="muted">{value || W.notRecorded}</Text> : value;
+export const blank = (value?: string) => value === undefined || UNKNOWN_WORDS.has(value);
+export const muted = (value?: string) => blank(value) ? <Text size="sm" textColor="muted">{value || W.notRecorded}</Text> : value;
 
 /**
  * Every network port in one table: its MAC, the switch port its Cable reaches,
@@ -316,7 +322,8 @@ function LifecycleCard({ device, helpers }: { device: RawDevice; helpers: Detail
 const PHASE_TONE: Record<string, Tone> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 const when = (value?: string) => value ? value.slice(0, 16).replace('T', ' ') : undefined;
 
-function OperationsCard({ device }: { device: RawDevice }) {
+/** The newest operations on this Device. `hideEmpty` leaves the card out once the read finds none. */
+export function OperationsCard({ device, scope = 'server', hideEmpty = false }: { device: RawDevice; scope?: CardScope; hideEmpty?: boolean }) {
   const O = W.operations;
   const read = useOperations(true);
   const now = useSummaryClock();
@@ -329,7 +336,8 @@ function OperationsCard({ device }: { device: RawDevice }) {
     const view = operationView(record, now);
     return record.action ? `${view.kindLabel} · ${ACTION_WORDS[record.action] ?? record.action}` : view.kindLabel;
   };
-  return <SiteSection id={serverCardId('operations')} title={O.title} count={read.data ? records.length : undefined} testId="fleet-plugin-server-operations"
+  if (hideEmpty && read.data && !read.data.unreadable.length && records.length === 0) return null;
+  return <SiteSection id={cardId(scope, 'operations')} title={O.title} count={read.data ? records.length : undefined} testId={`fleet-plugin-${scope}-operations`}
     aside={<Link to={`${base}/operations`} className="fleet-link text-sm">{O.all}</Link>}>
     {read.data?.unreadable.length ? <Text as="p" size="xs" textColor="muted" className="border-b px-4 py-2">{O.unreadable(read.data.unreadable.join(', '))}</Text> : null}
     {read.isLoading ? <Text as="p" size="sm" textColor="muted" className="px-4 py-3" aria-busy="true">…</Text>

@@ -43,43 +43,46 @@ describe('record identity', () => {
 });
 
 describe('detail tabs held in the URL', () => {
-  it('selects the first tab by default; a server has cards instead of tabs', () => {
-    const view = show(record('Device', 'example-leaf-a01'));
+  it('selects the first tab by default; a Device has cards instead of tabs', () => {
+    const view = show(record('Facility', 'example-dc1'));
     expect(tabs().getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true');
     expect(url().get('tab')).toBeNull();
     view.unmount();
-    show(record('Device', 'example-srv-a01-01'));
-    expect(screen.queryByRole('tablist')).toBeNull();
-    expect(screen.getByRole('region', { name: 'Components and cabling' })).toBeVisible();
+    for (const name of ['example-srv-a01-01', 'example-leaf-a01']) {
+      const page = show(record('Device', name));
+      expect(screen.queryByRole('tablist')).toBeNull();
+      expect(screen.getByRole('region', { name: /^(Components and cabling|Ports and cabling)$/ })).toBeVisible();
+      page.unmount();
+    }
   });
 
   it('writes the selected tab to the URL and keeps other parameters', () => {
-    // A Device that is not a server keeps the Device page and its Location tab.
-    show(record('Device', 'example-leaf-a01', '&q=compute&tab=hardware'));
-    fireEvent.click(tabs().getByRole('tab', { name: 'Location' }));
-    expect(url().get('tab')).toBe('location');
-    expect(url().get('record')).toBe('example-leaf-a01');
+    show(record('Facility', 'example-dc1', '&q=compute&tab=racks'));
+    fireEvent.click(tabs().getByRole('tab', { name: /^Cables/ }));
+    expect(url().get('tab')).toBe('cables');
+    expect(url().get('record')).toBe('example-dc1');
     expect(url().get('q')).toBe('compute');
-    const location = screen.getByRole('region', { name: 'Location' });
-    expect(location).toBeVisible();
-    // The guarded correction entry point lives here, still behind its permission check.
-    expect(within(location).getByRole('button', { name: /Correct location|Add reported location/ })).toBeDisabled();
-    expect(within(location).queryByText(/not physically verified/)).toBeNull();
-    expect(location).not.toHaveTextContent(/\bverified\b/i);
   });
 
   it('opens a tab named in the URL and falls back for unknown values', () => {
-    const view = show(record('Device', 'example-leaf-a01', '&tab=hardware'));
-    expect(tabs().getByRole('tab', { name: 'Hardware & management' })).toHaveAttribute('aria-selected', 'true');
+    const view = show(record('Facility', 'example-dc1', '&tab=feeds'));
+    expect(tabs().getByRole('tab', { name: /^Power feeds/ })).toHaveAttribute('aria-selected', 'true');
     view.unmount();
-    show(record('Device', 'example-leaf-a01', '&tab=not-a-tab'));
+    show(record('Facility', 'example-dc1', '&tab=not-a-tab'));
     expect(tabs().getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true');
   });
 
   it('does not carry the tab into links to other records', () => {
     show(record('Device', 'example-leaf-a01', '&tab=location'));
-    const rack = within(screen.getByRole('region', { name: 'Location' }).ownerDocument.querySelector('.inventory-record-header') as HTMLElement).getByRole('link', { name: 'Rack A01' });
+    const rack = within(screen.getByTestId('fleet-plugin-device-location')).getByRole('link', { name: 'Rack A01' });
     expect(new URL(rack.getAttribute('href')!, 'https://inventory.test').searchParams.get('tab')).toBeNull();
+  });
+
+  it("keeps a Device's location correction on its Location card, behind its permission check", () => {
+    show(record('Device', 'example-leaf-a01'));
+    const location = screen.getByTestId('fleet-plugin-device-location');
+    expect(within(location).getByRole('button', { name: /Correct location|Add reported location/ })).toBeDisabled();
+    expect(location).not.toHaveTextContent(/\bverified\b/i);
   });
 
   it('shows unknown counts when a collection is denied', () => {
@@ -110,6 +113,7 @@ describe('Device page states each fact once', () => {
 
   it('always shows the grouped tiles when the model records no layout', () => {
     show(record('Device', 'example-app-a01'));
+    expect(screen.getByTestId('fleet-plugin-device-ports')).toContainElement(screen.getByRole('region', { name: 'Components and connections' }));
     expect(connections().getByText('Layout not recorded')).toBeInTheDocument();
     expect(connections().getByRole('group', { name: /Port tiles/ })).toBeInTheDocument();
     expect(connections().queryByRole('group', { name: /^Faceplate drawing/ })).toBeNull();
@@ -207,17 +211,18 @@ describe('issue banners', () => {
 });
 
 describe('hidden empty fields', () => {
-  it('hides empty facts but keeps meaningful absence', () => {
+  it('hides empty cards but keeps meaningful absence', () => {
     const inventory = fixtureInventory();
     // A switch: a storage server's model has a BMC port, so its page is the Server page.
     const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === FIXTURE_NAMES.leaf)!;
     delete device.spec.assetTag;
     show(record('Device', FIXTURE_NAMES.leaf), inventory);
-    expect(screen.queryByText('Asset tag')).not.toBeInTheDocument();
-    expect(screen.queryByText('Management endpoint')).not.toBeInTheDocument();
+    // No management address is recorded, so there is no Management card.
+    expect(screen.queryByTestId('fleet-plugin-device-management')).toBeNull();
     expect(screen.queryByText('Recorded nominal dimensions')).not.toBeInTheDocument();
-    expect(screen.queryByText('Not recorded')).not.toBeInTheDocument();
-    expect(document.querySelector('dl.inventory-fact-strip')).toHaveTextContent('Serial');
+    const identity = within(screen.getByTestId('fleet-plugin-device-identity'));
+    expect(identity.getByText('Serial', { selector: 'dt' }).nextElementSibling).not.toHaveTextContent('Not recorded');
+    expect(identity.getByText('Asset tag', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^Not recorded$/);
   });
 
   it('names empty power outlets as no cable recorded and never shows a denied outlet as free', () => {
