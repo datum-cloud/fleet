@@ -65,6 +65,8 @@ function renderPage(entry = MACHINES) {
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug" element={<CapacityList />} />
+          <Route path="/plugins/:slug/servers" element={<CapacityList />} />
+          <Route path="/plugins/:slug/operations" element={<CapacityList />} />
           <Route path="/plugins/:slug/machines" element={<MachineList />} />
           <Route path="/plugins/:slug/offerings" element={<p>Offerings route</p>} />
         </Routes>
@@ -313,7 +315,7 @@ describe('Machine detail', () => {
     expect(disclosure).toContainElement(within(detail).getByText('allocation-web-01'));
     expect(disclosure).toContainElement(within(detail).getByTestId('fleet-plugin-machine-conditions'));
     expect(within(facts).getByTestId('fleet-plugin-machine-power')).toHaveTextContent(/^On/);
-    expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}?pool=example-dc1-metal`);
+    expect(within(facts).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', `${BASE}/servers?pool=example-dc1-metal`);
     // The offering is not a primary fact; it sits with the allocation inside the disclosure. The profile stays a fact.
     expect(within(facts).queryByRole('link', { name: 'Example DC1 metal' })).toBeNull();
     expect(facts).not.toHaveTextContent('Offering');
@@ -365,7 +367,7 @@ describe('Machine detail', () => {
     expect(within(detail).getByTestId('fleet-plugin-machine-state')).toHaveAttribute('data-kind', 'ReleaseUnproven');
     // The next step opens the server it holds.
     expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveTextContent('Open central1-baremetal-08');
-    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}?pool=central-metal`);
+    expect(within(detail).getByTestId('fleet-plugin-machine-next')).toHaveAttribute('href', `${BASE}/servers?pool=central-metal`);
     // A power transition with no observed time says so.
     const power = within(detail).getByTestId('fleet-plugin-machine-power');
     expect(power).toHaveTextContent(/^Off → On$/);

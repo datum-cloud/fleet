@@ -8,7 +8,8 @@ describe('view addresses', () => {
     expect(machinesHref(BASE)).toBe(`${BASE}/machines`);
     expect(projectHref(BASE, 'example-project-alpha')).toBe(`${BASE}/machines?project=example-project-alpha`);
     expect(machineHref(BASE, 'example-project-alpha', 'default', 'web-01')).toBe(`${BASE}/machines?project=example-project-alpha&namespace=default&machine=web-01`);
-    expect(capacityHref(BASE, 'example-dc1-metal')).toBe(`${BASE}?pool=example-dc1-metal`);
+    expect(capacityHref(BASE, 'example-dc1-metal')).toBe(`${BASE}/servers?pool=example-dc1-metal`);
+    expect(capacityHref(BASE)).toBe(`${BASE}/servers`);
     expect(deviceHref(BASE, 'default', 'example-srv-a01-01')).toBe(`${BASE}/inventory?kind=Device&record=example-srv-a01-01&namespace=default`);
     expect(offeringHref(BASE)).toBe(`${BASE}/offerings`);
     expect(offeringHref(BASE, 'gpu-metal')).toBe(`${BASE}/offerings?offering=gpu-metal`);

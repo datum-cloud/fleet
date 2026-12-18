@@ -2,13 +2,13 @@ import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Title } from '@datum-cloud/datum-ui/typography';
-import { cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { serverHref } from '../lib/links';
 import { pluginBase } from './device-usage';
 import { ServerActions, serverDetail } from './server-page';
+import { ServerHeader } from './server-cards';
 import { isServerDevice } from '../lib/server-page';
-import { SERVER_PAGE } from '../../../shared/wording';
 import { InventoryNavigation, sections, useReportInventoryCounts, type InventoryCounts } from './inventory-navigation';
 import {
   modelLabel,
@@ -239,7 +239,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       case 'Device': {
         const device = record as RawDevice;
         const base = deviceDetail(device, helpers, locationEditor, powerCount);
-        return selectedServer ? serverDetail(device, helpers, base) : base;
+        return selectedServer ? serverDetail(device, helpers, base, locationEditor) : base;
       }
       case 'DeviceClaim': return claimDetail(record as RawDeviceClaim, helpers);
       case 'Cable': return cableDetail(record as PhysicalRecord, helpers);
@@ -289,7 +289,6 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const powerCount = usePowerTabCount(selectedDevice);
   // A Device that is a server gets the Server page (server-page.tsx), by the Servers list's own test.
   const selectedServer = selectedDevice && isServerDevice(selectedDevice, listedTypes(inventory), !!capacity.byDevice?.get(selectedDevice.metadata.name)?.length) ? selectedDevice : undefined;
-  const serverEdit = selectedServer && isValidElement<{ editLabel?: string }>(management) ? cloneElement(management, { editLabel: SERVER_PAGE.actions.edit }) : management;
   const placementEditor = selected?.kind === 'Device' && !inventory.issues?.Device ? <DevicePlacementEdit key={`${selectedNamespace}/${selectedName}`} device={selected.record as RawDevice} locations={inventory.physical} issues={inventory.issues} /> : null;
   const navigate = useNavigate();
   const base = pluginBase(useLocation().pathname);
@@ -321,7 +320,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   const view = selected ? detailView(selected, placementEditor) : undefined;
   const refresh = onRetry && <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh inventory" title="Refresh inventory" onClick={onRetry} icon={<RefreshCw size={16} aria-hidden="true" />} />;
   const power = selectedDevice && <DevicePowerControl key={`${selectedNamespace}/${selectedName}`} device={selectedDevice} />;
-  const titleActions = selectedServer ? <ServerActions device={selectedServer} refresh={refresh} edit={serverEdit} /> : <>{refresh}{management}{power}</>;
+  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}{power}</>;
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>
     <section className="fleet-inventory" aria-label="Physical inventory">
@@ -329,7 +328,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       <div className="inventory-body">
           {inventory.issues?.[section.kind] ? <><InventoryDirectoryHeading section={section} /><InventoryToolbar section={section} onRetry={onRetry} management={management} /><InventoryAccessState status={inventory.issues[section.kind]!.status} onRetry={onRetry} /></> : selectedName !== null ? (
             <>
-              <div ref={heading} tabIndex={-1} className="inventory-record-header"><InventoryPageTitle title={selected ? recordName(selected) : 'Record not found'} category={section} directory={href(section.kind)} description={selected?.kind === 'Rack' ? <RackSummary rack={selected.record as PhysicalRecord} inventory={inventory} /> : view?.summary} actions={titleActions} /></div>
+              {selectedServer && selected ? <ServerHeader device={selectedServer} helpers={helpers} title={recordName(selected)} back={href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`} backLabel={section.title} actions={titleActions} headingRef={heading} />
+              : <div ref={heading} tabIndex={-1} className="inventory-record-header"><InventoryPageTitle title={selected ? recordName(selected) : 'Record not found'} category={section} directory={href(section.kind)} description={selected?.kind === 'Rack' ? <RackSummary rack={selected.record as PhysicalRecord} inventory={inventory} /> : view?.summary} actions={titleActions} /></div>}
               {selected?.kind === 'Rack' ? <RackDetail rack={selected.record as PhysicalRecord} inventory={inventory} /> : selected && view ? (
                 <>
                   <IssueBanners issues={view.issues} />

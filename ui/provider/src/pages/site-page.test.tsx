@@ -9,7 +9,7 @@ import { fleetScaleFixture, fleetScaleServerStatuses, FLEET_SCALE_PROJECT_LABELS
 import { toMachineCapacity, toMachineOffering } from '../types';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectOptions } from '../test/field-select';
@@ -76,7 +76,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function renderAt(entry: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/servers', element: <CapacityList /> }, { path: '/plugins/:slug/operations', element: <CapacityList /> }, { path: '/plugins/:slug/sites/:site', element: <CapacityList /> }], { initialEntries: [entry] });
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -87,36 +87,53 @@ function renderAt(entry: string) {
 
 const BASE = '/plugins/metal-datumapis-com';
 const total = () => Number(screen.getByTestId('fleet-plugin-server-total').textContent!.replace(/[^0-9]/g, ''));
-const summary = () => Object.fromEntries([...screen.getByTestId('fleet-plugin-site-summary').querySelectorAll('[data-key]')].map((item) => [item.getAttribute('data-key'), item.querySelector('[data-count]')?.getAttribute('data-count')]));
+// The counts the cards carry: the Racks card's count, the servers listed, and each kind's tab in Other equipment (a kind with no tab, absent).
+const summary = () => Object.fromEntries([
+  ['racks', screen.queryByTestId('fleet-plugin-site-racks-section')?.querySelector('[data-testid="fleet-plugin-site-section-count"]')?.textContent],
+  ['servers', String(total())],
+  ...['network', 'power', 'passive', 'unclassified'].flatMap((fn) => { const tab = screen.queryByTestId(`fleet-plugin-site-tab-${fn}`); return tab ? [[fn, tab.getAttribute('data-count')]] : []; }),
+].filter(([, value]) => value !== undefined && value !== null));
+// Radix tabs switch on mouse down.
+const openKind = (fn: string) => act(() => { fireEvent.mouseDown(screen.getByTestId(`fleet-plugin-site-tab-${fn}`), { button: 0 }); });
 const shownDevices = () => screen.queryAllByTestId('fleet-plugin-site-device').map((row) => row.getAttribute('data-device'));
 
 describe('a site page', () => {
   it('covers every facility of a Site: header, counts by function, its servers and its other equipment', async () => {
     renderAt(`${BASE}/sites/example-site-central`);
-    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBe(5), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-tab-unclassified')).toBeInTheDocument(), { timeout: 10_000 });
     const header = screen.getByTestId('fleet-plugin-site-header');
     expect(within(header).getByRole('heading', { level: 1 })).toHaveTextContent('us-central-1');
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facilities.*EXB1.*EXB2/);
-    // One line per facility.
+    // One header: the facts sit on the secondary line under the name, with no separate card of facts.
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facilities:.*EXB1.*\(\d+ racks?\).*EXB2.*\(\d+ racks?\)/);
     expect(screen.getByTestId('fleet-plugin-site-facilities').querySelectorAll('li[data-facility]')).toHaveLength(2);
+    expect(header.querySelector('dl')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-site-inventory')).toHaveAttribute('href', `${BASE}/inventory?kind=Site&record=example-site-central&namespace=default`);
-    // Too many racks to name: a count per facility.
-    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks\s*\d+ racks\s*EXB1 \d+, EXB2 \d+$/);
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent(/^Racks: \d+ racks(, \d+U)?$/);
+    // Several racks: Elevations opens Inventory's racks.
+    expect(screen.getByTestId('fleet-plugin-site-elevations')).toHaveAttribute('href', `${BASE}/inventory?kind=Rack`);
     // The servers are All servers pinned to both facilities; the pin is not a filter the panel can clear.
     await waitFor(() => expect(total()).toBe(inFacility('example-exb1') + inFacility('example-exb2')), { timeout: 10_000 });
     expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
     expect(document.querySelector('button[data-facet="facility"]')).toBeNull();
     // Each function's count, Unclassified only because one Device has none; the switch elsewhere and the one placed by its name alone are left out.
     expect(summary()).toEqual({ racks: String(fixture.physical.filter((r) => r.kind === 'Rack' && ['example-exb1', 'example-exb2'].includes(r.spec.facilityRef?.name ?? '')).length), servers: String(total()), network: '2', power: '1', passive: '1', unclassified: '1' });
-    expect(shownDevices().sort()).toEqual(['box-exb1-a', 'kvm-exb1-a', 'panel-exb1-a', 'pdu-exb2-a', 'tor-exb1-a']);
+    // One table at a time: the first kind with devices opens, and each tab shows only its own.
+    expect(screen.getByTestId('fleet-plugin-site-tab-network')).toHaveAttribute('aria-selected', 'true');
+    expect(shownDevices().sort()).toEqual(['kvm-exb1-a', 'tor-exb1-a']);
     // Rack, unit and face where a placement records them; a unit that is not recorded says so.
     const tor = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'tor-exb1-a')!;
     expect(tor).toHaveTextContent(/U41.*rear/);
+    expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
+    const byKind: Record<string, (string | null)[]> = {};
+    for (const fn of ['network', 'power', 'passive', 'unclassified']) { openKind(fn); byKind[fn] = shownDevices().sort(); }
+    expect(byKind).toEqual({ network: ['kvm-exb1-a', 'tor-exb1-a'], power: ['pdu-exb2-a'], passive: ['panel-exb1-a'], unclassified: ['box-exb1-a'] });
+    // Unclassified says why it is.
+    expect(screen.getByTestId('fleet-plugin-site-unclassified')).toHaveTextContent('No function recorded');
+    openKind('power');
     const pdu = screen.getAllByTestId('fleet-plugin-site-device').find((row) => row.getAttribute('data-device') === 'pdu-exb2-a')!;
     expect(pdu).toHaveTextContent('Not recorded');
     // With two facilities, each row names its facility.
     expect(pdu).toHaveTextContent('EXB2');
-    expect(within(screen.getByTestId('fleet-plugin-site-network')).getByRole('link', { name: 'Open tor-exb1-a' })).toHaveAttribute('href', `${BASE}/inventory?kind=Device&record=tor-exb1-a&namespace=default`);
   }, 60_000);
 
   it('reads Site > Facility > Rack > Device: racks per facility, units, devices by function, top first, and Unracked', async () => {
@@ -125,9 +142,17 @@ describe('a site page', () => {
     const [exb1] = screen.getAllByTestId('fleet-plugin-site-facility-racks');
     expect(exb1).toHaveTextContent(/^EXB1/);
     const rack = within(exb1).getAllByTestId('fleet-plugin-site-rack').find((row) => row.getAttribute('data-rack') === rackIn('example-exb1'))!;
-    expect(rack.querySelector('[data-function="network"]')).toHaveTextContent('1');
-    expect(rack.querySelector('[data-function="passive"]')).toHaveTextContent('1');
-    expect(rack.querySelector('[data-function="unclassified"]')).toHaveTextContent('1');
+    // Its devices by kind as small badges; a kind with none has no badge.
+    const chip = (row: HTMLElement, fn: string) => row.querySelector(`[data-testid="fleet-plugin-count-chip"][data-key="${fn}"]`);
+    expect(chip(rack, 'network')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'passive')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'unclassified')).toHaveAttribute('data-count', '1');
+    expect(chip(rack, 'power')).toBeNull();
+    // Its units as a bar, used then planned, never free, with the same counts in words for a screen reader.
+    const bar = within(rack).getByRole('img');
+    expect(bar.getAttribute('aria-label')).toMatch(/^\S+: \d+U used, \d+U planned, \d+U not recorded, of 42U$/);
+    expect(bar.querySelector('[data-part="used"]')).not.toBeNull();
+    expect(rack).not.toHaveTextContent(/free/i);
     // Used counts the recorded units, the Rack page's own count; its elevation is the Rack page.
     expect(rack.querySelector('[data-units="used"]')!.textContent).toMatch(/^\d+U$/);
     // Without a recorded height or readable placements a rack's units read "?" or "Height not recorded", never 0U.
@@ -144,17 +169,26 @@ describe('a site page', () => {
     // The Device at the facility in no rack is the last row, Unracked.
     const unracked = within(exb1).getAllByTestId('fleet-plugin-site-rack').at(-1)!;
     expect(unracked).toHaveAttribute('data-rack', 'unracked');
-    expect(unracked.querySelector('[data-function="network"]')).toHaveTextContent('1');
+    expect(chip(unracked, 'network')).toHaveAttribute('data-count', '1');
+    expect(within(unracked).queryByRole('img')).toBeNull();
   }, 60_000);
 
   it('lists nothing for a Site none of whose facilities is recorded, never the whole fleet', async () => {
     renderAt(`${BASE}/sites/example-site-empty`);
-    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-summary')).toBeInTheDocument(), { timeout: 10_000 });
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-header')).toBeInTheDocument(), { timeout: 10_000 });
+    // No stat strip: the cards carry the counts.
+    expect(screen.queryByTestId('fleet-plugin-site-summary')).toBeNull();
     await waitFor(() => expect(total()).toBe(0), { timeout: 10_000 });
     expect(summary().servers).toBe('0');
     expect(screen.getByTestId('fleet-plugin-site-header').querySelector('h1')).toHaveTextContent('zz-empty-1');
+    // No racks: no Elevations to open, and the line says so.
+    expect(screen.queryByTestId('fleet-plugin-site-elevations')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-site-racks')).toHaveTextContent('No racks recorded');
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-site-equipment')).toBeInTheDocument());
     expect(shownDevices()).toEqual([]);
+    // No devices: every kind's tab is there at 0 and cannot be chosen; Unclassified has none.
+    for (const fn of ['network', 'power', 'passive']) expect(screen.getByTestId(`fleet-plugin-site-tab-${fn}`)).toBeDisabled();
+    expect(screen.queryByTestId('fleet-plugin-site-tab-unclassified')).toBeNull();
   }, 60_000);
 
   it('opens from a facility card, and a facility the address names reads as its Site', async () => {
@@ -164,7 +198,7 @@ describe('a site page', () => {
     expect(within(card).getByTestId('fleet-plugin-facility-site-link')).toHaveAttribute('href', `${BASE}/sites/example-site-east`);
     await act(() => view.router.navigate(`${BASE}/sites/example-exc1`));
     await waitFor(() => expect(total()).toBe(inFacility('example-exc1')), { timeout: 10_000 });
-    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility.*EXC1/);
+    expect(screen.getByTestId('fleet-plugin-site-facilities')).toHaveTextContent(/^Facility:.*EXC1/);
     await waitFor(() => expect(shownDevices()).toEqual(['tor-exc1-a']));
   }, 60_000);
 
@@ -196,12 +230,57 @@ describe('a site page', () => {
     expect(view.router.state.location.search).toBe('?select=shown');
   }, 60_000);
 
-  it('keeps view tabs and bulk actions on All servers', async () => {
-    renderAt(`${BASE}?tab=all`);
+  it('puts Racks, Servers and Other equipment each on its own card, in that order', async () => {
+    renderAt(`${BASE}/sites/example-site-central`);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-site-device').length).toBeGreaterThan(0), { timeout: 10_000 });
+    const cards = ['Racks', 'Servers', 'Other equipment'].map((name) => screen.getByRole('region', { name }));
+    expect(cards.map((card) => card.getAttribute('data-testid'))).toEqual(['fleet-plugin-site-racks-section', 'fleet-plugin-site-servers', 'fleet-plugin-site-equipment']);
+    for (let i = 1; i < cards.length; i++) expect(cards[i - 1].compareDocumentPosition(cards[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Each card holds its own section: the servers table and its toolbar are inside Servers, the network devices inside Other equipment.
+    expect(within(cards[1]).getByTestId('fleet-plugin-capacity-table')).toBeInTheDocument();
+    expect(within(cards[1]).getByTestId('fleet-plugin-capacity-filter')).toBeInTheDocument();
+    expect(within(cards[1]).getByTestId('fleet-plugin-server-total')).toHaveTextContent(String(total()));
+    expect(within(cards[2]).getByTestId('fleet-plugin-site-network')).toBeInTheDocument();
+    expect(within(cards[0]).getAllByTestId('fleet-plugin-site-facility-racks')).toHaveLength(2);
+    // The summary's counts still reach each card by its anchor.
+    expect(cards[1]).toHaveAttribute('id', 'fleet-site-servers');
+    // Search, Filter and Group by sit in the Servers card's heading row, beside its title; no stage strip, no Racks hint.
+    const heading = within(cards[1]).getByRole('heading', { name: 'Servers' });
+    expect(heading.parentElement!.contains(within(cards[1]).getByRole('searchbox', { name: 'Search servers' }))).toBe(true);
+    expect(heading.parentElement!.contains(within(cards[1]).getByTestId('fleet-plugin-filter-button'))).toBe(true);
+    expect(heading.parentElement!.contains(within(cards[1]).getByRole('combobox', { name: 'Group by' }))).toBe(true);
+    expect(screen.queryByTestId('fleet-plugin-server-stage-totals')).toBeNull();
+    expect(cards[0]).not.toHaveTextContent('top of the rack first');
+    // No Operation, Model or Next step column on a site's page.
+    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
+    // Other equipment carries no hint sentence.
+    expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
+    expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
+  }, 60_000);
+
+  it('opens Operations as its own page, where an old ?tab=operations address lands, and Sites has no tab line', async () => {
+    const view = renderAt(`${BASE}?tab=operations`);
+    await waitFor(() => expect(view.router.state.location.pathname).toBe(`${BASE}/operations`));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-operations')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.getByRole('heading', { level: 1, name: 'Operations' })).toHaveClass('sr-only');
+    await act(() => view.router.navigate(BASE));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-overview-totals')).toBeInTheDocument(), { timeout: 10_000 });
+    expect(screen.getByRole('heading', { level: 1, name: 'Sites' })).toHaveClass('sr-only');
+    expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-operations')).toBeNull();
+  }, 60_000);
+
+  it('keeps view tabs and bulk actions on All servers, its own page, where an old ?tab=all address lands', async () => {
+    const view = renderAt(`${BASE}?tab=all`);
+    await waitFor(() => expect(view.router.state.location.pathname).toBe(`${BASE}/servers`));
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-views')).toBeInTheDocument(), { timeout: 10_000 });
     expect(screen.getByTestId('fleet-plugin-bulk-bar')).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveAttribute('data-select');
-    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    // Register server is gone from the lists; a server is registered from its Device in Inventory.
+    expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-server-stage-totals')).toBeInTheDocument();
+    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(screen.getByRole('columnheader', { name })).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
     expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);

@@ -57,7 +57,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function renderAt(entry: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }], { initialEntries: [entry] });
+  const router = createMemoryRouter([{ path: '/plugins/:slug', element: <CapacityList /> }, { path: '/plugins/:slug/servers', element: <CapacityList /> }, { path: '/plugins/:slug/operations', element: <CapacityList /> }], { initialEntries: [entry] });
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -267,10 +267,11 @@ describe('Servers › Overview at fleet scale', () => {
     renderAt(BASE);
     await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-facility-card')).toHaveLength(5), { timeout: 5000 });
     const page = screen.getByTestId('fleet-plugin-capacity-list');
-    // The totals line comes before the tab line, which ends with Register server.
+    // Sites is the totals card and the site cards: no tab line and no Register server; in-page links open All servers.
     const totals = screen.getByTestId('fleet-plugin-overview-totals');
-    const head = screen.getByTestId('fleet-plugin-servers-head');
-    expect(totals.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(page.contains(totals)).toBe(true);
+    expect(screen.queryByTestId('fleet-plugin-servers-head')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
     expect(page.querySelector('[data-testid="fleet-plugin-overview-attention"], [data-testid="fleet-plugin-overview-lifecycle"]')).toBeNull();
     const controls = screen.getByTestId('fleet-plugin-overview-controls');
     expect(within(controls).getAllByRole('combobox').map((box) => box.getAttribute('aria-label'))).toEqual(['View', 'Sort', 'Status']);

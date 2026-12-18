@@ -25,3 +25,17 @@
 .fleet-overview-cards [data-row] > span:nth-child(2) > span { max-width:100%; }
 .fleet-overview-cards [data-row] a:has(> [data-testid="fleet-plugin-count-chip"]) { display:inline-flex; max-width:100%; min-width:0; }
 .fleet-overview-cards [data-testid="fleet-plugin-count-chip"] { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* The site cards: rounded like the site page's, the code large with the name muted and the status badge,
+   then dense label and value rows split by hairlines, as before the restyle. */
+.fleet-card-head { padding:6px 12px; border-bottom:1px solid var(--border); }
+.fleet-card-title { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:8px; font-size:17px; font-weight:600; line-height:1.3; }
+.fleet-card-name { font-size:13px; font-weight:400; color:var(--muted-foreground); }
+.fleet-card-body { padding:0 12px; }
+.fleet-card-row { padding:2px 0; border-bottom:1px solid var(--border); }
+.fleet-card-row:last-child { border-bottom:0; }
+.fleet-card-foot { padding:4px 12px; border-top:1px solid var(--border); }
+.fleet-facility-card [data-testid="fleet-plugin-count-chip"] { font-size:12px; line-height:18px; padding:0 6px; }
+/* The fleet totals on their own card above the tabs. */
+.fleet-totals-card { display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:10px 16px; }
+.fleet-totals-updated { margin-left:auto; }

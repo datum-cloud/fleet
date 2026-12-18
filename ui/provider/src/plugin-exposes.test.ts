@@ -49,7 +49,8 @@ describe('Infrastructure nav entry', () => {
   });
 
   // Sites, the mount root, comes first: a host that opens an entry at its first item opens the same page as the entry's own path.
-  it('lists Sites first, then the pages in lifecycle order, as flat leaves', () => {
+  // All servers (servers) and Operations (operations) are pages with no rail item: in-page links open them.
+  it('lists Sites first, then the pages in lifecycle order, as flat leaves, and no All servers or Operations item', () => {
     expect(nav.items[0]).toEqual({ id: 'sites', title: 'Sites', icon: 'server', path: nav.path });
     expect(nav.items).toEqual([
       { id: 'sites', title: 'Sites', icon: 'server', path: '' },
@@ -57,6 +58,7 @@ describe('Infrastructure nav entry', () => {
       { id: 'offerings', title: 'Offerings', icon: 'package', path: 'offerings' },
       { id: 'machines', title: 'Machines', icon: 'cpu', path: 'machines' },
     ]);
+    expect(pagePaths).toEqual(expect.arrayContaining(['servers', 'operations']));
   });
 
   it('follows the contract: unique ids, a path and no children, host icons, and pages that exist', () => {

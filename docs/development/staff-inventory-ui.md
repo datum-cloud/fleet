@@ -1131,48 +1131,69 @@ the filter and the unreadable states.
 ### Server page (implemented in the UI)
 
 A Device that is a server opens the Server page instead of the plain Device
-page (asset-clarity proposal §3 "The Server page", slice 6; Pencil frames
-"Proposal — Server detail" and "Proposal — Server page · Hardware & cabling").
-It keeps the Device page's URL (`inventory?kind=Device&record=…`). The
-proposal's own route, `/servers/<device>`, needs a new host page registration
-and is left for later. Non-server Devices keep the Device page.
+page (asset-clarity proposal §3 "The Server page", slice 6), laid out as a
+header and one column of cards. It keeps the Device page's URL
+(`inventory?kind=Device&record=…`). The proposal's own route,
+`/servers/<device>`, needs a new host page registration and is left for later.
+Non-server Devices keep the Device page.
 
 - **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
   in `lib/server-page.ts`); see
   [Server test and Device function](#server-test-and-device-function).
-- **Header.** Stage and health badges from `ServerStatus`, then the Device
-  page's identity strip and sale strip, unchanged. Actions: **Power ▾** (the
-  existing power control as a menu of the actions the BMC offers), **Qualify**,
-  **Edit record** and **More** (Copy CLI command; Take off sale, Reserve and
-  Retire). Qualify, Take off sale, Reserve and Retire have no API yet, so they
-  are listed disabled with the slice that builds each as the reason.
-- **Lifecycle ladder.** The nine stages from `ui/shared/wording.ts`, the
-  summary's stage marked with its age. Without a summary no stage is marked.
-- **"Is it OK?"** Health, reason, running operation, the summary's age and one
-  Next step box, from `serverState` (`lib/server-status.ts`). A missing or
-  stale summary reads Unknown, and its Next step reads "Not known without a
-  current summary", never "Nothing to do".
-- **"Who's using it?"** Held by, customer (the organization part of the host's
-  "Organization / Project" label), project, Machine, allocation phase and
-  Reserved for. A missing or stale summary reads Unknown, never "No one".
-- **Tabs.** Overview (sale facts from the summary, the records behind the page,
-  a History pointer). Hardware & cabling: network uplinks (peer from Cable
-  lanes, link and speed from the BMC's NIC with the port's recorded MAC,
-  switch-port traffic from metrics), power per PSU (feed, PDU outlet, rated
-  capacity, draw from telemetry), the component picture and table, the Device
-  page's Hardware & management content, placement (the Device page's Location
-  facts), recorded firmware and Sensors "Not reported". Operations is the Device
-  page's power history. History is the server's timeline (slice P5, below).
-- **Words.** Every Server page word is in `SERVER_PAGE` and `HOLDER_WORDS` in
-  `ui/shared/wording.ts`.
+- **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
+  large, with the stage and health badges from `ServerStatus`, then one muted
+  line of model, facility › rack › units and power state, as the site page's
+  header. The one action is **Power ▾** (the existing power control as a menu
+  of the actions the BMC offers). The sale button, Edit record, refresh and
+  More are left off this page; there is no BMC reset or Qualify action in the
+  UI.
+- **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
+  datum-ui Card, with the same header and no hint sentence in it. One card per
+  topic, in page order. There are no tabs. Anything Fleet does not record reads
+  "Not recorded", and a list of what is not reported is one muted line.
+  - Identity: model (DeviceType link), manufacturer, serial, asset tag and
+    system UUID.
+  - Location: site, facility, rack, units, face, depth, whether a placement
+    report or the planned slot says so (with the report's evidence) and the
+    planned slot, with the editor that sets or corrects the reported placement
+    and a link to the rack's elevation.
+  - Power and health: observed power state and its age, draw when telemetry
+    reports it, the BMC chip and the Reachable, Auth and Identity conditions,
+    health with its reason and next step from `serverState`, and the last
+    discovery attempt. A missing or stale summary reads Unknown, never OK.
+  - Network: the BMC address, then each recorded port with the switch port its
+    Cable reaches, and the link, speed and switch traffic when reported. When
+    the ports carry no MAC, the interfaces follow with their MAC, link and
+    speed. Host IP addresses are not recorded on the Device.
+  - Lifecycle: stage and how long, held by, customer, project, allocation and
+    the Device's own lifecycle, then the sale record as label and value rows
+    (sale state, pool, Location with Change, Reserved for, Machine, offerings,
+    or the register step).
+  - Recent operations: the newest five of this server's power, qualification,
+    wipe and installation operations (`useOperations`, filtered to the
+    Device), linking to the Operations page.
+  - Hardware: CPU, cores, memory, disks, NICs, GPUs and boot mode from the sale
+    record's `status.hardware` when exactly one record names this Device
+    incarnation, else what the BMC observed, then each drive the BMC reports.
+  - Power feeds: each PSU's feed, PDU outlet, rating and draw; a column with
+    nothing reported is left out.
+  - Firmware: the BMC's version and the drives' versions, counted.
+  - Components and cabling: the Device page's picture and component table.
+  - BMC and discovery: the Device page's identity and NIC comparisons,
+    management facts and discovery health.
+  - History and Records, collapsed at the bottom: the server's timeline
+    (slice P5) and the API records behind the page.
+- **Words.** Every Server page word is in `SERVER_PAGE` (its `cards` part for
+  the header and cards) and `HOLDER_WORDS` in `ui/shared/wording.ts`.
 
-The fixture preview has no metrics, so switch traffic reads "Not reported"
-there. `server-page.test.tsx` covers a healthy server, one needing action, one
-in use, one with no summary, a stale summary, the actions, the tabs and a
-non-server Device; `lib/server-page.test.ts` covers the row logic. The
+The fixture preview has no metrics, so switch traffic is left out there.
+`server-page.test.tsx` covers a healthy server, one needing action, one in
+use, one with no summary, a stale summary, Not recorded values, recent
+operations, the header's one action, the collapsed cards, ports and feeds,
+and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
-and `server-page-more`.
+and `server-page-history`.
 
 - **History (slice P5).** The Server page's History tab tells the server's
   changes and operations as Fleet's ActivityPolicy sentences (actor, reason,
@@ -1180,13 +1201,11 @@ and `server-page-more`.
   `ui/provider/README.md`. A request's entries are read from two 30-day
   windows, up to 2,000. It replaces the History placeholder this page
   carried since slice 6.
-- **Operations (slice P4).** A Server page's Running now tile shows the
-  Device's running operation as its custody names it, read through
-  `operationView` (`lib/operations.ts`), the same reading as the Servers
-  list's Operation column and Servers › Operations: kind, phase and time since
-  admission, and Needs action past the deadline the coordinator recorded at
-  admission. Custody is already read for the page's power section, so the tile
-  adds no read. The Servers list and its Operations tab are described in
+- **Operations (slice P4).** A Server page's Recent operations card reads
+  each operation through `operationView` (`lib/operations.ts`), the same
+  reading as the Servers list's Operation column and the Operations page. The
+  card reads the four operation kinds once (the same query as the Operations
+  page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
 
 ### Names
@@ -1669,7 +1688,7 @@ whose PSUs both reach Feed A through one PDU: "Single feed (recorded)").
 > [!IMPORTANT]
 > The nested entries are proposed staff-portal behaviour, not implemented. The
 > plugin ships its side first. A host without `items` support strips the
-> field, shows only the one **Infrastructure** entry (which opens Servers),
+> field, shows only the one **Infrastructure** entry (which opens Sites),
 > and leaves the other pages reachable only by URL.
 
 The plugin's `portal.nav/platform` entry is one item, **Infrastructure**, in
@@ -1700,7 +1719,7 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Servers | Its own: a visually hidden "Servers" heading; the host's breadcrumb names the page | Register server, at the end of the Overview / All servers / Operations tab line |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's Recent operations card; a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |

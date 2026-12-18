@@ -2,7 +2,30 @@
    inventory parts the page reuses, which take no class of their own. */
 /* The inventory edit and power controls wrap their buttons; let them sit in the action bar's own row. */
 .server-actions .inventory-management-compact,.server-actions .inventory-power-control { display:contents; }
-/* Fact sections size to their grid column, not to their widest table. */
-.server-hardware .inventory-fact-section { grid-template-columns:minmax(0,1fr); }
 /* The record page's tabs scroll sideways on a phone instead of widening the page. */
 .inventory-record-tabs [role="tablist"] { max-width:100%; overflow-x:auto; }
+/* The cards (server-cards.tsx): Identity, Location and Power and health in
+   one row, Network two columns wide beside Lifecycle, Recent operations across. Cards in a row share its height. */
+.fleet-server-cards { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+.fleet-server-cards > * { min-width:0; }
+@media (min-width:768px) { .fleet-server-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .fleet-server-card-wide,.fleet-server-card-full { grid-column:1 / -1; } }
+@media (min-width:1200px) { .fleet-server-cards { grid-template-columns:repeat(3,minmax(0,1fr)); } .fleet-server-card-wide { grid-column:span 2; } }
+.fleet-server-card-wide > *,.fleet-server-card-full > *,.fleet-server-cards > [role="region"] { height:100%; }
+.fleet-server-card-full > [data-testid$="-card"],.fleet-server-card-full > [data-testid="fleet-plugin-server-records"] { height:auto; }
+/* Power feeds and Firmware stacked in the column beside Hardware. */
+.fleet-server-card-stack { display:flex; flex-direction:column; gap:16px; min-width:0; }
+.fleet-server-card-stack > * { flex:1 1 auto; }
+@media (min-width:768px) and (max-width:1199px) { .fleet-server-card-stack { grid-column:1 / -1; } }
+/* The Lifecycle card's sale record: DeviceUsage's fact strip read as label and value rows, as FactRows
+   draws them (the 7rem label column, small muted labels, a hairline between rows). */
+.fleet-server-sale .inventory-fact-strip { display:flex; flex-direction:column; margin:0; clip-path:none; font-size:14px; }
+.fleet-server-sale .inventory-fact-strip > div { display:grid; grid-template-columns:7rem minmax(0,1fr); gap:12px; padding:4px 0; align-items:baseline; }
+.fleet-server-sale .inventory-fact-strip > div + div { border-top:1px solid var(--border); }
+.fleet-server-sale .inventory-fact-strip > div::before { content:none; }
+.fleet-server-sale .inventory-fact-strip dt { font-size:12px; color:var(--muted-foreground); }
+.fleet-server-sale .inventory-fact-strip dd { margin:0; min-width:0; }
+/* A collapsed card's heading is its trigger; the chevron turns when it opens. */
+.fleet-collapsible-trigger > svg { flex:none; transition:transform .15s; }
+.fleet-collapsible-trigger[data-state="open"] > svg { transform:rotate(90deg); }
+/* The BMC and discovery card holds the Device page's fact sections; they size to the card. */
+.fleet-server-discovery .inventory-fact-section { grid-template-columns:minmax(0,1fr); }

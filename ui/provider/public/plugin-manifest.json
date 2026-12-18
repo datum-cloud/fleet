@@ -47,6 +47,20 @@
     {
       "type": "portal.page/platform",
       "properties": {
+        "path": "servers",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
+        "path": "operations",
+        "component": { "$codeRef": "CapacityList" }
+      }
+    },
+    {
+      "type": "portal.page/platform",
+      "properties": {
         "path": "machines",
         "component": { "$codeRef": "MachineList" }
       }

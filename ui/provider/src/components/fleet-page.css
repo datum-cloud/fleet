@@ -1,0 +1,21 @@
+/*
+ * Every provider page sits on a muted surface so its cards stand out, as in
+ * the site page's design: muted in light, the page background in dark (where
+ * muted is the card's own colour). staff-portal's <main> is white and a flex
+ * column, as is its plugin outlet, so the surface grows to fill the rest of
+ * the window and no white shows below a short page.
+ */
+.fleet-page-surface { flex:1 0 auto; min-height:100%; background:var(--muted); }
+.dark .fleet-page-surface { background:var(--background); }
+@media (min-width:640px) { .fleet-page-surface { padding:20px 28px 40px; } }
+
+/*
+ * A quiet segmented switch (datum-ui Tabs): a 30px track a shade off what it
+ * sits on, the chosen segment on the card's colour with a thin border. The
+ * track is a tint of the text colour, so it reads on a card and on the page
+ * surface, in light and dark.
+ */
+.fleet-segmented { height:30px; padding:3px; gap:2px; border-radius:6px; background:color-mix(in srgb, var(--foreground) 6%, transparent); max-width:100%; overflow-x:auto; }
+.fleet-segmented [role="tab"] { height:100%; flex:none; gap:6px; padding:0 10px; border:1px solid transparent; border-radius:4px; font-size:13px; font-weight:500; color:var(--muted-foreground); background:transparent; box-shadow:none; text-decoration:none; }
+.fleet-segmented [role="tab"][data-state="active"] { background:var(--card); border-color:var(--border); color:var(--foreground); font-weight:600; box-shadow:none; }
+.fleet-segmented [role="tab"]:disabled { opacity:.5; }

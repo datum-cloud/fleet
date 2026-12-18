@@ -296,7 +296,14 @@
            "PowerCycle",
            "Nmi"
           ],
-          "resetTypesObserved": true
+          "resetTypesObserved": true,
+          "processors": {
+           "model": "Example CPU 32C",
+           "sockets": 2,
+           "cores": 64,
+           "threads": 128
+          },
+          "memoryMiB": 524288
          }
         ]
        }
@@ -676,7 +683,14 @@
            "ForceOff",
            "ForceRestart"
           ],
-          "resetTypesObserved": true
+          "resetTypesObserved": true,
+          "processors": {
+           "model": "Example CPU 32C",
+           "sockets": 2,
+           "cores": 64,
+           "threads": 128
+          },
+          "memoryMiB": 524288
          }
         ]
        }
@@ -1039,7 +1053,14 @@
            "PowerCycle",
            "Nmi"
           ],
-          "resetTypesObserved": true
+          "resetTypesObserved": true,
+          "processors": {
+           "model": "Example CPU 32C",
+           "sockets": 2,
+           "cores": 64,
+           "threads": 128
+          },
+          "memoryMiB": 524288
          }
         ]
        }

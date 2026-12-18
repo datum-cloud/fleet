@@ -131,6 +131,8 @@ function renderPage(entry = '/plugins/metal-datumapis-com') {
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/plugins/:slug" element={<CapacityList />} />
+          <Route path="/plugins/:slug/servers" element={<CapacityList />} />
+          <Route path="/plugins/:slug/operations" element={<CapacityList />} />
           <Route path="/plugins/:slug/inventory" element={<p>Inventory route</p>} />
         </Routes>
       </MemoryRouter>
@@ -189,28 +191,30 @@ beforeEach(() => {
 });
 
 describe('CapacityList', () => {
-  it('draws no visible page heading, with Register server at the end of the tab line', () => {
+  it('draws no visible page heading and no tab line on All servers', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
     // The host's breadcrumb names the page; the heading stays for screen readers only.
-    expect(screen.getByRole('heading', { level: 1, name: 'Servers' })).toHaveClass('sr-only');
+    expect(screen.getByRole('heading', { level: 1, name: 'All servers' })).toHaveClass('sr-only');
     expect(screen.getByTestId('fleet-plugin-capacity-list').querySelector('.fleet-page-head')).toBeNull();
     expect(screen.queryByText(/Provider resources in/)).toBeNull();
-    const row = screen.getByTestId('fleet-plugin-servers-head');
-    expect(within(row).getByTestId('fleet-plugin-servers-tabs')).toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-servers-head')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-servers-tabs')).toBeNull();
   });
 
-  it('keeps Register server on the tab line while there are no tabs', () => {
-    mockResult({ data: [] });
-    renderPage();
-    expect(within(screen.getByTestId('fleet-plugin-servers-head')).getByRole('button', { name: 'Register server' })).toBeDisabled();
+  it('offers no Register server on the list in any state: a server is registered from its Device in Inventory', () => {
+    for (const result of [{ data: [] }, { data: FIXTURE_CAPACITIES.map(toMachineCapacity) }, { isLoading: true }, { error: new ApiError(403, 'forbidden') }]) {
+      mockResult(result);
+      const view = renderPage();
+      expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
+      view.unmount();
+    }
   });
 
-  it('draws no More menu: the host rail is the navigation; its tabs are Overview / All servers and the built-in views', () => {
+  it('draws no More menu: the host rail is the navigation; the only tabs are the built-in views', () => {
     mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
     renderPage();
-    expect(screen.getAllByRole('tablist').map((list) => list.getAttribute('aria-label'))).toEqual(['Servers', 'Server views']);
+    expect(screen.getAllByRole('tablist').map((list) => list.getAttribute('aria-label'))).toEqual(['Server views']);
     expect(screen.queryByTestId('fleet-plugin-more')).toBeNull();
   });
 
@@ -249,9 +253,8 @@ describe('CapacityList', () => {
     const button = screen.getByTestId('fleet-plugin-filter-button');
     const table = screen.getByTestId('fleet-plugin-capacity-table');
     const follows = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    // The totals line is the page's first visible element, above the tabs, as the overview's totals sit.
+    // The totals line is the page's first visible element, as the overview's totals sit.
     expect(page.children[1]).toBe(totals);
-    expect(follows(totals, screen.getByTestId('fleet-plugin-servers-head'))).toBe(true);
     // One Filter button right after the search box, above a full-width table; no sidebar.
     expect(follows(screen.getByRole('searchbox', { name: 'Search servers' }), button)).toBe(true);
     expect(follows(button, table)).toBe(true);
@@ -319,7 +322,7 @@ describe('CapacityList', () => {
     expect(screen.getByTestId('fleet-plugin-error')).toBeInTheDocument();
   });
 
-  it('shows one line when no server is registered yet, with Register server in the tab row as the action', async () => {
+  it('shows one line when no server is registered yet, and no Register server on the list', async () => {
     // No sale record and no server Device: the empty line waits for the Device list.
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { items: [] } })));
     mockResult({ data: [] });
@@ -329,7 +332,7 @@ describe('CapacityList', () => {
     expect(empty.tagName).toBe('P');
     expect(empty).toHaveTextContent(/^No servers registered yet$/);
     expect(screen.getByTestId('fleet-plugin-capacity-list').querySelector('img')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
   });
 
   it('lists the fixture capacity with Fleet\'s summary of each: stage, health, reason and next step', () => {
@@ -421,7 +424,6 @@ describe('CapacityList', () => {
     const panel = (screen.getByRole('dialog', { name: 'Filter servers' }).textContent ?? '').replace(/^(.*?)Capacity/, '$1');
     const text = `${screen.getByTestId('fleet-plugin-capacity-list').textContent ?? ''} ${options} ${panel}`;
     expect(text).not.toMatch(/\bBound\b|capacity|Class\b/i);
-    expect(screen.getByRole('button', { name: 'Register server' })).toBeInTheDocument();
   });
 
   it('never colours a server in use or unknown as a warning, and never reads unknown as available', () => {
@@ -484,27 +486,6 @@ describe('CapacityList', () => {
     unmount();
     renderPage('/plugins/metal-datumapis-com?pool=missing');
     expect(screen.getByTestId('fleet-plugin-capacity-table')).toHaveTextContent('Nothing matches these filters.');
-  });
-
-  it.each([
-    { data: [] },
-    { data: FIXTURE_CAPACITIES.map(toMachineCapacity) },
-    { isLoading: true },
-    { error: new ApiError(403, 'forbidden') },
-    { error: new ApiError(503, 'unavailable') },
-  ])('does not offer registration without a verified host session: %j', (result) => {
-    mockResult(result);
-    renderPage();
-    // The trigger is disabled and opens nothing; the reason is its description.
-    const trigger = screen.getByRole('button', { name: 'Register server' });
-    expect(trigger).toBeDisabled();
-    expect(trigger).toHaveAccessibleDescription('Registration unavailable: a verified staff session is required.');
-    fireEvent.click(trigger);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Create capacity|Register Disabled capacity/ })).toBeNull();
-    expect(screen.queryByRole('checkbox', { name: /Offer for allocation/ })).toBeNull();
-    expect(screen.queryByTestId('fleet-plugin-create-capacity-form')).toBeNull();
-    expect(remove).not.toHaveBeenCalled();
   });
 
   it('leads each row menu with Put up for sale or Take off sale, disabled with the reason when the role cannot patch', async () => {
@@ -2399,7 +2380,7 @@ describe('CapacityList names', () => {
       return null;
     });
     const router = createMemoryRouter(
-      [{ id: 'host', path: '/', loader, element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CapacityList /> }] }],
+      [{ id: 'host', path: '/', loader, element: <Outlet />, children: [{ path: 'plugins/:slug', element: <CapacityList /> }, { path: 'plugins/:slug/servers', element: <CapacityList /> }, { path: 'plugins/:slug/operations', element: <CapacityList /> }] }],
       { initialEntries: [allServers('/plugins/metal-datumapis-com')] }
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -2508,8 +2489,9 @@ describe('CapacityList names', () => {
     // The address holds no search yet; the typed text is still waiting for the pause.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'Example' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);
-    // Clear filters keeps the tab: the list stays open, with no filter.
-    await waitFor(() => expect(host.router.state.location.search).toBe('?tab=all'));
+    // Clear filters keeps the page: All servers stays open, with no filter.
+    await waitFor(() => expect(host.router.state.location.search).toBe(''));
+    expect(host.router.state.location.pathname).toMatch(/\/servers$/);
     expect(screen.getByRole('searchbox', { name: 'Search servers' })).toHaveValue('');
     await new Promise((resolve) => setTimeout(resolve, SEARCH_DELAY_MS + 50));
     expect(host.query()).toBeNull();

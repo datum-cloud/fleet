@@ -1,6 +1,26 @@
 /* Servers page: the filter row and the state tooltip. */
 .fleet-capacity-toolbar .fleet-capacity-search { flex:1; max-width:none; min-width:200px; }
 .fleet-capacity-toolbar .field-select { width:180px; max-width:100%; }
+/* A site's servers card: search, Filter and Group by in one compact row at the right of the card's heading, as in the design. */
+.fleet-site-server-controls { display:flex; flex-wrap:nowrap; align-items:center; justify-content:flex-end; gap:8px; min-width:0; font-size:13px; }
+.fleet-site-server-controls .fleet-capacity-search { position:relative; flex:0 1 220px; min-width:140px; max-width:220px; gap:0; }
+.fleet-site-server-controls .fleet-capacity-search > svg { position:absolute; left:9px; width:14px; height:14px; color:var(--muted-foreground); pointer-events:none; }
+.fleet-site-server-controls .fleet-capacity-search input { height:30px; padding-left:28px; font-size:13px; }
+.fleet-site-server-controls [data-testid="fleet-plugin-filter-button"] { height:30px; padding:0 10px; font-size:13px; }
+.fleet-site-server-controls [data-testid="fleet-plugin-filter-button"] svg { width:14px; height:14px; }
+.fleet-site-server-controls label:has(.field-select) { flex:none; align-items:center; gap:6px; white-space:nowrap; }
+.fleet-site-server-controls label:has(.field-select) > span:first-child { font-size:13px; }
+.fleet-site-server-controls .field-select { width:132px; }
+.fleet-site-server-controls .field-select button { height:30px; min-height:30px; padding-block:0; font-size:13px; }
+/* The card's own colour with a thin border, as in the design, so the controls sit quietly on the card in light and dark. */
+.fleet-site-server-controls .fleet-capacity-search input,.fleet-site-server-controls .field-select button,.fleet-site-server-controls [data-testid="fleet-plugin-filter-button"] { background:var(--card); border:1px solid var(--border); box-shadow:none; }
+.fleet-site-server-controls .fleet-filter-clear { white-space:nowrap; font-size:13px; }
+/* Phone: the controls take the heading's next line, search on a line of its own. */
+@media (max-width:639px) {
+  .fleet-site-server-controls { flex:1 1 100%; flex-wrap:wrap; justify-content:flex-start; }
+  .fleet-site-server-controls .fleet-capacity-search { flex:1 1 100%; max-width:none; }
+  .fleet-site-server-controls label:has(.field-select) { margin-left:auto; }
+}
 .fleet-state-badge { display:inline-flex; }
 .fleet-state-tooltip { display:flex; flex-direction:column; gap:2px; max-width:320px; }
 .fleet-state-raw { font-family:var(--font-mono, ui-monospace, monospace); font-size:11px; opacity:.75; }

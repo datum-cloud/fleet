@@ -509,6 +509,7 @@ export function CapacityTable({
   onAttach,
   sale,
   selection,
+  omitColumns,
 }: {
   capacities: CapacityTableRow[];
   /** Opens Mark as capacity for a planned slot. */
@@ -533,6 +534,8 @@ export function CapacityTable({
   onClear?: () => void;
   /** The bulk selection; absent, the table has no checkbox column. */
   selection?: TableSelection;
+  /** Columns a page leaves out by id, such as a site's page leaving out Operation. Keep it a stable array. */
+  omitColumns?: readonly string[];
 }) {
   const colliding = useMemo(() => collidingLabels(capacities.map((capacity) => capacity.label)), [capacities]);
   const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
@@ -541,8 +544,8 @@ export function CapacityTable({
   const saleStart = sale?.start;
   const saleBlocked = sale?.blocked;
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '')),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups, omitColumns]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">

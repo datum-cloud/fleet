@@ -764,7 +764,12 @@
 .fleet-table [data-slot="table-container"],.fleet-machines-dense [data-slot="table-container"],.inventory-list-table [data-slot="table-container"] { overflow-x:auto; overscroll-behavior-x:contain; }
 .fleet-table th:first-child,.fleet-table td:first-child,.fleet-machines-dense th:first-child,.fleet-machines-dense td:first-child,
 .fleet-inventory .inventory-list-table th:first-child,.fleet-inventory .inventory-list-table td:first-child { position:sticky; left:0; z-index:1; background:var(--card); }
-/* The Devices list's header cells are sticky to the top with their own colour; the name header keeps both. */
+/* Where header cells are sticky to the top with their own colour, a pinned name header keeps both, so it matches
+   the other header cells instead of taking the body's card colour. A table whose header sits on the card (no
+   sticky header) keeps the card colour throughout. The thead selectors outrank the pinning rules
+   here and in capacity.css (the phone layout, and the name pinned after the selection column). */
+.fleet-table thead th.sticky:first-child,.fleet-machines-dense thead th.sticky:first-child,
+.fleet-table.fleet-phone-columns thead th.sticky:first-child,.fleet-table.fleet-phone-columns[data-select] thead th.sticky:nth-child(2),
 .fleet-inventory .inventory-list-table th:first-child { z-index:11; background:var(--table-header-background, var(--card)); }
 /* On a phone the pinned name wraps instead of truncating, so every name reads in full. */
 @media (max-width:640px) {

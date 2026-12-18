@@ -46,66 +46,60 @@ const url = () => new URLSearchParams(screen.getByTestId('url').textContent ?? '
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
 afterEach(() => { vi.unstubAllGlobals(); });
 
-describe('Device installed hardware', () => {
+describe('Server page: Hardware card', () => {
   const capacity = FIXTURE_INVENTORY_CAPACITIES[0];
   const route = record(capacity.spec.deviceRef!.name);
-  const region = () => screen.getByRole('region', { name: 'Installed hardware · MachineCapacity' });
+  const card = () => screen.getByTestId('fleet-plugin-server-hardware');
+  const fact = (label: string) => within(card()).getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement;
 
-  it('opens the hardware tab from the header and keeps inventory counts and sources separate', () => {
+  it('states the sale record\'s hardware as plain rows, with each drive the BMC reports and no kind, source or field path', () => {
     const inventory = structuredClone(fixtureInventory());
     const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef!.name)!;
     device.spec.unmappedMACAddresses = ['00:00:5e:00:53:fe'];
     const observation = device.status!.discovery!.inventory!;
-    observation.systems![0].storage = { drives: [{ id: 'bay-1', model: 'Example drive', protocol: 'SAS', mediaType: 'SSD', capacityBytes: 123456, firmware: 'EX-1', serialNumber: 'EX-SERIAL', encryptionStatus: 'Encrypted', inVolume: true }] };
-    observation.systems!.push({ id: 'empty', storage: {} }, { id: 'unknown' });
+    observation.systems![0].storage = { drives: [{ id: 'bay-1', model: 'Example drive', protocol: 'SAS', mediaType: 'SSD', capacityBytes: 1_920_000_000_000, firmware: 'EX-1', serialNumber: 'EX-SERIAL', encryptionStatus: 'Encrypted', inVolume: true }] };
     show(route, undefined, inventory, [{ ...capacity, status: { hardware: {
       cpu: { model: 'Example CPU', sockets: 2, cores: 24, threads: 48, architecture: 'amd64' }, memory: { capacity: '128Gi' }, firmware: { bootMode: 'UEFI' },
       gpus: [{ name: 'gpu-1', vendor: 'Example', model: 'G1', memory: '8Gi' }], disks: [{ name: 'logical-a', capacity: '1Ti', media: 'SSD', interface: 'NVMe' }, { name: 'logical-b' }], interfaces: [{ name: 'net-1', speed: '1Gbps', type: 'Ethernet' }],
     } } }]);
-    fireEvent.click(screen.getByRole('link', { name: 'Installed hardware & MAC addresses' }));
-    for (const [label, value] of [['Sockets', '2'], ['Total cores', '24'], ['Threads', '48'], ['Memory capacity', '128Gi'], ['Firmware boot mode', 'UEFI']]) {
-      expect(within(region()).getByText(label).nextElementSibling).toHaveTextContent(value);
-    }
-    expect(within(region()).getByRole('heading', { name: 'Capacity disks · 2' })).toBeVisible();
-    expect(within(region()).getByRole('table', { name: 'GPUs' })).toHaveTextContent('gpu-1ExampleG18Gi');
-    expect(within(region()).getByRole('table', { name: 'Capacity interfaces' })).toHaveTextContent('net-1Ethernet1Gbps');
-    expect(region()).not.toHaveTextContent('EX-SERIAL');
-    const drives = screen.getByRole('region', { name: 'Physical drives · BMC discovery' });
-    expect(drives).toHaveTextContent('bay-1EX-SERIALExample driveEX-1SASSSD123,456EncryptedReported');
-    expect(drives).toHaveTextContent('System empty drives · 0None reported');
-    expect(drives).toHaveTextContent('System unknown drivesNot reported');
-    expect(screen.getByText('Recorded MAC addresses without an interface').nextElementSibling).toHaveTextContent('00:00:5e:00:53:fe');
+    expect(fact('CPU')).toHaveTextContent('Example CPU · amd64');
+    expect(fact('Cores')).toHaveTextContent('24 cores · 48 threads · 2 sockets');
+    expect(fact('Memory')).toHaveTextContent('128 GiB');
+    expect(fact('Disks')).toHaveTextContent('1 TiB SSD NVMe, logical-b');
+    expect(fact('NICs')).toHaveTextContent('1Gbps Ethernet');
+    expect(fact('GPUs')).toHaveTextContent('Example G1 8 GiB');
+    expect(fact('Boot mode')).toHaveTextContent('UEFI');
+    expect(card()).not.toHaveTextContent(/MachineCapacity|status\.hardware|Source|Not reported/);
+    const drives = within(within(card()).getByRole('table', { name: 'Drives' })).getAllByRole('row').slice(1);
+    expect(drives.map(row => row.textContent)).toEqual(['Example drive1.92 TBSASSSDEX-SERIAL']);
+    expect(within(screen.getByTestId('fleet-plugin-server-discovery')).getByText('Recorded MAC addresses without an interface').nextElementSibling).toHaveTextContent('00:00:5e:00:53:fe');
   });
 
-  it('labels historical drives and does not infer the absence of a RAID volume link', () => {
+  it('lists what is not reported as one muted line, and no drives from an observation of another endpoint', () => {
     const inventory = structuredClone(fixtureInventory());
     const device = inventory.slots.flatMap(slot => slot.devices).find(item => item.metadata.name === capacity.spec.deviceRef!.name)!;
     const observation = device.status!.discovery!.inventory!;
     observation.endpoint = 'https://previous.example.test';
     observation.systems![0].storage = { drives: [{ id: 'bay-previous' }] };
-    show(`${route}&tab=hardware`, undefined, inventory);
-    const drives = screen.getByRole('region', { name: 'Physical drives · BMC discovery' });
-    expect(drives).toHaveTextContent('Historical drive observation. Read from https://previous.example.test');
-    expect(within(drives).getByRole('columnheader', { name: 'RAID volume link' })).toBeVisible();
-    const row = within(drives).getByRole('row', { name: /bay-previous/ });
-    expect(within(row).getAllByRole('cell').at(-1)).toHaveTextContent('Not reported');
+    show(route, undefined, inventory, [{ ...capacity, status: {} }]);
+    expect(within(card()).getByTestId('fleet-plugin-server-missing')).toHaveTextContent(/^Not reported: CPU, Cores, Memory, Disks, NICs, GPUs, Boot mode$/);
+    expect(card()).not.toHaveTextContent('bay-previous');
   });
 
   it.each([
-    ['multiple', [capacity, { ...capacity, metadata: { ...capacity.metadata, name: 'another-record' } }], 'Multiple capacities'],
-    ['missing UID', [{ ...capacity, metadata: { ...capacity.metadata, annotations: {} } }], 'does not verify'],
-    ['replaced device', [{ ...capacity, metadata: { ...capacity.metadata, annotations: { 'fleet.datumapis.com/registration-device-uid': 'former' } } }], 'does not verify'],
-    ['other namespace', [{ ...capacity, metadata: { ...capacity.metadata, namespace: 'other' } }], 'No matching'],
-    ['unobserved', [{ ...capacity, status: {} }], 'No hardware reported'],
-  ] as const)('does not attribute hardware for %s', (_, capacities, message) => {
-    show(`${route}&tab=hardware`, undefined, fixtureInventory(), [...capacities]);
-    expect(region()).toHaveTextContent(message);
-    expect(region()).not.toHaveTextContent('128Gi');
+    ['multiple', [capacity, { ...capacity, metadata: { ...capacity.metadata, name: 'another-record' } }]],
+    ['missing UID', [{ ...capacity, metadata: { ...capacity.metadata, annotations: {} } }]],
+    ['replaced device', [{ ...capacity, metadata: { ...capacity.metadata, annotations: { 'fleet.datumapis.com/registration-device-uid': 'former' } } }]],
+    ['other namespace', [{ ...capacity, metadata: { ...capacity.metadata, namespace: 'other' } }]],
+  ] as const)('does not attribute a sale record\'s hardware for %s, and keeps what the BMC observed', (_, capacities) => {
+    show(route, undefined, fixtureInventory(), capacities.map(item => ({ ...item, status: { hardware: { memory: { capacity: '999Gi' } } } })));
+    expect(card()).not.toHaveTextContent('999 GiB');
+    expect(fact('Memory')).toHaveTextContent('512 GiB');
   });
 
-  it('reports denied capacity reads without hiding the separate Device observation', async () => {
-    show(`${route}&tab=hardware`, 403);
-    expect(await within(region()).findByText('Permission denied (403)')).toBeVisible();
+  it('keeps the Device observation when capacity reads are denied', () => {
+    show(route, 403);
+    expect(fact('Memory')).toHaveTextContent('512 GiB');
     expect(screen.getByRole('table', { name: 'Host NICs' })).toBeVisible();
   });
 });
@@ -118,7 +112,7 @@ describe('Device page: capacity strip', () => {
     expect(fact('Sale').querySelector('[data-stage]')).toHaveAttribute('data-stage', 'InUse');
     // Fleet's summary as written: in use, needing action, with the cause the projector read from this Device.
     expect(fact('Sale').querySelector('[data-stage]')!.getAttribute('aria-label')).toBe('In use · Needs action: Used by web-01 in example-project-alpha; discovery has not matched the hardware to this version of the record. Next: Retry discovery');
-    expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal?pool=example-dc1-metal');
+    expect(within(fact('Pool')).getByRole('link', { name: 'example-dc1-metal' })).toHaveAttribute('href', '/plugins/metal/servers?pool=example-dc1-metal');
     expect(within(fact('Machine')).getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/plugins/metal/machines?project=example-project-alpha&namespace=default&machine=web-01');
     expect(fact('Machine')).toHaveTextContent('web-01 · example-project-alpha');
     expect(fact('Offerings')).toHaveTextContent('Example DC1 metal');
@@ -269,7 +263,7 @@ describe('Devices list: capacity column and filter', () => {
     show('?kind=Device');
     const link = await within(cell('Compute a02-02', 'Sale')).findByRole('link', { name: 'Open on Servers' });
     const target = new URL(link.getAttribute('href')!, 'https://inventory.test');
-    expect(target.pathname).toBe('/plugins/metal');
+    expect(target.pathname).toBe('/plugins/metal/servers');
     expect(target.searchParams.get('server')).toBe(`device:default/${inventoryFixture.devices.find(item => item.spec.displayName === 'Compute a02-02')?.metadata.name}`);
     expect(within(cell('Compute a01-05', 'Sale')).getByRole('link', { name: 'Open on Servers' })).toBeInTheDocument();
     expect(within(row('Leaf a01')).queryByRole('link', { name: 'Open on Servers' })).toBeNull();

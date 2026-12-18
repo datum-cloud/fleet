@@ -18,8 +18,9 @@ mounted and redirect to
 `inventory?kind=Manufacturer` (keeping a given `kind`, record and filters) and
 `offerings?tab=profiles`. Offerings and Machines show their name as a
 visible page heading with the page's action at the right end of the same row.
-Servers keeps its heading for screen readers only, since the host's breadcrumb
-names it, and puts Register server at the end of its tab line. Inventory keeps
+Sites, All servers and Operations keep their headings for screen readers only,
+since the host's breadcrumb names them; they have no tab line and no Register
+server button. Inventory keeps
 its own category heading and category switcher. Page copy
 follows the staff vocabulary in the asset-clarity proposal (§2): Planned slot,
 Site, Hardware model, Hardware profile, Access grant, Qualify, Put up for sale
@@ -90,12 +91,13 @@ Machine reads **In use**; API phase names stay in popovers.
   Locations (one: a one-click confirm; several: one select; none: one blocked
   line), written as a merge patch guarded by the `resourceVersion` read. The
   Device page's Location fact opens the same dialog as Change. With no server
-  registered yet the page shows one line, "No servers registered yet", under
-  the tab line whose **Register server** is the action. A table that scrolls
+  registered yet the page shows one line, "No servers registered yet"; a
+  server is registered from its Device's record in Inventory. A table that scrolls
   sideways fades its right edge into the card colour only while columns are
   off screen. Row menus, state marks and select options are at least 36px
   targets (44px on a coarse pointer). A verified host session can
-  **Register server**: one existing `default` Device as capacity named for its DeviceClaim, the slot.
+  **Register server** from a Device's record in Inventory (its Usage facts,
+  for a server no sale record names yet): one existing `default` Device as capacity named for its DeviceClaim, the slot.
   The dialog lists only servers (Devices with a BMC endpoint) that no
   capacity names yet, registrable ones first, searchable by name, site and
   model; the rest say what to fix. With nothing to pick it shows one line in
@@ -248,18 +250,21 @@ Machine reads **In use**; API phase names stay in popovers.
   (`Site.spec.facilityRefs`), while racks, planned slots and placements name a
   facility, so the page key is a Site's record name and the page covers all
   of its facilities; a facility no Site groups is keyed by its own name. A
-  facility card's title links here. The page shows the site's code and name
-  with an **Open in Inventory** button, then a card of labelled rows: each
-  facility on its own line (code, then its name), the Location each
-  facility names, and its racks (named up to eight, else counted per
-  facility). Then one line counting Servers,
-  Network, Power, Passive and, when any, Unclassified, each a link to its
-  section. **Racks** comes next and reads Site > Facility > Rack > Device
-  (`lib/site-racks.ts`): a panel per facility, a row per rack with its height
-  and its units used, planned and not recorded (the Rack page's own counts,
-  `lib/rack-units.ts`; a unit no record names is never called free), its
-  Devices by function, and a link to the Rack page in Inventory for the
-  elevation. A rack's row opens to its Devices, top of the rack first, with
+  facility card's title links here. The page opens with one header: the
+  site's code large, then a muted line of the Location each facility names,
+  its facilities (code, then name, each with its rack count when there are
+  several) and its racks with their total height, and at the right
+  **Elevations** (the rack's own when there is one, else Inventory's racks)
+  and **Open in Inventory**. Racks, Servers and Other equipment are each a
+  card with a heading and count; the cards carry the counts, so there is no
+  separate line of them. **Racks** comes next and reads Site > Facility > Rack > Device
+  (`lib/site-racks.ts`): a group per facility, a row per rack with its name
+  and height, a bar of its units used, planned and not recorded with the
+  same counts in words (the Rack page's own counts, `lib/rack-units.ts`; a
+  unit no record names is never called free; the bar is one image whose
+  label reads the counts), its Devices by kind as badges, and a link to the
+  Rack page in Inventory for the elevation. The bar's colours are datum-ui
+  theme tokens (`site-page.css`), so it reads in light and dark. A rack's row opens to its Devices, top of the rack first, with
   unit and face; Devices placed at the facility in no rack listed are the
   last row, **Unracked**. **Servers** is All servers pinned to the site's
   facilities: the pin is not written into the address and the Filter panel
@@ -267,22 +272,32 @@ Machine reads **In use**; API phase names stay in popovers.
   view), no row selection or bulk actions, no Register server or Copy link,
   and no grouping by facility, even on a site with several facilities, since
   the page and its Racks section already split by facility; search, the
-  other filters and the other groupings work as on All servers. A Site none of
+  other filters and the other groupings work as on All servers. Its search,
+  Filter and Group by sit in one compact row at the right of the card's
+  heading (search on a line of its own on a phone), with no stage strip, and
+  its table leaves out the Operation, Model and Next step columns. A Site none of
   whose facilities is recorded pins a facility no server has, so its page
   lists no servers rather than the whole fleet. **Other equipment** lists every
   other Device placed at the site by its reported placement or planned slot
   (never by the name guesses the Servers list uses for a server's facility),
-  one panel per effective function (`lib/site-scope.ts`), with model, rack,
+  one table at a time: a switch at the right of the card's heading picks an
+  effective function (`lib/site-scope.ts`), Network, Power and Passive always
+  (disabled at none) and Unclassified when any is, each with its count, and
+  opens on the first with devices. Each row has its model, rack,
   unit and face where recorded; with several facilities each row also names
   its facility. Cabling, ports and power connections are left to the
   Device's Inventory record, which each row links to.
-- **Servers › Overview** (slice P2; decision D14) is the first tab of Servers,
-  beside **All servers**. An address that names a list filter, a view or a
-  grouping (or `tab=all`) opens All servers; a bare one opens Overview. The
-  Servers page draws no visible heading (the host's breadcrumb names it; an
-  `sr-only` h1 stays for screen readers), and **Register server** sits at the
-  end of the tab line. Overview puts the fleet totals first, as one line just
-  under the breadcrumb, then one control row: View, Sort and Status as compact
+- **Sites** (slice P2; decision D14) is the plugin's root and its first rail
+  item. **All servers** (`servers`) and **Operations** (`operations`) are pages
+  of the same component with no rail item: the rail is Sites, Inventory,
+  Offerings and Machines, and in-page links (a card's servers, a pool, a
+  server row, the totals) open All servers. Sites has no tab
+  line and no Register server button. An old address at the root that names
+  a list filter, a view or a grouping (or `tab=all`) is sent to All servers,
+  and `tab=operations` to Operations, so links made before still open. The
+  pages draw no visible heading (the host's breadcrumb names them; an
+  `sr-only` h1 stays for screen readers). Sites puts the fleet totals first, on a card of their own with
+  when they were read at its right, then one control row: View, Sort and Status as compact
   selects and a plain datum-ui search input, kept in the address as
   `overview`, `by`, `sort`, `status` and `site`. Then comes capacity by site
   as a grid of compact cards (or, with `overview=table`, a table by site,
@@ -294,7 +309,10 @@ Machine reads **In use**; API phase names stay in popovers.
   content area is at least 1040 px wide, two from 600 px, else one; a long
   chip ends in an ellipsis inside its card. It follows the content width (a
   container query), not the window, so it reflows beside the host's
-  navigation. A card's head is the site code, name and status pill; the
+  navigation. The cards follow the site page's look: a rounded card with no
+  dividers, the site code large with the name muted under or beside it, quiet
+  label and value rows, and the stage counts as small muted chips. A card's
+  head is the site code, name and status pill; the
   pill's tooltip, also read to screen readers, gives each health count ("2 OK
   · 1 Needs action"), and a Needs action pill opens those servers. A power
   line follows; then one row per fact: servers by stage, hardware models,
@@ -367,25 +385,25 @@ Machine reads **In use**; API phase names stay in popovers.
   and create; until it does (and on a 404), the composer is hidden and the tab
   says notes are coming. `ServerHistory` in `components/server-history.tsx` is
   where the host's `<ActivityTimeline>` goes when slice 22 lands.
-- **Long-running operations** (slice P4). Servers has an **Operations** tab
-  (third, after Overview and All servers, its tab counting those running):
+- **Long-running operations** (slice P4). **Operations** is a page of its own
+  (`operations`, no rail item):
   every power operation, qualification (`DeviceCommissioning`), wipe
   (`DeviceWipe`, from a release) and install (`DeviceInstallation`) that is
   running or ended in the last 24 h, newest first, filtered by kind, facility
   and request ID. A bulk batch running in this tab is one group above them,
   and its power operations carry its request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
-  the Server page's Running now tile and the tab: "Qualifying · Sent to the
+  the Server page's Recent operations card and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
   the coordinator recorded at admission (`status.deadline`, the same in
   custody) it reads **Needs action**. Fleet records no expected duration apart
   from that deadline (a qualification's deadline is its burn-in plus the
   method's overhead), so nothing says "taking longer than expected";
   `operationView` shows that state only for an operation that records an
-  expected duration, and none does yet. The rows and the tab's count read the
+  expected duration, and none does yet. The rows read the
   custody collection, one record per Device naming its active operation, every
   10 s with one clock for every row; the four operation histories are read
-  only while the Operations tab is open. The Server page reads its Device's
+  only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.
 - **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox
@@ -438,7 +456,8 @@ Machine reads **In use**; API phase names stay in popovers.
   line (wide screens only). With a mouse the row menu trigger is 24 px;
   touch keeps 44 px. Panel heads are 32 px, fact rows tighter, the page
   frame's gaps 12 px, the Server page's Sale and Records panels side by side,
-  and a facility card's head one line ("EXC1 · Example EXC").
+  and a facility card's head the code large with its name muted
+  ("EXC1", then "Example EXC").
 - **Put up for sale / Take off sale** (slice 7, journey J2) is one dialog,
   from the Server page's action bar and the first entry of each row menu on
   All servers, that sets a server's sale record (MachineCapacity): For sale
@@ -973,6 +992,13 @@ Default-only UI scope is not a backend authorization boundary; namespaced APIs a
 existing IAM remain unchanged. Denied
 collections and detail links show access guidance, not empty inventory; readable sections remain available.
 See [hardware directory scope and design gaps](../../docs/development/staff-inventory-ui.md).
+
+Every provider page sits on a muted surface (`FleetPage`, `fleet-page.css`),
+so its cards and tables stand out: the theme's muted colour in light, the
+page background in dark, where muted is the card's own colour. staff-portal's
+`<main>` is white and a flex column, as is its plugin outlet, so the surface
+grows to the bottom of the window and no white shows under a short page. The
+harness draws the same full-height white `<main>` so this can be checked.
 
 The standalone harness imports `src/preview.css`, compiling the installed Datum UI
 theme with Tailwind. That stylesheet is not imported by federated pages; the host
