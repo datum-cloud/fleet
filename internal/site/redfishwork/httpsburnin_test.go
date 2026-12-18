@@ -12,6 +12,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -441,7 +442,7 @@ func TestHTTPSBurnInInspectionMismatchSendsNothing(t *testing.T) {
 
 func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 	for _, scenario := range []string{"window-lost", "window-replaced", "heartbeat-lost", "report-window-ended", "window-closed", "early-pass", "wrong-source",
-		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "finding-not-served", "finding-unpinned", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
+		"wrong-uuid", "duplicate", "not-served", "late-report", "off-without-verdict", "report-before-running", "never-runs", "config-taken", "off-before-running", "disk-visible", "wrong-server", "unknown-code", "finding-not-served", "finding-unpinned", "refusal-in-a-report", "few-cpus", "little-memory", "not-a-burnin-window"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newBurnInTest(t)
 			r.bmc.lab.power = "On"
@@ -513,7 +514,7 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 					s.BurnIn.Report, s.BurnIn.ReportReceivedAt, s.BurnIn.From = &verdict, &now, s.Source
 				})
 				message = "before the workload was seen running"
-			case "never-runs":
+			case "never-runs", "config-taken":
 				// Firmware fetched the loader and nothing reported: the
 				// worker waits out the fetch window. The clock runs fast
 				// only once the server is on.
@@ -525,8 +526,17 @@ func TestHTTPSBurnInUnknownOutcomes(t *testing.T) {
 					}
 					return started.Add(time.Since(*started) * 12000)
 				}
-				r.bmc.installer = func(*installLab) { now := time.Now(); on.Store(&now) }
-				message = "fetch window ended before the burn-in image reported running"
+				message = "fetch window ended before the burn-in image reported running: firmware fetched the loader, and the boot endpoint had recorded no fetch of its config"
+				if scenario == "config-taken" {
+					message = "its config was handed out, and the boot endpoint has no record that all of it arrived, so the image may have started the run"
+				}
+				r.bmc.installer = func(l *installLab) {
+					if scenario == "config-taken" {
+						l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ConfigTaken = ptr.To(true) })
+					}
+					now := time.Now()
+					on.Store(&now)
+				}
 			case "off-before-running":
 				r.bmc.installer = func(l *installLab) { l.powerOff() }
 				message = "powered off before the burn-in image reported running"

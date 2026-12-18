@@ -97,6 +97,9 @@ type fakeEndpoint struct {
 	// behindCloses is how many more reads of a closed window answer as a
 	// process that has not seen the close yet does.
 	behindCloses int
+	// olderStatus makes the endpoint a build that does not report
+	// configTaken.
+	olderStatus bool
 	// onConfirm runs once a disk boot confirmation was applied.
 	onConfirm func()
 	// dropOpen applies the open and then answers with an error, as a lost
@@ -348,6 +351,11 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 		return httpsboot.WindowStatus{}, false, nil
 	}
 	copied := *status
+	if e.olderStatus {
+		copied.ConfigTaken = nil
+	} else if copied.ConfigTaken == nil {
+		copied.ConfigTaken = &status.Served.Config
+	}
 	if copied.Served.Loader && e.servedLoader != "" {
 		copied.Served.LoaderDigest, copied.BootRootSHA256, copied.BootAddress = e.servedLoader, e.servedRoot, e.servedAddress
 	}
@@ -1615,7 +1623,7 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 // install found off is powered off again rather than left running whatever
 // firmware booted instead. The message says how far the boot got.
 func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
-	const prefix = "the fetch window ended with no installer running: "
+	const prefix = "the fetch window ended before an installer reported: "
 	for name, test := range map[string]struct {
 		change      func(*installRun)
 		resets      []string
@@ -1641,7 +1649,7 @@ func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
 				}
 			},
 			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,
-			message: prefix + "firmware fetched the loader over HTTPS, and nothing fetched the installer's config; the server was shown powered off, as it was before the install",
+			message: prefix + "firmware fetched the loader over HTTPS, and the boot endpoint had recorded no fetch of the installer's config; the server was shown powered off, as it was before the install",
 		},
 		"a graceful shutdown the firmware ignores": {
 			change: func(r *installRun) {
@@ -1730,7 +1738,7 @@ func TestHTTPSInstallReturnsTheBootOrderAnArmChanged(t *testing.T) {
 				}
 			},
 			order:   inserted,
-			message: "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it",
+			message: "the installer's config was handed out or the installer reported, so the boot order was left as the installer may have set it",
 		},
 		"a recorded entry removed": {
 			change:  func(r *installRun) { r.bmc.afterPatch = armedOrder("Boot0004", "Boot0000", "Boot0001") },
@@ -1880,24 +1888,82 @@ func armedOrder(order ...string) func(*diagBMC, string) {
 	}
 }
 
-// A config fetch the endpoint records as the fetch window ends is read
-// again just before the power return, which then sends nothing.
-func TestHTTPSInstallPowerReturnRereadsTheWindow(t *testing.T) {
-	r := newInstallRun(t)
-	r.worker.Now = fastClock()
-	r.bmc.installer = nil
-	r.endpoint.onClose = func() {
-		if status, ok := r.endpoint.windows[r.bmc.key]; ok {
-			status.Served.Config = true
+// The power and the boot order are returned only on a read that shows the
+// window closed and its config never handed out.
+func TestHTTPSInstallReturnsPowerOnlyWhenTheConfigWasNeverTaken(t *testing.T) {
+	const (
+		reported  = "the installer's config was handed out or the installer reported as the window ended, so the server's power was left as it is"
+		unproven  = "the install window could not be read again as this install's and closed to show whether the installer's config was handed out, so the server's power was left as it is"
+		older     = "the boot endpoint runs an older build that does not say whether the installer's config was handed out, so the server's power was left as it is"
+		returned  = "the server was shown powered off, as it was before the install"
+		handedOut = "its config was handed out, and the boot endpoint has no record that all of it arrived, so an installer may be running"
+	)
+	taken := func(s *httpsboot.WindowStatus) { yes := true; s.ConfigTaken = &yes }
+	atClose := func(change func(*httpsboot.WindowStatus)) func(*installRun) {
+		return func(r *installRun) {
+			r.endpoint.onClose = func() {
+				if status, ok := r.endpoint.windows[r.bmc.key]; ok {
+					change(status)
+				}
+			}
 		}
 	}
-	result, _ := r.run(t)
-	_, resets := r.bootRequests()
-	if result.Phase != ops.PhaseFailed || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" {
-		t.Fatalf("%+v after resets %v", result, resets)
-	}
-	if !strings.HasSuffix(result.Message, "the installer's config was fetched or the installer reported as the window ended, so the server's power was left as it is") {
-		t.Fatalf("message %q", result.Message)
+	for name, test := range map[string]struct {
+		change  func(*installRun)
+		message string
+		off     bool
+	}{
+		"never taken": {change: func(*installRun) {}, message: returned, off: true},
+		"never taken, the close seen on a later read": {
+			change: func(r *installRun) { r.endpoint.behindCloses = closeAttempts - 1 }, message: returned, off: true,
+		},
+		"taken and not marked served at the fetch deadline": {
+			change: func(r *installRun) {
+				r.bmc.installer = func(l *installLab) { l.endpoint.change(l.key, taken) }
+			},
+			message: handedOut,
+		},
+		"taken as the window ends":  {change: atClose(taken), message: reported},
+		"served as the window ends": {change: atClose(func(s *httpsboot.WindowStatus) { s.Served.Config = true }), message: reported},
+		"the installer reported as the window ends": {
+			change: atClose(func(s *httpsboot.WindowStatus) { s.Installer.State = httpsboot.InstallerStarted }), message: reported,
+		},
+		"the close never seen": {change: func(r *installRun) { r.endpoint.behindCloses = 1 << 30 }, message: unproven},
+		"the close failed":     {change: func(r *installRun) { r.endpoint.closeFailures = 1 << 30 }, message: unproven},
+		"the read failed": {
+			change:  func(r *installRun) { r.endpoint.onClose = func() { r.endpoint.windowErr = errors.New("unreachable") } },
+			message: unproven,
+		},
+		"an older endpoint": {change: func(r *installRun) { r.endpoint.olderStatus = true }, message: older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			r.bmc.installer = nil
+			recorded, armed := []string{"Boot0000", "Boot0001"}, []string{"Boot0004", "Boot0000", "Boot0001"}
+			r.bmc.mu.Lock()
+			r.bmc.bootOrder = slices.Clone(recorded)
+			r.bmc.mu.Unlock()
+			r.bmc.afterPatch = armedOrder(armed...)
+			test.change(r)
+			result, _ := r.run(t)
+			_, resets := r.bootRequests()
+			want, power, order := []string{"On"}, "On", armed
+			if test.off {
+				want, power, order = []string{"On", "GracefulShutdown"}, "Off", []string{"Boot0000", "Boot0001", "Boot0004"}
+			}
+			if result.Phase != ops.PhaseFailed || !slices.Equal(resets, want) || r.bmc.power() != power {
+				t.Fatalf("%+v after resets %v, power %s", result, resets, r.bmc.power())
+			}
+			if !strings.Contains(result.Message, test.message) || strings.Contains(result.Message, "nothing fetched") || strings.Contains(result.Message, "no installer running") {
+				t.Fatalf("message %q", result.Message)
+			}
+			r.bmc.mu.Lock()
+			defer r.bmc.mu.Unlock()
+			if !slices.Equal(r.bmc.bootOrder, order) {
+				t.Fatalf("boot order %v, want %v", r.bmc.bootOrder, order)
+			}
+		})
 	}
 }
 

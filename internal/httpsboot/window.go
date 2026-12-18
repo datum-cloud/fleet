@@ -626,7 +626,11 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			storeFailed(w)
 		default:
-			reply(w, http.StatusOK, i.status(found, now))
+			status := i.status(found, now)
+			if r.Header.Get(WindowFieldsHeader) == WindowFieldConfigTaken {
+				status.ConfigTaken = &found.ConfigTaken
+			}
+			reply(w, http.StatusOK, status)
 		}
 	default:
 		http.NotFound(w, r)

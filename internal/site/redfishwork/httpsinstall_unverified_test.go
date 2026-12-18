@@ -86,7 +86,7 @@ func TestHTTPSInstallUnverifiedArmWithoutDeliveryFails(t *testing.T) {
 	r.worker.Now = fastClock()
 	r.bmc.installer = nil
 	result, _ := r.run(t)
-	const want = "the fetch window ended with no installer running: no request for the loader reached the boot endpoint, and the BMC accepted the HTTP boot arm but could not show its boot settings after it, so the arm may never have taken effect"
+	const want = "the fetch window ended before an installer reported: no request for the loader reached the boot endpoint, and the BMC accepted the HTTP boot arm but could not show its boot settings after it, so the arm may never have taken effect"
 	if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.HasPrefix(result.Message, want) {
 		t.Fatalf("%+v", result)
 	}

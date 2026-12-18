@@ -2134,7 +2134,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			}
 			status, found, err := k.endpoint().Window(ctx, plan.key)
 			if err == nil && found && window.holds(status) {
-				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
+				if name == k.as().powerOn && (power.OverrideEnabled != "Once" || status.Served.Script || status.ConfigHandedOut() || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")) {
 					return true, nil
 				}
 			}
@@ -2147,7 +2147,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 }
 
 func bootFetched(status httpsboot.WindowStatus) bool {
-	return status.Served.Loader || status.Served.Script || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")
+	return status.Served.Loader || status.Served.Script || status.ConfigHandedOut() || status.Installer.State != "" || (status.BurnIn != nil && status.BurnIn.State != "")
 }
 
 // verifiedBootstrap gates the disk boot of an installation that names a
@@ -2207,7 +2207,7 @@ func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoi
 }
 
 // awaitInstaller waits until the installer reported the disk written and the
-// server is off. The installer failing, no config fetched within the fetch
+// server is off. The installer failing, no status within the fetch
 // window, or the server off without the disk written, fails the install.
 func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
 	watch, written := k.watchPower(work), false
@@ -2241,7 +2241,10 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
 				}
-				return &site.Cause{Message: "the fetch window ended with no installer running: " + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
+				if status.ConfigHandedOut() {
+					return &site.Cause{Message: fetchEndedUnreported + configHandedOut + ", so an installer may be running"}
+				}
+				return &site.Cause{Message: fetchEndedUnreported + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
 			}
 		}
 		written = read && status.Installer.State == httpsboot.InstallerWritten
@@ -2266,18 +2269,25 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 	}
 }
 
-// errNothingFetched marks a fetch window that ended before the installer
-// fetched its config: no installer that could write the disk ran.
-var errNothingFetched = errors.New("the fetch window ended before the installer fetched its config")
+const (
+	fetchEndedUnreported = "the fetch window ended before an installer reported: "
+	configFateUnreported = "the boot endpoint runs an older build that does not say whether the installer's config was handed out, so "
+	configHandedOut      = "its config was handed out, and the boot endpoint has no record that all of it arrived"
+)
 
-// nothingFetched says what is known of a boot that fetched no config: how
-// far the endpoint served it, whether firmware took the BMC's one-time
-// override, and the NIC the firmware bound the boot to when it is not the
-// boot interface. The endpoint records requests, not TLS handshakes, so a
+// errNothingFetched marks a fetch window that ended with no fetch of the
+// config on record. The read may be behind the endpoint, so it does not
+// prove that no installer runs: configFate does.
+var errNothingFetched = errors.New("the fetch window ended with no fetch of the installer's config on record")
+
+// nothingFetched says what is known of a boot with no fetched config on
+// record: how far the endpoint served it, whether firmware took the BMC's
+// one-time override, and the NIC the firmware bound the boot to when it is
+// not the boot interface. The endpoint records requests, not TLS handshakes, so a
 // refused handshake and no connection at all read the same.
 func (k HTTPSInstall) nothingFetched(ctx context.Context, work *site.Work, plan installPlan, status httpsboot.WindowStatus) string {
 	if status.Served.Loader {
-		return joinNotes("firmware fetched the loader over HTTPS, and nothing fetched the installer's config", k.otherLoader(status))
+		return joinNotes("firmware fetched the loader over HTTPS, and the boot endpoint had recorded no fetch of the installer's config", k.otherLoader(status))
 	}
 	notes := []string{k.loaderUnfetched(ctx, work, status), k.otherNIC(work, plan), k.rootDropped(ctx, work)}
 	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "; ")
@@ -2310,8 +2320,40 @@ func (k HTTPSInstall) loaderUnfetched(ctx context.Context, work *site.Work, stat
 	return "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it"
 }
 
+type configFate int
+
+const (
+	configUnproven configFate = iota
+	configUnreported
+	configTaken
+	configNeverTaken
+)
+
+// configFate reads whether the install's config was ever handed out. Only a
+// read that shows the window closed can say it was not: the endpoint takes
+// the config and closes the window with writes to one object, and a closed
+// window hands out nothing. That holds whatever the clocks of the worker and
+// the endpoint say, and for a process that is behind, which is read again.
+func (k HTTPSInstall) configFate(ctx context.Context, work *site.Work, plan installPlan) configFate {
+	for attempt := 1; ; attempt++ {
+		status, found, err := k.endpoint().Window(ctx, plan.key)
+		switch {
+		case err != nil || !found || !ownWindow(work, status):
+			return configUnproven
+		case status.ConfigHandedOut() || status.Installer.State != "":
+			return configTaken
+		case status.Closed && status.ConfigTaken == nil:
+			return configUnreported
+		case status.Closed:
+			return configNeverTaken
+		case attempt == closeAttempts || sleep(ctx, k.poll()) != nil:
+			return configUnproven
+		}
+	}
+}
+
 // returnPower powers off a server the install found off and powered on,
-// when the fetch window ended before the installer fetched its config. No
+// when the fetch window ended and its config was never handed out. No
 // installer ran, so nothing the install started is writing the disk, and
 // the server would otherwise be left running whatever firmware booted
 // instead, such as the old OS. A server the install found on, which the
@@ -2330,12 +2372,13 @@ func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan ins
 	}
 	off, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.shutdownWait()+powerOffObserve+5*site.BMCRequestTimeout)
 	defer cancel()
-	status, found, err := k.endpoint().Window(off, plan.key)
-	switch {
-	case err != nil || !found:
-		return appendCause(ctx, cause, "the install window could not be read again to show nothing fetched the installer's config, so the server's power was left as it is")
-	case status.Served.Config || status.Installer.State != "":
-		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported as the window ended, so the server's power was left as it is")
+	switch k.configFate(off, work, plan) {
+	case configUnproven:
+		return appendCause(ctx, cause, "the install window could not be read again as this install's and closed to show whether the installer's config was handed out, so the server's power was left as it is")
+	case configUnreported:
+		return appendCause(ctx, cause, configFateUnreported+"the server's power was left as it is")
+	case configTaken:
+		return appendCause(ctx, cause, "the installer's config was handed out or the installer reported as the window ended, so the server's power was left as it is")
 	}
 	if err := k.powerOffAs(off, work, flow.powerReturn); err != nil {
 		return appendCause(ctx, cause, "the server was off before the install, and it could not be shown powered off again; it may still be running")
@@ -2381,12 +2424,13 @@ func (k HTTPSInstall) returnOrder(ctx context.Context, work *site.Work, plan ins
 	case !work.Journaled(flow.close):
 		return appendCause(ctx, cause, "the install window was not shown closed, so the boot order was left as it is and "+mayLead)
 	}
-	status, found, err := k.endpoint().Window(bounded, plan.key)
-	switch {
-	case err != nil || !found || !ownWindow(work, status) || (!status.Closed && status.FetchOpen):
+	switch k.configFate(bounded, work, plan) {
+	case configUnproven:
 		return appendCause(ctx, cause, "the install window could not be read again as this install's and closed, so the boot order was left as it is and "+mayLead)
-	case status.Served.Config || status.Installer.State != "":
-		return appendCause(ctx, cause, "the installer's config was fetched or the installer reported, so the boot order was left as the installer may have set it")
+	case configUnreported:
+		return appendCause(ctx, cause, configFateUnreported+"the boot order was left as it is and "+mayLead)
+	case configTaken:
+		return appendCause(ctx, cause, "the installer's config was handed out or the installer reported, so the boot order was left as the installer may have set it")
 	}
 	digest := orderDigest(order)
 	err = work.Step(bounded, site.Step{Name: flow.orderReturn, Payload: digest, Idempotent: true,

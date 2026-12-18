@@ -17,6 +17,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -578,6 +579,15 @@ func TestAReleaseWipeThatLosesItsInstallerHoldsTheServer(t *testing.T) {
 	if r.bmc.power() != "Off" {
 		t.Fatal("the server was left running")
 	}
+}
+
+func TestAReleaseWipeSaysItsConfigWasHandedOutWhenItsFetchWindowEnds(t *testing.T) {
+	r := newReleaseTest(t)
+	r.worker.Boot.Now = fastClock()
+	r.bmc.installer = func(l *installLab) {
+		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ConfigTaken = ptr.To(true) })
+	}
+	r.requireHeld(t, r.finish(t), "its config was handed out, and the boot endpoint has no record that all of it arrived; no drive was erased")
 }
 
 func TestAReleaseWipeOutlastsAnEndpointThatIsAwayForAWhile(t *testing.T) {

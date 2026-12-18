@@ -460,7 +460,7 @@ UNKNOWN_OUTCOME = ("the boot endpoint already holds this operation's install win
                    "the install window's record is gone; the install's outcome is unknown")
 CAUSES = {
     'neg-secure-boot': ('TargetUnsupported', ('Secure Boot is on; firmware would refuse the unsigned loader.',)),
-    'neg-firmware-trust': ('StepFailed', ('the fetch window ended with no installer running: firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint',)),
+    'neg-firmware-trust': ('StepFailed', ('the fetch window ended before an installer reported: firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint',)),
     'neg-wrong-uuid': ('StepFailed', ('the installer failed before writing the disk: system-uuid-mismatch',)),
     'neg-site-restart': ('StepFailed', UNKNOWN_OUTCOME),
 }

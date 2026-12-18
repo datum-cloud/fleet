@@ -583,8 +583,10 @@ func (k HTTPSBurnIn) awaitRunning(ctx context.Context, work *site.Work, core HTT
 				switch {
 				case status.Served.Config:
 					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: it fetched its config and never started the run"}
+				case status.ConfigHandedOut():
+					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: " + configHandedOut + ", so the image may have started the run"}
 				case status.Served.Loader:
-					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the image never fetched its config"}
+					return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware fetched the loader, and the boot endpoint had recorded no fetch of its config"}
 				}
 				return nil, &site.Cause{Message: "the fetch window ended before the burn-in image reported running: firmware never fetched the loader; it may have refused it or booted something else" + k.bootNIC(work, core, plan)}
 			}
