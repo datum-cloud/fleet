@@ -13,9 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -45,6 +47,28 @@ type Site interface {
 	// reaches the site's gateway. It returns false when the site reports
 	// none, which is not an error: a site with no gateway has none.
 	RelayEndpoint(ctx context.Context, device string) (string, bool, error)
+}
+
+const (
+	placementUnreadable = "Unreadable"
+	placementUnroutable = "Unroutable"
+)
+
+var (
+	unplacedDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "fleet_delivery_devices_unplaced",
+		Help: "Devices the last placement pass could not place, by reason: Unreadable when a placement read failed, Unroutable when the claim, Rack or Facility is missing or two sites claim the Device.",
+	}, []string{"reason"})
+	sweepHeld = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_delivery_payload_sweep_held",
+		Help: "1 when the last pass deleted no payloads because it could not reconcile or deliver every Device, else 0.",
+	})
+)
+
+func init() { metrics.Registry.MustRegister(unplacedDevices, sweepHeld) }
+
+type Answerer interface {
+	Answer(ctx context.Context, stored site.Stored) error
 }
 
 // Sites is the routing of Devices to sites. One site serves each Device:
@@ -141,6 +165,7 @@ func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inve
 	reads := placementReads{reader: reader, racks: map[client.ObjectKey]rackRead{}, facilities: map[client.ObjectKey]error{}}
 	located := make(map[string]location, len(devices))
 	var failed error
+	var unreadableCount, unroutableCount int
 	for index := range devices {
 		device := &devices[index]
 		facility, err := reads.facilityOf(ctx, device)
@@ -149,12 +174,18 @@ func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inve
 		var unread unreadable
 		switch {
 		case routed && served && serving != name:
+			unroutableCount++
 			failed = errors.Join(failed, fmt.Errorf("Device %s is routed to site %s and, by facility %s, to site %s", device.Name, name, facility, serving))
 		case routed:
 			located[device.Name] = location{uid: device.UID, site: name}
 		case err != nil:
 			failed = errors.Join(failed, fmt.Errorf("locate Device %s: %w", device.Name, err))
-			if last, ok := previous[device.Name]; ok && last.uid == device.UID && errors.As(err, &unread) {
+			if !errors.As(err, &unread) {
+				unroutableCount++
+				continue
+			}
+			unreadableCount++
+			if last, ok := previous[device.Name]; ok && last.uid == device.UID {
 				located[device.Name] = last
 			}
 		case served:
@@ -166,6 +197,8 @@ func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inve
 	s.lock.Lock()
 	s.located = located
 	s.lock.Unlock()
+	unplacedDevices.WithLabelValues(placementUnreadable).Set(float64(unreadableCount))
+	unplacedDevices.WithLabelValues(placementUnroutable).Set(float64(unroutableCount))
 	return failed
 }
 
@@ -496,15 +529,18 @@ func (c *Courier) payload(ctx context.Context, assignment site.Assignment) (*sit
 }
 
 // SweepPayloads tells every site that keeps payloads which assignments
-// still need one: the active operations delivered in this pass. It does
-// nothing after a pass that failed to locate, reconcile or deliver any
-// Device, so a payload an active operation needs is never deleted. A
+// still need one: the active operations delivered in this pass, including
+// those of Devices no site serves. It does nothing after a pass that failed
+// to reconcile or deliver any Device, so a payload an active operation
+// needs is never deleted. A
 // payload whose operation ended, was cancelled or superseded, or never got
 // a handoff, is deleted, whether or not its result was collected.
 func (c *Courier) SweepPayloads(ctx context.Context) error {
 	if !c.complete {
+		sweepHeld.Set(1)
 		return nil
 	}
+	sweepHeld.Set(0)
 	var failed error
 	for name, remote := range c.Sites.Sites {
 		if sweeper, ok := remote.(PayloadSweeper); ok {
@@ -563,12 +599,19 @@ func (c *Courier) Collect(ctx context.Context) error {
 func (c *Courier) forgetStale(ctx context.Context, name string, remote Site, stored site.Stored) error {
 	stale, err := c.Coordinator.ResultStale(ctx, stored.Result)
 	if err != nil {
-		return err
+		return fmt.Errorf("check result from %s for Device %s: %w", name, stored.Device, err)
 	}
 	if !stale {
 		return fmt.Errorf("result from %s is outside its Device enrollment", name)
 	}
-	return remote.Forget(ctx, stored)
+	forget := remote.Forget
+	if answerer, ok := remote.(Answerer); ok {
+		forget = answerer.Answer
+	}
+	if err := forget(ctx, stored); err != nil {
+		return fmt.Errorf("forget stale result from %s for Device %s: %w", name, stored.Device, err)
+	}
+	return nil
 }
 
 // Loop is the coordinator process: it reconciles every Device's custody,
@@ -622,9 +665,7 @@ func (l *Loop) Pass(ctx context.Context) error {
 	for _, device := range devices.Items {
 		names[device.Name] = true
 	}
-	var failed error
-	located := l.Courier.Sites.Locate(ctx, l.Client, devices.Items)
-	failed = errors.Join(failed, located)
+	failed := l.Courier.Sites.Locate(ctx, l.Client, devices.Items)
 	var custodies ops.DeviceCustodyList
 	if err := l.Client.List(ctx, &custodies, client.InNamespace(l.Namespace)); err != nil {
 		return err
@@ -648,7 +689,7 @@ func (l *Loop) Pass(ctx context.Context) error {
 	if err := l.Coordinator.VoidMovedProofs(ctx, devices.Items, custodies.Items); err != nil {
 		failed = errors.Join(failed, err)
 	}
-	l.Courier.delivered, l.Courier.complete = nil, located == nil
+	l.Courier.delivered, l.Courier.complete = nil, true
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))

@@ -462,6 +462,10 @@ func (h *Hub) Forget(ctx context.Context, stored site.Stored) error {
 	if site.Progressing(stored.Result.Phase) {
 		return nil
 	}
+	return h.Answer(ctx, stored)
+}
+
+func (h *Hub) Answer(ctx context.Context, stored site.Stored) error {
 	assignment := site.Assignment{Device: stored.Device, Operation: stored.Result.Operation, Fence: stored.Result.Fence}
 	name := AssignmentName(assignment)
 	if err := h.payloads().Delete(ctx, PayloadName(assignment), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

@@ -1003,3 +1003,32 @@ func TestProgressReachesTheHubUntilTheFinalResult(t *testing.T) {
 		t.Fatalf("observation = %+v", observation)
 	}
 }
+
+func TestAnAnsweredProgressResultIsNoLongerReported(t *testing.T) {
+	f := newFixture(t)
+	assignment := f.wipe(3, "00000000-0000-4000-8000-000000000311")
+	if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	name := AssignmentName(assignment)
+	f.progress(name, assignment)
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 || !site.Progressing(reported[0].Result.Phase) {
+		t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if err := f.hub.Answer(f.ctx, reported[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if answered := f.handoff(name).Labels[AnsweredLabel]; answered != "true" {
+		t.Fatal("the stale progress result was not answered")
+	}
+	if reported, err := f.hub.Results(f.ctx); err != nil || len(reported) != 0 {
+		t.Fatalf("an answered progress result is still reported: %+v, %v", reported, err)
+	}
+	f.observe()
+	if observation := f.handoff(name).Status.Observation; observation != nil && observation.Progress != nil {
+		t.Fatalf("the cell still reports progress: %+v", observation.Progress)
+	}
+}
