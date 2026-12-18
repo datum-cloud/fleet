@@ -67,7 +67,6 @@ function show(state: ReturnType<typeof visibility>) { state.mockReturnValue('vis
 
 async function startHeldCreate(view: ReturnType<typeof host>) {
   fireEvent.click(await findEnabledButton({ name: 'Create facility' }));
-  fireEvent.change(screen.getByLabelText('Record name'), { target: { value: 'synthetic-new' } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Synthetic new' } });
   // The save's own permission review is held, so the write has not left when the tab is hidden.
   view.holdReview();

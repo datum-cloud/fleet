@@ -117,7 +117,6 @@ it.each([false, true])('a same-user host revalidation holds a pending save, then
 async function open(editing: boolean) {
   const opener = await findEnabledButton({ name: editing ? 'Edit display name' : 'Create facility' });
   fireEvent.click(opener);
-  if (!editing) fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Independent safe input' } });
 }
 

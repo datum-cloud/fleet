@@ -45,7 +45,7 @@ describe('hardware catalog readers', () => {
     }));
     render(<QueryClientProvider client={new QueryClient()}><InventoryManagement kind="Device" facilities={[]} claims={[claim]} catalog={[manufacturer, model]} /></QueryClientProvider>);
     fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-    for (const [label, value] of [['Record name', 'synthetic-new'], ['Display name', 'Synthetic record'], ['Planned slot', 'plan-uid'], ['Model', 'Observed model'], ['Serial number', 'SYNTHETIC-NEW'], ['Hardware model', 'model-uid']]) {
+    for (const [label, value] of [['Planned slot', 'plan-uid'], ['Model', 'Observed model'], ['Serial number', 'SYNTHETIC-NEW'], ['Hardware model', 'model-uid']]) {
       setField(screen.getByLabelText(label), value);
     }
     fireEvent.click(screen.getByRole('button', { name: 'Create record' }));

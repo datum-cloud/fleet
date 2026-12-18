@@ -22,7 +22,7 @@ import { slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
 import { lanesOverlap } from '../lib/cable-ends';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
-import { displayLabel } from '../lib/display-names';
+import { displayLabel, labelWithModel } from '../lib/display-names';
 import { depthLabel, equipmentDepth } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
@@ -153,7 +153,7 @@ function SelectedPanel({ slot, rack, inventory, phone, onClose }: { slot?: Equip
   const devicesDenied = !!inventory.issues?.Device;
   const device = slot && !devicesDenied && slot.devices.length === 1 ? slot.devices[0] : undefined;
   const claim = slot?.claim ?? (slot?.kind === 'DeviceClaim' ? slot.record as DeviceClaim : undefined);
-  const title = slot ? (device ? displayLabel(device) : slotName(slot)) : 'Selection unavailable';
+  const title = slot ? (device ? labelWithModel(device) : slotName(slot)) : 'Selection unavailable';
   return <section ref={panel} className="inventory-rack-panel" data-variant={phone ? 'sheet' : 'side'} role={phone ? 'dialog' : 'region'} aria-modal={phone ? false : undefined} aria-labelledby={titleId} data-testid={phone ? 'rack-device-sheet' : 'rack-device-panel'}>
     <div className="inventory-rack-panel-heading">
       <h3 id={titleId}>{title}</h3>
@@ -231,7 +231,7 @@ function CablesTab({ slots, inventory }: { slots: EquipmentPlacement[]; inventor
   for (const row of rows.values()) for (const end of [localEnd(row), farEnd(row)]) if (end) claims.set(end.key, [...(claims.get(end.key) ?? []), end.lane]);
   const shared = (end: End | undefined) => !!end && (claims.get(end.key) ?? []).filter(lane => lanesOverlap(lane, end.lane)).length > 1;
   const media = [...rows.values()].some(row => row.cable.medium);
-  const end = (device: Device, link: ConnectionLink) => <><Link to={inventoryHref('Device', device.metadata.namespace, device.metadata.name)}>{displayLabel(device)}</Link> · {localLabel(link)}</>;
+  const end = (device: Device, link: ConnectionLink) => <><Link to={inventoryHref('Device', device.metadata.namespace, device.metadata.name)}>{labelWithModel(device)}</Link> · {localLabel(link)}</>;
   return <div className="inventory-scroll inventory-rack-cables"><Table aria-label="Rack cables" className="inventory-dense-table">
     <TableHeader><TableRow><TableHead>Cable</TableHead><TableHead>End</TableHead><TableHead>Far end</TableHead>{media && <TableHead>Medium</TableHead>}</TableRow></TableHeader>
     <TableBody>{[...rows.values()].map(row => {

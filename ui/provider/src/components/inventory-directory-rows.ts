@@ -6,6 +6,7 @@
 // disagree, amber for a missing or unreadable peer. The reason is the cell or
 // row tooltip and is part of the row's accessible name.
 
+import { labelWithModel } from '../lib/display-names';
 import { serverBadgeLabel } from '../lib/server-status';
 import type { CableEndpoint, Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelLabel, slotKey, type Inventory } from '../inventory';
@@ -118,7 +119,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
   };
   const label = (kind: Kind, target: Entry['record']) => kind === 'Manufacturer' || kind === 'DeviceType'
     ? catalogLabel(target, inventory.physical.filter(item => item.kind === kind && item.metadata.namespace === target.metadata.namespace))
-    : target.spec.displayName || target.metadata.name;
+    : labelWithModel(target);
   /** A link to a related record; "?" when its collection is unreadable, the reference name when it is missing. */
   const link = (kind: Kind, namespace: string | undefined, name: string | undefined): Cell => {
     if (!name) return NONE;

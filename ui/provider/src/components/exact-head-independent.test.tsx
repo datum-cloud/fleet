@@ -18,7 +18,6 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 async function open(editing: boolean, label: string) {
   await waitFor(() => expect(screen.getByRole('button', { name: editing ? 'Edit display name' : 'Create facility' })).toBeEnabled());
   fireEvent.click(await findEnabledButton({ name: editing ? 'Edit display name' : 'Create facility' }));
-  if (!editing) fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: label } });
 }
 

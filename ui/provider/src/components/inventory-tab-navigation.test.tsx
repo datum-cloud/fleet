@@ -118,7 +118,7 @@ it('fences an in-flight create across a cached tab transition without carrying i
   fireEvent.click(await findEnabledButton({ name: 'Create facility' }));
   expect(screen.queryByLabelText('Recorded by')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Change reference')).not.toBeInTheDocument();
-  for (const [label, value] of [['Record name', 'synthetic'], ['Display name', 'Private pending draft']]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  for (const [label, value] of [['Display name', 'Private pending draft']]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
   view.holdReview();
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   await screen.findByRole('button', { name: 'Saving…' });
