@@ -650,6 +650,8 @@ spec:
               message: an operation spec is immutable after create
             - rule: '!has(self.overwriteMembersWithAbsentPartners) || !self.overwriteMembersWithAbsentPartners || has(self.authority.serviceRequest)'
               message: only a staff installation overwrites members whose partners are absent
+            - rule: '!has(self.overwriteMembersWithAbsentPartners) || !self.overwriteMembersWithAbsentPartners || (has(self.delivery) && self.delivery.method == ''NetworkBoot'')'
+              message: only a network boot installation overwrites members whose partners are absent
           status:
             type: object
             properties:

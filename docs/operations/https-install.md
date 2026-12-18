@@ -919,13 +919,24 @@ which it refuses. When staff know the other members are gone, a staff
 installation sets `spec.overwriteMembersWithAbsentPartners: true`, and the
 installer overwrites a member whose partners are on no visible disk. It
 still refuses a member with a partner on another visible disk, and an LVM
-physical volume whose volume group's metadata it cannot read anywhere. Only
-a staff installation can set it; an allocation's installation is refused.
-The installation's evidence records `overwriteMembersWithAbsentPartners`.
-Set it only once a release that carries it has rolled out to the manager,
-the boot endpoint and every site. The installer and custody both decode
-strictly, so an older one refuses an opted-in config or evidence and the
-install fails closed.
+physical volume whose volume group's metadata it cannot read anywhere. It
+also refuses when another visible disk holds an md member, a LUKS header
+or another layered device it cannot read through, since a missing partner
+could sit inside it, and an md array whose target members are not all
+active members of the array's newest generation, since a member the array
+is missing could then be on the target. Only a staff installation that
+uses network boot can set it; an allocation's installation and a virtual
+media installation are refused. The installation's evidence records
+`overwriteMembersWithAbsentPartners`.
+
+Roll out custody, in the manager, before the sites, and set the opt-in
+only once a release that carries it has reached the manager, the boot
+endpoint and every site. Custody decodes evidence strictly: a site worker
+that ships first sends the opt-in, the installer overwrites the disk, and
+an older custody then rejects the evidence and marks the installation
+failed after the disk is already written. The installer also decodes
+strictly, so an older installer refuses an opted-in config and the install
+fails closed before it writes anything.
 
 A `written` install lists the members it overwrote in the
 `BootWindow`'s `status.installer.overwritten` and in the installation's

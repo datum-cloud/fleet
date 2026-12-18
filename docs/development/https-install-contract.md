@@ -113,10 +113,13 @@ One optional field changes what the installer overwrites.
 `overwriteMembersWithAbsentPartners: true` lets it overwrite a stale md or
 LVM member on the target whose other members are on no disk it can see,
 such as one half of an old mirror whose other disk was wiped. A member with
-a partner on another visible disk is refused all the same. Only a staff
-installation sets it: the CRD refuses it beside `allocationRef`, admission
-refuses it with `ServiceInstallInputs`, and the site worker refuses it
-before it opens a window. The worker sends it to the installer as
+a partner on another visible disk is refused all the same, and so is any
+member while another visible disk holds an md member, LUKS or another
+layered device the installer cannot read through. Only a staff network boot
+installation sets it: the CRD refuses it beside `allocationRef` or without
+`delivery.method: NetworkBoot`, admission refuses it with
+`ServiceInstallInputs` or `DeliveryInputsMismatch`, and the site worker
+refuses it before it opens a window. The worker sends it to the installer as
 `targetDisk.overwriteMembersWithAbsentPartners`, and the installation's
 evidence records `overwriteMembersWithAbsentPartners: true`. Custody refuses
 evidence that records it for an installation that did not set it. See

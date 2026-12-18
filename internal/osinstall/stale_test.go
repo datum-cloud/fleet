@@ -347,6 +347,14 @@ func TestStaleArrayIsOverwrittenOnlyWhenOneGenerationHoldsEveryRole(t *testing.T
 	})
 }
 
+const otherArrayUUID = "0c9f8e7d-1111-4222-8333-944455556666"
+
+func luksBytes() []byte {
+	device := make([]byte, partBytes)
+	copy(device, "LUKS\xba\xbe")
+	return device
+}
+
 func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 	const optInHint = "unless a staff installation sets overwriteMembersWithAbsentPartners"
 	cases := []struct {
@@ -360,11 +368,63 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 			f.seedTarget(p3)
 			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}}
 		}, nil},
-		{"an md member from an older generation with no other member visible, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+		{"an md member from an older generation on the target, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 0, 40))
+			f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 1, 12))
+			return nil
+		}, []string{"nvme0n1p4", "newest generation", "event count 40"}},
+		{"an md member that holds no active role on the target, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 3, 0))
+			f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 3, 3))
+			return nil
+		}, []string{"nvme0n1p4", "no active role"}},
+		{"md members of the newest generation with the rest on no visible disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 0, 40))
-			p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 1, 12))
+			p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 1, 40))
 			f.seedTarget(p3, p4)
 			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}, {Device: p4, Type: "linux_raid_member", UUID: arrayUUID}}
+		}, nil},
+		{"a physical volume whose partner may be inside md on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.otherPartition(mdMemberBytes(otherArrayUUID, 3, 1))
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", otherSerial, "linux_raid_member", otherArrayUUID, "cannot trace through"}},
+		{"a physical volume whose partner may be inside md that blkid alone shows on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + otherArrayUUID + "\nTYPE=linux_raid_member\n"
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", "linux_raid_member", "cannot trace through"}},
+		{"a physical volume whose partner may be inside an md array of physical volumes on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.otherPartition(mdWithPV(otherArrayUUID, 2, 0, lvmPVBytes(pvB, "")))
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", "linux_raid_member", "cannot trace through"}},
+		{"a physical volume whose partner may be inside LUKS on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.otherPartition(luksBytes())
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", otherSerial, "crypto_LUKS", "cannot trace through"}},
+		{"a physical volume whose partner may be inside LUKS that blkid alone shows on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + otherArrayUUID + "\nTYPE=crypto_LUKS\n"
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", "crypto_LUKS", "cannot trace through"}},
+		{"a physical volume whose partner may be inside bcache on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nTYPE=bcache\n"
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", "bcache", "cannot trace through"}},
+		{"an md member whose partner may be inside LUKS on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(luksBytes())
+			return nil
+		}, []string{"md array " + arrayUUID, "nvme1n1p2", otherSerial, "crypto_LUKS", "cannot trace through"}},
+		{"a physical volume whose partner is on no visible disk beside a plain physical volume on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			p3 := f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			f.seedTarget(p3)
+			f.otherPartition(lvmPVBytes(pvB, ""))
+			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + dashedPV(pvB) + "\nTYPE=LVM2_member\n"
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0"}}
 		}, nil},
 		{"an md member with a live member on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))

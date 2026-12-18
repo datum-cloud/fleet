@@ -62,16 +62,20 @@ type mdMember struct {
 }
 
 type traced struct {
-	name string
-	lvm  *lvmPV
-	md   *mdMember
+	name  string
+	lvm   *lvmPV
+	md    *mdMember
+	layer string
 }
 
 var (
 	lvmLabel    = []byte("LABELONE")
 	lvmType     = []byte("LVM2 001")
 	lvmMDAMagic = []byte(" LVM2 x[5A%r0N*>")
+	luksMagics  = [][]byte{[]byte("LUKS\xba\xbe"), []byte("SKUL\xba\xbe")}
 )
+
+const typeLUKS = "crypto_LUKS"
 
 const (
 	mdMagic      = 0xa92b4efc
@@ -124,6 +128,9 @@ func traceDevice(sys fs.FS, name string) (traced, error) {
 	}
 	defer closeDevice()
 	found := traced{name: name}
+	if slices.ContainsFunc(luksMagics, func(magic []byte) bool { return bytes.HasPrefix(head, magic) }) {
+		found.layer = typeLUKS
+	}
 	if found.lvm, err = parseLVM(head, read); err != nil {
 		return traced{}, fmt.Errorf("/dev/%s: %w", name, err)
 	}
@@ -443,14 +450,16 @@ type stalePlan struct {
 	sys            fs.FS
 	target         disk
 	absentPartners bool
+	scanned        []probedDevice
 	disks          []disk
 	mine           []traced
 	others         []traced
 	members        []staleMember
+	acceptedAbsent *staleMember
 }
 
-func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartners bool) ([]staleMember, error) {
-	plan := stalePlan{sys: sys, target: target, absentPartners: absentPartners}
+func traceStaleMembers(sys fs.FS, target disk, own, scanned []probedDevice, absentPartners bool) ([]staleMember, error) {
+	plan := stalePlan{sys: sys, target: target, absentPartners: absentPartners, scanned: scanned}
 	for _, device := range own {
 		if len(device.Members) == 0 {
 			continue
@@ -482,7 +491,7 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartner
 		if err != nil {
 			return nil, refuse(CodeDiskProbe, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
 		}
-		if found.lvm != nil || found.md != nil {
+		if found.lvm != nil || found.md != nil || found.layer != "" {
 			plan.others = append(plan.others, found)
 		}
 	}
@@ -490,6 +499,9 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartner
 		return nil, err
 	}
 	if err := plan.traceLVM(); err != nil {
+		return nil, err
+	}
+	if err := plan.checkUntracedLayers(); err != nil {
 		return nil, err
 	}
 	if len(plan.members) > httpsboot.MaxOverwrittenMembers {
@@ -537,6 +549,69 @@ func (p *stalePlan) absent(member, kind, uuid, volume, missing string) error {
 	refusal := p.incomplete(member, kind, uuid, volume, missing).(*Refusal)
 	refusal.Err = fmt.Errorf("%w, unless a staff installation sets overwriteMembersWithAbsentPartners", refusal.Err)
 	return refusal
+}
+
+func (p *stalePlan) accept(name, kind, uuid, volume string) {
+	if p.acceptedAbsent == nil {
+		p.acceptedAbsent = &staleMember{OverwrittenMember: httpsboot.OverwrittenMember{Device: name, Type: kind, UUID: uuid, Volume: volume}}
+	}
+}
+
+func (p *stalePlan) onlyAbsentRolesMissing(uuid string, members []traced, events uint64, raidDisks int) error {
+	for _, member := range members {
+		if member.md.events == events && member.md.role >= 0 && member.md.role < raidDisks {
+			continue
+		}
+		return &Refusal{Code: CodeDiskMember,
+			Conflict: validConflict(httpsboot.DiskConflict{Target: member.name, Device: member.name, Serial: p.target.Serial, UUID: uuid, Type: typeMD}),
+			Err: fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of md array %s that holds no active role in the array's newest generation, event count %d, so a member the array is missing may be on the target; overwriteMembersWithAbsentPartners covers only members on no disk the installer can see",
+				member.name, p.target.Serial, typeMD, uuid, uuid, events)}
+	}
+	return nil
+}
+
+func (p *stalePlan) checkUntracedLayers() error {
+	if p.acceptedAbsent == nil {
+		return nil
+	}
+	for _, other := range p.others {
+		switch {
+		case other.md != nil:
+			return p.untracedLayer(other.name, typeMD, other.md.uuid)
+		case other.layer != "":
+			return p.untracedLayer(other.name, other.layer, "")
+		}
+	}
+	for _, device := range p.scanned {
+		if ownedBy(p.target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			kind := device.Values[key]
+			if !isMemberType(kind) || (strings.EqualFold(kind, typeLVM) && p.tracedLVM(device.Name)) {
+				continue
+			}
+			return p.untracedLayer(device.Name, kind, device.Values["UUID"])
+		}
+	}
+	return nil
+}
+
+func (p *stalePlan) tracedLVM(name string) bool {
+	return slices.ContainsFunc(p.others, func(other traced) bool { return other.name == name && other.lvm != nil && other.md == nil })
+}
+
+func (p *stalePlan) untracedLayer(other, kind, otherUUID string) error {
+	member := p.acceptedAbsent
+	serial := p.serial(other)
+	where := other
+	if serial != "" {
+		where += " (NVMe serial " + serial + ")"
+	}
+	return &Refusal{Code: CodeDiskMember,
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: otherUUID, Type: kind}),
+		Err: fmt.Errorf("%s is a %s with UUID %s of %s whose missing members are on no disk the installer can see, but %s is a %s%s the installer cannot trace through, so a missing member may sit inside it; overwriteMembersWithAbsentPartners applies only when no other disk holds such a layer",
+			member.Device, member.Type, member.UUID, member.Volume, where, kind, withUUID(otherUUID))}
 }
 
 func (p *stalePlan) traceLVM() error {
@@ -604,6 +679,7 @@ func (p *stalePlan) traceLVM() error {
 					return p.reaches(found.name, typeLVM, uuid, "volume group "+vg.name, other, dashedPV(member))
 				}
 				if p.absentPartners {
+					p.accept(found.name, typeLVM, uuid, "volume group "+vg.name)
 					continue
 				}
 				return p.absent(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
@@ -662,6 +738,12 @@ func (p *stalePlan) traceMD() error {
 			if role < a.raidDisks {
 				active++
 			}
+		}
+		if p.absentPartners && active < a.raidDisks && a.raidDisks > 0 {
+			if err := p.onlyAbsentRolesMissing(uuid, a.members, a.events, a.raidDisks); err != nil {
+				return err
+			}
+			p.accept(first, typeMD, uuid, "md array "+uuid)
 		}
 		if a.raidDisks <= 0 || (active < a.raidDisks && !p.absentPartners) {
 			counted := fmt.Sprintf("%d of its %d members are on the target", active, a.raidDisks)

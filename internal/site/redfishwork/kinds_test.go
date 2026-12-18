@@ -811,3 +811,26 @@ func TestAStaffInstallationSendsNothing(t *testing.T) {
 		})
 	}
 }
+
+func TestTheAbsentPartnersOptInOverVirtualMediaSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		authority ops.Authority
+		delivery  ops.DeliveryInput
+	}{
+		{"an allocation's virtual media installation", ops.Authority{}, ops.DeliveryInput{Method: ops.DeliveryVirtualMedia}},
+		{"a staff virtual media installation", ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "install"}}, ops.DeliveryInput{Method: ops.DeliveryVirtualMedia}},
+		{"an installation with no delivery", ops.Authority{}, ops.DeliveryInput{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			r := runner(t, l)
+			spec := installSpec()
+			spec.Authority, spec.Delivery, spec.OverwriteMembersWithAbsentPartners = tc.authority, tc.delivery, true
+			result, err := r.Run(context.Background(), assignment(l, "DeviceInstallation", "op-partners", 1, spec))
+			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonDeliveryInputs || !strings.Contains(result.Message, "only a network boot installation") || l.effectCount() != 0 {
+				t.Fatalf("result = %+v, %v, %d effects", result, err, l.effectCount())
+			}
+		})
+	}
+}

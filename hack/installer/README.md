@@ -142,17 +142,22 @@ In order, and before anything is written:
      `spec.overwriteMembersWithAbsentPartners`, which reaches the installer
      as `targetDisk.overwriteMembersWithAbsentPartners` in `config.json`.
      With it, a member whose other members are on no device the installer
-     can see is overwritten: an md member of a degraded array, whatever the
-     generations on the target, and a physical volume whose volume group
-     names physical volumes that are on no visible device. A member with a
-     partner on another visible device is still refused, naming that
-     device. A physical volume whose volume group's metadata is on no
+     can see is overwritten: an md member of a degraded array whose members
+     on the target are all active members of its newest generation, and a
+     physical volume whose volume group names physical volumes that are on
+     no visible device. A member with a partner on another visible device
+     is still refused, naming that device. So is an md array with a target
+     member from an older generation or with no active role, since a
+     member the array is missing could be that one. So is every member
+     while another visible device holds an md member, LUKS or another
+     layered device the installer cannot read through, since a missing
+     partner could sit inside it. A physical volume whose volume group's metadata is on no
      visible device is still refused: with no metadata, the installer
      cannot tell which visible physical volumes share its group. Without
      the opt-in, every refusal above stands, and its message names the
      opt-in where the opt-in would change it. An allocation's installation
-     cannot set it: the API server, admission and the site worker each
-     refuse it. The installation's evidence records
+     and a virtual media installation cannot set it: the API server,
+     admission and the site worker each refuse it. The installation's evidence records
      `overwriteMembersWithAbsentPartners: true` when it was set. Use it
      only when the server's other disks have been wiped or removed, since
      the installer cannot tell a missing disk from a disk that is gone.

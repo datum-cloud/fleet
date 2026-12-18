@@ -240,6 +240,9 @@ func DeviceInstallationKind() Kind {
 			if installation.Spec.OverwriteMembersWithAbsentPartners && !serviceInstallation(installation) {
 				return refuse(ReasonServiceInstallInputs, "only a staff installation overwrites members whose partners are absent")
 			}
+			if refusal := AbsentPartnersNeedNetworkBoot(installation.Spec); refusal != nil {
+				return refusal
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal

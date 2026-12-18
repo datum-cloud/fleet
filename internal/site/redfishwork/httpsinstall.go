@@ -467,6 +467,9 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	default:
 		return installPlan{}, unsupported("HTTPS install requires staff authority or an allocation's admitted HTTPS install inputs")
 	}
+	if refusal := custody.AbsentPartnersNeedNetworkBoot(spec); refusal != nil {
+		return installPlan{}, refusal
+	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return installPlan{}, refusal
 	}

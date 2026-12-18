@@ -1258,6 +1258,27 @@ func TestOnlyAStaffInstallationOverwritesMembersWithAbsentPartners(t *testing.T)
 	if refusal == nil || refusal.Reason != ReasonServiceInstallInputs || !strings.Contains(refusal.Message, "only a staff installation") {
 		t.Fatalf("an allocation's installation with the opt-in: refusal = %+v", refusal)
 	}
+	for _, delivery := range []ops.DeliveryInput{{Method: ops.DeliveryVirtualMedia}, virtualMedia, {}} {
+		for who, authority := range map[string]ops.Authority{"staff": serviceInstallSpec(device).Authority, "allocation": allocation.Authority} {
+			spec := serviceInstallSpec(device)
+			spec.Authority, spec.Delivery, spec.OverwriteMembersWithAbsentPartners = authority, delivery, true
+			if authority.AllocationRef != nil {
+				spec.HTTPSInstall = allocation.HTTPSInstall
+			}
+			name := InstallationName("alloc-partners", "request-1")
+			if authority.AllocationRef == nil {
+				name = "install-partners"
+			}
+			refusal := kind.Check(context.Background(), &Admission{Device: device, Operation: &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: spec}})
+			want := "only a network boot installation"
+			if authority.AllocationRef != nil {
+				want = "only a staff installation"
+			}
+			if refusal == nil || !strings.Contains(refusal.Message, want) {
+				t.Errorf("%s with delivery %q and the opt-in: refusal = %+v; want %q", who, delivery.Method, refusal, want)
+			}
+		}
+	}
 	staff := serviceInstallSpec(device)
 	optedIn := staff
 	optedIn.OverwriteMembersWithAbsentPartners = true

@@ -190,13 +190,13 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, want httpsboot.Targ
 	if err != nil {
 		return disk{}, nil, err
 	}
-	stale, err := traceStaleMembers(sys, target, own, want.OverwriteMembersWithAbsentPartners)
-	if err != nil {
-		return disk{}, nil, err
-	}
 	others, err := probeOthers(ctx, run)
 	if err != nil {
 		return disk{}, nil, refuse(CodeDiskProbe, err)
+	}
+	stale, err := traceStaleMembers(sys, target, own, others, want.OverwriteMembersWithAbsentPartners)
+	if err != nil {
+		return disk{}, nil, err
 	}
 	disks, err := nvmeDisks(sys)
 	if err != nil {
