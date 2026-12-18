@@ -355,6 +355,29 @@ func (s *Sites) Serving(device *inventory.Device) []string {
 	return nil
 }
 
+// ErrSiteUnrecorded means custody does not record which site an operation
+// was admitted at, so another site may already run it.
+var ErrSiteUnrecorded = errors.New("delivery: custody records no site for the operation; roll out the DeviceCustody definition first, then create the operation again")
+
+// runs returns the one site that may run the active operation, or "" when
+// no site serves the Device. It is the site recorded at admission, also
+// after the Device moved. When facilities route Devices, an operation with
+// no recorded site is not delivered, because the Device may have moved since
+// its admission. A stop still is: it sends nothing to the server.
+func (s *Sites) runs(device *inventory.Device, active *ops.ActiveOperation) (string, error) {
+	if active.Site != "" {
+		if _, attached := s.Sites[active.Site]; !attached {
+			return "", fmt.Errorf("delivery: the operation was admitted at site %s, which is not configured", active.Site)
+		}
+		return active.Site, nil
+	}
+	serving := s.siteOf(device.Name)
+	if serving != "" && len(s.Facilities) > 0 && active.Stop == nil {
+		return "", ErrSiteUnrecorded
+	}
+	return serving, nil
+}
+
 // PayloadSweeper is implemented by a site that keeps delivered payloads
 // itself, such as the federation hub. SweepPayloads deletes every payload
 // it holds that is not for one of the assignments to keep.
@@ -451,8 +474,8 @@ type Courier struct {
 	complete  bool
 }
 
-// Deliver sends a Device's active operation to the site serving it, once
-// its admission is copied to the operation's status.
+// Deliver sends a Device's active operation to the site it was admitted at,
+// once its admission is copied to the operation's status.
 func (c *Courier) Deliver(ctx context.Context, name string) error {
 	state := &ops.DeviceCustody{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, state); apierrors.IsNotFound(err) {
@@ -501,10 +524,12 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 			return refusal
 		}
 	}
-	for _, serving := range c.Sites.Serving(device) {
-		if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
-			return fmt.Errorf("deliver to %s: %w", serving, err)
-		}
+	serving, err := c.Sites.runs(device, active)
+	if err != nil || serving == "" {
+		return err
+	}
+	if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
+		return fmt.Errorf("deliver to %s: %w", serving, err)
 	}
 	return nil
 }
@@ -554,8 +579,9 @@ func (c *Courier) SweepPayloads(ctx context.Context) error {
 
 // Collect reports every site's held results to the coordinator, and tells
 // the site to forget each one the coordinator accepted or found stale. A
-// result from a site that does not serve its Device never reaches custody:
-// it is forgotten once stale and refused until then.
+// result from a site that neither serves its Device nor was recorded at the
+// operation's admission never reaches custody: it is forgotten once stale
+// and refused until then.
 func (c *Courier) Collect(ctx context.Context) error {
 	var failed error
 	names := make([]string, 0, len(c.Sites.Sites))
@@ -575,7 +601,12 @@ func (c *Courier) Collect(ctx context.Context) error {
 				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
 				continue
 			}
-			if c.Sites.siteOf(stored.Result.Device) != name {
+			reporter, err := c.reporter(ctx, stored.Result.Device)
+			if err != nil {
+				failed = errors.Join(failed, fmt.Errorf("check result from %s for Device %s: %w", name, stored.Device, err))
+				continue
+			}
+			if reporter != name {
 				if err := c.forgetStale(ctx, name, remote, stored); err != nil {
 					failed = errors.Join(failed, err)
 				}
@@ -590,6 +621,73 @@ func (c *Courier) Collect(ctx context.Context) error {
 			}
 			if err := remote.Forget(ctx, stored); err != nil {
 				failed = errors.Join(failed, err)
+			}
+		}
+	}
+	return failed
+}
+
+// reporter returns the one site whose results custody accepts for the
+// Device: the site its active operation was admitted at, or else the site
+// serving the Device.
+func (c *Courier) reporter(ctx context.Context, device string) (string, error) {
+	active, err := c.active(ctx, device)
+	if err != nil {
+		return "", err
+	}
+	if active != nil && active.Site != "" {
+		return active.Site, nil
+	}
+	return c.Sites.siteOf(device), nil
+}
+
+func (c *Courier) active(ctx context.Context, device string) (*ops.ActiveOperation, error) {
+	state := &ops.DeviceCustody{}
+	if err := c.Coordinator.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: device}, state); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return state.Spec.ActiveOperation, nil
+}
+
+// AssignmentHolder is implemented by a site that keeps each assignment until
+// the coordinator answers it, such as the federation hub.
+type AssignmentHolder interface {
+	// Unanswered returns the operation and the fence of each assignment that
+	// has no answer.
+	Unanswered(ctx context.Context) ([]site.Stored, error)
+}
+
+// Retire answers each assignment that a site still holds for a Device
+// another site now serves, once custody ended its operation. A restarted
+// site process then does not recover it on a server that is no longer its
+// own. The site that serves the Device keeps its assignments, because a
+// recovery there can undo what an ended operation left on the server.
+func (c *Courier) Retire(ctx context.Context) error {
+	if len(c.Sites.Sites) < 2 {
+		return nil
+	}
+	var failed error
+	for name, remote := range c.Sites.Sites {
+		holder, ok := remote.(AssignmentHolder)
+		if !ok {
+			continue
+		}
+		held, err := holder.Unanswered(ctx)
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("assignments at %s: %w", name, err))
+			continue
+		}
+		for _, stored := range held {
+			serving := c.Sites.siteOf(stored.Result.Device)
+			if stored.Device != c.Namespace+"/"+stored.Result.Device || serving == "" || serving == name {
+				continue
+			}
+			active, err := c.active(ctx, stored.Result.Device)
+			if err == nil && (active == nil || (active.Site != name && active.OperationReference != stored.Result.Operation)) {
+				err = remote.Forget(ctx, stored)
+			}
+			if err != nil {
+				failed = errors.Join(failed, fmt.Errorf("retire an assignment for Device %s at %s: %w", stored.Device, name, err))
 			}
 		}
 	}
@@ -704,6 +802,9 @@ func (l *Loop) Pass(ctx context.Context) error {
 		}
 	}
 	if err := l.Courier.Collect(ctx); err != nil {
+		failed = errors.Join(failed, err)
+	}
+	if err := l.Courier.Retire(ctx); err != nil {
 		failed = errors.Join(failed, err)
 	}
 	if err := l.Courier.SweepPayloads(ctx); err != nil {

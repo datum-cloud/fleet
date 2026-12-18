@@ -1131,6 +1131,9 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 		Snapshot:           snapshot(kind, operation, device, d.extra),
 		Creator:            operation.Envelope().Creator,
 	}
+	if serving := c.Sites.Serving(device); len(serving) == 1 {
+		active.Site = serving[0]
+	}
 	spec.ActiveOperation = active
 	// The sealed copy exists before custody names the operation, so the
 	// courier never delivers an admission whose payload is missing.

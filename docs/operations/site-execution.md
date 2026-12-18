@@ -174,10 +174,46 @@ alert on these states:
 
 A cell can still hold results for a Device it no longer serves: the Device was
 deleted, or its facility moved to another cell. The coordinator never records
-such a result. Once custody shows it is stale, the coordinator answers it at
+such a result, unless the cell is the one that admitted the Device's active
+operation. Once custody shows it is stale, the coordinator answers it at
 the hub, so the cell stops reporting it, whether it is a final result or the
 progress of a run. Until then it reports the result as outside the cell's
 enrollment.
+
+#### Moving a Device to another cell
+
+A Device moves when its DeviceClaim names another facility, or when a facility
+is listed under another cell. Nothing needs to be cleaned up on a hub, whether
+the two cells share one or not, and a Device can move back.
+
+- **An operation stays at the cell that admitted it.** Custody records that
+  cell with the active operation. The coordinator delivers the operation and
+  its stop only there, and accepts its result only from there. The new cell
+  gets its first operation once this one ended, at a higher fence. If the
+  recorded cell is removed from the file, the operation is delivered nowhere
+  and ends at its deadline.
+- **Each cell has its own fence report.** The first cell of a hub to serve the
+  Device keeps the report name that earlier versions use. A later cell of the
+  same hub gets a report under a name of its own. A site process of an earlier
+  version refuses that name, so upgrade the site before a Device moves to it.
+  Until then it reports no delivery method for the Device.
+- **The old cell's unfinished work is retired.** An assignment whose operation
+  ended with no result from the cell is marked answered, so a restarted site
+  process does not recover it on a server that another cell serves.
+
+Two limits remain. The mark reaches the old cell only through its hub. A cell
+that is cut off from its hub, or that already started a recovery, can still
+finish that recovery, which takes minutes. Before you move a Device away from a
+cell that is down, make sure that its site process cannot come back with access
+to the BMC. A firmware setting held back at the old cell is not held back at
+the new one.
+
+Roll out the DeviceCustody definition before the manager. With `facilitySites`
+set, the coordinator does not deliver an operation for which custody records no
+cell, and reports an error that names the Device, because the Device may have
+moved since the admission. This also applies to an operation that an earlier
+manager admitted and did not finish. One that its cell already received
+goes on, and a stop is still delivered.
 
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,

@@ -191,7 +191,7 @@ func (r *SiteReconciler) init() {
 		if r.Runner != nil && r.Runner.Raised == nil {
 			r.Runner.Raised = func(assignment site.Assignment) {
 				r.wake(AssignmentName(assignment))
-				r.wake(ReportName(assignment.Device))
+				r.wakeReport(assignment.Device)
 			}
 		}
 		// A worker's progress is published on its handoff while it runs.
@@ -710,7 +710,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 
 func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAllocationHandoff) (reconcile.Result, error) {
 	spec := handoff.Spec
-	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || spec.AssignmentJSON != "" || handoff.Name != ReportName(spec.Device) {
+	if spec.Cell != r.Cell || handoff.Labels[CellLabel] != r.Cell || spec.AssignmentJSON != "" || (handoff.Name != ReportName(spec.Device) && handoff.Name != MovedReportName(r.Cell, spec.Device)) {
 		return reconcile.Result{}, ErrNotDelivered
 	}
 	observation := Observation{Cell: r.Cell}
@@ -745,9 +745,14 @@ func (r *SiteReconciler) relay() (*RelayDeclaration, error) {
 	return &RelayDeclaration{Endpoint: endpoint}, nil
 }
 
+// report reads the Device's report handoff from the API server, under the
+// name that the hub uses for this cell.
 func (r *SiteReconciler) report(ctx context.Context, device string) (*MachineAllocationHandoff, error) {
-	handoff := &MachineAllocationHandoff{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: ReportName(device)}, handoff); err != nil {
+	handoff, err := r.readLive(ctx, client.ObjectKey{Namespace: r.Namespace, Name: ReportName(device)})
+	if apierrors.IsNotFound(err) || (err == nil && handoff.Spec.Cell != r.Cell) {
+		handoff, err = r.readLive(ctx, client.ObjectKey{Namespace: r.Namespace, Name: MovedReportName(r.Cell, device)})
+	}
+	if err != nil {
 		return nil, err
 	}
 	spec := handoff.Spec
@@ -997,7 +1002,7 @@ func (r *SiteReconciler) start(ctx context.Context, handoff *MachineAllocationHa
 		// The stopped worker wakes its handoff, so the result is published
 		// now, and the Device's report.
 		r.wake(name)
-		r.wake(ReportName(assignment.Device))
+		r.wakeReport(assignment.Device)
 	}()
 	return 0
 }
@@ -1062,6 +1067,12 @@ func (r *SiteReconciler) wake(name string) {
 	case r.finished <- event.GenericEvent{Object: object}:
 	case <-r.base.Done():
 	}
+}
+
+// wakeReport reconciles the Device's report handoff, under either name.
+func (r *SiteReconciler) wakeReport(device string) {
+	r.wake(ReportName(device))
+	r.wake(MovedReportName(r.Cell, device))
 }
 
 // work runs one validated assignment through the site runner and returns

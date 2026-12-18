@@ -804,11 +804,13 @@ exercises it.
 ### Delivery and the coordinator loop
 
 `internal/delivery` builds each assignment from custody's active operation and
-the operation spec exactly as admitted. It delivers the assignment to the sites
-serving the Device once the admission is copied to operation status. It collects
-results and accepts them by fence. The coordinator loop runs reconcile, deliver
-and collect. The coordinator configuration names the sites
-that serve each Device.
+the operation spec exactly as admitted. Custody records the site that served the
+Device at admission, and the assignment is delivered only to that site, once the
+admission is copied to operation status. It collects results and accepts them by
+fence. A Device can
+[move to another site](../operations/site-execution.md#moving-a-device-to-another-cell).
+The coordinator loop runs reconcile, deliver and collect. The coordinator
+configuration names the sites that serve each Device.
 
 ### Identities
 
