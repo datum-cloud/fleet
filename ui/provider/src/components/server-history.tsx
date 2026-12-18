@@ -15,7 +15,7 @@ import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Textarea } from '@datum-cloud/datum-ui/textarea';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { Device } from '../../../shared/fleet-api';
 import { HISTORY_WORDS as W } from '../../../shared/wording';
 import { displayLabel } from '../lib/display-names';
@@ -49,7 +49,14 @@ function dayLabel(key: string, now = new Date()) {
 }
 const clock = (time?: string) => time ? W.time(time.slice(11, 16)) : '';
 
-export function ServerHistory({ device }: { device: Device }) {
+/** A titled part of the history: a Panel, or, inside a card that already has a heading (bare), a plain labelled region. */
+function Part({ bare, title, count, aside, testId, children }: { bare?: boolean; title: string; count?: ReactNode; aside?: ReactNode; testId: string; children: ReactNode }) {
+  if (!bare) return <Panel title={title} count={count} aside={aside} testId={testId}>{children}</Panel>;
+  return <section role="region" aria-label={title} data-testid={testId} className="flex flex-col gap-2">{children}</section>;
+}
+
+/** `bare` drops the panels' own frames, for a card that already frames the history. */
+export function ServerHistory({ device, bare = false }: { device: Device; bare?: boolean }) {
   const target = device.metadata.uid ? { name: device.metadata.name, uid: device.metadata.uid } : undefined;
   const history = useServerHistory(target);
   const notes = useNotes(target);
@@ -74,10 +81,10 @@ export function ServerHistory({ device }: { device: Device }) {
 
   return (
     <div className="flex flex-col gap-3" data-testid="fleet-plugin-server-history">
-      {notes.data?.available ? <NoteComposer device={target!} /> : notes.isError
+      {notes.data?.available ? <NoteComposer device={target!} bare={bare} /> : notes.isError
         ? <Alert variant="warning"><AlertDescription>{W.notes.unreadable(readFailure(notes.error).reason)}</AlertDescription></Alert>
         : notes.data && <Text as="p" size="sm" textColor="muted" data-testid="fleet-plugin-notes-coming">{W.notes.coming}</Text>}
-      <Panel title={W.title} count={<Text size="xs" textColor="muted" data-testid="fleet-plugin-history-count">{W.count(items.length)}</Text>} aside={<Text size="xs" textColor="muted">{W.window(HISTORY_DAYS)} · {W.source}</Text>} testId="fleet-plugin-history">
+      <Part bare={bare} title={W.title} count={<Text size="xs" textColor="muted" data-testid="fleet-plugin-history-count">{W.count(items.length)}</Text>} aside={<Text size="xs" textColor="muted">{W.window(HISTORY_DAYS)} · {W.source}</Text>} testId="fleet-plugin-history">
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-3" data-testid="fleet-plugin-history-filters">
             <ButtonGroup aria-label={W.title}>
@@ -108,7 +115,7 @@ export function ServerHistory({ device }: { device: Device }) {
           )}
           {history.hasNextPage && <Button type="secondary" theme="outline" size="small" htmlType="button" className="self-start" onClick={() => void history.fetchNextPage()} loading={history.isFetchingNextPage} data-testid="fleet-plugin-history-older">{W.loadOlder}</Button>}
         </div>
-      </Panel>
+      </Part>
       <RequestDialog requestId={request?.id} window={request?.window} onClose={() => setRequest(undefined)} />
     </div>
   );
@@ -170,7 +177,7 @@ function RequestDialog({ requestId, window, onClose }: { requestId?: string; win
 }
 
 /** Add a note: type, text and an optional link. The API records the caller as the author; a note cannot be changed after. */
-function NoteComposer({ device }: { device: { name: string; uid: string } }) {
+function NoteComposer({ device, bare }: { device: { name: string; uid: string }; bare?: boolean }) {
   const add = useAddNote(device);
   const [type, setType] = useState<NoteType>('Note');
   const [text, setText] = useState('');
@@ -180,7 +187,7 @@ function NoteComposer({ device }: { device: { name: string; uid: string } }) {
   const linkBad = !!link.trim() && !isNoteLink(link.trim());
   const submit = () => add.mutate({ type, text, ...(link.trim() && { link }) }, { onSuccess: () => { setText(''); setLink(''); setDone(true); } });
   return (
-    <Panel title={W.notes.title} testId="fleet-plugin-note-composer">
+    <Part bare={bare} title={W.notes.title} testId="fleet-plugin-note-composer">
       <div className="flex flex-col gap-2">
         <ButtonGroup aria-label={W.notes.type}>
           {NOTE_TYPES.map((value) => <Button key={value} type={type === value ? 'primary' : 'secondary'} theme={type === value ? 'light' : 'outline'} size="small" htmlType="button" aria-pressed={type === value} onClick={() => setType(value)}>{W.notes.types[value]}</Button>)}
@@ -197,6 +204,6 @@ function NoteComposer({ device }: { device: { name: string; uid: string } }) {
           {done && <Text size="xs" textColor="muted" role="status">{W.notes.added}</Text>}
         </span>
       </div>
-    </Panel>
+    </Part>
   );
 }
