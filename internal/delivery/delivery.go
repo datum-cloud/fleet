@@ -303,10 +303,13 @@ func (s *Sites) DeliveryMethods(ctx context.Context, name string, device *invent
 
 // RelayEndpoint returns the relay endpoint the site serving the Device
 // reports, and false when no site serves it or the site reports none. The
-// coordinator keeps no copy. The Fleet provider for Metal copies it to a
-// customer's session once the session's operation is delivered.
+// coordinator keeps no copy.
 func (s *Sites) RelayEndpoint(ctx context.Context, device *inventory.Device) (string, bool, error) {
-	remote, ok := s.Sites[s.siteOf(device.Name)]
+	return s.relayEndpoint(ctx, s.siteOf(device.Name), device)
+}
+
+func (s *Sites) relayEndpoint(ctx context.Context, name string, device *inventory.Device) (string, bool, error) {
+	remote, ok := s.Sites[name]
 	if !ok {
 		return "", false, nil
 	}
@@ -363,7 +366,7 @@ var ErrSiteUnrecorded = errors.New("delivery: custody records no site for the op
 // no site serves the Device. It is the site recorded at admission, also
 // after the Device moved. When facilities route Devices, an operation with
 // no recorded site is not delivered, because the Device may have moved since
-// its admission. A stop still is: it sends nothing to the server.
+// its admission. Its stop still is; see stopAt.
 func (s *Sites) runs(device *inventory.Device, active *ops.ActiveOperation) (string, error) {
 	if active.Site != "" {
 		if _, attached := s.Sites[active.Site]; !attached {
@@ -525,13 +528,49 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		}
 	}
 	serving, err := c.Sites.runs(device, active)
-	if err != nil || serving == "" {
+	if err != nil || serving == "" && active.Stop == nil {
 		return err
 	}
-	if err := c.Sites.Sites[serving].Deliver(ctx, assignment, payload); err != nil {
-		return fmt.Errorf("deliver to %s: %w", serving, err)
+	to := []string{serving}
+	if active.Stop != nil && active.Site == "" {
+		to, err = c.stopAt(ctx, assignment, serving)
 	}
-	return nil
+	for _, name := range to {
+		if delivered := c.Sites.Sites[name].Deliver(ctx, assignment, payload); delivered != nil {
+			err = errors.Join(err, fmt.Errorf("deliver to %s: %w", name, delivered))
+		}
+	}
+	return err
+}
+
+// stopAt returns the sites to stop an operation at when custody records no
+// site for it: each site that holds an unanswered assignment of the
+// operation, or the serving site when none does. A site that cannot be read
+// is an error, and the serving site is then not assumed to run it.
+func (c *Courier) stopAt(ctx context.Context, stop site.Assignment, serving string) ([]string, error) {
+	var at []string
+	var failed error
+	for name, remote := range c.Sites.Sites {
+		holder, ok := remote.(AssignmentHolder)
+		if !ok {
+			continue
+		}
+		held, err := holder.Unanswered(ctx)
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("assignments at %s: %w", name, err))
+			continue
+		}
+		if slices.ContainsFunc(held, func(stored site.Stored) bool {
+			return stored.Device == stop.Device && stored.Result.Operation == stop.Operation && (stored.Result.Fence == stop.Stop.RunFence || stored.Result.Fence == stop.Fence)
+		}) {
+			at = append(at, name)
+		}
+	}
+	if len(at) == 0 && failed == nil && serving != "" {
+		at = append(at, serving)
+	}
+	slices.Sort(at)
+	return at, failed
 }
 
 // payload reads the sealed payload the assignment's inputs name, and
@@ -639,6 +678,17 @@ func (c *Courier) reporter(ctx context.Context, device string) (string, error) {
 		return active.Site, nil
 	}
 	return c.Sites.siteOf(device), nil
+}
+
+// RelayEndpoint returns the relay endpoint for the session that runs on the
+// Device: the one that the site running it reports, also after the Device
+// moved. The Fleet provider for Metal copies it to a customer's session.
+func (c *Courier) RelayEndpoint(ctx context.Context, device *inventory.Device) (string, bool, error) {
+	name, err := c.reporter(ctx, device.Name)
+	if err != nil {
+		return "", false, err
+	}
+	return c.Sites.relayEndpoint(ctx, name, device)
 }
 
 func (c *Courier) active(ctx context.Context, device string) (*ops.ActiveOperation, error) {

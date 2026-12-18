@@ -68,7 +68,7 @@ A customer's session becomes `Ready` only when all of these hold:
 3. fleet-manager runs with `--management-sessions`, beside
    `--physical-customer-lifecycle` or `--synthetic-staging`. It reads each
    session's route and gateway pin from the `DeviceManagementSession` and the
-   relay URL from the serving site's report.
+   relay URL from the report of the site that runs the session.
 4. The deploying repository binds `fleet.datumapis.com-device-session-requester`
    to the Fleet provider for Metal in the provider project, so it can create,
    read and stop `DeviceManagementSession` objects.

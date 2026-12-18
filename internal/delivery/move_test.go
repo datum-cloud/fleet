@@ -22,6 +22,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/coordination"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site"
 )
 
 const hubNamespace = "fleet-coordination"
@@ -73,9 +74,9 @@ func newMove(t *testing.T, hubA, hubB dynamic.Interface, active *ops.ActiveOpera
 			Coordinator: &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: "default"}}}}
 }
 
-func activeWipe(site string) *ops.ActiveOperation {
+func activeWipe(cell string) *ops.ActiveOperation {
 	now := time.Now()
-	return &ops.ActiveOperation{OperationReference: runningWipe, Fence: 3, Phase: ops.PhaseAdmitted, Site: site, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour))}
+	return &ops.ActiveOperation{OperationReference: runningWipe, Fence: 3, Phase: ops.PhaseAdmitted, Site: cell, AdmittedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(time.Hour))}
 }
 
 func (m *move) to(name string) {
@@ -250,4 +251,53 @@ func TestAMovedDeviceLeavesNoAssignmentBehind(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAStopWithNoRecordedSiteReachesTheSiteThatHoldsTheOperation(t *testing.T) {
+	eachHubLayout(t, func(t *testing.T, hubA, hubB dynamic.Interface) {
+		m := newMove(t, hubA, hubB, activeWipe("cell-a"))
+		m.to("facility-a")
+		if err := m.courier.Deliver(m.ctx, "server-1"); err != nil {
+			t.Fatal(err)
+		}
+		state := &ops.DeviceCustody{}
+		if err := m.courier.Client.Get(m.ctx, client.ObjectKey{Namespace: "default", Name: "server-1"}, state); err != nil {
+			t.Fatal(err)
+		}
+		state.Spec.Fence = 4
+		state.Spec.ActiveOperation.Site = ""
+		state.Spec.ActiveOperation.Stop = &ops.OperationStop{Fence: 4, Reason: ops.StopRequested}
+		if err := m.courier.Coordinator.Client.Update(m.ctx, state); err != nil {
+			t.Fatal(err)
+		}
+		m.to("facility-b")
+		for range 2 {
+			if err := m.courier.Deliver(m.ctx, "server-1"); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := m.assignments("cell-a"), m.assignments("cell-b"); len(a) != 2 || len(b) != 0 {
+				t.Fatalf("cell-a holds %v and cell-b %v, want the run and its stop at cell-a", a, b)
+			}
+		}
+	})
+}
+
+type unreadableHolder struct{ Site }
+
+func (unreadableHolder) Unanswered(context.Context) ([]site.Stored, error) {
+	return nil, errors.New("the hub is unavailable")
+}
+
+func TestAStopIsNotSentToTheServingSiteWhileAnotherCannotBeRead(t *testing.T) {
+	active := activeWipe("")
+	active.Stop = &ops.OperationStop{Fence: 4, Reason: ops.StopRequested}
+	m := newMove(t, hubAPI(), hubAPI(), active)
+	m.courier.Sites.Sites["cell-a"] = unreadableHolder{}
+	m.to("facility-b")
+	if err := m.courier.Deliver(m.ctx, "server-1"); err == nil || !strings.Contains(err.Error(), "cell-a") {
+		t.Fatalf("delivery = %v, want an error naming cell-a", err)
+	}
+	if b := m.assignments("cell-b"); len(b) != 0 {
+		t.Fatalf("cell-b holds %v", b)
+	}
 }

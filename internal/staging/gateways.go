@@ -13,8 +13,9 @@ import (
 	"go.datum.net/fleet/internal/custody"
 )
 
-// RelayEndpoints reports the relay endpoint of the site that serves a
-// Device. *delivery.Sites implements it over the site API and the handoff.
+// RelayEndpoints reports the relay endpoint of the site that runs a Device's
+// session. *delivery.Courier implements it over the site API and the
+// handoff. *delivery.Sites does too where a Device never moves.
 type RelayEndpoints interface {
 	RelayEndpoint(ctx context.Context, device *inventory.Device) (string, bool, error)
 }
@@ -22,8 +23,8 @@ type RelayEndpoints interface {
 // SiteGateways is the SessionGateways fleet-manager runs. A session's route
 // and gateway pin come from its operation's status.evidence.connection,
 // which custody copies from the site's progress while the session runs. The
-// relay URL is the endpoint the serving site reports, read when it is asked
-// for and never stored.
+// relay URL is the endpoint the site running the session reports, read when
+// it is asked for and never stored.
 //
 // The gateway's Fence is the operation status's fence. Progress evidence
 // does not record a fence, but custody accepts progress only at the

@@ -188,7 +188,8 @@ the two cells share one or not, and a Device can move back.
 
 - **An operation stays at the cell that admitted it.** Custody records that
   cell with the active operation. The coordinator delivers the operation and
-  its stop only there, and accepts its result only from there. The new cell
+  its stop only there, and accepts its result only from there. A management
+  session keeps that cell's relay endpoint. The new cell
   gets its first operation once this one ended, at a higher fence. If the
   recorded cell is removed from the file, the operation is delivered nowhere
   and ends at its deadline.
@@ -208,12 +209,16 @@ cell that is down, make sure that its site process cannot come back with access
 to the BMC. A firmware setting held back at the old cell is not held back at
 the new one.
 
-Roll out the DeviceCustody definition before the manager. With `facilitySites`
-set, the coordinator does not deliver an operation for which custody records no
-cell, and reports an error that names the Device, because the Device may have
-moved since the admission. This also applies to an operation that an earlier
-manager admitted and did not finish. One that its cell already received
-goes on, and a stop is still delivered.
+Apply the DeviceCustody definition before the manager. An older definition drops
+the recorded cell, and with `facilitySites` set the coordinator then delivers no
+new operation. Each one ends at its deadline, and the pass reports an error that
+names the Device.
+
+The same applies to an operation that an earlier manager admitted, because the
+Device may have moved since. One that a cell already received goes on there. Its
+stop goes to every cell that holds it, but if the Device has moved, the result
+is not recorded and the operation ends at its deadline. To avoid this, let every
+running operation end before you move a Device or list a new facility site.
 
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,
