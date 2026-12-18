@@ -350,7 +350,7 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 		return `{"state":"failed","code":"target-disk-member","conflict":{` + fields + `}}`
 	}
 	widest := `{"state":"failed","code":"target-disk-member","conflict":{"target":"` + strings.Repeat("t", 63) + `","device":"` + strings.Repeat("d", 63) +
-		`","serial":"` + strings.Repeat("s", 64) + `","uuid":"` + strings.Repeat("f", 64) + `","type":"` + strings.Repeat("y", 32) + `"}}`
+		`","serial":"` + strings.Repeat("s", 64) + `","uuid":"` + strings.Repeat("f", 64) + `","type":"` + strings.Repeat("y", 32) + `","reason":"` + strings.Repeat("r", 32) + `"}}`
 	if len(widest) > MaxInstallerStatusBytes {
 		t.Fatalf("the widest failed status is %d bytes", len(widest))
 	}
@@ -379,6 +379,13 @@ func TestInstallerStatusDiskConflict(t *testing.T) {
 		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1"}}`:                                                     false,
 		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1p15","type":"vfat"}}`:                                      false,
 		`{"state":"failed","code":"part-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1","uuid":"0a1b2c3d-1111-2222-3333-444455556666"}}`:       true,
+		conflict(`"target":"nvme0n1p2","device":"vda","reason":"no-capacity"`):                                                                                   true,
+		conflict(`"target":"nvme0n1p2","device":"vda","reason":"a reason this build lacks"`):                                                                     false,
+		conflict(`"target":"nvme0n1p2","device":"vda","reason":"unheard-of"`):                                                                                    true,
+		`{"state":"failed","code":"disk-probe-failed","conflict":{"target":"nvme0n1","device":"sdb","reason":"unreadable"}}`:                                     true,
+		`{"state":"failed","code":"disk-probe-failed","conflict":{"target":"nvme0n1","device":"nvme0n1","reason":"unreadable"}}`:                                 true,
+		`{"state":"failed","code":"disk-probe-failed","conflict":{"target":"nvme0n1","device":"sdb","uuid":"ab"}}`:                                               false,
+		`{"state":"failed","code":"fs-uuid-collision","conflict":{"target":"nvme0n1","device":"nvme1n1","reason":"unreadable"}}`:                                 false,
 		conflict(`"target":"nvme0n1","device":"nvme1n1","uuid":"ab","extra":1`):                                                                                  false,
 	} {
 		if _, err := DecodeInstallerStatus(strings.NewReader(body)); (err == nil) != ok {
@@ -399,7 +406,7 @@ func TestInstallerStatusOverwrittenMembers(t *testing.T) {
 	}
 	widest := make([]string, MaxOverwrittenMembers)
 	for i := range widest {
-		widest[i] = member(`"device":"` + strings.Repeat(string(rune('a'+i)), 63) + `","type":"` + strings.Repeat("T", 32) + `","uuid":"` + strings.Repeat("u", 64) + `","volume":"` + strings.Repeat("v", 128) + `"`)
+		widest[i] = member(`"device":"` + strings.Repeat(string(rune('a'+i)), 63) + `","type":"` + strings.Repeat("T", 32) + `","uuid":"` + strings.Repeat("u", 64) + `","volume":"` + strings.Repeat("v", 128) + `","partnerAbsent":true`)
 	}
 	if body := `{"state":"written","bootstrap":"sha256:` + strings.Repeat("0", 64) + `","overwritten":[` + strings.Join(widest, ",") + `]}`; len(body) > MaxInstallStatusBytes {
 		t.Fatalf("the widest written status is %d bytes", len(body))

@@ -125,6 +125,10 @@ const SnapshotInstallationUID = "installationUID"
 const (
 	SnapshotInstallOverwritten = "installEvidenceOverwritten"
 	InstallOverwrittenAccepted = "accepted"
+	// SnapshotInstallPartnerAbsent tells a site that this coordinator's
+	// evidence decoder knows partnerAbsent.
+	SnapshotInstallPartnerAbsent = "installEvidencePartnerAbsent"
+	InstallPartnerAbsentAccepted = "accepted"
 )
 
 func validateOverwrittenMembers(members []ops.OverwrittenMemberEvidence) error {
@@ -133,7 +137,7 @@ func validateOverwrittenMembers(members []ops.OverwrittenMemberEvidence) error {
 	}
 	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten}
 	for _, member := range members {
-		status.Overwritten = append(status.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+		status.Overwritten = append(status.Overwritten, httpsboot.OverwrittenMember{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume, PartnerAbsent: member.PartnerAbsent})
 	}
 	if err := status.Validate(); err != nil {
 		return fmt.Errorf("an installation's overwritten members: %s", strings.TrimPrefix(err.Error(), "httpsboot: "))

@@ -1007,13 +1007,21 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) {
 	var members []httpsboot.OverwrittenMember
 	for i := range httpsboot.MaxOverwrittenMembers {
-		members = append(members, httpsboot.OverwrittenMember{Device: strings.Repeat(string(rune('a'+i)), 63), Type: strings.Repeat("T", 32), UUID: strings.Repeat("u", 64), Volume: strings.Repeat("v", 128)})
+		members = append(members, httpsboot.OverwrittenMember{Device: strings.Repeat(string(rune('a'+i)), 63), Type: strings.Repeat("T", 32), UUID: strings.Repeat("u", 64), Volume: strings.Repeat("v", 128), PartnerAbsent: true})
 	}
-	for _, accepted := range []bool{true, false} {
-		t.Run(fmt.Sprint("accepted ", accepted), func(t *testing.T) {
+	for name, manager := range map[string]struct{ accepted, marks bool }{
+		"a manager that takes both":         {true, true},
+		"a manager without partnerAbsent":   {true, false},
+		"a manager without the list at all": {false, false},
+	} {
+		accepted := manager.accepted
+		t.Run(name, func(t *testing.T) {
 			r := newInstallRun(t)
 			if accepted {
 				r.work.Snapshot.Extra[custody.SnapshotInstallOverwritten] = custody.InstallOverwrittenAccepted
+			}
+			if manager.marks {
+				r.work.Snapshot.Extra[custody.SnapshotInstallPartnerAbsent] = custody.InstallPartnerAbsentAccepted
 			}
 			r.bmc.installer = func(l *installLab) {
 				time.Sleep(10 * time.Millisecond)
@@ -1034,8 +1042,11 @@ func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) 
 			want := []ops.OverwrittenMemberEvidence(nil)
 			if accepted {
 				for _, member := range members {
-					want = append(want, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+					want = append(want, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume, PartnerAbsent: manager.marks})
 				}
+			}
+			if !manager.marks && strings.Contains(string(result.Evidence), "partnerAbsent") {
+				t.Fatalf("evidence for a manager that does not know it carries partnerAbsent: %s", result.Evidence)
 			}
 			if !slices.Equal(evidence.OverwrittenMembers, want) {
 				t.Fatalf("overwritten members %+v; want %+v", evidence.OverwrittenMembers, want)
@@ -3582,6 +3593,44 @@ func TestHTTPSInstallNamesTheDiskSharingAFilesystemWithTheTarget(t *testing.T) {
 	}
 }
 
+func TestAFailedInstallNamesTheDiskAndTheReason(t *testing.T) {
+	wide := httpsboot.DiskConflict{Target: strings.Repeat("t", 63), Device: strings.Repeat("d", 63), Serial: strings.Repeat("s", 64), UUID: strings.Repeat("f", 64), Type: strings.Repeat("y", 32)}
+	for reason, want := range map[string]string{
+		httpsboot.ConflictPartnerVisible:   "another member of the volume or array",
+		httpsboot.ConflictPartnerAbsent:    "on no disk the installer can see",
+		httpsboot.ConflictNotNewest:        "newest generation",
+		httpsboot.ConflictMayHidePartner:   "cannot trace through",
+		httpsboot.ConflictNoCapacity:       "reports no capacity",
+		httpsboot.ConflictPartitionsHidden: "no partition the kernel shows",
+		httpsboot.ConflictUnreadable:       "could not read",
+		httpsboot.ConflictUntraceable:      "cannot tell whether",
+		httpsboot.ConflictTooManyMembers:   "than the installer can record",
+		"from-a-newer-build":               "from-a-newer-build",
+	} {
+		conflict := wide
+		conflict.Reason = reason
+		got := blockedBy("TARGET-1", httpsboot.InstallerStatus{Code: "target-disk-member", Conflict: conflict})
+		if !strings.HasPrefix(got, "; ") || !strings.Contains(got, want) || !strings.Contains(got, conflict.Device) || !strings.Contains(got, conflict.Serial) || len(got) > 900 {
+			t.Errorf("%s: %s", reason, got)
+		}
+	}
+	for name, test := range map[string]struct {
+		status httpsboot.InstallerStatus
+		want   string
+	}{
+		"a disk with no capacity": {httpsboot.InstallerStatus{Code: "target-disk-member", Conflict: httpsboot.DiskConflict{Target: "nvme0n1p3", Device: "vda", Reason: httpsboot.ConflictNoCapacity}},
+			"; vda reports no capacity and cannot be read, so a missing member of the target's volume or array may be on it"},
+		"a disk that cannot be read": {httpsboot.InstallerStatus{Code: "disk-probe-failed", Conflict: httpsboot.DiskConflict{Target: "nvme0n1", Device: "nvme1n1", Serial: "S-2", Reason: httpsboot.ConflictUnreadable}},
+			`; the installer could not read nvme1n1, on the disk with serial "S-2"`},
+		"the target itself":    {httpsboot.InstallerStatus{Code: "target-disk-read-only"}, `; the target is the disk with serial "TARGET-1"`},
+		"no disk was at fault": {httpsboot.InstallerStatus{Code: "image-digest-mismatch"}, ""},
+	} {
+		if got := blockedBy("TARGET-1", test.status); got != test.want {
+			t.Errorf("%s: %q; want %q", name, got, test.want)
+		}
+	}
+}
+
 func TestHTTPSInstallNamesTheRootOutcomeInTheRestoreStep(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*installRun)
@@ -4058,6 +4107,8 @@ func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T)
 		want []string
 	}{
 		"a member of a mirrored old OS, as the installer posts it": {string(posted), []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", " +
+			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, and the installer cannot tell whether every member"}},
+		"a member of a mirrored old OS, as an earlier installer posts it": {`{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"0a1b2c3d-1111-4222-8333-944455556666","type":"linux_raid_member"}}`, []string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", " +
 			"is a linux_raid_member with UUID 0a1b2c3d-1111-4222-8333-944455556666, so erasing the target would damage the volume, array or pool it belongs to"}},
 		"an LVM physical volume on the target": {`{"state":"failed","code":"target-disk-member","conflict":{"target":"nvme0n1p1","device":"nvme0n1p1","serial":"S5XXNA0R123456","uuid":"Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji","type":"LVM2_member"}}`,
 			[]string{"target-disk-member; the target's nvme0n1p1, on the disk with serial \"S5XXNA0R123456\", is a LVM2_member with UUID Zx9yW8-vU76-tS54-rQ32-pO10-nM98-lK76ji"}},

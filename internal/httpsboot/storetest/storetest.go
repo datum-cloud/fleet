@@ -462,7 +462,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w = update(w)
 	w.Installer = httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Bootstrap: "sha256:" + httpsboot.SecretSHA256("bootstrap"), Overwritten: []httpsboot.OverwrittenMember{
 		{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"},
-		{Device: "nvme0n1p4", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}}}
+		{Device: "nvme0n1p4", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666", PartnerAbsent: true}}}
 	w = update(w)
 	w.Rejected = httpsboot.MaxRejectedReports
 	w = update(w)
@@ -488,6 +488,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	for index, conflict := range []httpsboot.DiskConflict{
 		{Target: "nvme0n1p3", Device: "nvme0n1p3", Serial: "SERIAL-EXAMPLE-4", UUID: "Ab3dEf-gH12-iJ34-kL56-mN78-oP90-qR12st", Type: "LVM2_member"},
 		{Target: "nvme0n1p2", Device: "nvme0n1p2", Type: "linux_raid_member"},
+		{Target: "nvme0n1p2", Device: "vda", Reason: httpsboot.ConflictNoCapacity},
 	} {
 		member := Window(fmt.Sprintf("m%d", index), fmt.Sprintf("default/member-%d", index), fmt.Sprintf("aa:aa:aa:aa:aa:%02x", 0x20+index))
 		if w, err = store.Create(ctx, member, Secrets(fmt.Sprintf("m%d", index)), httpsboot.Admission{Now: Now}); err != nil {

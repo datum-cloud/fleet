@@ -211,6 +211,9 @@ type OverwrittenMember struct {
 	Type   string `json:"type"`
 	UUID   string `json:"uuid"`
 	Volume string `json:"volume,omitempty"`
+	// PartnerAbsent marks a member overwritten although other members of its
+	// volume or array were on no disk the installer could see.
+	PartnerAbsent bool `json:"partnerAbsent,omitempty"`
 }
 
 type WipedDisk struct {
@@ -233,6 +236,8 @@ type DiskConflict struct {
 	Serial string `json:"serial,omitempty"`
 	UUID   string `json:"uuid,omitempty"`
 	Type   string `json:"type,omitempty"`
+	// Reason says why Device blocked the install.
+	Reason string `json:"reason,omitempty"`
 }
 
 // EraseState is the last state the installer posted in an erase window.

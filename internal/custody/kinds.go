@@ -292,7 +292,8 @@ func DeviceInstallationKind() Kind {
 			return nil
 		},
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method), SnapshotInstallOverwritten: InstallOverwrittenAccepted}
+			extra := map[string]string{ExtraDeliveryMethod: string(admission.Operation.(*ops.DeviceInstallation).Spec.Delivery.Method), SnapshotInstallOverwritten: InstallOverwrittenAccepted,
+				SnapshotInstallPartnerAbsent: InstallPartnerAbsentAccepted}
 			if admission.Operation.(*ops.DeviceInstallation).Spec.HTTPSInstall != nil && admission.Row.Creator == CreatorMetalProvider && admission.Row.Authority == AuthorityAllocation {
 				extra[SnapshotInstallationUID] = admission.Operation.GetLabels()[ops.LabelInstallationUID]
 			}

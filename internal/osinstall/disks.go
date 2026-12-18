@@ -28,6 +28,35 @@ type disk struct {
 	ReadOnly          bool
 }
 
+// deviceError is a failure to read one block device.
+type deviceError struct {
+	name   string
+	serial string
+	err    error
+}
+
+func (e *deviceError) Error() string { return e.err.Error() }
+
+func (e *deviceError) Unwrap() error { return e.err }
+
+// refuseProbe refuses disk-probe-failed, naming the device err is about, if
+// it is about one. target is empty before the target is found, and the
+// unreadable device then stands in for it.
+func refuseProbe(target string, err error) error {
+	var device *deviceError
+	if !errors.As(err, &device) {
+		return refuse(CodeDiskProbe, err)
+	}
+	if target == "" {
+		target = device.name
+	}
+	return &Refusal{Code: CodeDiskProbe, Err: err, Conflict: validConflict(httpsboot.DiskConflict{Target: target, Device: device.name, Serial: device.serial, Reason: httpsboot.ConflictUnreadable})}
+}
+
+func refuseTargetProbe(target disk, err error) error {
+	return refuseProbe(target.Name, &deviceError{name: target.Name, serial: target.Serial, err: err})
+}
+
 func (d disk) Path() string { return "/dev/" + d.Name }
 
 // PartitionName is the block device name of partition n.
@@ -64,23 +93,23 @@ func nvmeDisks(sys fs.FS) ([]disk, error) {
 		dir := path.Join("sys/block", name)
 		serial, err := readTrimmed(sys, path.Join(dir, "device/serial"))
 		if err != nil {
-			return nil, fmt.Errorf("%s has no readable serial: %w", name, err)
+			return nil, &deviceError{name: name, err: fmt.Errorf("%s has no readable serial: %w", name, err)}
 		}
 		sectors, err := readInt(sys, path.Join(dir, "size"))
 		if err != nil {
-			return nil, fmt.Errorf("%s has no readable size: %w", name, err)
+			return nil, &deviceError{name: name, serial: serial, err: fmt.Errorf("%s has no readable size: %w", name, err)}
 		}
 		logical, err := readInt(sys, path.Join(dir, "queue/logical_block_size"))
 		if err != nil {
-			return nil, fmt.Errorf("%s has no readable logical block size: %w", name, err)
+			return nil, &deviceError{name: name, serial: serial, err: fmt.Errorf("%s has no readable logical block size: %w", name, err)}
 		}
 		readOnly, err := readTrimmed(sys, path.Join(dir, "ro"))
 		if err != nil {
-			return nil, fmt.Errorf("%s has no readable ro flag: %w", name, err)
+			return nil, &deviceError{name: name, serial: serial, err: fmt.Errorf("%s has no readable ro flag: %w", name, err)}
 		}
 		dev, err := readTrimmed(sys, path.Join(dir, "dev"))
 		if err != nil {
-			return nil, fmt.Errorf("%s has no readable device number: %w", name, err)
+			return nil, &deviceError{name: name, serial: serial, err: fmt.Errorf("%s has no readable device number: %w", name, err)}
 		}
 		disks = append(disks, disk{Name: name, Dev: dev, Serial: serial, SizeBytes: sectors * 512, LogicalBlockBytes: logical, ReadOnly: readOnly != "0"})
 	}
@@ -107,7 +136,7 @@ func selectTarget(sys fs.FS, serial string) (disk, error) {
 func findDisk(sys fs.FS, serial string) (disk, error) {
 	disks, err := nvmeDisks(sys)
 	if err != nil {
-		return disk{}, refuse(CodeDiskProbe, err)
+		return disk{}, refuseProbe("", err)
 	}
 	var matches []disk
 	for _, d := range disks {
@@ -158,16 +187,16 @@ func inactive(b block) bool {
 func validateInactiveDisk(ctx context.Context, run Runner, target disk) error {
 	out, err := run.Run(ctx, "lsblk", "--tree", "-J", "-o", "PATH,TYPE,MOUNTPOINTS", target.Path())
 	if err != nil {
-		return refuse(CodeDiskProbe, err)
+		return refuseTargetProbe(target, err)
 	}
 	var devices struct {
 		Blockdevices []block `json:"blockdevices"`
 	}
 	if err := json.Unmarshal(out, &devices); err != nil {
-		return refuse(CodeDiskProbe, fmt.Errorf("lsblk output: %w", err))
+		return refuseTargetProbe(target, fmt.Errorf("lsblk output: %w", err))
 	}
 	if len(devices.Blockdevices) != 1 || devices.Blockdevices[0].Type != "disk" || devices.Blockdevices[0].Path != target.Path() {
-		return refuse(CodeDiskProbe, fmt.Errorf("lsblk did not describe exactly %s", target.Path()))
+		return refuseTargetProbe(target, fmt.Errorf("lsblk did not describe exactly %s", target.Path()))
 	}
 	if !inactive(devices.Blockdevices[0]) {
 		return refuse(CodeDiskInUse, fmt.Errorf("%s is mounted or has holders", target.Path()))
@@ -203,7 +232,7 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, want httpsboot.Targ
 	}
 	disks, err := nvmeDisks(sys)
 	if err != nil {
-		return disk{}, nil, refuse(CodeDiskProbe, err)
+		return disk{}, nil, refuseProbe(target.Name, err)
 	}
 	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
 		return disk{}, nil, err

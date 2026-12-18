@@ -222,7 +222,7 @@ func TestAMemberOfAMirroredOldOSIsNamedInTheStatus(t *testing.T) {
 	err := f.run()
 	f.assertFailed(err, CodeDiskMember)
 	f.assertNoWrite()
-	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: mirrorUUID, Type: "linux_raid_member"}
+	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: mirrorUUID, Type: "linux_raid_member", Reason: httpsboot.ConflictUntraceable}
 	if got := f.statuses[1].Conflict; got != want {
 		t.Fatalf("posted conflict %+v; want %+v", got, want)
 	}
@@ -263,7 +263,7 @@ func TestAnLVMPhysicalVolumeOnTheTargetWithTheOtherDiskBlankIsNamed(t *testing.T
 	err := f.run()
 	f.assertFailed(err, CodeDiskMember)
 	f.assertNoWrite()
-	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: pv, Type: "LVM2_member"}
+	want := httpsboot.DiskConflict{Target: "nvme0n1p1", Device: "nvme0n1p1", Serial: targetSerial, UUID: pv, Type: "LVM2_member", Reason: httpsboot.ConflictUntraceable}
 	if got := f.statuses[1].Conflict; got != want {
 		t.Fatalf("posted conflict %+v; want %+v", got, want)
 	}

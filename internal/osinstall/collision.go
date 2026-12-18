@@ -135,12 +135,13 @@ func withUUID(uuid string) string {
 }
 
 func validConflict(full httpsboot.DiskConflict) httpsboot.DiskConflict {
+	full.Target, full.Device = strings.ReplaceAll(full.Target, "!", "/"), strings.ReplaceAll(full.Device, "!", "/")
 	noType, noSerial := full, full
 	noType.Type, noSerial.Serial = "", ""
 	neither := noType
 	neither.Serial = ""
 	noUUID := neither
-	if noUUID.Device == noUUID.Target {
+	if noUUID.Device == noUUID.Target || noUUID.Reason != "" {
 		noUUID.UUID = ""
 	}
 	for _, conflict := range []httpsboot.DiskConflict{full, noType, noSerial, neither, noUUID} {

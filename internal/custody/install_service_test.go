@@ -581,6 +581,9 @@ func TestServiceInstallation(t *testing.T) {
 			"overwritten members": {func(ev *ops.InstallationEvidence) {
 				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p3", Type: "LVM2_member", UUID: "Aa1Bb2-Cc3D-d4Ee-5Ff6-Gg7H-h8Ii-9Jj0Kk", Volume: "vg0"}}
 			}, ops.PhaseSucceeded, ""},
+			"an overwritten member whose partner was absent": {func(ev *ops.InstallationEvidence) {
+				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "nvme0n1p4", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666", PartnerAbsent: true}}
+			}, ops.PhaseSucceeded, ""},
 			"an overwritten member out of bounds": {func(ev *ops.InstallationEvidence) {
 				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{{Device: "/dev/nvme0n1p3", Type: "LVM2_member", UUID: "a"}}
 			}, ops.PhaseFailed, ReasonInvalidEvidence},
@@ -604,7 +607,7 @@ func TestServiceInstallation(t *testing.T) {
 				operation := e.serviceInstallation(device, nil)
 				e.settle(device.Name)
 				status := e.requirePhase(operation, ops.PhaseAdmitted, "")
-				if status.Snapshot.Extra[SnapshotInstallOverwritten] != InstallOverwrittenAccepted {
+				if status.Snapshot.Extra[SnapshotInstallOverwritten] != InstallOverwrittenAccepted || status.Snapshot.Extra[SnapshotInstallPartnerAbsent] != InstallPartnerAbsentAccepted {
 					t.Fatalf("the snapshot does not accept overwritten members: %v", status.Snapshot.Extra)
 				}
 				evidence := firstBoot(status, device)

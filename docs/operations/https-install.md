@@ -885,6 +885,15 @@ The installer posts one code with `failed`, and the `Failed` message reads
 `the installer failed before writing the disk: <code>`. The full error,
 which may hold URLs, is printed only on the server's console.
 
+Every refusal about one disk names it. A `target-` code that carries no more
+detail names the serial of the disk the installation targets. A refusal over an
+LVM or md member, or over another disk, names the device the kernel gave it,
+its NVMe serial when it has one, and the reason: another member of the volume
+is on it, the rest of the volume is on no visible disk, it may hide a missing
+member, it reports no capacity, its partitions are not shown, or it could not
+be read. `disk-probe-failed` names the device that could not be read, when one
+device was at fault.
+
 `target-disk-member` for a filesystem the target shares with another device
 also names that device. The installer posts the target's device, the other
 device, the serial of the NVMe disk it is on when it is on one, the shared
@@ -904,7 +913,7 @@ target's device, its disk serial, the member type and its UUID, for example
 `the target's nvme0n1p1, on the disk with serial "<serial>", is a
 linux_raid_member with UUID <uuid>`. `fs-uuid-collision` and
 `part-uuid-collision` name the other device and the identifier it already
-carries. No other code carries detail; the full error is on the server's
+carries. The full error is on the server's
 console. An installer from before this change posts the code alone, and
 the [rollout order](../development/https-install-contract.md#rolling-out-refusal-detail)
 applies.
@@ -939,9 +948,10 @@ the device: an md member, LUKS, ZFS, btrfs, firmware RAID, a multipath
 component, or any type the installer does not know. An LVM physical volume
 on another disk is refused too, unless its own metadata shows that it
 belongs to no volume group. So are a partition table whose partitions the
-kernel does not show, and an NVMe namespace or a fixed SATA or SAS disk
-that reports no capacity. An empty removable or USB disk, such as BMC
-virtual media, is not refused.
+kernel does not show, and a disk of any kind that reports no capacity or
+whose size cannot be read. An empty removable or USB disk, such as BMC
+virtual media, an optical drive and an unused loop, network or RAM disk are
+not refused.
 
 The installer cannot recognise everything. A disk or partition with no
 signature, such as plain dm-crypt, a LUKS volume with a detached header
@@ -950,6 +960,20 @@ so staff must know that the other disks hold no partner. It also does
 not look for image files inside a filesystem, for partitions deleted
 from a table or that the kernel left out while showing others, or for
 disks behind a controller that shows none.
+
+Before you set the opt-in, compare the drives the BMC lists with the disks the
+installer sees:
+
+1. Count the server's drives in the BMC, and note each one's serial and size.
+   The Device's discovery status lists the same drives, unless the BMC
+   reports no storage or more than 32 drives.
+2. Run the install without the opt-in. It refuses before it writes, and the
+   server's console lists the disks the installer sees, one line each, such
+   as `disk nvme0n1, serial <serial>, <n> bytes`. Compare the two lists.
+3. Stop if the BMC lists a drive the installer does not show, such as one
+   behind a RAID controller, or if you can't account for an empty bay. The
+   missing partner may be on it, and the installer cannot refuse a disk it
+   cannot see. Wipe or remove that drive first.
 
 Only a staff installation that uses network boot can set the opt-in; an
 allocation's installation and a virtual media installation are refused.
@@ -969,6 +993,8 @@ A `written` install lists the members it overwrote in the
 `BootWindow`'s `status.installer.overwritten` and in the installation's
 evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).
+Each member overwritten because other members of its volume were on no
+visible disk carries `partnerAbsent: true`.
 
 To prove that every member is on the target, the installer reads the LVM
 and md metadata of every other block device and partition the server
