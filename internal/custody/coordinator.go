@@ -159,6 +159,12 @@ type Outcome struct {
 	Changed bool
 	// RequeueAfter is when a time-based decision next falls due.
 	RequeueAfter time.Duration
+	// WaitingForSite is how many operations wait only because no site
+	// serves the Device.
+	WaitingForSite int
+	// WaitingSince is when the first of those could have been admitted, from
+	// the API objects' own times, so a restart does not reset it.
+	WaitingSince time.Time
 }
 
 // Reconcile makes at most one custody write for the named Device and copies
@@ -234,7 +240,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		}
 		return c.writeCustody(ctx, custody)
 	}
-	var requeue time.Duration
+	var settled Outcome
 	steps := []func() (Outcome, error){
 		func() (Outcome, error) {
 			if active := custody.Spec.ActiveOperation; active != nil {
@@ -248,12 +254,16 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	}
 	for _, step := range steps {
 		outcome, err := step()
+		if outcome.WaitingForSite > 0 {
+			settled.WaitingForSite, settled.WaitingSince = outcome.WaitingForSite, outcome.WaitingSince
+		}
 		if err != nil || outcome.Changed {
+			outcome.WaitingForSite, outcome.WaitingSince = settled.WaitingForSite, settled.WaitingSince
 			return outcome, err
 		}
-		requeue = earliest(requeue, outcome.RequeueAfter)
+		settled.RequeueAfter = earliest(settled.RequeueAfter, outcome.RequeueAfter)
 	}
-	return Outcome{RequeueAfter: requeue}, nil
+	return settled, nil
 }
 
 // create makes missing custody for a Device. A Device no allocation names
@@ -765,8 +775,7 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 	}
 	superseded := c.superseded(candidates, custody)
 	queued := false
-	changed := false
-	var requeue time.Duration
+	var result Outcome
 	for _, candidate := range candidates {
 		operation, kind := candidate.operation, candidate.kind
 		var d decision
@@ -784,16 +793,22 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 		if d.phase == ops.PhasePending {
 			queued = true
 		}
+		if d.reason == ReasonDeviceUnplaced {
+			if since := waitingSince(operation, custody); result.WaitingForSite == 0 || since.Before(result.WaitingSince) {
+				result.WaitingSince = since
+			}
+			result.WaitingForSite++
+		}
 		wrote, err := c.mark(ctx, operation, d)
 		if err != nil {
 			return Outcome{}, err
 		}
-		changed = changed || wrote
+		result.Changed = result.Changed || wrote
 		if d.retry {
-			requeue = undecidedRetry
+			result.RequeueAfter = undecidedRetry
 		}
 	}
-	return Outcome{Changed: changed, RequeueAfter: requeue}, nil
+	return result, nil
 }
 
 // superseded returns pending operations replaced by a newer one of the same

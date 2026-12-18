@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -63,9 +64,19 @@ var (
 		Name: "fleet_delivery_payload_sweep_held",
 		Help: "1 when the last pass deleted no payloads because it could not reconcile or deliver every Device, else 0.",
 	})
+	waitingForSite = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_delivery_operations_waiting_for_site",
+		Help: "Operations not admitted because no site serves their Device.",
+	})
+	oldestWaitingForSite = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_delivery_oldest_waiting_for_site_timestamp_seconds",
+		Help: "Unix time since which the oldest operation waiting for a site could have been admitted; 0 if none waits.",
+	})
 )
 
-func init() { metrics.Registry.MustRegister(unplacedDevices, sweepHeld) }
+func init() {
+	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite)
+}
 
 type Answerer interface {
 	Answer(ctx context.Context, stored site.Stored) error
@@ -804,6 +815,9 @@ type Loop struct {
 	ServerStatus interface {
 		ProjectAll(ctx context.Context) error
 	}
+	// waiting is, by Device name, the last settled outcome with operations
+	// that wait for a site. A Device that cannot be reconciled keeps its own.
+	waiting map[string]custody.Outcome
 }
 
 // maxSteps bounds the reconciles of one Device in one pass.
@@ -862,6 +876,8 @@ func (l *Loop) Pass(ctx context.Context) error {
 			l.Courier.complete = false
 		}
 	}
+	maps.DeleteFunc(l.waiting, func(name string, _ custody.Outcome) bool { return !names[name] })
+	l.exportWaiting()
 	if err := l.Courier.Collect(ctx); err != nil {
 		failed = errors.Join(failed, err)
 	}
@@ -893,15 +909,52 @@ func (l *Loop) Pass(ctx context.Context) error {
 func (l *Loop) Settle(ctx context.Context, name string) error {
 	for range maxSteps {
 		outcome, err := l.Coordinator.Reconcile(ctx, name)
+		if err != nil && !errors.Is(err, custody.ErrHeldMarkDropped) {
+			return err
+		}
 		if err != nil || !outcome.Changed {
+			l.recordWaiting(name, outcome)
 			return err
 		}
 	}
 	return nil
 }
 
-// Run makes passes until the context ends.
+func (l *Loop) recordWaiting(name string, outcome custody.Outcome) {
+	if outcome.WaitingForSite == 0 {
+		delete(l.waiting, name)
+		return
+	}
+	if l.waiting == nil {
+		l.waiting = map[string]custody.Outcome{}
+	}
+	l.waiting[name] = outcome
+}
+
+func (l *Loop) exportWaiting() {
+	var count int
+	var oldest time.Time
+	for _, outcome := range l.waiting {
+		if count == 0 || outcome.WaitingSince.Before(oldest) {
+			oldest = outcome.WaitingSince
+		}
+		count += outcome.WaitingForSite
+	}
+	waitingForSite.Set(float64(count))
+	if count == 0 {
+		oldestWaitingForSite.Set(0)
+		return
+	}
+	oldestWaitingForSite.Set(float64(oldest.Unix()))
+}
+
+// Run makes passes until the context ends. It then reports no operation
+// waiting for a site, because another coordinator may lead.
 func (l *Loop) Run(ctx context.Context) error {
+	defer func() {
+		l.waiting = nil
+		l.exportWaiting()
+	}()
 	interval := l.Interval
 	if interval <= 0 {
 		interval = time.Second
