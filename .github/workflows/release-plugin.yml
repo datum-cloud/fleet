@@ -90,7 +90,7 @@ jobs:
           esac
       - name: Update the metal plugin manifest
         if: steps.entry.outputs.exists == 'true'
-        uses: datum-cloud/actions/update-plugin-index@4319a8bf0e9ef17478a8d2f7a630f60d0c2097ca # v1.33.1
+        uses: datum-cloud/actions/update-plugin-index@a6e77ee138a9f856beb51e4377e1221d183c3586 # v1.34.0
         with:
           index-repo: datum-cloud/datumctl-plugins
           plugin-name: metal
