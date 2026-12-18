@@ -72,6 +72,7 @@ Each topic folder has a `README.md` entry point:
 | [Troubleshooting](troubleshooting/README.md) | Common problems and safe recovery |
 | [Development](development/README.md) | Implementation status, local commands, and roadmap |
 | [Enhancements](enhancements/machine-lifecycle/README.md) | Focused machine lifecycle contracts and acceptance requirements |
+| [Inventory names](enhancements/inventory-names/README.md) | Proposed random IDs for every inventory record, and hostnames taken from the Machine |
 | [Device operations](enhancements/device-operations/README.md) | Proposed custody and operations for every physical action on a server |
 | [OS images and bootstrap data](enhancements/machine-images/README.md) | Proposed image catalog and sealed bootstrap data for installs |
 | [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
