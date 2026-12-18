@@ -64,10 +64,14 @@ type Sites struct {
 	// installed in it.
 	Facilities map[string]string
 
-	locating   sync.Mutex
-	placements map[types.UID]inventory.Placement
-	lock       sync.RWMutex
-	located    map[string]string
+	locating sync.Mutex
+	lock     sync.RWMutex
+	located  map[string]location
+}
+
+type location struct {
+	uid  types.UID
+	site string
 }
 
 // NewSites returns an empty routing.
@@ -120,38 +124,43 @@ func (s *Sites) ServeFacility(facility, name string) error {
 }
 
 // Locate places each Device at a site by the facility its DeviceClaim
-// installs it in, and replaces the previous placement. A Device two sites
-// claim, or whose facility cannot be read, is served by no site. So is a
-// Device Locate has not seen. It does nothing when no site serves a
-// facility.
+// installs it in, and replaces the previous placement. It reads the claim,
+// its Rack and its Facility on every pass. A Device two sites claim, whose
+// claim, Rack or Facility does not exist, or that Locate has not seen, is
+// served by no site. A Device whose placement cannot be read this pass
+// keeps the site it had. It does nothing when no site serves a facility.
 func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inventory.Device) error {
 	if s == nil || len(s.Facilities) == 0 {
 		return nil
 	}
 	s.locating.Lock()
 	defer s.locating.Unlock()
-	if s.placements == nil {
-		s.placements = map[types.UID]inventory.Placement{}
-	}
-	racks := map[client.ObjectKey]string{}
-	located := make(map[string]string, len(devices))
+	s.lock.RLock()
+	previous := s.located
+	s.lock.RUnlock()
+	reads := placementReads{reader: reader, racks: map[client.ObjectKey]rackRead{}, facilities: map[client.ObjectKey]error{}}
+	located := make(map[string]location, len(devices))
 	var failed error
 	for index := range devices {
 		device := &devices[index]
-		facility, err := s.facilityOf(ctx, reader, device, racks)
+		facility, err := reads.facilityOf(ctx, device)
 		name, routed := s.Devices[device.Name]
 		serving, served := s.Facilities[facility]
+		var unread unreadable
 		switch {
 		case routed && served && serving != name:
 			failed = errors.Join(failed, fmt.Errorf("Device %s is routed to site %s and, by facility %s, to site %s", device.Name, name, facility, serving))
 		case routed:
-			located[device.Name] = name
+			located[device.Name] = location{uid: device.UID, site: name}
 		case err != nil:
 			failed = errors.Join(failed, fmt.Errorf("locate Device %s: %w", device.Name, err))
+			if last, ok := previous[device.Name]; ok && last.uid == device.UID && errors.As(err, &unread) {
+				located[device.Name] = last
+			}
 		case served:
-			located[device.Name] = serving
+			located[device.Name] = location{uid: device.UID, site: serving}
 		default:
-			located[device.Name] = s.Default
+			located[device.Name] = location{uid: device.UID, site: s.Default}
 		}
 	}
 	s.lock.Lock()
@@ -160,37 +169,80 @@ func (s *Sites) Locate(ctx context.Context, reader client.Reader, devices []inve
 	return failed
 }
 
-func (s *Sites) facilityOf(ctx context.Context, reader client.Reader, device *inventory.Device, racks map[client.ObjectKey]string) (string, error) {
-	placement, ok := s.placements[device.UID]
-	if !ok || device.UID == "" {
-		claim := &inventory.DeviceClaim{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: device.Spec.ClaimRef.Name}, claim); err != nil {
-			return "", fmt.Errorf("DeviceClaim %s: %w", device.Spec.ClaimRef.Name, err)
-		}
-		placement = claim.Spec.Placement
-		if device.UID != "" {
-			s.placements[device.UID] = placement
-		}
+type unreadable struct{ error }
+
+func (u unreadable) Unwrap() error { return u.error }
+
+type rackRead struct {
+	facility string
+	err      error
+}
+
+type placementReads struct {
+	reader     client.Reader
+	racks      map[client.ObjectKey]rackRead
+	facilities map[client.ObjectKey]error
+}
+
+func (r *placementReads) get(ctx context.Context, key client.ObjectKey, object client.Object, kind string) error {
+	err := r.reader.Get(ctx, key, object)
+	switch {
+	case err == nil:
+		return nil
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("%s %s: %w", kind, key.Name, err)
+	default:
+		return unreadable{fmt.Errorf("%s %s: %w", kind, key.Name, err)}
 	}
+}
+
+func (r *placementReads) facilityOf(ctx context.Context, device *inventory.Device) (string, error) {
+	claim := &inventory.DeviceClaim{}
+	if err := r.get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: device.Spec.ClaimRef.Name}, claim, "DeviceClaim"); err != nil {
+		return "", err
+	}
+	placement := claim.Spec.Placement
+	var facility string
 	switch {
 	case placement.FacilityRef != nil && placement.FacilityRef.Name != "":
-		return placement.FacilityRef.Name, nil
+		facility = placement.FacilityRef.Name
 	case placement.RackRef != nil && placement.RackRef.Name != "":
-		key := client.ObjectKey{Namespace: device.Namespace, Name: placement.RackRef.Name}
-		if facility, ok := racks[key]; ok {
-			return facility, nil
+		read := r.rackFacility(ctx, client.ObjectKey{Namespace: device.Namespace, Name: placement.RackRef.Name})
+		if read.err != nil {
+			return "", read.err
 		}
-		rack := &inventory.Rack{}
-		if err := reader.Get(ctx, key, rack); err != nil {
-			return "", fmt.Errorf("Rack %s: %w", key.Name, err)
-		}
-		if rack.Spec.FacilityRef.Name == "" {
-			return "", fmt.Errorf("Rack %s names no facility", key.Name)
-		}
-		racks[key] = rack.Spec.FacilityRef.Name
-		return rack.Spec.FacilityRef.Name, nil
+		facility = read.facility
+	default:
+		return "", fmt.Errorf("DeviceClaim %s places it in no facility or rack", claim.Name)
 	}
-	return "", fmt.Errorf("DeviceClaim %s places it in no facility or rack", device.Spec.ClaimRef.Name)
+	key := client.ObjectKey{Namespace: device.Namespace, Name: facility}
+	err, cached := r.facilities[key]
+	if !cached {
+		err = r.get(ctx, key, &inventory.Facility{}, "Facility")
+		r.facilities[key] = err
+	}
+	if err != nil {
+		return "", err
+	}
+	return facility, nil
+}
+
+func (r *placementReads) rackFacility(ctx context.Context, key client.ObjectKey) rackRead {
+	if read, ok := r.racks[key]; ok {
+		return read
+	}
+	rack := &inventory.Rack{}
+	var read rackRead
+	switch err := r.get(ctx, key, rack, "Rack"); {
+	case err != nil:
+		read.err = err
+	case rack.Spec.FacilityRef.Name == "":
+		read.err = fmt.Errorf("Rack %s names no facility", key.Name)
+	default:
+		read.facility = rack.Spec.FacilityRef.Name
+	}
+	r.racks[key] = read
+	return read
 }
 
 // Route adds one Device to a site already attached. It refuses a Device
@@ -245,8 +297,10 @@ func (s *Sites) siteOf(device string) string {
 	name, ok := s.Devices[device]
 	if len(s.Facilities) > 0 {
 		s.lock.RLock()
-		name, ok = s.located[device]
+		var at location
+		at, ok = s.located[device]
 		s.lock.RUnlock()
+		name = at.site
 		if !ok {
 			return ""
 		}
@@ -443,10 +497,10 @@ func (c *Courier) payload(ctx context.Context, assignment site.Assignment) (*sit
 
 // SweepPayloads tells every site that keeps payloads which assignments
 // still need one: the active operations delivered in this pass. It does
-// nothing after a pass that failed to reconcile or deliver any Device, so
-// a payload an active operation needs is never deleted. A payload whose
-// operation ended, was cancelled or superseded, or never got a handoff, is
-// deleted, whether or not its result was collected.
+// nothing after a pass that failed to locate, reconcile or deliver any
+// Device, so a payload an active operation needs is never deleted. A
+// payload whose operation ended, was cancelled or superseded, or never got
+// a handoff, is deleted, whether or not its result was collected.
 func (c *Courier) SweepPayloads(ctx context.Context) error {
 	if !c.complete {
 		return nil
@@ -463,7 +517,9 @@ func (c *Courier) SweepPayloads(ctx context.Context) error {
 }
 
 // Collect reports every site's held results to the coordinator, and tells
-// the site to forget each one the coordinator accepted or found stale.
+// the site to forget each one the coordinator accepted or found stale. A
+// result from a site that does not serve its Device never reaches custody:
+// it is forgotten once stale and refused until then.
 func (c *Courier) Collect(ctx context.Context) error {
 	var failed error
 	names := make([]string, 0, len(c.Sites.Sites))
@@ -479,8 +535,14 @@ func (c *Courier) Collect(ctx context.Context) error {
 			continue
 		}
 		for _, stored := range held {
-			if stored.Device != c.Namespace+"/"+stored.Result.Device || c.Sites.siteOf(stored.Result.Device) != name {
+			if stored.Device != c.Namespace+"/"+stored.Result.Device {
 				failed = errors.Join(failed, fmt.Errorf("result from %s is outside its Device enrollment", name))
+				continue
+			}
+			if c.Sites.siteOf(stored.Result.Device) != name {
+				if err := c.forgetStale(ctx, name, remote, stored); err != nil {
+					failed = errors.Join(failed, err)
+				}
 				continue
 			}
 			// The site names itself; the coordinator records the site it
@@ -496,6 +558,17 @@ func (c *Courier) Collect(ctx context.Context) error {
 		}
 	}
 	return failed
+}
+
+func (c *Courier) forgetStale(ctx context.Context, name string, remote Site, stored site.Stored) error {
+	stale, err := c.Coordinator.ResultStale(ctx, stored.Result)
+	if err != nil {
+		return err
+	}
+	if !stale {
+		return fmt.Errorf("result from %s is outside its Device enrollment", name)
+	}
+	return remote.Forget(ctx, stored)
 }
 
 // Loop is the coordinator process: it reconciles every Device's custody,
@@ -550,9 +623,8 @@ func (l *Loop) Pass(ctx context.Context) error {
 		names[device.Name] = true
 	}
 	var failed error
-	if err := l.Courier.Sites.Locate(ctx, l.Client, devices.Items); err != nil {
-		failed = errors.Join(failed, err)
-	}
+	located := l.Courier.Sites.Locate(ctx, l.Client, devices.Items)
+	failed = errors.Join(failed, located)
 	var custodies ops.DeviceCustodyList
 	if err := l.Client.List(ctx, &custodies, client.InNamespace(l.Namespace)); err != nil {
 		return err
@@ -576,7 +648,7 @@ func (l *Loop) Pass(ctx context.Context) error {
 	if err := l.Coordinator.VoidMovedProofs(ctx, devices.Items, custodies.Items); err != nil {
 		failed = errors.Join(failed, err)
 	}
-	l.Courier.delivered, l.Courier.complete = nil, true
+	l.Courier.delivered, l.Courier.complete = nil, located == nil
 	for _, name := range sorted {
 		if err := l.Settle(ctx, name); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
