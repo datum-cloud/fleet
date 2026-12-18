@@ -438,11 +438,12 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
     <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name}>
       {/* "EXC1" large with "Example EXC" muted beside or under it; a facility recorded with no code reads by its site's code, and the tooltip carries all three. */}
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`} scope={scope} linked={linked} items={placed}><PowerLine facility={facility} /></CardHead>
+      {/* Physical first: the racks, then the servers in them, their models and offerings. */}
       <div className="fleet-card-body flex flex-col">
-        <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
         <CardRow site={facility.code} label={W.card.racks} value={fmt(racks)} to={racks ? linked(scope, 'rack').to : undefined}>
           {racks ? <CountChipGroup items={rackChips} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
         </CardRow>
+        <ServerRows items={placed} scope={scope} linked={linked} site={facility.code} />
       </div>
       <CardFoot allTo={all.to} base={base} />
     </Card>
@@ -479,10 +480,10 @@ function EmptyFacilityCard({ facility, filler }: { facility: FacilitySummary; fi
     <Card className="fleet-facility-card min-w-0 gap-0 rounded-lg py-0 shadow-none" data-testid="fleet-plugin-facility-card" data-facility={facility.name} data-empty="true" data-filler={filler || undefined}>
       <CardHead title={cardTitle(facility)} tooltip={cardTooltip(facility)} href={`${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`}><PowerLine facility={facility} /></CardHead>
       <div className="fleet-card-body flex flex-col">
-        <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
         <CardRow site={facility.code} label={W.card.racks} value={fmt(facility.racks.length)}>
           {facility.racks.length > 0 ? <CountChipGroup items={[{ key: 'no-servers', word: W.card.noServers, tone: 'unknown', count: facility.racks.length }]} /> : <Text size="sm" textColor="muted">{W.card.noRacks}</Text>}
         </CardRow>
+        <CardRow site={facility.code} label={W.card.servers} value="0"><Text size="sm" textColor="muted">{W.card.noServersHere}</Text></CardRow>
       </div>
       <CardFoot base={base} />
     </Card>

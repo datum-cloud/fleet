@@ -280,6 +280,8 @@ describe('Servers › Overview at fleet scale', () => {
     const card = screen.getAllByTestId('fleet-plugin-facility-card')[0];
     const rows = [...card.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'));
     expect(rows).toEqual(expect.arrayContaining(['Servers', 'Models', 'Racks']));
+    // Physical first: Racks, then Servers, Models and Offerings.
+    expect(rows.filter((row) => ['Racks', 'Servers', 'Models', 'Offerings'].includes(row!))).toEqual(rows.includes('Offerings') ? ['Racks', 'Servers', 'Models', 'Offerings'] : ['Racks', 'Servers', 'Models']);
     // Health is the head's pill alone, and the card has no Sale or Placed by row.
     for (const gone of ['Sale', 'Health', 'Placed by']) expect(rows).not.toContain(gone);
     expect(within(card).getByText('Status:')).toBeInTheDocument();
