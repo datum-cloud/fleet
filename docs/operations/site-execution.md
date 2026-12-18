@@ -162,7 +162,9 @@ recovery policies apply to the Devices of every cell.
 
 A Device that cannot be placed does not stop payload cleanup. Each pass keeps
 the payload of every active operation it delivered, including one for a
-Device no site serves, and deletes the rest at every cell. A pass that cannot
+Device no site serves, and deletes the rest at every cell. While custody names
+an operation active, its payload is kept even if the operation's object was
+deleted, because the cell may still be running it. A pass that cannot
 reconcile or deliver a Device deletes no payload. Two gauges let operators
 alert on these states:
 

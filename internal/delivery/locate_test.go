@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
@@ -160,6 +161,18 @@ func TestDevicesRegisteredLaterFollowTheirFacility(t *testing.T) {
 type idleSite struct{ Site }
 
 func (idleSite) Results(context.Context) ([]site.Stored, error) { return nil, nil }
+
+type deliveringSite struct{ idleSite }
+
+func (deliveringSite) Deliver(context.Context, site.Assignment, *site.Payload) error { return nil }
+
+func (deliveringSite) DeliveryMethods(context.Context, string) ([]custody.OfferedMethod, bool, error) {
+	return nil, false, nil
+}
+
+func (deliveringSite) Fence(context.Context, string) (custody.SiteFence, bool, error) {
+	return custody.SiteFence{}, false, nil
+}
 
 type holdingSite struct {
 	Site
@@ -462,6 +475,108 @@ func TestAnUnplacedDeviceKeepsItsPayloadAndHoldsNoOtherSweep(t *testing.T) {
 			}
 			if got := testutil.ToFloat64(sweepHeld); got != 0 {
 				t.Fatalf("sweep held = %v after a complete pass", got)
+			}
+		})
+	}
+}
+
+type changedBeforeDelivery struct {
+	client.Reader
+	change func()
+}
+
+func (c *changedBeforeDelivery) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if c.change != nil {
+		change := c.change
+		c.change = nil
+		change()
+	}
+	return c.Reader.Get(ctx, key, object, opts...)
+}
+
+func TestTheSweepKeepsWhatCustodyStillRuns(t *testing.T) {
+	ctx := context.Background()
+	custodyKey := client.ObjectKey{Namespace: "default", Name: "server-1"}
+	operationKey := client.ObjectKey{Namespace: "default", Name: operationName}
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	operationStatus := func(change func(*ops.OperationStatus)) func(*testing.T, client.Client) {
+		return func(t *testing.T, api client.Client) {
+			operation := &ops.DeviceInstallation{}
+			check(t, api.Get(ctx, operationKey, operation))
+			change(&operation.Status)
+			check(t, api.Status().Update(ctx, operation))
+		}
+	}
+	deleteOperation := func(t *testing.T, api client.Client) {
+		check(t, api.Delete(ctx, &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: operationName}}))
+	}
+	deleteCustody := func(t *testing.T, api client.Client) {
+		check(t, api.Delete(ctx, &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1"}}))
+	}
+	for name, test := range map[string]struct {
+		before, between func(*testing.T, client.Client)
+		kept            bool
+	}{
+		"a delivered operation":                         {kept: true},
+		"custody lost before the pass":                  {before: deleteCustody},
+		"custody lost after it settled":                 {between: deleteCustody},
+		"an operation object deleted before the pass":   {before: deleteOperation, kept: true},
+		"an operation object deleted after it settled":  {between: deleteOperation, kept: true},
+		"an operation marked pending after it settled":  {between: operationStatus(func(s *ops.OperationStatus) { s.Phase = ops.PhasePending }), kept: true},
+		"an operation marked ended before custody does": {between: operationStatus(func(s *ops.OperationStatus) { s.Phase = ops.PhaseFailed }), kept: true},
+		"an operation status at another fence":          {between: operationStatus(func(s *ops.OperationStatus) { s.Fence = 2 }), kept: true},
+		"an operation recreated under the same name": {between: func(t *testing.T, api client.Client) {
+			deleteOperation(t, api)
+			check(t, api.Create(ctx, &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: operationName}}))
+		}, kept: true},
+		"an operation custody ended after it settled": {between: func(t *testing.T, api client.Client) {
+			state := &ops.DeviceCustody{}
+			check(t, api.Get(ctx, custodyKey, state))
+			state.Spec.ActiveOperation = nil
+			check(t, api.Update(ctx, state))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, inventory.AddToScheme, metal.AddToScheme, ops.AddToScheme} {
+				check(t, add(scheme))
+			}
+			objects := installingCustody(t, "server-1")
+			objects[0].(*ops.DeviceCustody).Spec.ActiveOperation.Deadline = metav1.NewTime(time.Now().Add(time.Hour))
+			device := placedDevice("server-1", "slot-b")
+			api := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&ops.DeviceInstallation{}).WithObjects(append(objects, &device)...).Build()
+			if test.before != nil {
+				test.before(t, api)
+			}
+			reader := &changedBeforeDelivery{Reader: api}
+			if test.between != nil {
+				reader.change = func() { test.between(t, api) }
+			}
+			var kept [][]site.Assignment
+			sites := NewSites()
+			check(t, sites.AttachDefault("site-a", sweeping{siteWith: siteWith{Site: deliveringSite{}}, kept: &kept}))
+			registry, err := custody.DefaultRegistry()
+			check(t, err)
+			state := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: "default"}}
+			loop := Loop{Client: api, Coordinator: state, Namespace: "default", Courier: &Courier{Client: reader, Registry: registry, Coordinator: state, Sites: sites, Namespace: "default"}}
+			check(t, loop.Pass(ctx))
+			if len(kept) != 1 {
+				t.Fatalf("swept %d times, want once", len(kept))
+			}
+			want := site.Assignment{Operation: ops.OperationReference{Kind: "DeviceInstallation", Name: operationName}, Fence: 3}
+			if !test.kept {
+				if len(kept[0]) != 0 {
+					t.Fatalf("kept %+v, want nothing", kept[0])
+				}
+				return
+			}
+			if len(kept[0]) != 1 || kept[0][0].Device != "default/server-1" || kept[0][0].Key() != want.Key() {
+				t.Fatalf("kept %+v, want the payload the cell may still be running", kept[0])
 			}
 		})
 	}
