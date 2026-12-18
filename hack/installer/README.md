@@ -149,9 +149,12 @@ In order, and before anything is written:
      is still refused, naming that device. So is an md array with a target
      member from an older generation or with no active role, since a
      member the array is missing could be that one. So is every member
-     while another visible device holds an md member, LUKS or another
-     layered device the installer cannot read through, since a missing
-     partner could sit inside it. A physical volume whose volume group's metadata is on no
+     unless `wipefs --no-act` and `blkid -p` find nothing on the other
+     devices but partition tables, plain filesystems, swap, and physical
+     volumes that belong to no volume group, since a missing partner could
+     sit inside anything else. A device with no signature is accepted; the
+     [operations guide](../../docs/operations/https-install.md) lists what
+     that leaves unseen. A physical volume whose volume group's metadata is on no
      visible device is still refused: with no metadata, the installer
      cannot tell which visible physical volumes share its group. Without
      the opt-in, every refusal above stands, and its message names the

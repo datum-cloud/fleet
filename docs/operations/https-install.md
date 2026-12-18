@@ -920,11 +920,31 @@ installation sets `spec.overwriteMembersWithAbsentPartners: true`, and the
 installer overwrites a member whose partners are on no visible disk. It
 still refuses a member with a partner on another visible disk, and an LVM
 physical volume whose volume group's metadata it cannot read anywhere. It
-also refuses when another visible disk holds an md member, a LUKS header
-or another layered device it cannot read through, since a missing partner
-could sit inside it, and an md array whose target members are not all
-active members of the array's newest generation, since a member the array
-is missing could then be on the target. Only a staff installation that
+also refuses an md array whose target members are not all active members
+of the array's newest generation, since a member the array is missing
+could then be on the target.
+
+A missing partner could also sit inside something on another disk that the
+installer does not open, such as a logical volume or a LUKS container. So
+the opt-in applies only when every signature `wipefs` and `blkid` find on
+the other disks and their partitions is a partition table, a plain
+filesystem (ext2, ext3, ext4, XFS, FAT, exFAT, NTFS, ISO 9660, UDF or
+SquashFS) or swap. Anything else is refused `target-disk-member`, naming
+the device: an md member, LUKS, ZFS, btrfs, firmware RAID, a multipath
+component, or any type the installer does not know. An LVM physical volume
+on another disk is refused too, unless its own metadata shows that it
+belongs to no volume group. So are a partition table whose partitions the
+kernel does not show, and an NVMe namespace that reports no capacity.
+
+The installer cannot recognise everything. It accepts a disk or partition
+with no signature, because a wiped disk looks like that, and so do plain
+dm-crypt, a LUKS volume with a detached header and a partly wiped disk. It
+does not look for image files inside a filesystem, for partitions deleted
+from a table or that the kernel left out while showing others, or for
+disks behind a controller that shows none. Before setting the opt-in,
+staff check that the other members are really gone.
+
+Only a staff installation that
 uses network boot can set it; an allocation's installation and a virtual
 media installation are refused. The installation's evidence records
 `overwriteMembersWithAbsentPartners`.

@@ -190,12 +190,15 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, want httpsboot.Targ
 	if err != nil {
 		return disk{}, nil, err
 	}
+	plan, err := traceStaleMembers(sys, target, own, want.OverwriteMembersWithAbsentPartners)
+	if err != nil {
+		return disk{}, nil, err
+	}
 	others, err := probeOthers(ctx, run)
 	if err != nil {
 		return disk{}, nil, refuse(CodeDiskProbe, err)
 	}
-	stale, err := traceStaleMembers(sys, target, own, others, want.OverwriteMembersWithAbsentPartners)
-	if err != nil {
+	if err := plan.checkHiddenPartners(ctx, run, others); err != nil {
 		return disk{}, nil, err
 	}
 	disks, err := nvmeDisks(sys)
@@ -208,7 +211,7 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, want httpsboot.Targ
 	if target.SizeBytes < want.MinBytes {
 		return disk{}, nil, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, want.MinBytes))
 	}
-	return target, stale, nil
+	return target, plan.members, nil
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

@@ -114,8 +114,9 @@ One optional field changes what the installer overwrites.
 LVM member on the target whose other members are on no disk it can see,
 such as one half of an old mirror whose other disk was wiped. A member with
 a partner on another visible disk is refused all the same, and so is any
-member while another visible disk holds an md member, LUKS or another
-layered device the installer cannot read through. Only a staff network boot
+member while another visible disk carries a signature other than a
+partition table, a plain filesystem, swap or an LVM physical volume that
+belongs to no volume group. Only a staff network boot
 installation sets it: the CRD refuses it beside `allocationRef` or without
 `delivery.method: NetworkBoot`, admission refuses it with
 `ServiceInstallInputs` or `DeliveryInputsMismatch`, and the site worker

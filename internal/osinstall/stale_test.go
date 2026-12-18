@@ -349,6 +349,8 @@ func TestStaleArrayIsOverwrittenOnlyWhenOneGenerationHoldsEveryRole(t *testing.T
 
 const otherArrayUUID = "0c9f8e7d-1111-4222-8333-944455556666"
 
+func (f *fixture) otherSignature(name, kinds string) { f.runner.wipefs["/dev/"+name] = kinds + "\n" }
+
 func luksBytes() []byte {
 	device := make([]byte, partBytes)
 	copy(device, "LUKS\xba\xbe")
@@ -419,12 +421,98 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 			f.otherPartition(luksBytes())
 			return nil
 		}, []string{"md array " + arrayUUID, "nvme1n1p2", otherSerial, "crypto_LUKS", "cannot trace through"}},
-		{"a physical volume whose partner is on no visible disk beside a plain physical volume on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
-			p3 := f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
-			f.seedTarget(p3)
+		{"a physical volume beside another volume group on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
+			other := bytes.ReplaceAll(lvmPVBytes(pvB, vgText("vg1", pvB)), []byte(vgID), []byte(strings.Replace(vgID, vgID[:1], "Q", 1)))
+			f.otherPartition(other)
+			return nil
+		}, []string{"volume group vg0", "nvme1n1p2", otherSerial}},
+		{"an md member whose partner may be on a logical volume on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(lvmPVBytes(pvB, vgText("vg1", pvB)))
+			return nil
+		}, []string{"md array " + arrayUUID, "nvme1n1p2", otherSerial, "logical volumes"}},
+		{"an md member beside a physical volume without metadata on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
 			f.otherPartition(lvmPVBytes(pvB, ""))
-			f.runner.blkid += "\nDEVNAME=/dev/nvme1n1p2\nUUID=" + dashedPV(pvB) + "\nTYPE=LVM2_member\n"
-			return []httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0"}}
+			return nil
+		}, []string{"nvme1n1p2", "logical volumes"}},
+		{"an md member whose partner may be inside a ZFS pool on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "zfs_member")
+			return nil
+		}, []string{"nvme1n1p2", "zfs_member", "cannot trace through"}},
+		{"an md member whose partner may be inside a btrfs filesystem on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "btrfs")
+			return nil
+		}, []string{"nvme1n1p2", "btrfs", "cannot trace through"}},
+		{"an md member whose partner may be inside a multipath component on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "mpath_member")
+			return nil
+		}, []string{"nvme1n1p2", "mpath_member", "cannot trace through"}},
+		{"an md member whose partner may be inside firmware RAID on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "ddf_raid_member")
+			return nil
+		}, []string{"nvme1n1p2", "ddf_raid_member", "cannot trace through"}},
+		{"an md member whose partner may be inside a VMFS volume on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "VMFS")
+			return nil
+		}, []string{"nvme1n1p2", "VMFS", "cannot trace through"}},
+		{"an md member whose partner may be inside a partition table inside a partition on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "gpt")
+			return nil
+		}, []string{"nvme1n1p2", "no partition the kernel shows"}},
+		{"an md member whose partner may be inside an unknown signature on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherPartition(make([]byte, partBytes))
+			f.otherSignature("nvme1n1p2", "example_layer")
+			return nil
+		}, []string{"nvme1n1p2", "example_layer", "cannot trace through"}},
+		{"an md member beside a layer only the low-level probe of another disk shows, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.runner.probe["/dev/nvme1n1"] = probeAnswer{out: "DEVNAME=/dev/nvme1n1\nTYPE=isw_raid_member\n"}
+			return nil
+		}, []string{"nvme1n1", "isw_raid_member"}},
+		{"an md member beside a disk whose partitions the kernel does not show, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.otherSignature("nvme1n1", "gpt\ngpt\nPMBR")
+			return nil
+		}, []string{"nvme1n1", "no partition the kernel shows"}},
+		{"an md member beside an unread partition table on a disk whose name starts another's, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			nvme(f.sys, "nvme1n10", "EXAMPLE-TENTH", diskBytes/512, 512)
+			f.sys["dev/nvme1n10"] = &fstest.MapFile{Data: make([]byte, partBytes)}
+			f.otherSignature("nvme1n1", "gpt")
+			return nil
+		}, []string{"nvme1n1 ", "no partition the kernel shows"}},
+		{"an md member beside a disk that reports no capacity, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			nvme(f.sys, "nvme2n1", "EXAMPLE-EMPTY", 0, 512)
+			return nil
+		}, []string{"nvme2n1", "no capacity"}},
+		{"an md member beside partitions with plain filesystems and an orphan physical volume, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
+			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.seedTarget(p3)
+			orphan := lvmPVBytes(pvB, "x")
+			clear(orphan[4096+40 : 4096+56])
+			f.otherPartition(orphan)
+			f.otherSignature("nvme1n1", "gpt\ngpt\nPMBR")
+			f.otherSignature("nvme1n1p2", "LVM2_member")
+			f.sys["sys/block/nvme1n1/nvme1n1p3/partition"] = &fstest.MapFile{Data: []byte("3\n")}
+			f.sys["dev/nvme1n1p3"] = &fstest.MapFile{Data: make([]byte, partBytes)}
+			f.otherSignature("nvme1n1p3", "ext4")
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}}
 		}, nil},
 		{"an md member with a live member on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
@@ -684,5 +772,42 @@ func TestAMemberOnlyWipefsListsIsRefusedWithTheFullConflict(t *testing.T) {
 				t.Fatalf("posted conflict %+v; want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestAnotherDiskThatCannotBeProbedRefusesOnlyTheOptIn(t *testing.T) {
+	setup := map[string]func(*fixture){
+		"wipefs fails": func(f *fixture) {
+			f.runner.fail = func(call []string) bool { return call[0] == "wipefs" && call[len(call)-1] == "/dev/nvme1n1" }
+		},
+		"blkid finds contradicting signatures": func(f *fixture) {
+			f.runner.probe["/dev/nvme1n1"] = probeAnswer{code: 8, stderr: "ambivalent result"}
+		},
+		"blkid cannot open it": func(f *fixture) {
+			f.runner.probe["/dev/nvme1n1"] = probeAnswer{code: 2, stderr: "blkid: error: cannot open"}
+		},
+	}
+	for name, change := range setup {
+		for _, optIn := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, opted in %v", name, optIn), func(t *testing.T) {
+				f := newFixture(t)
+				f.config.TargetDisk.OverwriteMembersWithAbsentPartners = optIn
+				p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+				if !optIn {
+					p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 1))
+					f.seedTarget(p3, p4)
+				}
+				change(f)
+				err := f.run()
+				if optIn {
+					f.assertFailed(err, CodeDiskProbe)
+					f.assertNoWrite()
+					return
+				}
+				if err != nil {
+					t.Fatalf("an install without the opt-in: %v", err)
+				}
+			})
+		}
 	}
 }

@@ -2,6 +2,7 @@ package osinstall
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -450,16 +451,16 @@ type stalePlan struct {
 	sys            fs.FS
 	target         disk
 	absentPartners bool
-	scanned        []probedDevice
 	disks          []disk
 	mine           []traced
+	otherNames     []string
 	others         []traced
 	members        []staleMember
 	acceptedAbsent *staleMember
 }
 
-func traceStaleMembers(sys fs.FS, target disk, own, scanned []probedDevice, absentPartners bool) ([]staleMember, error) {
-	plan := stalePlan{sys: sys, target: target, absentPartners: absentPartners, scanned: scanned}
+func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartners bool) (*stalePlan, error) {
+	plan := &stalePlan{sys: sys, target: target, absentPartners: absentPartners}
 	for _, device := range own {
 		if len(device.Members) == 0 {
 			continue
@@ -476,17 +477,16 @@ func traceStaleMembers(sys fs.FS, target disk, own, scanned []probedDevice, abse
 		plan.mine = append(plan.mine, found)
 	}
 	if len(plan.mine) == 0 {
-		return nil, nil
+		return plan, nil
 	}
 	var err error
 	if plan.disks, err = nvmeDisks(sys); err != nil {
 		return nil, refuse(CodeDiskProbe, err)
 	}
-	names, err := otherDevices(sys, target)
-	if err != nil {
+	if plan.otherNames, err = otherDevices(sys, target); err != nil {
 		return nil, refuse(CodeDiskProbe, err)
 	}
-	for _, name := range names {
+	for _, name := range plan.otherNames {
 		found, err := traceDevice(sys, name)
 		if err != nil {
 			return nil, refuse(CodeDiskProbe, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
@@ -501,9 +501,6 @@ func traceStaleMembers(sys fs.FS, target disk, own, scanned []probedDevice, abse
 	if err := plan.traceLVM(); err != nil {
 		return nil, err
 	}
-	if err := plan.checkUntracedLayers(); err != nil {
-		return nil, err
-	}
 	if len(plan.members) > httpsboot.MaxOverwrittenMembers {
 		return nil, refuse(CodeDiskMember, fmt.Errorf("the target holds %d stale LVM and md members; the installer records at most %d", len(plan.members), httpsboot.MaxOverwrittenMembers))
 	}
@@ -511,7 +508,7 @@ func traceStaleMembers(sys fs.FS, target disk, own, scanned []probedDevice, abse
 	if err := status.Validate(); err != nil {
 		return nil, untraceable(target, plan.members[0].Device, plan.members[0].Type, plan.members[0].UUID, fmt.Errorf("its record cannot be posted: %w", err))
 	}
-	return plan.members, nil
+	return plan, nil
 }
 
 func untraceable(target disk, name, kind, uuid string, err error) error {
@@ -570,38 +567,104 @@ func (p *stalePlan) onlyAbsentRolesMissing(uuid string, members []traced, events
 	return nil
 }
 
-func (p *stalePlan) checkUntracedLayers() error {
+var (
+	partitionTables  = []string{"gpt", "dos", "pmbr"}
+	plainFilesystems = []string{"ext2", "ext3", "ext4", "xfs", "vfat", "msdos", "exfat", "ntfs", "iso9660", "udf", "squashfs", "swap"}
+)
+
+func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned []probedDevice) error {
 	if p.acceptedAbsent == nil {
 		return nil
 	}
+	for _, d := range p.disks {
+		if d.Name != p.target.Name && d.SizeBytes == 0 {
+			return p.mayHide(d.Name, "", "", "reports no capacity, so the installer cannot read it")
+		}
+	}
+	orphans := map[string]bool{}
 	for _, other := range p.others {
 		switch {
 		case other.md != nil:
 			return p.untracedLayer(other.name, typeMD, other.md.uuid)
 		case other.layer != "":
 			return p.untracedLayer(other.name, other.layer, "")
+		case other.lvm.mdas == 0 || other.lvm.orphaned != other.lvm.mdas:
+			return p.mayHide(other.name, typeLVM, dashedPV(other.lvm.id), "is a physical volume that is not known to be outside a volume group, and the installer cannot trace through logical volumes")
+		}
+		orphans[other.name] = true
+	}
+	for _, name := range p.otherNames {
+		if err := p.checkPlain(ctx, run, name, orphans[name]); err != nil {
+			return err
 		}
 	}
-	for _, device := range p.scanned {
+	for _, device := range scanned {
 		if ownedBy(p.target, device.Name) {
 			continue
 		}
 		for _, key := range []string{"TYPE", "SEC_TYPE"} {
-			kind := device.Values[key]
-			if !isMemberType(kind) || (strings.EqualFold(kind, typeLVM) && p.tracedLVM(device.Name)) {
-				continue
+			if kind := device.Values[key]; kind != "" && !plainContent(kind, orphans[device.Name]) {
+				return p.untracedLayer(device.Name, kind, device.Values["UUID"])
 			}
-			return p.untracedLayer(device.Name, kind, device.Values["UUID"])
 		}
 	}
 	return nil
 }
 
-func (p *stalePlan) tracedLVM(name string) bool {
-	return slices.ContainsFunc(p.others, func(other traced) bool { return other.name == name && other.lvm != nil && other.md == nil })
+func plainContent(kind string, orphan bool) bool {
+	return slices.Contains(plainFilesystems, strings.ToLower(kind)) || (orphan && strings.EqualFold(kind, typeLVM))
 }
 
-func (p *stalePlan) untracedLayer(other, kind, otherUUID string) error {
+func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orphan bool) error {
+	dev := "/dev/" + name
+	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
+	if err != nil {
+		return refuse(CodeDiskProbe, fmt.Errorf("list the signatures of %s: %w", name, err))
+	}
+	kinds := strings.Fields(string(out))
+	uuid := ""
+	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
+	var exit *ExitError
+	switch {
+	case err == nil:
+		records, err := parseExport(out)
+		if err != nil || len(records) != 1 {
+			return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s printed %d records: %w", dev, len(records), errors.Join(err, errors.New("want exactly one"))))
+		}
+		uuid = records[0].Values["UUID"]
+		for _, key := range []string{"TYPE", "SEC_TYPE", "PTTYPE"} {
+			if kind := records[0].Values[key]; kind != "" {
+				kinds = append(kinds, kind)
+			}
+		}
+	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
+	default:
+		return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s: %w", dev, err))
+	}
+	table := false
+	for _, kind := range kinds {
+		switch {
+		case plainContent(kind, orphan):
+		case slices.Contains(partitionTables, strings.ToLower(kind)):
+			table = true
+		default:
+			return p.untracedLayer(name, kind, uuid)
+		}
+	}
+	if table && !slices.ContainsFunc(p.otherNames, func(other string) bool {
+		_, err := fs.Stat(p.sys, path.Join("sys/block", name, other))
+		return err == nil
+	}) {
+		return p.mayHide(name, "", "", "has a partition table but no partition the kernel shows")
+	}
+	return nil
+}
+
+func (p *stalePlan) untracedLayer(other, kind, uuid string) error {
+	return p.mayHide(other, kind, uuid, "holds a "+kind+withUUID(uuid)+" the installer cannot trace through")
+}
+
+func (p *stalePlan) mayHide(other, kind, uuid, why string) error {
 	member := p.acceptedAbsent
 	serial := p.serial(other)
 	where := other
@@ -609,9 +672,9 @@ func (p *stalePlan) untracedLayer(other, kind, otherUUID string) error {
 		where += " (NVMe serial " + serial + ")"
 	}
 	return &Refusal{Code: CodeDiskMember,
-		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: otherUUID, Type: kind}),
-		Err: fmt.Errorf("%s is a %s with UUID %s of %s whose missing members are on no disk the installer can see, but %s is a %s%s the installer cannot trace through, so a missing member may sit inside it; overwriteMembersWithAbsentPartners applies only when no other disk holds such a layer",
-			member.Device, member.Type, member.UUID, member.Volume, where, kind, withUUID(otherUUID))}
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s is a %s with UUID %s of %s whose missing members are on no disk the installer can see, but %s %s, so a missing member may sit inside it; overwriteMembersWithAbsentPartners applies only when every other disk holds nothing but partitions, plain filesystems and space without a signature",
+			member.Device, member.Type, member.UUID, member.Volume, where, why)}
 }
 
 func (p *stalePlan) traceLVM() error {
