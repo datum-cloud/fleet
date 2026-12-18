@@ -41,13 +41,25 @@
 
 /* The site cards: rounded like the site page's, the code large with the name muted and the status badge,
    then dense label and value rows split by hairlines, as before the restyle. */
-.fleet-card-head { padding:6px 12px; border-bottom:1px solid var(--border); }
+/* Head and foot are tinted bands (the muted token in light; in dark, where muted is the card's own colour, a shade of the
+   text over the card) around the white body. The card clips them to its rounded corners. */
+.fleet-facility-card { overflow:hidden; }
+.fleet-card-head { display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:2px; padding:8px 12px; background:var(--muted); border-bottom:1px solid var(--border); }
+.fleet-card-head > * { width:100%; }
+.fleet-card-sub, .fleet-card-sub * { font-size:12px; line-height:1.4; }
+.fleet-card-power { display:flex; flex-wrap:wrap; align-items:center; column-gap:6px; color:var(--muted-foreground); }
 .fleet-card-title { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:8px; font-size:17px; font-weight:600; line-height:1.3; }
 .fleet-card-name { font-size:13px; font-weight:400; color:var(--muted-foreground); }
 .fleet-card-body { padding:0 12px; }
 .fleet-card-row { padding:2px 0; border-bottom:1px solid var(--border); }
 .fleet-card-row:last-child { border-bottom:0; }
-.fleet-card-foot { padding:4px 12px; border-top:1px solid var(--border); }
+.fleet-card-foot { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); margin-top:auto; padding:0; background:var(--muted); border-top:1px solid var(--border); }
+.fleet-card-foot > a { display:flex; align-items:center; justify-content:center; gap:6px; min-width:0; padding:6px 8px; font-size:12px; color:var(--foreground); text-decoration:none; white-space:nowrap; }
+.fleet-card-foot > a + a { border-left:1px solid var(--border); }
+.fleet-card-foot > a:hover { text-decoration:underline; }
+.fleet-card-foot > a:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.fleet-card-foot svg { flex:none; width:13px; height:13px; color:var(--muted-foreground); }
+.dark .fleet-card-head, .dark .fleet-card-foot { background:color-mix(in srgb, var(--foreground) 5%, var(--card)); }
 .fleet-facility-card [data-testid="fleet-plugin-count-chip"] { font-size:12px; line-height:18px; padding:0 6px; }
 /* The fleet totals on their own card above the tabs. */
 .fleet-totals-card { display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:10px 16px; }

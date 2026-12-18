@@ -496,7 +496,7 @@ export const FLEET_OVERVIEW_WORDS = {
     noRacks: 'No racks recorded',
     running: 'Running',
     more: (count: number) => `+${count.toLocaleString('en-US')} more`,
-    allServers: 'All servers »',
+    allServers: 'All servers',
     elevations: 'Elevations',
     feedsLink: 'Power feeds',
     unplaced: 'Unplaced',

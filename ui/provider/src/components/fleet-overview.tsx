@@ -7,12 +7,12 @@
 // so the two cannot disagree. Fields Fleet cannot supply yet are named once,
 // in one quiet line, never shown as 0.
 
-import { Card } from '@datum-cloud/datum-ui/card';
+import { Card, CardFooter, CardHeader } from '@datum-cloud/datum-ui/card';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Rows3, Server, Zap } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { pluginBase } from './device-usage';
@@ -403,7 +403,8 @@ function ServerRows({ items, scope, linked, site }: { items: OverviewItem[]; sco
 /** A card's head. With no scope (no servers) there is no status to show. */
 function CardHead({ title, tooltip, href, scope, linked, items, children }: { title: { code: string; name?: string }; tooltip?: string; href?: string; scope?: Facets; linked?: Linker; items?: OverviewItem[]; children: ReactNode }) {
   return (
-    <div className="fleet-card-head flex flex-col gap-1">
+    // A tinted band over the white body: the code and name with the status at the right, then the power or the hint, small and muted.
+    <CardHeader className="fleet-card-head">
       <div className="flex items-start gap-2">
         {/* The title opens the site's page: every server and every other device there. The code reads large, the name muted. */}
         <Text as="h3" className="fleet-card-title min-w-0" title={tooltip}>
@@ -417,8 +418,8 @@ function CardHead({ title, tooltip, href, scope, linked, items, children }: { ti
           </span>
         )}
       </div>
-      {children}
-    </div>
+      <div className="fleet-card-sub">{children}</div>
+    </CardHeader>
   );
 }
 
@@ -454,7 +455,7 @@ const cardTooltip = (facility: FacilitySummary) => [facility.site?.label, facili
 
 function PowerLine({ facility }: { facility: FacilitySummary }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 text-sm">
+    <div className="fleet-card-power">
       <Text size="sm" textColor="muted">{W.card.power}:</Text>
       <PowerWords facility={facility} />
       {facility.feeds > 0 && <Text size="sm" textColor="muted">· {W.card.feeds(facility.feeds)}</Text>}
@@ -462,14 +463,17 @@ function PowerLine({ facility }: { facility: FacilitySummary }) {
   );
 }
 
-/** Footer links: the card's servers (when it has any), the rack elevations and the power feeds. */
+/**
+ * Footer links on the head's tinted band, in equal columns split by thin rules: the card's servers (when it has any),
+ * the rack elevations and the power feeds.
+ */
 function CardFoot({ allTo, base }: { allTo?: string; base: string }) {
   return (
-    <div className="fleet-card-foot mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-      {allTo && <Link to={allTo} className="fleet-link">{W.card.allServers}</Link>}
-      <Link to={`${base}/inventory?kind=Rack`} className="fleet-link">{W.card.elevations}</Link>
-      <Link to={`${base}/inventory?kind=PowerFeed`} className="fleet-link">{W.card.feedsLink}</Link>
-    </div>
+    <CardFooter className="fleet-card-foot">
+      {allTo && <Link to={allTo}><Server aria-hidden="true" />{W.card.allServers}</Link>}
+      <Link to={`${base}/inventory?kind=Rack`}><Rows3 aria-hidden="true" />{W.card.elevations}</Link>
+      <Link to={`${base}/inventory?kind=PowerFeed`}><Zap aria-hidden="true" />{W.card.feedsLink}</Link>
+    </CardFooter>
   );
 }
 
@@ -501,9 +505,9 @@ function UnplacedCard({ items, linked }: { items: OverviewItem[]; linked: Linker
         <Text size="xs" textColor="muted">{W.card.unplacedHint}</Text>
       </CardHead>
       <div className="fleet-card-body flex flex-col"><ServerRows items={unplaced} scope={scope} linked={linked} site={W.card.unplaced} /></div>
-      <div className="fleet-card-foot mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-        <Link to={all.to} className="fleet-link">{W.card.allServers}</Link>
-      </div>
+      <CardFooter className="fleet-card-foot">
+        <Link to={all.to}><Server aria-hidden="true" />{W.card.allServers}</Link>
+      </CardFooter>
     </Card>
   );
 }

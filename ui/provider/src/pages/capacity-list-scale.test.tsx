@@ -345,7 +345,7 @@ describe('Servers › Overview at fleet scale', () => {
     // No status, no links to an empty list.
     expect(within(card).queryByTestId('fleet-plugin-facility-health')).toBeNull();
     expect(within(card).queryAllByTestId('fleet-plugin-overview-number')).toHaveLength(0);
-    expect(within(card).queryByRole('link', { name: 'All servers »' })).toBeNull();
+    expect(within(card).queryByRole('link', { name: 'All servers' })).toBeNull();
     // A status filter leaves empty facilities out; a search can still find one.
     await act(() => view.router.navigate(`${BASE}?status=unknown`));
     await waitFor(() => expect(screen.queryAllByTestId('fleet-plugin-facility-card').filter((c) => c.dataset.empty)).toHaveLength(0));
