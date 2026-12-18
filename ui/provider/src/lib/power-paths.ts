@@ -9,7 +9,7 @@
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import { deviceConnections, feedConnections, peerName, portTiles, type ConnectionLink, type PortTile } from './device-connections';
-import { humanName } from './display-names';
+import { humanName, labelWithModel } from './display-names';
 
 export interface RecordName {
   /** The resource name, for links only. */
@@ -31,7 +31,7 @@ export interface PsuFeed {
   unknown?: string;
 }
 
-const deviceLabel = (device: Device) => humanName(device) ?? 'Unnamed device';
+const deviceLabel = (device: Device) => humanName(device) ? labelWithModel(device) : 'Unnamed device';
 
 function inletFeed(componentID: string, name: string, links: ConnectionLink[]): PsuFeed {
   const base = { componentID, name };

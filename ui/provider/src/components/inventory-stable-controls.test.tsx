@@ -58,6 +58,7 @@ const cases = [...kinds.map(kind => ({ kind, mode: 'create', button: `Create ${k
   { kind: 'Device' as const, mode: 'location', button: 'Add reported location' }];
 
 it.each(cases.flatMap(test => [false, true].flatMap(strict => [false, true].map(expanded => ({ ...test, strict, expanded })))))('visible blur/focus leaves $mode $kind unchanged expanded=$expanded strict=$strict', async ({ kind, mode, button, strict, expanded }) => {
+  const fieldLabel = mode === 'location' ? 'Correction reason' : kind === 'Device' ? 'Model' : 'Display name';
   const view = host(mode === 'location' ? <DevicePlacementEdit device={{ ...device, spec: { ...device.spec, reportedPlacement: undefined } }} locations={[]} /> : <InventoryManagement compact kind={kind} record={mode === 'label' ? record : undefined} facilities={[]} />, strict);
   await waitFor(() => expect(screen.getByRole('button', { name: button })).toBeEnabled());
   const access = screen.queryByText(mode === 'label' ? 'Editing access' : 'Namespace & access')?.closest('details');
@@ -75,7 +76,7 @@ it.each(cases.flatMap(test => [false, true].flatMap(strict => [false, true].map(
   expect(document.body.innerHTML).toBe(closedMarkup);
   expect(() => operation.assertCurrent()).not.toThrow();
   fireEvent.click(opener);
-  const input = screen.getByLabelText(mode === 'location' ? 'Correction reason' : 'Display name');
+  const input = screen.getByLabelText(fieldLabel);
   expect(input).toHaveAttribute('data-slot', 'input');
   expect(input.closest('label')).toHaveAttribute('data-slot', 'label');
   if (mode === 'location') expect(screen.getByRole('button', { name: 'Save changes' })).toHaveAttribute('type', 'submit');
@@ -87,7 +88,7 @@ it.each(cases.flatMap(test => [false, true].flatMap(strict => [false, true].map(
     fireEvent(window, new Event('focus'));
   }
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-  expect(screen.getByLabelText(mode === 'location' ? 'Correction reason' : 'Display name')).toBe(input);
+  expect(screen.getByLabelText(fieldLabel)).toBe(input);
   expect(document.body.innerHTML).toBe(openMarkup);
   expect(input).toHaveValue('Safe draft');
   expect(input).toBeEnabled();

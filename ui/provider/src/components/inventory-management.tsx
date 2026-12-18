@@ -8,7 +8,8 @@ import { canEditInventoryLabel, createInventoryRecord, editInventoryLabel, useIn
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationReadyContext, InventoryOperationInvalidated, InventoryOperationScope } from '../lib/inventory-operation';
 import { InventoryHardwareFields } from './inventory-hardware-fields';
-import { InventoryValidationError, recordNameFrom } from '../lib/inventory-hardware';
+import { InventoryValidationError } from '../lib/inventory-hardware';
+import { newInventoryID } from '../lib/inventory-id';
 import type { Inventory } from '../inventory';
 import { InventoryReadAccessContext, InventoryReferenceReadError, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
 import { INVENTORY_NAMESPACE, inInventoryNamespace } from '../lib/inventory-namespace';
@@ -66,8 +67,6 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
   const [message, setMessage] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [initial, setInitial] = useState('');
-  // The record name follows the display name until it is edited.
-  const [nameEdited, setNameEdited] = useState(false);
   const started = useRef(false);
   const hintID = useId();
   const [values, setValues] = useState<InventoryFormValues>({ name: record?.metadata.name ?? '', namespace, displayName: record?.spec.displayName ?? '', facility: '', height: '' });
@@ -76,14 +75,15 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
   }, [ready, generation, permission.isFetching, visible]);
   const field = (name: keyof InventoryFormValues, value: string) => setValues(previous => ({ ...previous, [name]: value }));
   const kindLabel = kind === 'DeviceClaim' ? 'planned slot' : kind.toLowerCase();
-  const displayName = (value: string) => setValues(previous => ({ ...previous, displayName: value, ...(!record && !nameEdited && { name: recordNameFrom(value) }) }));
   function begin() {
     if (!allowed) return;
     scope.current = new InventoryOperationScope();
-    const next = { name: record?.metadata.name ?? '', namespace, displayName: record?.spec.displayName ?? '', facility: '', height: '' };
+    // A new record's ID is picked once per form, so a save repeated after an
+    // unknown outcome can't create a second record.
+    const next = { name: record?.metadata.name ?? newInventoryID(), namespace, displayName: record?.spec.displayName ?? '', facility: '', height: '' };
     if (record) setBaseline(structuredClone(record));
     setValues(next); setInitial(JSON.stringify(next));
-    setOpen(true); setMessage(''); setBlocked(false); setUncertain(false); setNameEdited(false);
+    setOpen(true); setMessage(''); setBlocked(false); setUncertain(false);
   }
   useLayoutEffect(() => {
     if (task && allowed && !started.current) { started.current = true; begin(); }
@@ -110,7 +110,7 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
         await editInventoryLabel(baseline, values, operation);
       } else await createInventoryRecord(kind, { ...values, namespace }, operation);
       operation.assertCurrent();
-      setMessage(record ? 'Display name saved.' : `${kindLabel[0].toUpperCase()}${kindLabel.slice(1)} created.`); setOpen(false);
+      setMessage(record ? 'Display name saved.' : `${kindLabel[0].toUpperCase()}${kindLabel.slice(1)}${kind === 'Device' ? ` ${values.name}` : ''} created.`); setOpen(false);
       await client.invalidateQueries({ queryKey: [PLUGIN_ID, 'inventory', PROVIDER_PROJECT] });
     } catch (error) {
       // A rule the form checked itself: no request was sent, so its own message is shown, not the API's.
@@ -152,10 +152,9 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
   // A task page has no trigger to carry the tooltip, so there the reason is the page's only line.
   const status = <p role="status" className="inventory-management-status">{message || (open && blocked ? 'Close and reopen to continue.' : task && !open ? reason : '')}</p>;
   if (createHref && !record) return <section className="inventory-management inventory-management-compact"><CreateTaskButton href={createHref} allowed={allowed} label={kindLabel} hint={hint} />{status}</section>;
-  // Display name first; the record name follows it until edited.
-  const names = <div className="inventory-form-grid">
-    <Label>Display name<Input required maxLength={253} value={values.displayName} onChange={event => displayName(event.target.value)} /></Label>
-    {!record && <Label>Record name<Input required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" maxLength={253} placeholder="lowercase, digits, - and ." value={values.name} onChange={event => { setNameEdited(true); field('name', event.target.value); }} /></Label>}
+  // A Device has no display name: lists show its model and position with its ID.
+  const names = kind === 'Device' ? null : <div className="inventory-form-grid">
+    <Label>Display name<Input required maxLength={253} value={values.displayName} onChange={event => field('displayName', event.target.value)} /></Label>
   </div>;
   return <section className={`inventory-management ${compact ? 'inventory-management-compact' : ''}`}>
     {open && <InventoryDraftGuard dirty={dirty} pending={pending} uncertain={uncertain} />}
@@ -165,8 +164,8 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
       {/* Unreadable collections leave a list incomplete, never empty: the gap is stated in amber. */}
       {!record && kind === 'Cable' && (issues?.Device || issues?.PowerFeed) && <p className="inventory-attention-note">Some devices or feeds unreadable — list incomplete</p>}
       {!record && kind === 'DeviceClaim' && (issues?.Facility || issues?.Rack) && <p className="inventory-attention-note">Some facilities or racks unreadable — list incomplete</p>}
-      {kind !== 'Device' || record ? names : null}
-      {!record && (kind === 'Device' || kind === 'Cable' || kind === 'DeviceClaim') && <InventoryHardwareFields kind={kind} values={values} onChange={setValues} namespace={namespace} claims={claims} devices={devices} feeds={feeds} cables={cables} locations={[...facilities, ...racks]} catalog={catalog} names={names} />}
+      {names}
+      {!record && (kind === 'Device' || kind === 'Cable' || kind === 'DeviceClaim') && <InventoryHardwareFields kind={kind} values={values} onChange={setValues} namespace={namespace} claims={claims} devices={devices} feeds={feeds} cables={cables} locations={[...facilities, ...racks]} catalog={catalog} />}
       {!record && kind === 'Rack' && <>
         <Label>Facility<FieldSelect required value={values.facility} onValueChange={value => field('facility', value)} placeholder="Choose a facility" options={facilities.filter(facility => facility.metadata.namespace === namespace && !facility.metadata.deletionTimestamp).map(facility => ({ value: facility.metadata.name, label: `${facility.spec.displayName} (${facility.metadata.name})` }))} /></Label>
         <Label>Height (U)<Input type="number" min={1} max={100} step={1} placeholder="Leave blank if unknown" value={values.height} onChange={event => field('height', event.target.value)} /></Label>

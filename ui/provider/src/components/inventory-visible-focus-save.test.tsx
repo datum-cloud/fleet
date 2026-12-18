@@ -45,7 +45,6 @@ it.each(['create', 'label', 'location'].flatMap(mode => ['review', 'read', 'disp
     fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Synthetic correction' } });
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'ticket/synthetic' } });
   } else {
-    if (mode === 'create') fireEvent.change(screen.getByLabelText('Record name'), { target: { value: 'synthetic' } });
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'New label' } });
   }
   fireEvent.click(screen.getByRole('button', { name: mode === 'location' ? 'Save changes' : mode === 'label' ? 'Save changes' : 'Create record' }));
@@ -120,7 +119,6 @@ it.each(['create', 'label', 'location'].flatMap(mode => ['review', 'read'].filte
     fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Synthetic correction' } });
     fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'ticket/synthetic' } });
   } else {
-    if (mode === 'create') fireEvent.change(screen.getByLabelText('Record name'), { target: { value: 'synthetic' } });
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'New label' } });
   }
   fireEvent.click(screen.getByRole('button', { name: mode === 'create' ? 'Create record' : 'Save changes' }));

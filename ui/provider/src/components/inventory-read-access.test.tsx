@@ -33,14 +33,14 @@ it.each([false, true])('removes denied prerequisite choices and cached records, 
     {integrated ? <Routes><Route path="/" element={<PhysicalInventory inventory={inventory} />} /><Route path="/inventory/create/device" element={<InventoryManagement task kind="Device" facilities={[]} claims={[claim]} />} /></Routes> : <InventoryManagement kind="Device" compact facilities={[]} claims={[claim]} />}
   </MemoryRouter></QueryClientProvider>);
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-  await screen.findByLabelText('Record name');
-  for (const [label, value] of [['Record name', 'synthetic-new'], ['Display name', 'Safe unsaved name'], ['Model', 'Example'], ['Serial number', 'SYNTHETIC-NEW'], ['Planned slot', 'plan-uid']]) setField(screen.getByLabelText(label), value);
+  await screen.findByRole('button', { name: 'Create record' });
+  for (const [label, value] of [['Model', 'Safe unsaved model'], ['Serial number', 'SYNTHETIC-NEW'], ['Planned slot', 'plan-uid']]) setField(screen.getByLabelText(label), value);
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   await screen.findByText(/Restricted choices were removed/);
   expect(writes).toEqual([]);
   expect(screen.queryByText('Restricted plan label')).not.toBeInTheDocument();
   expect(selectedValue(screen.getByLabelText('Planned slot'))).toBe('');
-  expect(screen.getByLabelText('Display name')).toHaveValue('Safe unsaved name');
+  expect(screen.getByLabelText('Model')).toHaveValue('Safe unsaved model');
   expect(screen.getByRole('button', { name: 'Create record' })).toBeDisabled();
   await waitFor(() => expect(client.getQueryData<Inventory>(queryKey)?.slots).toEqual([]));
   expect(client.getQueryData<Inventory>(queryKey)?.issues?.DeviceClaim?.status).toBe(403);

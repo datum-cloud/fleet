@@ -35,7 +35,7 @@ it('requires a serial or system UUID before submit and names the field, without 
   const sent = writes();
   renderForm('Device');
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-  change('Planned slot', 'plan-uid'); change('Display name', 'Synthetic record'); change('Model', 'Recorded model');
+  change('Planned slot', 'plan-uid'); change('Model', 'Recorded model');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   const summary = await screen.findByRole('alert');
   expect(summary).toHaveTextContent('Serial number: Enter a serial number or a system UUID.');
@@ -52,27 +52,26 @@ it('shows the form\'s own reference message instead of a generic API error', asy
   const sent = writes(() => ({ ...claim, metadata: { ...claim.metadata, resourceVersion: '2' } }));
   renderForm('Device');
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-  change('Planned slot', 'plan-uid'); change('Display name', 'Synthetic record'); change('Model', 'Recorded model'); change('Serial number', 'SYNTHETIC-NEW');
+  change('Planned slot', 'plan-uid'); change('Model', 'Recorded model'); change('Serial number', 'SYNTHETIC-NEW');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('The planned slot changed. Review it before saving.'));
   expect(screen.queryByText(/API could not accept|already exists, changed, or has another writer/)).not.toBeInTheDocument();
   expect(sent).toEqual([]);
 });
 
-it('fills the record name from the display name until it is edited, and reports the created kind by its label', async () => {
-  writes();
+it('asks for no name for a Device, sends none, and reports its ID', async () => {
+  const sent = writes();
   renderForm('Device');
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-  // The plan comes first; the names follow it.
-  expect(screen.getByLabelText('Planned slot').compareDocumentPosition(screen.getByLabelText('Display name')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  change('Display name', 'Example Server  A01/U2');
-  expect(screen.getByLabelText('Record name')).toHaveValue('example-server-a01-u2');
-  change('Record name', 'chosen-name'); change('Display name', 'Another name');
-  expect(screen.getByLabelText('Record name')).toHaveValue('chosen-name');
+  for (const label of ['Display name', 'Record name']) expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
   change('Planned slot', 'plan-uid'); change('Model', 'Recorded model'); change('Serial number', 'SYNTHETIC-NEW');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText('Device created.');
+  const status = await screen.findByText(/^Device [0-9a-z]{10} created\.$/);
   expect(screen.queryByText(/DeviceClaim|record created/)).not.toBeInTheDocument();
+  expect(sent).toHaveLength(1);
+  const body = JSON.stringify(sent[0]);
+  expect(body).toContain(status.textContent!.split(' ')[1]);
+  expect(body).not.toContain('displayName');
 });
 
 it('marks installation plans that already have a device', async () => {
@@ -88,7 +87,7 @@ it('rejects duplicate component IDs before submit', async () => {
   const sent = writes();
   renderForm('Device');
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
-  change('Planned slot', 'plan-uid'); change('Display name', 'Synthetic record'); change('Model', 'Recorded model'); change('Serial number', 'SYNTHETIC-NEW');
+  change('Planned slot', 'plan-uid'); change('Model', 'Recorded model'); change('Serial number', 'SYNTHETIC-NEW');
   for (const index of [1, 2]) {
     fireEvent.click(screen.getByRole('button', { name: 'Add component' }));
     change(`Component ${index} id`, 'nic-1'); change(`Component ${index} name`, `NIC ${index}`);
@@ -165,5 +164,6 @@ it('uses field patterns that compile under the browser\'s unicode-sets mode', as
   renderForm('Device');
   fireEvent.click(await findEnabledButton({ name: 'Create device' }));
   // Browsers compile pattern with the v flag; an invalid pattern is silently skipped.
-  for (const field of [screen.getByLabelText('Record name'), screen.getByLabelText('System UUID')]) expect(() => new RegExp(`^(?:${field.getAttribute('pattern')})$`, 'v')).not.toThrow();
+  const field = screen.getByLabelText('System UUID');
+  expect(() => new RegExp(`^(?:${field.getAttribute('pattern')})$`, 'v')).not.toThrow();
 });

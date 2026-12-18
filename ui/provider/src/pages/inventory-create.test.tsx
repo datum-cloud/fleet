@@ -33,17 +33,18 @@ function host(path: string) {
 }
 
 it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'planned-slot']])('routes %s creation without expanding the list and preserves filters through history', async (kind, route) => {
+  const field = kind === 'Device' ? 'Model' : 'Display name';
   const view = host(`?kind=${kind}&q=synthetic&model=Example&location=default%2Fexample-facility`);
   fireEvent.click(await screen.findByRole('button', { name: `Create ${route.replace('-', ' ')}` }));
-  await screen.findByLabelText('Record name');
+  await screen.findByRole('button', { name: 'Create record' });
   expect(view.router.state.location.pathname).toBe(`/plugins/metal/inventory/create/${route}`);
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   // The directory list is not shown; only the form's own lane editor is a table.
   expect(screen.queryAllByRole('table').filter(table => !table.closest('form'))).toHaveLength(0);
   expect(screen.getByRole('heading', { name: `Create ${route.replace('-', ' ')}` })).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Private draft' } });
+  fireEvent.change(screen.getByLabelText(field), { target: { value: 'Private draft' } });
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(screen.getByLabelText('Display name')).toHaveValue('Private draft');
+  expect(screen.getByLabelText(field)).toHaveValue('Private draft');
   vi.mocked(window.confirm).mockReturnValue(true);
   fireEvent.click(screen.getByRole('link', { name: 'Back to inventory' }));
   await screen.findByRole('searchbox');
@@ -51,8 +52,8 @@ it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'planned-slot
   expect(new URLSearchParams(view.router.state.location.search).get('model')).toBe('Example');
   expect(new URLSearchParams(view.router.state.location.search).get('location')).toBe('default/example-facility');
   await act(async () => { await view.router.navigate(-1); });
-  await screen.findByLabelText('Display name');
-  expect(screen.getByLabelText('Display name')).toHaveValue('');
+  await screen.findByLabelText(field);
+  expect(screen.getByLabelText(field)).toHaveValue('');
   await act(async () => { await view.router.navigate(1); });
   await screen.findByRole('searchbox');
   expect(createInventoryRecord).not.toHaveBeenCalled();
@@ -61,7 +62,7 @@ it.each([['Device', 'device'], ['Cable', 'cable'], ['DeviceClaim', 'planned-slot
 // installation-plan is the old path of planned-slot and still opens the same task.
 it.each(['device', 'cable', 'planned-slot', 'installation-plan'])('opens a direct %s task with explicit back/cancel and no namespace input', async kind => {
   host(`/create/${kind}?namespace=default`);
-  await screen.findByLabelText('Record name');
+  await screen.findByRole('button', { name: 'Create record' });
   expect(screen.getByRole('link', { name: 'Back to inventory' })).toHaveAttribute('href', expect.stringMatching(/^\/plugins\/metal\/inventory\?kind=/));
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
   expect(screen.queryByLabelText(/namespace/i)).not.toBeInTheDocument();
@@ -70,7 +71,7 @@ it.each(['device', 'cable', 'planned-slot', 'installation-plan'])('opens a direc
 
 it('uses the task kind rather than an unrelated query kind and guards dirty group navigation', async () => {
   const view = host('/create/cable?kind=Rack&q=retained');
-  await screen.findByLabelText('Record name');
+  await screen.findByRole('button', { name: 'Create record' });
   expect(categoryTrigger()).toHaveAccessibleName('Inventory category: Cables');
   expect(categoryLink('Cables')).toHaveAttribute('href', '/plugins/metal/inventory?kind=Cable&q=retained');
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Private task draft' } });
@@ -102,19 +103,19 @@ it.each(['__proto__', 'constructor', 'manufacturer', 'inventory'])('rejects unsu
 
 it.each(['principal', 'logout'] as const)('retires private task drafts on %s without transferring late writes', async transition => {
   const view = host('/create/device');
-  await screen.findByLabelText('Display name');
-  fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Private draft' } });
+  await screen.findByLabelText('Model');
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Private draft' } });
   if (transition === 'principal' || transition === 'logout') {
     view.principal(transition === 'logout' ? null : 'staff-b');
     await act(async () => { await view.router.revalidate(); });
   } else if (transition === 'hidden') {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     fireEvent(document, new Event('visibilitychange'));
-    expect(screen.queryByLabelText('Display name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
     visibility.mockReturnValue('visible'); fireEvent(document, new Event('visibilitychange'));
   } else { fireEvent(window, new Event('pagehide')); fireEvent(window, new Event('pageshow')); }
-  if (transition === 'logout') expect(screen.queryByLabelText('Display name')).not.toBeInTheDocument();
-  else await waitFor(() => expect(screen.getByLabelText('Display name')).toHaveValue(''));
+  if (transition === 'logout') expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
+  else await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(''));
   expect(createInventoryRecord).not.toHaveBeenCalled();
 });
 

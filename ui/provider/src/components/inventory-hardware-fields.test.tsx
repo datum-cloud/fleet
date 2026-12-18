@@ -19,7 +19,7 @@ function renderForm(kind: 'Device' | 'Cable') {
 }
 async function open(kind: 'Device' | 'Cable') {
   fireEvent.click(await findEnabledButton({ name: `Create ${kind.toLowerCase()}` }));
-  for (const [label, value] of [['Record name', 'synthetic-new'], ['Display name', 'Synthetic record']]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  if (kind !== 'Device') fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Synthetic record' } });
 }
 it('registers hardware through the real form without changing claim identity', async () => {
   const writes: unknown[] = [];
@@ -44,7 +44,7 @@ it('registers hardware through the real form without changing claim identity', a
   fireEvent.change(screen.getByLabelText('Component 1 id'), { target: { value: 'nic-1' } });
   fireEvent.change(screen.getByLabelText('Component 1 name'), { target: { value: 'NIC port 1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText('Device created.');
+  await screen.findByText(/^Device [0-9a-z]{10} created\.$/);
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({ kind: 'Device', spec: { claimRef: { name: claim.metadata.name }, identity: { serial: 'SYNTHETIC-NEW' }, components: [{ id: 'nic-1', type: 'NetworkPort' }] } });
 });

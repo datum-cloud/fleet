@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capacityLabel, collidingLabels, condensedName, displayLabel, distinctLabel, humanName, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
+import { capacityLabel, collidingLabels, condensedName, displayLabel, distinctLabel, humanName, labelWithModel, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
 
 describe('recorded names', () => {
   const record = (name: string, displayName?: string, annotations?: Record<string, string>) => ({ metadata: { name, annotations }, spec: { displayName } });
@@ -55,6 +55,23 @@ describe('capacityLabel', () => {
     expect(capacityLabel({ ...capacity, device: 'example-server-01' })).toBe('example-server-01');
     expect(capacityLabel(capacity)).toBe(capacity.name);
     expect(capacityLabel(capacity, device(undefined))).toBe(capacity.name);
+  });
+});
+
+describe('labels of a Device with no display name', () => {
+  const device = (name: string, displayName?: string) => ({ metadata: { name, uid: 'device-uid' }, spec: { displayName, identity: { model: 'EX-1U-C' } } });
+  it('names one known only by its inventory ID with its model', () => {
+    expect(labelWithModel(device('k7m2x9q4ab'))).toBe('EX-1U-C · k7m2x9q4ab');
+  });
+  it('leaves a display name and any other resource name as they are', () => {
+    expect(labelWithModel(device('k7m2x9q4ab', 'Example server 01'))).toBe('Example server 01');
+    expect(labelWithModel(device('example-server-01'))).toBe('example-server-01');
+    expect(labelWithModel({ metadata: { name: 'k7m2x9q4ab' }, spec: { displayName: 'Rack A' } })).toBe('Rack A');
+    expect(labelWithModel({ metadata: { name: 'k7m2x9q4ab' } })).toBe('k7m2x9q4ab');
+  });
+  it('names a capacity by its Device\'s ID, not the ID of its slot', () => {
+    expect(capacityLabel({ name: 'c3n8w0t5hz', device: 'k7m2x9q4ab', deviceUID: 'device-uid' }, device('k7m2x9q4ab'))).toBe('k7m2x9q4ab');
+    expect(capacityLabel({ name: 'c3n8w0t5hz', device: 'k7m2x9q4ab', deviceUID: 'replaced-uid' }, device('k7m2x9q4ab'))).toBe('c3n8w0t5hz');
   });
 });
 

@@ -1,3 +1,4 @@
+import { labelWithModel } from '../lib/display-names';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -18,7 +19,7 @@ function Hint({ id, children }: { id: string; children: ReactNode }) {
 }
 
 
-export function InventoryHardwareFields({ kind, values, onChange, namespace, claims, devices, feeds, locations, catalog = [], cables = [], names }: { kind: 'Device' | 'Cable' | 'DeviceClaim'; values: InventoryFormValues; onChange: (values: InventoryFormValues) => void; namespace: string; claims: DeviceClaim[]; devices: Device[]; feeds: PhysicalRecord[]; locations: PhysicalRecord[]; catalog?: PhysicalRecord[]; cables?: PhysicalRecord[]; names?: ReactNode }) {
+export function InventoryHardwareFields({ kind, values, onChange, namespace, claims, devices, feeds, locations, catalog = [], cables = [] }: { kind: 'Device' | 'Cable' | 'DeviceClaim'; values: InventoryFormValues; onChange: (values: InventoryFormValues) => void; namespace: string; claims: DeviceClaim[]; devices: Device[]; feeds: PhysicalRecord[]; locations: PhysicalRecord[]; catalog?: PhysicalRecord[]; cables?: PhysicalRecord[] }) {
   const id = useId();
   const field = (name: keyof InventoryFormValues, value: unknown) => onChange({ ...values, [name]: value });
   const current = (record: { metadata: PhysicalRecord['metadata'] }) => record.metadata.namespace === namespace && !!record.metadata.uid && !!record.metadata.resourceVersion && !record.metadata.deletionTimestamp;
@@ -66,7 +67,6 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
             })} /></Label>
           <Hint id={`${id}-plan`}>Can't be changed later.</Hint>
         </div>
-        {names}
         {modelField(false, "Can't be changed later.")}
         <div className="inventory-form-grid">
           <div className="inventory-field">
@@ -113,7 +113,7 @@ export function InventoryHardwareFields({ kind, values, onChange, namespace, cla
         ports.push({ key: JSON.stringify(endpoint), label: component.positions > 1 ? `${component.name}/${position}` : component.name, cable: cabled.get(endpointKey(endpoint)), endpoint });
       }
     }
-    if (ports.length) sources.push({ key: `${device ? 'Device' : 'PowerFeed'}/${record.metadata.uid}`, label: record.spec.displayName || record.metadata.name, group: device ? rackName(record as Device) : 'Power feeds', ports });
+    if (ports.length) sources.push({ key: `${device ? 'Device' : 'PowerFeed'}/${record.metadata.uid}`, label: labelWithModel(record), group: device ? rackName(record as Device) : 'Power feeds', ports });
   }
   const groups = [...new Set(sources.map(source => source.group))];
   const lanes = values.cableLanes ?? [{ id: 'lane-1' }];

@@ -17,7 +17,6 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function open(editing: boolean, rack = false) {
   fireEvent.click(await findEnabledButton({ name: editing ? 'Edit display name' : rack ? 'Create rack' : 'Create facility' }));
-  if (!editing) fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'New input' } });
   if (rack) chooseValue(screen.getByLabelText('Facility'), values.name);
 }
