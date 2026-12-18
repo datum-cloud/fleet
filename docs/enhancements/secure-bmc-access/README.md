@@ -45,7 +45,10 @@ the management network. A session reaches only the server the customer holds,
 and ends when the customer closes it, when it expires, or when the Machine is
 deleted.
 
-This enhancement is a proposal. Nothing in it is implemented.
+Fleet implements sessions behind a manager flag that is off by default. See
+[BMC management sessions](../../development/bmc-management-sessions.md) for what
+is built and what has run. Where this design and that page differ, that page is
+current.
 
 ## Motivation
 
@@ -492,7 +495,9 @@ Record these decisions before implementation:
 
 ## Production readiness review questionnaire
 
-These controls are proposed, not implemented.
+These answers describe the design. See the
+[session relay guide](../../operations/bmc-session-relay.md) for the controls that
+are built.
 
 ### How do operators enable or disable the feature?
 
@@ -529,6 +534,7 @@ result.
   custody rework.
 - 2026-12-09: Rewritten on Device custody, per-Device credentials, and the site
   handoff.
+- 2026-12-14: Implemented behind a flag, in #658, #660, #662, #663 and #667.
 
 ## Drawbacks
 

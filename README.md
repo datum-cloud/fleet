@@ -54,7 +54,7 @@ The [Bare Metal CLI enhancement](docs/enhancements/metal-cli/README.md) proposes
 `datumctl metal` discovery, machine management, and safe recovery workflows.
 
 The [secure customer BMC access enhancement](docs/enhancements/secure-bmc-access/README.md)
-proposes short-lived Redfish sessions that let a customer's own tools observe,
+describes short-lived Redfish sessions that let a customer's own tools observe,
 power, and boot an allocated server without reaching its BMC.
 
 The [BMC hardware telemetry enhancement](docs/enhancements/hardware-telemetry/README.md)
