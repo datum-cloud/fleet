@@ -113,3 +113,84 @@ func TestWaitReadyFailsOnceTheSessionEnds(t *testing.T) {
 		t.Fatal("waiting on a deleted session succeeded")
 	}
 }
+
+// TestFollowSeesTheResultBeforeTheSessionGoes: the Fleet provider for Metal
+// records the result on a deleted session, then removes its finalizer.
+// Follow, started before the delete, returns that result.
+func TestFollowSeesTheResultBeforeTheSessionGoes(t *testing.T) {
+	c := start(t)
+	ctx := context.Background()
+	name, err := c.Create(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: "default", Name: name}
+	session := &fleetv1.MachineManagementSession{}
+	if err := c.API.Get(ctx, key, session); err != nil {
+		t.Fatal(err)
+	}
+	session.Finalizers = []string{fleetv1.SessionFinalizer}
+	if err := c.API.Update(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	wait, err := c.Follow(ctx, "default", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, "default", name); err != nil {
+		t.Fatal(err)
+	}
+	sent := metav1.NewTime(time.Now().Truncate(time.Second))
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		current := &fleetv1.MachineManagementSession{}
+		if err := c.API.Get(ctx, key, current); err != nil {
+			t.Error(err)
+			return
+		}
+		current.Status = fleetv1.MachineManagementSessionStatus{Phase: fleetv1.SessionEnded, Result: &fleetv1.SessionResult{
+			Outcome: fleetv1.SessionFailed, Reason: "Unproven", Message: "Synthetic result.",
+			Steps: []fleetv1.SessionStep{{Action: "ForceRestart", SentAt: sent, Proven: false}},
+		}}
+		if err := c.API.Status().Update(ctx, current); err != nil {
+			t.Error(err)
+			return
+		}
+		current.Finalizers = nil
+		if err := c.API.Update(ctx, current); err != nil {
+			t.Error(err)
+		}
+	}()
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	result, err := wait(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != fleetv1.SessionFailed || len(result.Steps) != 1 || result.Steps[0].Action != "ForceRestart" || result.Steps[0].Proven {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestFollowReportsASessionGoneWithoutAResult: a session whose finalizer
+// was removed by force leaves no result.
+func TestFollowReportsASessionGoneWithoutAResult(t *testing.T) {
+	c := start(t)
+	ctx := context.Background()
+	name, err := c.Create(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, err := c.Follow(ctx, "default", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, "default", name); err != nil {
+		t.Fatal(err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if _, err := wait(waitCtx); !errors.Is(err, ErrNoResult) {
+		t.Fatalf("err = %v", err)
+	}
+}

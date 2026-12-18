@@ -128,23 +128,124 @@ finalizer. The deploying repository must also bind
 `fleet.datumapis.com-device-session-requester` to the Fleet provider for Metal
 in the provider project, so it can create and stop device sessions.
 
-## The connector
+## The datumctl metal plugin
 
-`datumctl metal bmc` creates the session, waits for it to be `Ready`, connects
-and deletes the session when it exits. It finds the API in one of two ways:
+Customers use sessions through `datumctl metal`, a datumctl plugin built on
+datumctl's plugin SDK. The binary is `datumctl-metal`.
 
-- **As a datumctl plugin.** datumctl sets `DATUM_API_HOST`, `DATUM_PROJECT`,
-  `DATUM_CREDENTIALS_HELPER` and `DATUM_SESSION`. The connector calls the
-  project's control plane at
-  `<host>/apis/resourcemanager.miloapis.com/v1alpha1/projects/<project>/control-plane`
-  and gets a bearer token by running
-  `$DATUM_CREDENTIALS_HELPER auth get-token [--session <session>]`.
-- **With a kubeconfig.** `--kubeconfig <path>` and `--context <name>` select a
-  kubeconfig that reaches the project control plane. Either flag takes
-  precedence over the plugin environment.
+| Command | Session profile | What it does |
+| --- | --- | --- |
+| `datumctl metal power status MACHINE` | `Observe` | Reads the power state, last reset time and boot override. |
+| `datumctl metal power on\|off\|restart\|cycle MACHINE` | `Power`, or `--profile Boot` | Sends `On`, `ForceOff`, `ForceRestart` or `PowerCycle`. |
+| `datumctl metal boot pxe\|disk MACHINE [--restart]` | `Boot` | Sets a one-time boot override, `Pxe` or `Hdd`. `--restart` then sends `ForceRestart`, or `On` when the server is off. |
+| `datumctl metal bmc MACHINE` | `--profile`, default `Observe` | Serves the session's Redfish service on a loopback address for any Redfish tool, until Ctrl-C. |
+| `datumctl metal access [request]` | None | Shows or requests Bare Metal for the project. |
 
-The connector waits up to seven minutes for `Ready`, then gives up. A session
+### Install and run
+
+```sh
+datumctl plugin install metal
+datumctl metal power status worker-01
+datumctl metal boot pxe --restart worker-01
+datumctl metal power restart -o json worker-01
+```
+
+`datumctl plugin install` finds the plugin in the datumctl plugin catalog.
+Each published Fleet release carries the plugin's archives and
+`checksums.txt`. A direct GitHub install names the plugin after the
+repository, so `datumctl plugin install datum-cloud/fleet` does not find
+these archives; before the catalog lists the plugin, download an archive
+from the release and put `datumctl-metal` on `PATH`.
+
+`--project`, `--org` and `--output` come from the SDK and default to what
+datumctl selected. `--namespace` is the Machine's namespace, default
+`default`.
+
+### Power and boot commands
+
+Each `power` and `boot` command opens its own session, sends its commands to
+the session's local Redfish endpoint, ends the session, and waits for the
+result the session records, up to `--timeout` (default three minutes). It
+reaches the BMC only through that endpoint, the same one `bmc` serves. A
+boot override is the target and `Once`; the site adds
+`BootSourceOverrideMode` where the BMC needs it.
+
+The site reads the server after each command until it shows the command's
+effect, for up to 90 seconds. The command reports each command from the
+session's recorded result:
+
+| Result | Meaning |
+| --- | --- |
+| `Proven` | The session recorded the command, and a read of the server showed its effect. |
+| `Unproven` | The session recorded the command as sent, and no read showed its effect. A BMC that reports no `LastResetTime` cannot show a restart of a server that stays on; the reason says so. |
+| `Unknown` | The command may have been sent, and the session's result does not say what happened, or could not be read. |
+| `Refused` | The command was not sent: the offering does not allow the profile, the profile does not allow the command, or the BMC does not offer it. |
+
+A command is never reported `Proven` unless the session recorded it so.
+`boot --restart` does not restart a server whose override was not shown set.
+It reads the power state once, before the override, to choose between
+`ForceRestart` and `On`. A server that changes state meanwhile may get the
+wrong one; the session then records it as refused or not proven.
+Only one session may be open on a Machine, so these commands run one after
+another.
+
+`-o json` and `-o yaml` print the report: the server as read, each command's
+result and reason, and the session's outcome.
+
+### Bare Metal access check
+
+Before any session command, the plugin checks the project's
+`ServiceEntitlement` for Bare Metal (`metal.datumapis.com`) with the service
+catalog's activation package, as the compute plugin does. A session command
+acts on a Machine that already exists, so the check never requests access:
+
+| Project's access | Result |
+| --- | --- |
+| Active | The command runs. |
+| Not requested | Exits 10 and names `datumctl metal access request`. |
+| Pending approval or processing | Exits 12. |
+| Denied or revoked | Exits 11. |
+| Bare Metal unavailable, or no service catalog in the project | Exits 13. |
+| No published Bare Metal Service in the catalog | Exits 1, and names `datumctl services list`. |
+
+`datumctl metal access` shows the state and `datumctl metal access request`
+asks the provider, whose approval it needs. The `services` commands are
+datumctl's own, so the plugin does not repeat them.
+
+The Service ships as `Draft` (see `config/components/service-catalog`). The
+access check finds only a published Service, so session commands work through
+datumctl only where the deploying repository publishes it.
+
+### With a kubeconfig
+
+`--kubeconfig <path>`, optionally with `--context <name>`, uses a kubeconfig
+that reaches the project control plane, instead of datumctl's project and
+credentials. That API is not a Datum Cloud project, so the access check is
+skipped. The standalone smoke runs `datumctl-metal bmc` this way. Without
+datumctl and without `--kubeconfig`, the plugin stops rather than use
+whatever kubeconfig the environment holds; `--context` alone is refused.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Done; every command proven. |
+| `1` | An error, or a command refused. |
+| `2` | Invalid input. Nothing was sent. |
+| `3` | A command was sent, or may have been, and not proven. Read the server before sending another. |
+| `9` to `13` | The access check, as the service catalog documents them. |
+
+The plugin waits up to seven minutes for `Ready`, then gives up. A session
 that ends first reports its result.
+
+### Releases
+
+Publishing a Fleet release runs the `release-plugin` workflow. It builds the
+plugin for Linux, macOS and Windows with `.goreleaser-plugin.yaml`, attaches
+the archives and `checksums.txt` to the release, and opens a pull request in
+the datumctl plugin catalog that points `metal` at the new version. That
+pull request updates an existing catalog entry, so the first entry is added
+by hand. The workflow needs the release bot app's secrets.
 
 ## Running it
 
@@ -158,18 +259,11 @@ endpoints from the same site routing the custody coordinator delivers through.
 Each serving site must run its session worker, which needs the relay; see the
 [relay runbook](../operations/bmc-session-relay.md).
 
-To use a session, the customer runs the connector, picks a profile their
-offering allows, and points any Redfish tool at the local endpoint it prints:
-
-```sh
-datumctl metal bmc --profile Boot my-machine
-```
-
 ## Tests
 
 ```sh
 go test -race ./internal/staging -run 'Session|SiteGateways'
-go test -race ./internal/bmcsession/sessionclient ./cmd/datumctl-metal-bmc
+go test -race ./internal/bmcsession/sessionclient ./internal/bmcsession/machineaction ./cmd/datumctl-metal
 go test ./internal/api/... -run 'Session|Offering|IAM'
 task standalone:test
 ```
@@ -178,5 +272,8 @@ The standalone smoke's `session` phase is the end-to-end check. It runs the
 same session controller fleet-manager runs, on watches, with the real
 connector binary, relay and site worker against the simulator's BMC.
 
-The staging and session client tests need `KUBEBUILDER_ASSETS`; see
+`./cmd/datumctl-metal` runs every command against a simulated session: a
+real gateway and Redfish view over an in-memory relay, and a fake BMC that can
+or cannot show a restart. The staging and session client tests need
+`KUBEBUILDER_ASSETS`; see
 [Build, test and run](README.md#build-test-and-run).

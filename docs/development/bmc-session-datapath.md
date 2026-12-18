@@ -36,7 +36,8 @@ connector creates sessions through the
 | `internal/bmcsession/connector` | The customer side: creates the session through a `Sessions` interface, reaches the gateway, and serves Redfish on loopback. |
 | `cmd/fleet-bmc-relay` | The relay binary. |
 | `internal/bmcsession/sessionclient` | The connector's `Sessions`, through the `MachineManagementSession` API. |
-| `cmd/datumctl-metal-bmc` | The connector, as the datumctl plugin `datumctl metal bmc`. |
+| `internal/bmcsession/machineaction` | Runs one power or boot command through a session's local endpoint, and reports it from the session's recorded result. |
+| `cmd/datumctl-metal` | The datumctl plugin `datumctl metal`: `bmc`, `power`, `boot` and `access`. |
 
 ## Wire protocol
 
@@ -200,10 +201,10 @@ and configuring sites.
   connector uses `relay.Dialer`. Compute's relay can replace this one by
   implementing both. The gateway still terminates the inner TLS and checks
   each proof, so the change does not touch the security model.
-- **The connector ships as a datumctl plugin binary.** It reads the project
-  and credentials datumctl passes to plugins, or a kubeconfig named with
+- **The connector ships in a datumctl plugin binary.** It reads the project
+  and credentials through datumctl's plugin SDK, or a kubeconfig named with
   `--kubeconfig` and `--context`. See
-  [the connector](bmc-management-sessions.md#the-connector).
+  [the datumctl metal plugin](bmc-management-sessions.md#the-datumctl-metal-plugin).
 - **No journal in the data path.** Commands go through the `Step` hook, which
   the site worker wires to `Work.Step`. Nonces, tasks and the session key live
   only in memory.
@@ -211,9 +212,9 @@ and configuring sites.
 ## Commands
 
 ```sh
-go test -race ./internal/bmcsession/... ./internal/site/sessionwork ./cmd/fleet-bmc-relay ./cmd/datumctl-metal-bmc
+go test -race ./internal/bmcsession/... ./internal/site/sessionwork ./cmd/fleet-bmc-relay ./cmd/datumctl-metal
 go build -o bin/fleet-bmc-relay ./cmd/fleet-bmc-relay
-go build -o bin/datumctl-metal-bmc ./cmd/datumctl-metal-bmc
+go build -o bin/datumctl-metal ./cmd/datumctl-metal
 ```
 
 Run a local relay with a synthetic certificate and one synthetic site token:

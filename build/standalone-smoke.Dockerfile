@@ -7,10 +7,10 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 # The session phase runs the customer's connector, and the standalone root
 # runs the BMC session relay from this image.
-RUN for command in fleet-standalone-smoke datumctl-metal-bmc fleet-bmc-relay; do \
+RUN for command in fleet-standalone-smoke datumctl-metal fleet-bmc-relay; do \
       CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/$command ./cmd/$command || exit 1; \
     done
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-COPY --from=build /out/fleet-standalone-smoke /out/datumctl-metal-bmc /out/fleet-bmc-relay /
+COPY --from=build /out/fleet-standalone-smoke /out/datumctl-metal /out/fleet-bmc-relay /
 ENTRYPOINT ["/fleet-standalone-smoke"]

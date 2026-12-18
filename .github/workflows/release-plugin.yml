@@ -1,0 +1,98 @@
+name: Release the datumctl metal plugin
+
+# Publishing a release builds the datumctl-metal plugin archives, attaches
+# them and checksums.txt to that release, and opens the pull request that
+# points the datumctl plugin catalog at the new version.
+#
+# Both jobs are in one workflow because the catalog update reads the
+# checksums.txt goreleaser uploads, and `needs:` cannot reach across
+# workflow files. goreleaser runs in append mode, so it adds its archives to
+# the release that was published by hand rather than replacing its notes.
+#
+# This workflow writes release assets, not packages, so it may run on the
+# release event; hack/validate-workflows.sh enforces that split.
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  release-plugin:
+    name: Build and attach the plugin archives
+    # A prerelease must not reach the catalog customers install from.
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      # goreleaser uploads the archives and checksums.txt to the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # goreleaser takes the version from the tag, so check out the tag
+          # itself.
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.6
+          args: release --config .goreleaser-plugin.yaml --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-plugin-index:
+    name: Open the catalog pull request
+    needs: [release-plugin]
+    runs-on: ubuntu-latest
+    # Every release updates the same open catalog pull request, so two
+    # releases close together must not write its branch at once.
+    concurrency:
+      group: plugin-index-datum-cloud-datumctl-plugins-metal-main
+      cancel-in-progress: false
+    permissions:
+      # Only to read this release's checksums.txt; the catalog pull request
+      # is pushed with the app token below.
+      contents: read
+    steps:
+      # The app token is minted in the job that uses it: a masked value
+      # handed from one job to another arrives empty.
+      - name: Mint a catalog token from the release bot app
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_APP_PRIVATE_KEY }}
+          repositories: datumctl-plugins
+          permission-contents: write
+          permission-pull-requests: write
+      # The first catalog entry is added by hand. Until it exists there is
+      # nothing to update, and the release should not fail for it.
+      - name: Check the catalog has a metal entry
+        id: entry
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          # Only a 404 means the entry is missing; any other failure fails
+          # the job rather than skip an update that should happen.
+          status=$(gh api -i repos/datum-cloud/datumctl-plugins/contents/plugins/metal.yaml 2>/dev/null | head -1 | awk '{print $2}' || true)
+          case "$status" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "::notice::The catalog has no metal entry yet; add it by hand from this release's checksums.txt."
+              echo "exists=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Could not read the catalog entry (HTTP ${status:-none})"; exit 1 ;;
+          esac
+      - name: Update the metal plugin manifest
+        if: steps.entry.outputs.exists == 'true'
+        uses: datum-cloud/actions/update-plugin-index@4319a8bf0e9ef17478a8d2f7a630f60d0c2097ca # v1.33.1
+        with:
+          index-repo: datum-cloud/datumctl-plugins
+          plugin-name: metal
+          version: ${{ github.event.release.tag_name }}
+          token: ${{ steps.app-token.outputs.token }}

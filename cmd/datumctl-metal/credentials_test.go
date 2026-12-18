@@ -13,13 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"go.datum.net/datumctl/plugin"
+
 	"go.datum.net/fleet/internal/bmcsession/connector"
 	"go.datum.net/fleet/internal/bmcsession/sessionclient"
 )
 
-// TestPluginCredentials: run by datumctl, the connector reaches the project
-// control plane datumctl selected, with a token from datumctl's credentials
-// helper for the active datumctl session.
+// TestPluginCredentials: run by datumctl, the plugin reaches the project's
+// control plane, with a token from datumctl's credentials helper for the
+// active datumctl session, and names itself in the User-Agent.
 func TestPluginCredentials(t *testing.T) {
 	dir := t.TempDir()
 	helper := filepath.Join(dir, "datumctl")
@@ -31,8 +33,8 @@ func TestPluginCredentials(t *testing.T) {
 	var created atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const want = "/apis/resourcemanager.miloapis.com/v1alpha1/projects/project-a/control-plane/apis/metal.datumapis.com/v1alpha1/namespaces/default/machinemanagementsessions"
-		if r.Method != http.MethodPost || r.URL.Path != want || r.Header.Get("Authorization") != "Bearer synthetic-token" {
-			t.Errorf("request %s %s, authorization %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		if r.Method != http.MethodPost || r.URL.Path != want || r.Header.Get("Authorization") != "Bearer synthetic-token" || !strings.HasPrefix(r.Header.Get("User-Agent"), "datumctl-metal/") {
+			t.Errorf("request %s %s, authorization %q, user agent %q", r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("User-Agent"))
 			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
@@ -49,8 +51,9 @@ func TestPluginCredentials(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(object)
 	}))
 	defer server.Close()
-	env := map[string]string{envAPIHost: server.URL, envProject: "project-a", envCredentialsHelper: helper, envSession: "session-a"}
-	config, err := credentials{Getenv: func(key string) string { return env[key] }}.restConfig()
+	t.Setenv("DATUM_CREDENTIALS_HELPER", helper)
+	t.Setenv("DATUM_SESSION", "session-a")
+	config, err := credentials{Project: "project-a", Plugin: plugin.PluginContext{APIHost: server.URL}}.restConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +79,32 @@ func TestPluginCredentials(t *testing.T) {
 }
 
 func TestPluginCredentialsNeedAProject(t *testing.T) {
-	env := map[string]string{envAPIHost: "api.example.com", envCredentialsHelper: "/bin/false"}
-	if _, err := (credentials{Getenv: func(key string) string { return env[key] }}).restConfig(); err == nil || !strings.Contains(err.Error(), "project") {
+	pc := plugin.PluginContext{APIHost: "api.example.com", CredentialsHelper: "/bin/false"}
+	if _, err := (credentials{Plugin: pc}).restConfig(); err == nil || !strings.Contains(err.Error(), "project") {
+		t.Fatalf("err = %v", err)
+	}
+	// Outside datumctl, only a named kubeconfig is used.
+	if _, err := (credentials{Project: "project-a"}).restConfig(); err == nil || !strings.Contains(err.Error(), "datumctl metal") {
 		t.Fatalf("err = %v", err)
 	}
 	// A kubeconfig flag wins over the plugin environment.
-	if _, err := (credentials{Kubeconfig: filepath.Join(t.TempDir(), "missing"), Getenv: func(key string) string { return env[key] }}).restConfig(); err == nil || !strings.Contains(err.Error(), "--kubeconfig") {
+	// --context alone would read an ambient kubeconfig.
+	t.Setenv("KUBECONFIG", writeKubeconfig(t))
+	if _, err := (credentials{Context: "lab", Project: "project-a", Plugin: pc}).restConfig(); err == nil || !strings.Contains(err.Error(), "--context needs --kubeconfig") {
+		t.Fatalf("--context alone = %v", err)
+	}
+	if _, err := (credentials{Kubeconfig: filepath.Join(t.TempDir(), "missing"), Project: "project-a", Plugin: pc}).restConfig(); err == nil || !strings.Contains(err.Error(), "--kubeconfig") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// writeKubeconfig is a valid kubeconfig with a context named lab.
+func writeKubeconfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	data := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: \"https://192.0.2.1\"}}]\nusers: [{name: u, user: {token: t}}]\ncontexts: [{name: lab, context: {cluster: c, user: u}}]\ncurrent-context: lab\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

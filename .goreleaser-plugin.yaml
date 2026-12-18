@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# The datumctl metal plugin's release archives. The release-plugin workflow
+# runs this for each published release; see
+# docs/development/bmc-management-sessions.md#the-datumctl-metal-plugin.
+version: 2
+
+project_name: datumctl-metal
+
+builds:
+  - id: datumctl-metal
+    binary: datumctl-metal
+    main: ./cmd/datumctl-metal
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      # datumctl publishes no windows/arm64 asset name; drop the combination
+      # rather than ship an archive the plugin catalog can't resolve.
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - "-s -w -X main.version=v{{.Version}}"
+
+archives:
+  - id: datumctl-metal
+    ids:
+      - datumctl-metal
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  # datumctl verifies a GitHub release install against this file.
+  name_template: "checksums.txt"
+
+release:
+  # Releases are published by hand with their own notes; add the archives
+  # to the release instead of replacing it.
+  mode: append
+  prerelease: auto
+
+changelog:
+  disable: true
