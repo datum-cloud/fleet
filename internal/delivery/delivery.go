@@ -445,7 +445,8 @@ type Courier struct {
 	Sites       *Sites
 	Namespace   string
 	// delivered are this pass's delivered assignments that carry a
-	// payload, and complete says every Device was reconciled and delivered
+	// payload, and those custody still names active but this pass could not
+	// deliver, and complete says every Device was reconciled and delivered
 	// without error, so the rest of the sites' payloads are not needed.
 	delivered []site.Assignment
 	complete  bool
@@ -468,14 +469,17 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	if kind == nil {
 		return fmt.Errorf("delivery: custody names unregistered kind %s", active.Kind)
 	}
+	running := site.Assignment{Device: state.Namespace + "/" + state.Name, Operation: active.OperationReference, Fence: active.CurrentFence()}
 	operation := kind.New()
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: active.Name}, operation); apierrors.IsNotFound(err) {
+		c.delivered = append(c.delivered, running)
 		return nil
 	} else if err != nil {
 		return err
 	}
 	status := operation.OperationStatus()
 	if status.Fence != active.Fence || status.Phase == ops.PhasePending || status.Phase.Ended() {
+		c.delivered = append(c.delivered, running)
 		return nil
 	}
 	assignment, err := Assignment(state, operation)
@@ -530,11 +534,11 @@ func (c *Courier) payload(ctx context.Context, assignment site.Assignment) (*sit
 
 // SweepPayloads tells every site that keeps payloads which assignments
 // still need one: the active operations delivered in this pass, including
-// those of Devices no site serves. It does nothing after a pass that failed
-// to reconcile or deliver any Device, so a payload an active operation
-// needs is never deleted. A
-// payload whose operation ended, was cancelled or superseded, or never got
-// a handoff, is deleted, whether or not its result was collected.
+// those of Devices no site serves, and the ones custody still names active
+// whose object is gone, recreated or not current. It does nothing after a
+// pass that failed to reconcile or deliver any Device, so a payload an
+// active operation needs is never deleted. A payload custody no longer names
+// active is deleted, whether or not its result was collected.
 func (c *Courier) SweepPayloads(ctx context.Context) error {
 	if !c.complete {
 		sweepHeld.Set(1)
