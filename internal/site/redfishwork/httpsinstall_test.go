@@ -879,7 +879,7 @@ func (r *installRun) restored() bool {
 }
 
 func TestAllocationHTTPSInstall(t *testing.T) {
-	for _, scenario := range []string{"authorized", "lost-confirmation", "delayed-close", "unknown-at-close", "replaced-at-close", "legacy-closed-journal", "missing-pin", "uncorrelated", "other-allocation", "other-device", "changed-mac", "mixed-authority", "bootstrap-secret", "sealed-input", "snapshot-seed"} {
+	for _, scenario := range []string{"authorized", "no-hostname", "lost-confirmation", "delayed-close", "unknown-at-close", "replaced-at-close", "legacy-closed-journal", "missing-pin", "uncorrelated", "other-allocation", "other-device", "changed-mac", "mixed-authority", "bootstrap-secret", "sealed-input", "snapshot-seed"} {
 		t.Run(scenario, func(t *testing.T) {
 			run := newInstallRun(t)
 			spec := run.spec
@@ -888,7 +888,10 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 			spec.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: allocation}}
 			spec.DeviceRef.Name = strings.TrimPrefix(device, "default/")
 			spec.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: mac}
+			spec.Hostname = "worker-1"
 			switch scenario {
+			case "no-hostname":
+				spec.Hostname = ""
 			case "bootstrap-secret":
 				spec.BootstrapSecretRef = &ops.BootstrapSecretReference{Name: "example-seed"}
 			case "sealed-input":
@@ -940,6 +943,14 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 				return
 			}
 			result, evidence := run.run(t)
+			if scenario == "authorized" || scenario == "no-hostname" {
+				run.endpoint.mu.Lock()
+				sent := run.endpoint.requests[run.bmc.key].Config.Hostname
+				run.endpoint.mu.Unlock()
+				if sent != spec.Hostname {
+					t.Fatalf("config hostname %q; want %q, and never the Device's name", sent, spec.Hostname)
+				}
+			}
 			if scenario == "replaced-at-close" || scenario == "unknown-at-close" {
 				if scenario == "replaced-at-close" && run.endpoint.windows[run.bmc.key].Closed {
 					t.Fatal("replacement window closed")
@@ -980,7 +991,7 @@ func TestAllocationHTTPSInstall(t *testing.T) {
 				}
 				return
 			}
-			if scenario == "authorized" || scenario == "delayed-close" || scenario == "lost-confirmation" {
+			if scenario == "authorized" || scenario == "no-hostname" || scenario == "delayed-close" || scenario == "lost-confirmation" {
 				if !slices.ContainsFunc(evidence.Steps, func(step ops.StepEvidence) bool { return step.Name == stepInstallClose }) {
 					t.Fatalf("no verified close in evidence: %+v", evidence.Steps)
 				}

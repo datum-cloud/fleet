@@ -360,8 +360,13 @@ type DeviceInstallationSpec struct {
 	// the requester, reads and seals it. An installation sets at most one of
 	// Bootstrap and BootstrapSecretRef.
 	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
-	BootInterface      string                    `json:"bootInterface"`
-	TargetDisks        []string                  `json:"targetDisks"`
+	// Hostname is the installed OS's default hostname, which bootstrap data
+	// can override. An allocation's installation carries its Machine's name,
+	// or none when that name is not a valid hostname. A staff installation
+	// that sets none uses the Device's name.
+	Hostname      string   `json:"hostname,omitempty"`
+	BootInterface string   `json:"bootInterface"`
+	TargetDisks   []string `json:"targetDisks"`
 	// BootNetwork is the provisioning address for the network boot. It is
 	// required at a site whose DHCP is synchronized and refused elsewhere.
 	// A virtual media installation never carries one.
