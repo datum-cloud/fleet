@@ -136,6 +136,27 @@ releaseCertDir: /credentials/release
 projectorCertDir: /credentials/projector
 ```
 
+A second physical site is a further cell, listed under `facilitySites`. It
+serves the Devices whose DeviceClaim installs them in one of its facilities,
+directly or through a rack in that facility. The first cell still serves every
+other Device. Each facility site needs its own hub kubeconfig.
+
+```yaml
+facilitySites:
+- cell: cell-b
+  hubKubeconfig: /credentials/hub-b/config
+  facilities: [facility-b]
+```
+
+With `facilitySites` set, the coordinator places every Device again on each
+pass, so a Device registered later reaches its site without a restart. It
+reads the DeviceClaim's placement, which is immutable, and never the Device's
+reported placement, which a manager may correct. A Device serves no site until
+the first pass that places it. A Device whose facility cannot be read, or that
+the routing would give to two sites, is served by no site, and the pass reports
+an error naming it. A cell or a facility named twice stops the manager at
+startup. BMC recovery policies apply to the Devices of every cell.
+
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,
 so a deployed file that still carries either must drop it before the manager
