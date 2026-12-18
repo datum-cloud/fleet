@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -185,6 +186,9 @@ func TestPayloadsAreSweptOnlyAfterACompletePass(t *testing.T) {
 	c := &Courier{Sites: &Sites{Sites: map[string]Site{"a": sweeping{kept: &kept}}}, delivered: delivered}
 	if err := c.SweepPayloads(context.Background()); err != nil || len(kept) != 0 {
 		t.Fatalf("swept after an incomplete pass: %v, %v", kept, err)
+	}
+	if held := testutil.ToFloat64(sweepHeld); held != 1 {
+		t.Fatalf("sweep held = %v after an incomplete pass", held)
 	}
 	c.complete = true
 	if err := c.SweepPayloads(context.Background()); err != nil || len(kept) != 1 || len(kept[0]) != 1 || kept[0][0].Operation.Name != "op-active" {

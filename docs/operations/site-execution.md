@@ -157,13 +157,27 @@ site until the first pass that places it. A Device whose DeviceClaim, Rack or
 Facility does not exist, or that the routing would give to two sites, is
 served by no site, and the pass reports an error naming it. A Device whose
 placement cannot be read in a pass keeps the site it had, and the pass reports
-the error and deletes no payload. A cell or a facility named twice stops the
-manager at startup. BMC recovery policies apply to the Devices of every cell.
+the error. A cell or a facility named twice stops the manager at startup. BMC
+recovery policies apply to the Devices of every cell.
+
+A Device that cannot be placed does not stop payload cleanup. Each pass keeps
+the payload of every active operation it delivered, including one for a
+Device no site serves, and deletes the rest at every cell. A pass that cannot
+reconcile or deliver a Device deletes no payload. Two gauges let operators
+alert on these states:
+
+| Metric | Meaning |
+| --- | --- |
+| `fleet_delivery_devices_unplaced{reason="Unroutable"}` | Devices whose DeviceClaim, Rack or Facility is missing, or that two sites claim. They stay unserved until the inventory is fixed. |
+| `fleet_delivery_devices_unplaced{reason="Unreadable"}` | Devices whose placement could not be read in the last pass. |
+| `fleet_delivery_payload_sweep_held` | 1 when the last pass deleted no payload, because it could not reconcile or deliver a Device. |
 
 A cell can still hold results for a Device it no longer serves: the Device was
 deleted, or its facility moved to another cell. The coordinator never records
-such a result. It tells the cell to forget it once custody shows it is stale,
-and reports it as outside the cell's enrollment until then.
+such a result. Once custody shows it is stale, the coordinator answers it at
+the hub, so the cell stops reporting it, whether it is a final result or the
+progress of a run. Until then it reports the result as outside the cell's
+enrollment.
 
 The file takes exactly these keys, and an unknown key stops the manager at
 startup. The `site` and `commissioning` keys of earlier versions are removed,

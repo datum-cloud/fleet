@@ -120,6 +120,11 @@ func (config *physicalSite) attach(sites *delivery.Sites, bootstrapPayloads bool
 	return nil
 }
 
+var (
+	_ delivery.Answerer       = (*coordination.Hub)(nil)
+	_ delivery.PayloadSweeper = (*coordination.Hub)(nil)
+)
+
 func (config *physicalSite) hub(kubeconfig, cell string, bootstrapPayloads bool) (*coordination.Hub, error) {
 	hub, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {

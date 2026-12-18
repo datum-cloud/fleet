@@ -2,10 +2,13 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -275,30 +278,160 @@ func TestResultsNoSiteServesAreForgottenOnceStale(t *testing.T) {
 	}
 }
 
-func TestAFailedLocateSweepsNoPayloads(t *testing.T) {
+type answeringSite struct {
+	holdingSite
+	answered *[]site.Stored
+}
+
+func (a answeringSite) Forget(ctx context.Context, stored site.Stored) error {
+	if site.Progressing(stored.Result.Phase) {
+		return nil
+	}
+	return a.holdingSite.Forget(ctx, stored)
+}
+
+func (a answeringSite) Answer(_ context.Context, stored site.Stored) error {
+	*a.answered = append(*a.answered, stored)
+	return nil
+}
+
+func movedFacilitySites(t *testing.T, holder Site) *Sites {
+	t.Helper()
+	sites := NewSites()
+	if err := sites.AttachDefault("site-a", idleSite{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sites.Attach("site-b", holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := sites.Attach("site-c", idleSite{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sites.ServeFacility("facility-b", "site-c"); err != nil {
+		t.Fatal(err)
+	}
+	reader := inventoryReader(t, facility("facility-b"), claimIn("slot-b", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-b"}}))
+	if err := sites.Locate(context.Background(), reader, []inventory.Device{placedDevice("server-1", "slot-b")}); err != nil {
+		t.Fatal(err)
+	}
+	return sites
+}
+
+func TestAStaleProgressResultIsAnswered(t *testing.T) {
+	for _, phase := range []ops.Phase{ops.PhaseDispatched, ops.PhaseVerifying, ops.PhaseSucceeded} {
+		t.Run(string(phase), func(t *testing.T) {
+			held := heldResult("server-1")
+			held.Result.Phase = phase
+			var forgot, answered []site.Stored
+			sites := movedFacilitySites(t, answeringSite{holdingSite: holdingSite{held: []site.Stored{held}, forgot: &forgot}, answered: &answered})
+			courier := Courier{Namespace: "default", Sites: sites, Coordinator: coordinator(t, endedCustody("server-1"))}
+			if err := courier.Collect(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(answered) != 1 || answered[0].Result.Phase != phase || len(forgot) != 0 {
+				t.Fatalf("answered %v and forgot %v, want the stale result answered", answered, forgot)
+			}
+		})
+	}
+}
+
+type failingForget struct{ holdingSite }
+
+func (failingForget) Forget(context.Context, site.Stored) error {
+	return errors.New("the hub refused the patch")
+}
+
+func TestStaleResultErrorsNameTheSiteAndDevice(t *testing.T) {
+	unavailable := apierrors.NewServiceUnavailable("the API server is unavailable")
 	for name, test := range map[string]struct {
-		objects []client.Object
-		swept   bool
+		holder Site
+		state  *custody.Coordinator
 	}{
-		"a pass that locates every Device sweeps":           {objects: []client.Object{facility("facility-b"), claimIn("slot-b", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-b"}})}, swept: true},
-		"a pass that cannot locate a Device sweeps nothing": {},
+		"forgetting fails": {
+			holder: failingForget{holdingSite{held: []site.Stored{heldResult("server-1")}}},
+			state:  coordinator(t, endedCustody("server-1")),
+		},
+		"custody cannot be read": {
+			holder: holdingSite{held: []site.Stored{heldResult("server-1")}, forgot: &[]site.Stored{}},
+			state: func() *custody.Coordinator {
+				state := coordinator(t)
+				state.Client = interceptor.NewClient(state.Client.(client.WithWatch), interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return unavailable
+				}})
+				return state
+			}(),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			courier := Courier{Namespace: "default", Sites: movedFacilitySites(t, test.holder), Coordinator: test.state}
+			err := courier.Collect(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "site-b") || !strings.Contains(err.Error(), "default/server-1") {
+				t.Fatalf("error = %v, want one naming site-b and default/server-1", err)
+			}
+		})
+	}
+}
+
+func installingCustody(t *testing.T, device string) []client.Object {
+	t.Helper()
+	payload := sealedFor(t, operationName)
+	reference := ops.OperationReference{Kind: "DeviceInstallation", Name: operationName}
+	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: device}, Spec: ops.DeviceCustodySpec{Fence: 3,
+		ActiveOperation: &ops.ActiveOperation{OperationReference: reference, Fence: 3, Phase: ops.PhaseDispatched}}}
+	installation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: operationName},
+		Spec:   ops.DeviceInstallationSpec{Bootstrap: &ops.SealedInput{Ref: payload.Name, Digest: payload.Spec.Digest}},
+		Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseDispatched, Admission: &ops.OperationAdmission{Fence: 3}}}
+	return []client.Object{state, installation, payload}
+}
+
+func TestAnUnplacedDeviceKeepsItsPayloadAndHoldsNoOtherSweep(t *testing.T) {
+	unavailable := apierrors.NewServiceUnavailable("the API server is unavailable")
+	for name, test := range map[string]struct {
+		claim      string
+		failure    error
+		unreadable float64
+		unroutable float64
+	}{
+		"a deleted claim":              {claim: "slot-absent", unroutable: 1},
+		"a Device routed to two sites": {claim: "slot-c", unroutable: 1},
+		"an unreadable claim":          {claim: "slot-b2", failure: unavailable, unreadable: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, inventory.AddToScheme, metal.AddToScheme, ops.AddToScheme} {
 				if err := add(scheme); err != nil {
 					t.Fatal(err)
 				}
 			}
-			device := placedDevice("server-1", "slot-b")
-			api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(test.objects, &device)...).Build()
-			var kept [][]site.Assignment
+			placed, unplaced := placedDevice("server-1", "slot-b"), placedDevice("server-2", test.claim)
+			objects := append(installingCustody(t, "server-2"), &placed, &unplaced, facility("facility-b"), facility("facility-c"),
+				claimIn("slot-b", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-b"}}),
+				claimIn("slot-b2", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-b"}}),
+				claimIn("slot-c", inventory.Placement{Scope: "Facility", FacilityRef: &inventory.LocalReference{Name: "facility-c"}}))
+			api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, api client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+				if _, claim := object.(*inventory.DeviceClaim); claim && test.failure != nil && key.Name == test.claim {
+					return test.failure
+				}
+				return api.Get(ctx, key, object, opts...)
+			}}).Build()
+			kept := map[string]*[][]site.Assignment{}
 			sites := NewSites()
-			if err := sites.Attach("site-b", sweeping{siteWith: siteWith{Site: idleSite{}}, kept: &kept}); err != nil {
-				t.Fatal(err)
+			for _, cell := range []string{"site-b", "site-c"} {
+				kept[cell] = &[][]site.Assignment{}
+				if err := sites.Attach(cell, sweeping{siteWith: siteWith{Site: idleSite{}}, kept: kept[cell]}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := sites.ServeFacility("facility-b", "site-b"); err != nil {
-				t.Fatal(err)
+			for facility, cell := range map[string]string{"facility-b": "site-b", "facility-c": "site-c"} {
+				if err := sites.ServeFacility(facility, cell); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.claim == "slot-c" {
+				if err := sites.Route("server-2", "site-b"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			registry, err := custody.DefaultRegistry()
 			if err != nil {
@@ -306,9 +439,29 @@ func TestAFailedLocateSweepsNoPayloads(t *testing.T) {
 			}
 			state := &custody.Coordinator{Client: api, Registry: registry, Sites: sites, Config: custody.Config{Namespace: "default"}}
 			loop := Loop{Client: api, Coordinator: state, Namespace: "default", Courier: &Courier{Client: api, Registry: registry, Coordinator: state, Sites: sites, Namespace: "default"}}
-			err = loop.Pass(context.Background())
-			if test.swept != (len(kept) == 1) {
-				t.Fatalf("swept %v after a pass that returned %v", kept, err)
+			passErr := loop.Pass(ctx)
+			if passErr == nil {
+				t.Fatal("a Device that cannot be placed was not reported")
+			}
+			if got := sites.Serving(&unplaced); len(got) != 0 {
+				t.Fatalf("an unplaced Device is served by %v", got)
+			}
+			for cell, sweeps := range kept {
+				if len(*sweeps) != 1 {
+					t.Fatalf("%s swept %d times after a pass that returned %v", cell, len(*sweeps), passErr)
+				}
+				if keep := (*sweeps)[0]; len(keep) != 1 || keep[0].Device != "default/server-2" || keep[0].Operation.Name != operationName {
+					t.Fatalf("%s kept %+v, want the unplaced Device's active payload", cell, keep)
+				}
+			}
+			if got := testutil.ToFloat64(unplacedDevices.WithLabelValues(placementUnreadable)); got != test.unreadable {
+				t.Fatalf("unreadable placements = %v, want %v", got, test.unreadable)
+			}
+			if got := testutil.ToFloat64(unplacedDevices.WithLabelValues(placementUnroutable)); got != test.unroutable {
+				t.Fatalf("unroutable placements = %v, want %v", got, test.unroutable)
+			}
+			if got := testutil.ToFloat64(sweepHeld); got != 0 {
+				t.Fatalf("sweep held = %v after a complete pass", got)
 			}
 		})
 	}
