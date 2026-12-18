@@ -160,6 +160,8 @@ func TestInstallerConflictRoundTrips(t *testing.T) {
 	conflict := httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "nvme1n1p2", Serial: "S5XXNA0R999999", UUID: "5e2f9a10-1111-4222-8333-944455556666", Type: "btrfs"}
 	for _, installer := range []httpsboot.InstallerStatus{
 		{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: conflict},
+		{State: httpsboot.InstallerFailed, Code: "target-disk-member", Conflict: httpsboot.DiskConflict{Target: "nvme0n1p2", Device: "vda", Reason: httpsboot.ConflictNoCapacity}},
+		{State: httpsboot.InstallerWritten, Overwritten: []httpsboot.OverwrittenMember{{Device: "nvme0n1p2", Type: "linux_raid_member", UUID: "ab", PartnerAbsent: true}}},
 		{State: httpsboot.InstallerFailed, Code: "target-disk-member"},
 	} {
 		window := storetest.Window("a", "default/one", "aa:aa:aa:aa:aa:01")

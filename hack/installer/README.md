@@ -109,7 +109,8 @@ In order, and before anything is written:
    A plain filesystem or swap, such as a previous OS install, is
    overwritten. A refusal's failed status names the member device, the
    target's serial, the member's type and its UUID when blkid reports one,
-   so the operation's message says which partition is in the way.
+   so the operation's message says which partition is in the way. A refusal
+   over another device names that device and the reason.
 
    An old OS with `/` on LVM, or mirrored with mdadm, leaves
    `LVM2_member` or `linux_raid_member` on the target. The installer reads
@@ -152,7 +153,9 @@ In order, and before anything is written:
      unless `wipefs --no-act` and `blkid -p` find nothing on the other
      devices but partition tables, plain filesystems, swap, and physical
      volumes that belong to no volume group, since a missing partner could
-     sit inside anything else. A device with no signature is accepted; the
+     sit inside anything else. Another disk of any kind that reports no
+     capacity, unless it is removable, USB, optical or an unused virtual
+     device, refuses too. A device with no signature is accepted; the
      [operations guide](../../docs/operations/https-install.md) lists what
      that leaves unseen. A physical volume whose volume group's metadata is on no
      visible device is still refused: with no metadata, the installer
@@ -185,7 +188,7 @@ In order, and before anything is written:
    installer zeroes each stale member's LVM label sector or md superblock,
    then writes the image, so nothing past the image's end still reads as
    a member. The `written` status lists the overwritten members (device,
-   type, UUID and volume group), the `BootWindow` and the installation's
+   type, UUID, volume group, and whether its partners were absent), the `BootWindow` and the installation's
    evidence keep them, and the console log names each one.
 
    The whole disk and each partition sysfs lists are probed one by one

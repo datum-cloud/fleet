@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -226,11 +227,53 @@ var errStatusRefused = errors.New("the endpoint refused the status")
 
 var errStatusConflict = errors.New("the endpoint holds a final state or an accepted report")
 
+// postDetailed posts the first of statuses the endpoint takes. They say the
+// same thing with less and less detail, so an endpoint that does not know a
+// detail still learns how the install ended.
+func (in *Installer) postDetailed(ctx context.Context, client *http.Client, statusURL string, statuses []httpsboot.InstallerStatus, policy retryPolicy) error {
+	var err error
+	for _, status := range statuses {
+		err = in.postStatus(ctx, client, statusURL, status, policy)
+		if !errors.Is(err, errStatusRefused) || errors.Is(err, errStatusConflict) {
+			return err
+		}
+	}
+	return err
+}
+
+func lessDetail(statuses []httpsboot.InstallerStatus, next httpsboot.InstallerStatus) []httpsboot.InstallerStatus {
+	if next.Equal(statuses[len(statuses)-1]) {
+		return statuses
+	}
+	return append(statuses, next)
+}
+
+func failedStatuses(code string, conflict httpsboot.DiskConflict) []httpsboot.InstallerStatus {
+	status := httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: conflict}
+	statuses := []httpsboot.InstallerStatus{status}
+	if status.Conflict.Reason = ""; status.Conflict.ValidateFor(code) == nil {
+		statuses = lessDetail(statuses, status)
+	}
+	status.Conflict = httpsboot.DiskConflict{}
+	return lessDetail(statuses, status)
+}
+
+func writtenStatuses(status httpsboot.InstallerStatus) []httpsboot.InstallerStatus {
+	statuses := []httpsboot.InstallerStatus{status}
+	status.Overwritten = slices.Clone(status.Overwritten)
+	for i := range status.Overwritten {
+		status.Overwritten[i].PartnerAbsent = false
+	}
+	statuses = lessDetail(statuses, status)
+	status.Overwritten = nil
+	return lessDetail(statuses, status)
+}
+
 // postStatus posts the installer's state under policy. It retries only
 // when no answer arrived or the endpoint answered 408, 429 or 5xx.
 func (in *Installer) postStatus(ctx context.Context, client *http.Client, statusURL string, status httpsboot.InstallerStatus, policy retryPolicy) error {
 	if err := status.Validate(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errStatusRefused, err)
 	}
 	body, err := json.Marshal(status)
 	if err != nil {

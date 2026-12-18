@@ -425,7 +425,7 @@ func otherDevices(sys fs.FS, target disk) ([]string, error) {
 		names = append(names, name)
 		children, err := fs.ReadDir(sys, path.Join("sys/block", name))
 		if err != nil {
-			return nil, err
+			return nil, &deviceError{name: name, err: err}
 		}
 		for _, child := range children {
 			if rest, ok := strings.CutPrefix(child.Name(), name); ok && child.IsDir() && otherPartition.MatchString(rest) {
@@ -456,7 +456,7 @@ type stalePlan struct {
 	otherNames     []string
 	others         []traced
 	members        []staleMember
-	acceptedAbsent *staleMember
+	acceptedAbsent []httpsboot.OverwrittenMember
 }
 
 func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartners bool) (*stalePlan, error) {
@@ -481,15 +481,15 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartner
 	}
 	var err error
 	if plan.disks, err = nvmeDisks(sys); err != nil {
-		return nil, refuse(CodeDiskProbe, err)
+		return nil, refuseProbe(target.Name, err)
 	}
 	if plan.otherNames, err = otherDevices(sys, target); err != nil {
-		return nil, refuse(CodeDiskProbe, err)
+		return nil, refuseProbe(target.Name, err)
 	}
 	for _, name := range plan.otherNames {
 		found, err := traceDevice(sys, name)
 		if err != nil {
-			return nil, refuse(CodeDiskProbe, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
+			return nil, plan.unreadable(name, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
 		}
 		if found.lvm != nil || found.md != nil || found.layer != "" {
 			plan.others = append(plan.others, found)
@@ -501,8 +501,12 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartner
 	if err := plan.traceLVM(); err != nil {
 		return nil, err
 	}
+	plan.markAccepted()
 	if len(plan.members) > httpsboot.MaxOverwrittenMembers {
-		return nil, refuse(CodeDiskMember, fmt.Errorf("the target holds %d stale LVM and md members; the installer records at most %d", len(plan.members), httpsboot.MaxOverwrittenMembers))
+		first := plan.members[0]
+		return nil, &Refusal{Code: CodeDiskMember,
+			Conflict: validConflict(httpsboot.DiskConflict{Target: first.Device, Device: first.Device, Serial: target.Serial, UUID: first.UUID, Type: first.Type, Reason: httpsboot.ConflictTooManyMembers}),
+			Err:      fmt.Errorf("the target holds %d stale LVM and md members; the installer records at most %d", len(plan.members), httpsboot.MaxOverwrittenMembers)}
 	}
 	status := httpsboot.InstallerStatus{State: httpsboot.InstallerWritten, Overwritten: overwritten(plan.members)}
 	if err := status.Validate(); err != nil {
@@ -512,7 +516,7 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartner
 }
 
 func untraceable(target disk, name, kind, uuid string, err error) error {
-	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind}),
+	return &Refusal{Code: CodeDiskMember, Conflict: validConflict(httpsboot.DiskConflict{Target: name, Device: name, Serial: target.Serial, UUID: uuid, Type: kind, Reason: httpsboot.ConflictUntraceable}),
 		Err: fmt.Errorf("%s (disk serial %s) is a %s%s and %w, so the installer cannot tell whether every member of its volume is on the target; erasing it could damage the volume or array it belongs to", name, target.Serial, kind, withUUID(uuid), err)}
 }
 
@@ -525,6 +529,10 @@ func (p *stalePlan) serial(name string) string {
 	return ""
 }
 
+func (p *stalePlan) unreadable(name string, err error) error {
+	return refuseProbe(p.target.Name, &deviceError{name: name, serial: p.serial(name), err: err})
+}
+
 func (p *stalePlan) reaches(member, kind, uuid, volume, other, otherUUID string) error {
 	serial := p.serial(other)
 	where := other
@@ -532,13 +540,13 @@ func (p *stalePlan) reaches(member, kind, uuid, volume, other, otherUUID string)
 		where += " (NVMe serial " + serial + ")"
 	}
 	return &Refusal{Code: CodeDiskMember,
-		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: other, Serial: serial, UUID: otherUUID, Type: kind}),
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: other, Serial: serial, UUID: otherUUID, Type: kind, Reason: httpsboot.ConflictPartnerVisible}),
 		Err:      fmt.Errorf("%s is a %s with UUID %s of %s, which also has a member on %s; erasing it would damage %s", member, kind, uuid, volume, where, volume)}
 }
 
 func (p *stalePlan) incomplete(member, kind, uuid, volume, missing string) error {
 	return &Refusal{Code: CodeDiskMember,
-		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: member, Serial: p.target.Serial, UUID: uuid, Type: kind}),
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: member, Serial: p.target.Serial, UUID: uuid, Type: kind, Reason: httpsboot.ConflictPartnerAbsent}),
 		Err:      fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of %s, and %s on no other disk the installer can see; it overwrites only volumes with every member on the target", member, p.target.Serial, kind, uuid, volume, missing)}
 }
 
@@ -549,9 +557,29 @@ func (p *stalePlan) absent(member, kind, uuid, volume, missing string) error {
 }
 
 func (p *stalePlan) accept(name, kind, uuid, volume string) {
-	if p.acceptedAbsent == nil {
-		p.acceptedAbsent = &staleMember{OverwrittenMember: httpsboot.OverwrittenMember{Device: name, Type: kind, UUID: uuid, Volume: volume}}
+	if !slices.ContainsFunc(p.acceptedAbsent, func(m httpsboot.OverwrittenMember) bool { return m.Device == name }) {
+		p.acceptedAbsent = append(p.acceptedAbsent, httpsboot.OverwrittenMember{Device: name, Type: kind, UUID: uuid, Volume: volume, PartnerAbsent: true})
 	}
+}
+
+// markAccepted makes each accepted device's record the member whose partner
+// is absent. A whole array can hold a physical volume whose volume group is
+// not whole, and a device has one record.
+func (p *stalePlan) markAccepted() {
+	for _, accepted := range p.acceptedAbsent {
+		for i := range p.members {
+			if p.members[i].Device == accepted.Device {
+				p.members[i].OverwrittenMember = accepted
+			}
+		}
+	}
+}
+
+func volumeOf(member httpsboot.OverwrittenMember) string {
+	if member.Volume != "" {
+		return "volume group " + member.Volume
+	}
+	return "md array " + member.UUID
 }
 
 func (p *stalePlan) onlyAbsentRolesMissing(uuid string, members []traced, events uint64, raidDisks int) error {
@@ -560,7 +588,7 @@ func (p *stalePlan) onlyAbsentRolesMissing(uuid string, members []traced, events
 			continue
 		}
 		return &Refusal{Code: CodeDiskMember,
-			Conflict: validConflict(httpsboot.DiskConflict{Target: member.name, Device: member.name, Serial: p.target.Serial, UUID: uuid, Type: typeMD}),
+			Conflict: validConflict(httpsboot.DiskConflict{Target: member.name, Device: member.name, Serial: p.target.Serial, UUID: uuid, Type: typeMD, Reason: httpsboot.ConflictNotNewest}),
 			Err: fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of md array %s that holds no active role in the array's newest generation, event count %d, so a member the array is missing may be on the target; overwriteMembersWithAbsentPartners covers only members on no disk the installer can see",
 				member.name, p.target.Serial, typeMD, uuid, uuid, events)}
 	}
@@ -573,15 +601,10 @@ var (
 )
 
 func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned []probedDevice) error {
-	if p.acceptedAbsent == nil {
+	if len(p.acceptedAbsent) == 0 {
 		return nil
 	}
-	for _, d := range p.disks {
-		if d.Name != p.target.Name && d.SizeBytes == 0 {
-			return p.noCapacity(d.Name)
-		}
-	}
-	if err := p.checkSCSICapacity(); err != nil {
+	if err := p.checkCapacity(); err != nil {
 		return err
 	}
 	orphans := map[string]bool{}
@@ -592,7 +615,7 @@ func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned
 		case other.layer != "":
 			return p.untracedLayer(other.name, other.layer, "")
 		case other.lvm.mdas == 0 || other.lvm.orphaned != other.lvm.mdas:
-			return p.mayHide(other.name, typeLVM, dashedPV(other.lvm.id), "is a physical volume that is not known to be outside a volume group, and the installer cannot trace through logical volumes")
+			return p.mayHide(other.name, typeLVM, dashedPV(other.lvm.id), httpsboot.ConflictMayHidePartner, "is a physical volume that is not known to be outside a volume group, and the installer cannot trace through logical volumes")
 		}
 		orphans[other.name] = true
 	}
@@ -615,40 +638,37 @@ func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned
 }
 
 var (
-	scsiDisk = regexp.MustCompile(`^sd[a-z]+$`)
-	usbBus   = regexp.MustCompile(`/usb[0-9]+/`)
+	emptyBlock = regexp.MustCompile(`^(loop|nbd|ram|zram|sr)[0-9]+$`)
+	usbBus     = regexp.MustCompile(`/usb[0-9]+/`)
 )
 
-func (p *stalePlan) checkSCSICapacity() error {
+func (p *stalePlan) checkCapacity() error {
 	entries, err := fs.ReadDir(p.sys, "sys/block")
 	if err != nil {
 		return refuse(CodeDiskProbe, err)
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !scsiDisk.MatchString(name) {
+		if name == p.target.Name || hiddenNVMePath.MatchString(name) || emptyBlock.MatchString(name) {
 			continue
 		}
 		dir := path.Join("sys/block", name)
-		if size, err := readInt(p.sys, path.Join(dir, "size")); err == nil && size > 0 {
+		size, err := readInt(p.sys, path.Join(dir, "size"))
+		if err != nil {
+			return p.mayHide(name, "", "", httpsboot.ConflictUnreadable, "has no readable size")
+		}
+		if size > 0 {
 			continue
 		}
 		if removable, err := readTrimmed(p.sys, path.Join(dir, "removable")); err == nil && removable == "1" {
 			continue
 		}
-		device, err := fs.ReadLink(p.sys, dir)
-		if err != nil {
-			return refuse(CodeDiskProbe, fmt.Errorf("find the bus of %s, which reports no capacity: %w", name, err))
+		if device, err := fs.ReadLink(p.sys, dir); err == nil && usbBus.MatchString(device) {
+			continue
 		}
-		if !usbBus.MatchString(device) {
-			return p.noCapacity(name)
-		}
+		return p.mayHide(name, "", "", httpsboot.ConflictNoCapacity, "reports no capacity, so the installer cannot read it")
 	}
 	return nil
-}
-
-func (p *stalePlan) noCapacity(name string) error {
-	return p.mayHide(name, "", "", "reports no capacity, so the installer cannot read it")
 }
 
 func plainContent(kind string, orphan bool) bool {
@@ -659,7 +679,7 @@ func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orp
 	dev := "/dev/" + name
 	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
 	if err != nil {
-		return refuse(CodeDiskProbe, fmt.Errorf("list the signatures of %s: %w", name, err))
+		return p.unreadable(name, fmt.Errorf("list the signatures of %s: %w", name, err))
 	}
 	kinds := strings.Fields(string(out))
 	uuid := ""
@@ -669,7 +689,7 @@ func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orp
 	case err == nil:
 		records, err := parseExport(out)
 		if err != nil || len(records) != 1 {
-			return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s printed %d records: %w", dev, len(records), errors.Join(err, errors.New("want exactly one"))))
+			return p.unreadable(name, fmt.Errorf("blkid -p %s printed %d records: %w", dev, len(records), errors.Join(err, errors.New("want exactly one"))))
 		}
 		uuid = records[0].Values["UUID"]
 		for _, key := range []string{"TYPE", "SEC_TYPE", "PTTYPE"} {
@@ -679,7 +699,7 @@ func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orp
 		}
 	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
 	default:
-		return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s: %w", dev, err))
+		return p.unreadable(name, fmt.Errorf("blkid -p %s: %w", dev, err))
 	}
 	table := false
 	for _, kind := range kinds {
@@ -695,26 +715,26 @@ func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orp
 		_, err := fs.Stat(p.sys, path.Join("sys/block", name, other))
 		return err == nil
 	}) {
-		return p.mayHide(name, "", "", "has a partition table but no partition the kernel shows")
+		return p.mayHide(name, "", "", httpsboot.ConflictPartitionsHidden, "has a partition table but no partition the kernel shows")
 	}
 	return nil
 }
 
 func (p *stalePlan) untracedLayer(other, kind, uuid string) error {
-	return p.mayHide(other, kind, uuid, "holds a "+kind+withUUID(uuid)+" the installer cannot trace through")
+	return p.mayHide(other, kind, uuid, httpsboot.ConflictMayHidePartner, "holds a "+kind+withUUID(uuid)+" the installer cannot trace through")
 }
 
-func (p *stalePlan) mayHide(other, kind, uuid, why string) error {
-	member := p.acceptedAbsent
+func (p *stalePlan) mayHide(other, kind, uuid, reason, why string) error {
+	member := p.acceptedAbsent[0]
 	serial := p.serial(other)
 	where := other
 	if serial != "" {
 		where += " (NVMe serial " + serial + ")"
 	}
 	return &Refusal{Code: CodeDiskMember,
-		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: uuid, Type: kind}),
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: uuid, Type: kind, Reason: reason}),
 		Err: fmt.Errorf("%s is a %s with UUID %s of %s whose missing members are on no disk the installer can see, but %s %s, so a missing member may sit inside it; overwriteMembersWithAbsentPartners applies only when every other disk holds nothing but partitions, plain filesystems and space without a signature",
-			member.Device, member.Type, member.UUID, member.Volume, where, why)}
+			member.Device, member.Type, member.UUID, volumeOf(member), where, why)}
 }
 
 func (p *stalePlan) traceLVM() error {
@@ -782,7 +802,7 @@ func (p *stalePlan) traceLVM() error {
 					return p.reaches(found.name, typeLVM, uuid, "volume group "+vg.name, other, dashedPV(member))
 				}
 				if p.absentPartners {
-					p.accept(found.name, typeLVM, uuid, "volume group "+vg.name)
+					p.accept(found.name, typeLVM, uuid, vg.name)
 					continue
 				}
 				return p.absent(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
@@ -790,7 +810,7 @@ func (p *stalePlan) traceLVM() error {
 		}
 		start, err := partitionStart(p.sys, p.target, found.name)
 		if err != nil {
-			return refuse(CodeDiskProbe, fmt.Errorf("the start of %s: %w", found.name, err))
+			return p.unreadable(found.name, fmt.Errorf("the start of %s: %w", found.name, err))
 		}
 		p.add(found.name, typeLVM, uuid, volume, span{offset: start + pv.base + pv.label, length: sectorBytes})
 	}
@@ -846,7 +866,9 @@ func (p *stalePlan) traceMD() error {
 			if err := p.onlyAbsentRolesMissing(uuid, a.members, a.events, a.raidDisks); err != nil {
 				return err
 			}
-			p.accept(first, typeMD, uuid, "md array "+uuid)
+			for _, member := range a.members {
+				p.accept(member.name, typeMD, uuid, "")
+			}
 		}
 		if a.raidDisks <= 0 || (active < a.raidDisks && !p.absentPartners) {
 			counted := fmt.Sprintf("%d of its %d members are on the target", active, a.raidDisks)
@@ -861,7 +883,7 @@ func (p *stalePlan) traceMD() error {
 		for _, member := range a.members {
 			start, err := partitionStart(p.sys, p.target, member.name)
 			if err != nil {
-				return refuse(CodeDiskProbe, fmt.Errorf("the start of %s: %w", member.name, err))
+				return p.unreadable(member.name, fmt.Errorf("the start of %s: %w", member.name, err))
 			}
 			p.add(member.name, typeMD, uuid, "", span{offset: start + member.md.offset, length: mdSuperBytes})
 		}

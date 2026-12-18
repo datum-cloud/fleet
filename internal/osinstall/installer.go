@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"path"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -141,7 +142,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err := in.install(ctx, config, bootMAC); err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
-		if postErr := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerFailed, Code: code, Conflict: RefusalConflict(err)}, shortRetry); postErr != nil {
+		if postErr := in.postDetailed(ctx, client, config.Status.URL, failedStatuses(code, RefusalConflict(err)), shortRetry); postErr != nil {
 			in.logf("post failed status: %v", postErr)
 		}
 		return err
@@ -150,7 +151,7 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if config.Bootstrap != nil {
 		written.Bootstrap = config.Bootstrap.Digest
 	}
-	if err := in.postStatus(ctx, client, config.Status.URL, written, writtenRetry); err != nil {
+	if err := in.postDetailed(ctx, client, config.Status.URL, writtenStatuses(written), writtenRetry); err != nil {
 		if errors.Is(err, errStatusConflict) {
 			in.logf("operation %s: written, but the endpoint already holds a final state or the installed OS's report; leaving the disk as written: %v", config.Operation, err)
 			return refuse(CodeWrittenConflict, err)
@@ -209,6 +210,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return refuse(CodeEFIVars, err)
 	}
 	in.efiBefore = efiBefore
+	in.logDisks()
 	target, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk)
 	if err != nil {
 		return err
@@ -236,7 +238,11 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return err
 	}
 	for _, member := range stale {
-		in.logf("overwriting stale %s %s, UUID %s%s, with every member on the target", member.Type, member.Device, member.UUID, ofVolume(member.Volume))
+		where := "with every member on the target"
+		if member.PartnerAbsent {
+			where = "with other members on no disk the installer can see"
+		}
+		in.logf("overwriting stale %s %s, UUID %s%s, %s", member.Type, member.Device, member.UUID, ofVolume(member.Volume), where)
 	}
 	if err := in.writeImage(ctx, image, target, config.Image.Digest, stale); err != nil {
 		return err
@@ -256,6 +262,32 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	}
 	in.Host.Sync()
 	return nil
+}
+
+// logDisks prints every disk the kernel shows, for staff to compare with the
+// BMC's drive list.
+func (in *Installer) logDisks() {
+	entries, err := fs.ReadDir(in.Sys, "sys/block")
+	if err != nil {
+		in.logf("list the disks: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if hiddenNVMePath.MatchString(name) || emptyBlock.MatchString(name) {
+			continue
+		}
+		dir := path.Join("sys/block", name)
+		serial, err := readTrimmed(in.Sys, path.Join(dir, "device/serial"))
+		if err != nil {
+			serial = "unknown"
+		}
+		size := "unknown size"
+		if sectors, err := readInt(in.Sys, path.Join(dir, "size")); err == nil {
+			size = fmt.Sprintf("%d bytes", sectors*sectorBytes)
+		}
+		in.logf("disk %s, serial %s, %s", name, serial, size)
+	}
 }
 
 // disarmAfter disarms the written disk and returns cause, noting in it a

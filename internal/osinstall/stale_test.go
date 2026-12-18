@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -295,7 +296,7 @@ func TestArrayReachingAnotherDiskIsRefused(t *testing.T) {
 		err := f.run()
 		f.assertFailed(err, CodeDiskMember)
 		f.assertNoWrite()
-		want := httpsboot.DiskConflict{Target: "nvme0n1p3", Device: "nvme1n1p2", Serial: otherSerial, UUID: arrayUUID, Type: "linux_raid_member"}
+		want := httpsboot.DiskConflict{Target: "nvme0n1p3", Device: "nvme1n1p2", Serial: otherSerial, UUID: arrayUUID, Type: "linux_raid_member", Reason: httpsboot.ConflictPartnerVisible}
 		if f.statuses[1].Conflict != want {
 			t.Fatalf("conflict %+v; want %+v", f.statuses[1].Conflict, want)
 		}
@@ -381,7 +382,7 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 		{"an md member with no other member visible, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
 			f.seedTarget(p3)
-			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}}
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID, PartnerAbsent: true}}
 		}, nil},
 		{"an md member from an older generation on the target, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 0, 40))
@@ -397,7 +398,7 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 			p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 0, 40))
 			p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberAt(arrayUUID, 3, 1, 40))
 			f.seedTarget(p3, p4)
-			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}, {Device: p4, Type: "linux_raid_member", UUID: arrayUUID}}
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID, PartnerAbsent: true}, {Device: p4, Type: "linux_raid_member", UUID: arrayUUID, PartnerAbsent: true}}
 		}, nil},
 		{"a physical volume whose partner may be inside md on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
@@ -525,7 +526,7 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 			f.sys["sys/block/nvme1n1/nvme1n1p3/partition"] = &fstest.MapFile{Data: []byte("3\n")}
 			f.sys["dev/nvme1n1p3"] = &fstest.MapFile{Data: make([]byte, partBytes)}
 			f.otherSignature("nvme1n1p3", "ext4")
-			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID}}
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "linux_raid_member", UUID: arrayUUID, PartnerAbsent: true}}
 		}, nil},
 		{"an md member with a live member on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
@@ -539,7 +540,7 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 		{"a physical volume whose partner is on no visible disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			p3 := f.targetPartition(3, "LVM2_member", dashedPV(pvA), lvmPVBytes(pvA, vgText("vg0", pvA, pvC)))
 			f.seedTarget(p3)
-			return []httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0"}}
+			return []httpsboot.OverwrittenMember{{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0", PartnerAbsent: true}}
 		}, nil},
 		{"a physical volume whose partner is on another disk, opted in", true, func(f *fixture) []httpsboot.OverwrittenMember {
 			text := vgText("vg0", pvA, pvB, pvC)
@@ -580,6 +581,9 @@ func TestAbsentPartnersAreOverwrittenOnlyWithTheOptIn(t *testing.T) {
 			f.assertFailed(err, CodeDiskMember)
 			f.assertNoWrite()
 			f.assertNoDownload()
+			if posted := f.statuses[1].Conflict; posted.Device == "" || posted.Reason == "" || !strings.Contains(err.Error(), posted.Device) {
+				t.Errorf("posted conflict %+v for %v; want the device and why", posted, err)
+			}
 			for _, want := range c.refused {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("%v does not name %q", err, want)
@@ -767,9 +771,10 @@ func TestAMemberOnlyWipefsListsIsRefusedWithTheFullConflict(t *testing.T) {
 		name string
 		kind string
 		data []byte
+		why  string
 	}{
-		{"an untraceable member type", "zfs_member", nil},
-		{"a stale md member whose array reaches no visible disk", "linux_raid_member", mdMemberBytes(arrayUUID, 2, 0)},
+		{"an untraceable member type", "zfs_member", nil, ""},
+		{"a stale md member whose array reaches no visible disk", "linux_raid_member", mdMemberBytes(arrayUUID, 2, 0), httpsboot.ConflictPartnerAbsent},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -780,7 +785,7 @@ func TestAMemberOnlyWipefsListsIsRefusedWithTheFullConflict(t *testing.T) {
 			f.runner.blkid = strings.ReplaceAll(f.runner.blkid, "TYPE="+c.kind, "TYPE=ext4")
 			f.assertFailed(f.run(), CodeDiskMember)
 			f.assertNoWrite()
-			want := httpsboot.DiskConflict{Target: name, Device: name, Serial: targetSerial, UUID: arrayUUID, Type: c.kind}
+			want := httpsboot.DiskConflict{Target: name, Device: name, Serial: targetSerial, UUID: arrayUUID, Type: c.kind, Reason: c.why}
 			if got := f.statuses[1].Conflict; got != want {
 				t.Fatalf("posted conflict %+v; want %+v", got, want)
 			}
@@ -814,6 +819,9 @@ func TestAnotherDiskThatCannotBeProbedRefusesOnlyTheOptIn(t *testing.T) {
 				err := f.run()
 				if optIn {
 					f.assertFailed(err, CodeDiskProbe)
+					if got, want := f.statuses[1].Conflict, (httpsboot.DiskConflict{Target: "nvme0n1", Device: "nvme1n1", Serial: otherSerial, Reason: httpsboot.ConflictUnreadable}); got != want {
+						t.Fatalf("posted conflict %+v; want %+v", got, want)
+					}
 					f.assertNoWrite()
 					return
 				}
@@ -831,6 +839,11 @@ func TestAnEmptyDeviceRefusesTheOptInOnlyWhenItIsAFixedDisk(t *testing.T) {
 		refused                      bool
 	}{
 		{"a fixed disk", "sda", sataPath, "0", true},
+		{"a fixed virtio disk", "vda", "pci0000:00/0000:00:05.0/virtio2", "0", true},
+		{"a fixed Xen disk", "xvda", "vbd-51712", "0", true},
+		{"a soldered flash disk", "mmcblk0", "platform/mmc_host/mmc0/mmc0:0001", "0", true},
+		{"a disk of an unknown kind", "exampledisk0", "virtual", "0", true},
+		{"an NVMe disk", "nvme2n1", "", "", true},
 		{"a removable disk", "sda", sataPath, "1", false},
 		{"a USB disk that does not say it is removable", "sda", usbPath, "0", false},
 		{"BMC virtual media", "sda", usbPath, "1", false},
@@ -843,7 +856,11 @@ func TestAnEmptyDeviceRefusesTheOptInOnlyWhenItIsAFixedDisk(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, opted in %v", tc.name, optIn), func(t *testing.T) {
 				f := newFixture(t)
 				f.config.TargetDisk.OverwriteMembersWithAbsentPartners = optIn
-				f.emptyDevice(tc.device, tc.bus, tc.removable)
+				if tc.device == "nvme2n1" {
+					nvme(f.sys, tc.device, "EXAMPLE-EMPTY", 0, 512)
+				} else {
+					f.emptyDevice(tc.device, tc.bus, tc.removable)
+				}
 				members := []string{f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))}
 				if !optIn {
 					members = append(members, f.targetPartition(4, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 1)))
@@ -855,8 +872,11 @@ func TestAnEmptyDeviceRefusesTheOptInOnlyWhenItIsAFixedDisk(t *testing.T) {
 				if optIn && tc.refused {
 					f.assertFailed(err, CodeDiskMember)
 					f.assertNoWrite()
-					if !strings.Contains(err.Error(), tc.device+" reports no capacity") {
+					if !strings.Contains(err.Error(), tc.device) || !strings.Contains(err.Error(), "reports no capacity") {
 						t.Fatalf("%v does not name the empty disk", err)
+					}
+					if got := f.statuses[1].Conflict; got.Device != tc.device || got.Reason != httpsboot.ConflictNoCapacity {
+						t.Fatalf("posted conflict %+v; want %s and its reason", got, tc.device)
 					}
 					return
 				}
@@ -865,5 +885,141 @@ func TestAnEmptyDeviceRefusesTheOptInOnlyWhenItIsAFixedDisk(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestADiskWhoseSizeCannotBeReadRefusesTheOptIn(t *testing.T) {
+	for name, size := range map[string]*fstest.MapFile{"missing": nil, "not a number": {Data: []byte("?\n")}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.config.TargetDisk.OverwriteMembersWithAbsentPartners = true
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+			f.emptyDevice("vda", "virtio0", "1")
+			delete(f.sys, "sys/devices/virtio0/block/vda/size")
+			if size != nil {
+				f.sys["sys/devices/virtio0/block/vda/size"] = size
+			}
+			f.assertFailed(f.run(), CodeDiskMember)
+			f.assertNoWrite()
+			if got, want := f.statuses[1].Conflict, (httpsboot.DiskConflict{Target: "nvme0n1p3", Device: "vda", Reason: httpsboot.ConflictUnreadable}); got != want {
+				t.Fatalf("posted conflict %+v; want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnAbsentPartnerInsideAWholeArrayIsMarkedOnEveryLeg(t *testing.T) {
+	f := newFixture(t)
+	f.config.TargetDisk.OverwriteMembersWithAbsentPartners = true
+	pv := lvmPVBytes(pvA, vgText("vg0", pvA, pvC))
+	p3 := f.targetPartition(3, "linux_raid_member", arrayUUID, mdWithPV(arrayUUID, 2, 0, pv))
+	p4 := f.targetPartition(4, "linux_raid_member", arrayUUID, mdWithPV(arrayUUID, 2, 1, pv))
+	p5 := f.targetPartition(5, "linux_raid_member", otherArrayUUID, mdMemberBytes(otherArrayUUID, 1, 0))
+	if err := f.run(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	f.assertWrittenWith([]httpsboot.OverwrittenMember{
+		{Device: p5, Type: "linux_raid_member", UUID: otherArrayUUID},
+		{Device: p3, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0", PartnerAbsent: true},
+		{Device: p4, Type: "LVM2_member", UUID: dashedPV(pvA), Volume: "vg0", PartnerAbsent: true},
+	})
+}
+
+func TestAPlainRefusalNamesTheDiskItCouldNotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(*fixture)
+		want  httpsboot.DiskConflict
+	}{
+		"another disk with no device node": {func(f *fixture) {
+			f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 1, 0))
+			delete(f.sys, "dev/nvme1n1")
+		}, httpsboot.DiskConflict{Target: "nvme0n1", Device: "nvme1n1", Serial: otherSerial}},
+		"a dead NVMe disk with no serial": {func(f *fixture) { delete(f.sys, "sys/block/nvme1n1/device/serial") },
+			httpsboot.DiskConflict{Target: "nvme1n1", Device: "nvme1n1"}},
+		"an NVMe disk with no size": {func(f *fixture) { delete(f.sys, "sys/block/nvme1n1/size") },
+			httpsboot.DiskConflict{Target: "nvme1n1", Device: "nvme1n1", Serial: otherSerial}},
+		"the target, which lsblk does not describe": {func(f *fixture) { f.runner.lsblk["/dev/nvme0n1"] = "{}" },
+			httpsboot.DiskConflict{Target: "nvme0n1", Device: "nvme0n1", Serial: targetSerial}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			tc.setup(f)
+			f.assertFailed(f.run(), CodeDiskProbe)
+			f.assertNoWrite()
+			tc.want.Reason = httpsboot.ConflictUnreadable
+			if got := f.statuses[1].Conflict; got != tc.want {
+				t.Fatalf("posted conflict %+v; want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMoreStaleMembersThanTheRecordHoldsNamesOne(t *testing.T) {
+	f := newFixture(t)
+	for n := range httpsboot.MaxOverwrittenMembers + 1 {
+		f.partitionAt(3+n, staleStart, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 1, 0))
+	}
+	f.assertFailed(f.run(), CodeDiskMember)
+	if got := f.statuses[1].Conflict; got.Device == "" || got.Serial != targetSerial || got.Reason != httpsboot.ConflictTooManyMembers {
+		t.Fatalf("posted conflict %+v", got)
+	}
+}
+
+func TestAnEndpointThatRefusesTheDetailStillLearnsTheOutcome(t *testing.T) {
+	t.Run("written", func(t *testing.T) {
+		for refusals := range 4 {
+			f := newFixture(t)
+			f.config.TargetDisk.OverwriteMembersWithAbsentPartners = true
+			f.seedTarget(f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0)))
+			f.statusAnswers = append([]int{204}, slices.Repeat([]int{400}, refusals)...)
+			err := f.run()
+			if refusals == 3 {
+				if RefusalCode(err) != CodeWrittenUnreachable || f.host.poweroff != 0 {
+					t.Fatalf("every form refused: %v, %d power offs", err, f.host.poweroff)
+				}
+				continue
+			}
+			last := f.statuses[len(f.statuses)-1]
+			if err != nil || len(f.statuses) != refusals+2 || last.State != httpsboot.InstallerWritten || f.host.poweroff != 1 {
+				t.Fatalf("%d refusals: %v after %+v", refusals, err, f.statuses)
+			}
+			if listed, marked := len(last.Overwritten) == 1, len(last.Overwritten) == 1 && last.Overwritten[0].PartnerAbsent; listed != (refusals < 2) || marked != (refusals == 0) {
+				t.Fatalf("%d refusals: posted %+v", refusals, last)
+			}
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		f := newFixture(t)
+		f.targetPartition(3, "linux_raid_member", arrayUUID, mdMemberBytes(arrayUUID, 2, 0))
+		f.statusAnswers = []int{204, 400, 400}
+		if err := f.run(); RefusalCode(err) != CodeDiskMember {
+			t.Fatal(err)
+		}
+		posted := f.statuses[1:]
+		if len(posted) != 3 || posted[0].Conflict.Reason == "" || posted[1].Conflict.Reason != "" || posted[1].Conflict.Device == "" || posted[2].Conflict != (httpsboot.DiskConflict{}) {
+			t.Fatalf("posted %+v", posted)
+		}
+		for _, status := range posted {
+			if status.State != httpsboot.InstallerFailed || status.Code != CodeDiskMember {
+				t.Fatalf("posted %+v", status)
+			}
+		}
+	})
+}
+
+func TestTheConsoleListsEveryDiskTheInstallerSees(t *testing.T) {
+	f := newFixture(t)
+	f.emptyDevice("vda", "virtio0", "0")
+	f.emptyDevice("loop0", "virtual", "0")
+	if err := f.run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"disk nvme0n1, serial " + targetSerial, "disk nvme1n1, serial " + otherSerial, "disk vda, serial unknown, 0 bytes"} {
+		if !strings.Contains(f.log.String(), want) {
+			t.Errorf("the console does not print %q:\n%s", want, f.log.String())
+		}
+	}
+	if strings.Contains(f.log.String(), "disk loop0") {
+		t.Error("the console lists an unused loop device")
 	}
 }

@@ -430,6 +430,9 @@ type installPlan struct {
 	bootstrap         string
 	recordOverwritten bool
 	absentPartners    bool
+	// recordPartnerAbsent is whether the coordinator that admitted the
+	// installation takes evidence that marks such a member.
+	recordPartnerAbsent bool
 }
 
 func (p installPlan) expectation() httpsboot.ReportExpectation {
@@ -506,7 +509,8 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	}
 	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
 		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap,
-		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted, absentPartners: spec.OverwriteMembersWithAbsentPartners}, nil
+		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted, absentPartners: spec.OverwriteMembersWithAbsentPartners,
+		recordPartnerAbsent: work.Snapshot.Extra[custody.SnapshotInstallPartnerAbsent] == custody.InstallPartnerAbsentAccepted}, nil
 }
 
 // installBootstrap is the admitted bootstrap digest of an installation that
@@ -957,7 +961,8 @@ func (k HTTPSInstall) evidence(work *site.Work, plan installPlan, closeFailedAt 
 		return nil, err
 	}
 	for _, member := range overwritten {
-		evidence.OverwrittenMembers = append(evidence.OverwrittenMembers, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume})
+		evidence.OverwrittenMembers = append(evidence.OverwrittenMembers, ops.OverwrittenMemberEvidence{Device: member.Device, Type: member.Type, UUID: member.UUID, Volume: member.Volume,
+			PartnerAbsent: member.PartnerAbsent && plan.recordPartnerAbsent})
 	}
 	return evidence, nil
 }
@@ -2236,7 +2241,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
-				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + diskConflict(status.Installer.Code, status.Installer.Conflict)}
+				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + blockedBy(plan.serial, status.Installer)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
 					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
@@ -2439,9 +2444,21 @@ func superseded(work *site.Work) bool {
 	return err != nil || current > work.Fence
 }
 
+// blockedBy names the disk behind a failed installer status. A refusal about
+// the target itself carries no detail, and names the target's serial here.
+func blockedBy(serial string, failed httpsboot.InstallerStatus) string {
+	if detail := diskConflict(failed.Code, failed.Conflict); detail != "" || !strings.HasPrefix(failed.Code, "target-") {
+		return detail
+	}
+	return `; the target is the disk with serial "` + serial + `"`
+}
+
 func diskConflict(code string, conflict httpsboot.DiskConflict) string {
 	if conflict == (httpsboot.DiskConflict{}) || conflict.ValidateFor(code) != nil {
 		return ""
+	}
+	if conflict.Reason != "" {
+		return conflictReason(conflict)
 	}
 	kind := "filesystem"
 	if conflict.Type != "" {
@@ -2475,6 +2492,43 @@ func diskConflict(code string, conflict httpsboot.DiskConflict) string {
 	}
 	return "; " + other + " carries " + kind + " UUID " + conflict.UUID + ", as the target's " + conflict.Target + " does, " +
 		"so erasing the target would break a filesystem that spans both disks, such as an old OS mirrored across them. Fleet erases no disk but the target"
+}
+
+func conflictReason(conflict httpsboot.DiskConflict) string {
+	device := conflict.Device
+	if conflict.Serial != "" {
+		device += `, on the disk with serial "` + conflict.Serial + `",`
+	}
+	holds := "a signature"
+	if conflict.Type != "" {
+		holds = "a " + conflict.Type
+	}
+	if conflict.UUID != "" {
+		holds += " with UUID " + conflict.UUID
+	}
+	const hides = ", so a missing member of the target's volume or array may be on it"
+	target := "the target's " + conflict.Target
+	switch conflict.Reason {
+	case httpsboot.ConflictPartnerVisible:
+		return "; " + device + " holds " + holds + ", another member of the volume or array " + target + " belongs to, so erasing the target would damage it. Fleet erases no disk but the target"
+	case httpsboot.ConflictPartnerAbsent:
+		return "; the target's " + device + " is " + holds + ", and the rest of its volume or array is on no disk the installer can see"
+	case httpsboot.ConflictNotNewest:
+		return "; the target's " + device + " is " + holds + " with no active role in its array's newest generation, so a member the array is missing may be on the target"
+	case httpsboot.ConflictMayHidePartner:
+		return "; " + device + " holds " + holds + " the installer cannot trace through" + hides
+	case httpsboot.ConflictNoCapacity:
+		return "; " + device + " reports no capacity and cannot be read" + hides
+	case httpsboot.ConflictPartitionsHidden:
+		return "; " + device + " has a partition table but no partition the kernel shows" + hides
+	case httpsboot.ConflictUnreadable:
+		return "; the installer could not read " + strings.TrimSuffix(device, ",")
+	case httpsboot.ConflictUntraceable:
+		return "; the target's " + device + " is " + holds + ", and the installer cannot tell whether every member of its volume or array is on the target"
+	case httpsboot.ConflictTooManyMembers:
+		return "; the target's " + device + " is one of more stale LVM and md members than the installer can record"
+	}
+	return "; " + device + " blocked it: " + conflict.Reason
 }
 
 func installerCode(code string) string {

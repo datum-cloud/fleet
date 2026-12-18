@@ -547,6 +547,10 @@ type OverwrittenMemberEvidence struct {
 	Type   string `json:"type"`
 	UUID   string `json:"uuid"`
 	Volume string `json:"volume,omitempty"`
+	// PartnerAbsent marks a member overwritten although other members of its
+	// volume or array were on no disk the installer could see. A site sends
+	// it only to a coordinator whose snapshot accepts it.
+	PartnerAbsent bool `json:"partnerAbsent,omitempty"`
 }
 
 // FirstBootEvidence is what the freshly installed OS measured about itself

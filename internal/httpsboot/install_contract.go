@@ -350,6 +350,9 @@ type OverwrittenMember struct {
 	Type   string `json:"type"`
 	UUID   string `json:"uuid"`
 	Volume string `json:"volume,omitempty"`
+	// PartnerAbsent marks a member overwritten although other members of its
+	// volume or array were on no disk the installer could see.
+	PartnerAbsent bool `json:"partnerAbsent,omitempty"`
 }
 
 func (s InstallerStatus) Equal(other InstallerStatus) bool {
@@ -367,28 +370,50 @@ type DiskConflict struct {
 	Serial string `json:"serial,omitempty"`
 	UUID   string `json:"uuid,omitempty"`
 	Type   string `json:"type,omitempty"`
+	// Reason says why Device blocked the install. A reader that does not
+	// know the reason still names the device.
+	Reason string `json:"reason,omitempty"`
 }
+
+// Reasons a DiskConflict names.
+const (
+	ConflictPartnerVisible   = "partner-on-disk"
+	ConflictPartnerAbsent    = "partner-absent"
+	ConflictNotNewest        = "not-newest-generation"
+	ConflictMayHidePartner   = "may-hide-partner"
+	ConflictNoCapacity       = "no-capacity"
+	ConflictPartitionsHidden = "partitions-not-shown"
+	ConflictUnreadable       = "unreadable"
+	ConflictUntraceable      = "untraceable"
+	ConflictTooManyMembers   = "too-many-members"
+	diskProbeFailed          = "disk-probe-failed"
+)
 
 var (
 	conflictDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.:-]{0,62}$`)
 	conflictSerial = regexp.MustCompile(`^[A-Za-z0-9._:+/ -]{1,64}$`)
 	conflictUUID   = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
 	conflictType   = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
+	conflictReason = regexp.MustCompile(`^[a-z-]{1,32}$`)
 	memberType     = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
 	memberUUID     = regexp.MustCompile(`^[0-9A-Za-z:-]{1,64}$`)
 	memberVolume   = regexp.MustCompile(`^[A-Za-z0-9+_.:-]{1,128}$`)
 )
 
 func ConflictCode(code string) bool {
-	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision"
+	return code == "target-disk-member" || code == "fs-uuid-collision" || code == "part-uuid-collision" || code == diskProbeFailed
 }
 
 func (c DiskConflict) ValidateFor(code string) error {
 	switch {
 	case !ConflictCode(code):
-		return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
-	case c.Device == c.Target && code != "target-disk-member":
-		return errors.New("httpsboot: only target-disk-member names a conflict on the target itself")
+		return errors.New("httpsboot: only a failed installer status with code target-disk-member, disk-probe-failed, fs-uuid-collision or part-uuid-collision names a disk conflict")
+	case c.Device == c.Target && code != "target-disk-member" && code != diskProbeFailed:
+		return errors.New("httpsboot: only target-disk-member and disk-probe-failed name a conflict on the target itself")
+	case c.Reason == "" && code == diskProbeFailed:
+		return errors.New("httpsboot: a disk conflict of disk-probe-failed names its reason")
+	case c.UUID == "" && code != "target-disk-member" && code != diskProbeFailed:
+		return errors.New("httpsboot: a disk conflict with another device names the identifier they share")
 	}
 	return c.Validate()
 }
@@ -413,8 +438,10 @@ func (c DiskConflict) Validate() error {
 		return errors.New("httpsboot: a disk conflict names its devices by kernel name")
 	case c.Serial != "" && !conflictSerial.MatchString(c.Serial):
 		return errors.New("httpsboot: a disk conflict's serial is 1 to 64 plain characters")
-	case c.UUID == "" && c.Device != c.Target:
-		return errors.New("httpsboot: a disk conflict with another device names the identifier they share")
+	case c.Reason != "" && !conflictReason.MatchString(c.Reason):
+		return errors.New("httpsboot: a disk conflict's reason is [a-z-]{1,32}")
+	case c.Reason == "" && c.UUID == "" && c.Device != c.Target:
+		return errors.New("httpsboot: a disk conflict with another device names the identifier they share or a reason")
 	case c.UUID != "" && !conflictUUID.MatchString(c.UUID):
 		return errors.New("httpsboot: a disk conflict's UUID is [0-9A-Za-z:-]{1,64}")
 	case c.Type != "" && !conflictType.MatchString(c.Type):
@@ -1296,7 +1323,7 @@ func (s InstallerStatus) Validate() error {
 	}
 	if s.Conflict != (DiskConflict{}) {
 		if s.State != InstallerFailed {
-			return errors.New("httpsboot: only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict")
+			return errors.New("httpsboot: only a failed installer status with code target-disk-member, disk-probe-failed, fs-uuid-collision or part-uuid-collision names a disk conflict")
 		}
 		if err := s.Conflict.ValidateFor(s.Code); err != nil {
 			return err

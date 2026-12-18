@@ -231,8 +231,8 @@ The evidence also keeps its existing bounds: at most 10 steps, no
 the status `evidence` field already preserves unknown fields.
 
 An install that overwrote stale LVM or md members also records them in the
-evidence as `overwrittenMembers`, each with `device`, `type`, `uuid` and an
-optional `volume`, under the installer status's `overwritten` bounds: at
+evidence as `overwrittenMembers`, each with `device`, `type`, `uuid`, an
+optional `volume` and an optional `partnerAbsent`, under the installer status's `overwritten` bounds: at
 most 8, each device once. The evidence limit is 8 KiB because 8 of the
 widest members come to about 2.7 KiB on top of the rest. Rolling the coordinator back to an earlier
 build brings back its 4 KiB limit, which refuses up to 8 KiB of evidence
@@ -583,8 +583,37 @@ is the target disk's, and `uuid` is the member's, when blkid reports one:
 
 For `fs-uuid-collision` and `part-uuid-collision`, `device` is the other
 device that already carries one of the image's identifiers, and `uuid` is
-that identifier. Every other refusal code posts no detail: the full error
-is only on the server's console.
+that identifier. `disk-probe-failed` names the device that could not be read,
+when one device was at fault; before the target is found, `target` and
+`device` both name it. Every other refusal code posts no detail, and the full
+error is only on the server's console. The site adds the target's serial to
+the message of a `target-` code that carries none.
+
+A `target-disk-member` refusal over an LVM or md member, and every
+`disk-probe-failed` conflict, also carries a `reason`. With one, `uuid` is
+optional, so a disk with no identifier is still named:
+
+```json
+{
+  "state": "failed",
+  "code": "target-disk-member",
+  "conflict": {"target": "nvme0n1p3", "device": "vda", "reason": "no-capacity"}
+}
+```
+
+| `reason` | `device` |
+|---|---|
+| `partner-on-disk` | Holds another member of the target's volume or array |
+| `partner-absent` | The target's member, whose other members are on no visible disk |
+| `not-newest-generation` | The target's md member with no active role in its array's newest generation |
+| `may-hide-partner` | Holds a signature the installer cannot trace through |
+| `no-capacity` | Reports no capacity |
+| `partitions-not-shown` | Has a partition table and no partition the kernel shows |
+| `unreadable` | Could not be read |
+| `untraceable` | The target's member whose metadata does not prove where its volume is |
+| `too-many-members` | One of more stale members than a status can list |
+
+A site that does not know a reason names the device and prints the reason.
 
 The window keeps the conflict, and the site names it in the `Failed`
 message, for example `the installer failed before writing the disk:
@@ -593,7 +622,7 @@ target-disk-member; the target's nvme0n1p1, on the disk with serial
 would damage the volume, array or pool it belongs to`.
 
 An installer that cannot fit a value into the bounds below drops the type,
-then the serial, then a member's UUID, and sends no conflict when even the
+then the serial, then the UUID where it is optional, and sends no conflict when even the
 device names do not fit.
 
 #### Rolling out refusal detail
@@ -622,17 +651,36 @@ a member conflict with no UUID: an earlier endpoint writes the stored
 conflict back with an empty `uuid`, which the CRD refuses, so that window
 can no longer be updated. Let such windows close before rolling back.
 
+`reason` and an overwritten member's `partnerAbsent` roll out the same way:
+the CRD, then the endpoint, then the sites. Out of that order, they fail safe:
+
+- **Earlier endpoint.** It answers 400 to a field it does not know. The
+  installer then posts the same outcome again without `reason`, and then
+  without `conflict`; a written status drops `partnerAbsent`, and then
+  `overwritten`. Only an endpoint that refuses the bare outcome too makes the
+  installer disarm the disk. A 409 is never posted again.
+- **Earlier CRD.** The API server drops both fields. A conflict left with no
+  `uuid` and no `reason` is not shown, and the code stands.
+- **Earlier coordinator.** The site sends `partnerAbsent` only when the
+  snapshot sets `installEvidencePartnerAbsent` to `accepted`, and otherwise
+  sends the list without it. `reason` reaches the coordinator only as text in
+  the `Failed` message.
+- **Earlier site.** Its window names its own build's installer, which posts
+  neither field.
+
 A `written` status lists the stale LVM physical volumes and md RAID members
-the installer erased on the target, each from a volume group or array with
-every member on the target
-([installer step 7](../../hack/installer/README.md#what-the-installer-does)):
+the installer erased on the target
+([installer step 7](../../hack/installer/README.md#what-the-installer-does)).
+Each is from a volume group or array with every member on the target, unless
+`partnerAbsent` marks it: then other members were on no disk the installer
+could see, and the installation had opted in:
 
 ```json
 {
   "state": "written",
   "overwritten": [
     {"device": "nvme0n1p3", "type": "LVM2_member", "uuid": "<PV UUID>", "volume": "<VG name>"},
-    {"device": "nvme0n1p4", "type": "linux_raid_member", "uuid": "<array UUID>"}
+    {"device": "nvme0n1p4", "type": "linux_raid_member", "uuid": "<array UUID>", "partnerAbsent": true}
   ]
 }
 ```
@@ -780,8 +828,8 @@ The installer's `written` status may carry the digest it verified on disk:
 | `bootstrap.salt` | Exactly 32 bytes | `the install config bootstrap salt is not 32 bytes` |
 | `bootstrap.data` | 1 to 98304 bytes (96 KiB), the sealed store's encoded bound | `the install config bootstrap data is empty`; `the install config bootstrap data is over 98304 bytes` |
 | Installer status `bootstrap` | `sha256:<64 lowercase hex>`, on `written` only. A burn-in status carries none | `only a written installer status names a bootstrap digest`; `an installer status bootstrap digest is sha256:<hex>`; `a burn-in status names no bootstrap digest` |
-| Installer status `overwritten` | Optional, on `written` only, in an install window. 1 to 8 entries, each device once. `device` is a kernel name as in `conflict`, `type` is `[A-Za-z0-9_]{1,32}`, `uuid` is `[0-9A-Za-z:-]{1,64}`, and `volume` is optional, `[A-Za-z0-9+_.:-]{1,128}`. A wipe or burn-in status carries none | `only a written installer status lists overwritten members`; `a status lists at most 8 overwritten members`; `a status lists each overwritten device once`; `an overwritten member names its device by kernel name`; `a wipe window's status lists no overwritten members`; `a burn-in status lists no overwritten members` |
-| Installer status `conflict` | Optional, on `failed` with code `target-disk-member`, `fs-uuid-collision` or `part-uuid-collision` only, the device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is `[0-9A-Za-z:-]{1,64}`, required when `device` is not `target`; `device` equals `target` only on `target-disk-member`. `type` is optional, `[A-Za-z0-9_]{1,32}`. A burn-in status carries none | `only a failed installer status with code target-disk-member, fs-uuid-collision or part-uuid-collision names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict with another device names the identifier they share`; `only target-disk-member names a conflict on the target itself`; `a disk conflict's UUID is [0-9A-Za-z:-]{1,64}`; `a disk conflict's type is [A-Za-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
+| Installer status `overwritten` | Optional, on `written` only, in an install window. 1 to 8 entries, each device once. `device` is a kernel name as in `conflict`, `type` is `[A-Za-z0-9_]{1,32}`, `uuid` is `[0-9A-Za-z:-]{1,64}`, `volume` is optional, `[A-Za-z0-9+_.:-]{1,128}`, and `partnerAbsent` is an optional boolean. A wipe or burn-in status carries none | `only a written installer status lists overwritten members`; `a status lists at most 8 overwritten members`; `a status lists each overwritten device once`; `an overwritten member names its device by kernel name`; `a wipe window's status lists no overwritten members`; `a burn-in status lists no overwritten members` |
+| Installer status `conflict` | Optional, on `failed` with code `target-disk-member`, `disk-probe-failed`, `fs-uuid-collision` or `part-uuid-collision` only, the device behind it. `target` and `device` are kernel names of 1 to 63 characters, `A-Z`, `a-z`, `0-9` and `/_.:-`, starting with a letter or digit. `serial` is optional, 1 to 64 of `A-Z`, `a-z`, `0-9`, space and `._:+/-`. `uuid` is `[0-9A-Za-z:-]{1,64}`, required on a collision, and when `device` is not `target` and no `reason` is given; `device` equals `target` only on `target-disk-member` and `disk-probe-failed`. `type` is optional, `[A-Za-z0-9_]{1,32}`. `reason` is `[a-z-]{1,32}`, required on `disk-probe-failed`. A burn-in status carries none | `only a failed installer status with code target-disk-member, disk-probe-failed, fs-uuid-collision or part-uuid-collision names a disk conflict`; `a disk conflict names its devices by kernel name`; `a disk conflict's serial is 1 to 64 plain characters`; `a disk conflict with another device names the identifier they share`; `a disk conflict with another device names the identifier they share or a reason`; `only target-disk-member and disk-probe-failed name a conflict on the target itself`; `a disk conflict of disk-probe-failed names its reason`; `a disk conflict's reason is [a-z-]{1,32}`; `a disk conflict's UUID is [0-9A-Za-z:-]{1,64}`; `a disk conflict's type is [A-Za-z0-9_]{1,32}`; `a burn-in status names no disk conflict` |
 
 Limits. A body is refused over its limit, never truncated, with `the body is
 over <limit> bytes`:
