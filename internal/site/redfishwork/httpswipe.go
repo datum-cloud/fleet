@@ -357,9 +357,12 @@ func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSIn
 				return wipeWritten{}, k.failed(work, plan, status)
 			case installer.State == "" && !core.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
-					return wipeWritten{}, &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it; nothing was wiped"}
+					return wipeWritten{}, &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it; which disks were wiped is unknown"}
 				}
-				return wipeWritten{}, &site.Cause{Message: "the fetch window ended with no installer running: " + core.nothingFetched(ctx, work, plan.boot, status) + "; nothing was wiped"}
+				if status.ConfigHandedOut() {
+					return wipeWritten{}, &site.Cause{Message: fetchEndedUnreported + configHandedOut + "; which disks were wiped is unknown"}
+				}
+				return wipeWritten{}, &site.Cause{Message: fetchEndedUnreported + core.nothingFetched(ctx, work, plan.boot, status) + "; no wipe was reported to have started"}
 			case installer.State == httpsboot.InstallerWritten:
 				if err := k.wiped(plan, installer.Wiped); err != nil {
 					return wipeWritten{}, err

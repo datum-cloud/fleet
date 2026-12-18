@@ -173,6 +173,27 @@ func TestAFailedWipeUndoesAndSaysWhetherADiskChanged(t *testing.T) {
 	}
 }
 
+func TestAWipeSaysWhatIsKnownWhenItsFetchWindowEnds(t *testing.T) {
+	for name, test := range map[string]struct {
+		taken bool
+		want  string
+	}{
+		"no fetch on record": {false, "the boot endpoint had recorded no fetch of the installer's config; no wipe was reported to have started"},
+		"config handed out":  {true, "its config was handed out, and the boot endpoint has no record that all of it arrived; which disks were wiped is unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWipeTest(t)
+			r.worker.Boot.Now = fastClock()
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ConfigTaken = &test.taken })
+			}
+			if result, _ := r.run(t); result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, test.want) {
+				t.Fatalf("result %+v", result)
+			}
+		})
+	}
+}
+
 func TestAWipeRefusesAReportOfOtherDisks(t *testing.T) {
 	r := newWipeTest(t)
 	other := wipedReport()

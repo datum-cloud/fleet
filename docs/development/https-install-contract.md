@@ -316,6 +316,14 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   `firstBoot.from` is unchanged, so it still records where the server
   booted from. `WindowStatus` is decoded strictly, so an older worker also
   cannot read a newer endpoint's status.
+- **`configTaken` is answered only to a worker that asks.** A window read with
+  the header `Fleet-Window-Fields: config-taken` gets `configTaken`, true once
+  the endpoint began to hand the config out and false before. Without the
+  header the status has no such field, so an older worker's strict decoding
+  still accepts it. A newer worker that gets no field from an older endpoint
+  treats it as unknown, and leaves the server's power and boot order alone.
+  `false` is proof only in a status that is also `closed`: both are written to
+  one object, and a closed window hands out nothing.
 - **The report outcome `rejected-source` is removed.** The endpoint no
   longer tells a caller that a window exists and they are the wrong source.
 - **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It

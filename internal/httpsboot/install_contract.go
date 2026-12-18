@@ -492,13 +492,18 @@ type WindowStatus struct {
 	BootAddress    string `json:"bootAddress,omitempty"`
 	// Source is the address the window is pinned to: the source of the first
 	// GET of the window's loader URL. It is empty until then.
-	Source     string          `json:"source,omitempty"`
-	FetchOpen  bool            `json:"fetchOpen"`
-	ReportOpen bool            `json:"reportOpen"`
-	Closed     bool            `json:"closed"`
-	Served     Served          `json:"served"`
-	Installer  InstallerStatus `json:"installer"`
-	Report     *ReceivedReport `json:"report,omitempty"`
+	Source     string `json:"source,omitempty"`
+	FetchOpen  bool   `json:"fetchOpen"`
+	ReportOpen bool   `json:"reportOpen"`
+	Closed     bool   `json:"closed"`
+	Served     Served `json:"served"`
+	// ConfigTaken says whether the config was handed out, which is recorded
+	// before its first byte is sent. Served.Config is recorded after the last
+	// byte and may never be. Only a read that asks with WindowFieldsHeader is
+	// told; nil says the endpoint's build does not report it.
+	ConfigTaken *bool           `json:"configTaken,omitempty"`
+	Installer   InstallerStatus `json:"installer"`
+	Report      *ReceivedReport `json:"report,omitempty"`
 	// Duplicates counts different reports carrying the window's token.
 	// Rejected counts reports from the pinned source refused for their token
 	// or after the report window, up to MaxRejectedReports. A report from
@@ -559,6 +564,20 @@ const (
 	BootSecretHeader = "Fleet-Boot-Secret"
 	ShortBootSecret  = "short"
 )
+
+// WindowFieldsHeader names a WindowStatus field a window read can decode
+// beyond those every build knows. WindowStatus is decoded strictly, so the
+// endpoint leaves the field out for a worker that does not ask.
+const (
+	WindowFieldsHeader     = "Fleet-Window-Fields"
+	WindowFieldConfigTaken = "config-taken"
+)
+
+// ConfigHandedOut reports whether the status shows that the endpoint began
+// to answer with the window's config. False does not show that it did not.
+func (s WindowStatus) ConfigHandedOut() bool {
+	return s.Served.Config || (s.ConfigTaken != nil && *s.ConfigTaken)
+}
 
 func NewBootSecret() (string, error) {
 	var b [16]byte

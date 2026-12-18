@@ -643,20 +643,25 @@ which clears the override only if the settings are still the ones it set. A URI 
 case or an explicit default port still counts as its own. If the override or
 the window cannot be shown cleared and closed, the `Failed` message says so.
 
-**The undo changes power in one case only.** When the fetch window ends with
-nothing having fetched the installer's config, and the worker powered the
+**The undo changes power in one case only.** When the fetch window ends, the
+endpoint never handed out the installer's config, and the worker powered the
 server on, it powers it off again, as it was before the install:
 `GracefulShutdown` with the 2-minute wait, then `ForceOff`. It leaves the
 power alone when the server was on before the install, since the install
 powered it off and firmware may have booted the old OS, and when a newer
-operation holds the Device. Just before the power off it reads the window
-again, and leaves the power alone if the config was fetched or the installer
-reported after all, or if the window cannot be read. The message says which.
+operation holds the Device. Just before the power off it reads the closed
+window again, and leaves the power alone if the config was handed out or the
+installer reported after all, or if it cannot read the window as closed. The
+endpoint records that it hands the config out before it sends the first byte,
+so an installer that has its config always shows, even when the record of the
+complete transfer is late or lost. An endpoint from before `configTaken` was
+reported does not say, so the power is left alone then too. The message says
+which.
 Every other failure leaves power as it is.
 
 **A boot order the arm changed is put back when the BMC allows it.** Some BMCs
-add a boot option for the HTTP boot and leave it first. When nothing fetched
-the installer's config, the worker restores the `BootOrder` it read before the
+add a boot option for the HTTP boot and leave it first. When that read shows the
+installer's config was never handed out, the worker restores the `BootOrder` it read before the
 install, with the added option last, and sends nothing when that is already
 the order. Some BMCs, such as the Supermicro AS-1126HS-TN's, show `BootOrder`
 and refuse to change it: they answer 400 with `PropertyUnknown` for
@@ -683,10 +688,10 @@ says the worker may have enrolled the root.
 The worker fails when:
 
 - the installer reports `failed:<code>`;
-- the fetch window, 20 minutes, ends with no installer running. The message
-  says whether the config was consumed by a transfer that failed, and
-  otherwise how far the boot got: firmware fetched the loader and nothing
-  fetched the config; the BMC still holds the one-time override, so firmware
+- the fetch window, 20 minutes, ends before an installer reported. The message
+  says whether the config was consumed or handed out, and
+  otherwise how far the boot got: firmware fetched the loader and the endpoint
+  had recorded no fetch of the config; the BMC still holds the one-time override, so firmware
   never took it, as when HTTP boot is off in its BIOS settings; or firmware
   took the override and no request for the loader reached the endpoint, as
   when it refuses the endpoint's certificate or cannot reach it. The endpoint
@@ -2401,7 +2406,7 @@ How it ends depends on what was lost when the site next looks. Each ends
 | What rolled | An install ends | A burn-in ends |
 | --- | --- | --- |
 | The endpoint's window: deleted, or replaced by another open under its key | `StepFailed`: `the boot endpoint no longer holds the install window this operation opened; the install's outcome is unknown`. The site clears its boot override and does not change power | `StepFailed`: `the boot endpoint no longer holds the burn-in window this operation opened; the burn-in's outcome is unknown`, followed by what the undo did: the boot override cleared, the server shown powered off |
-| The endpoint, to another boot image before the server fetched the old one | `StepFailed` when the fetch window ends: `the fetch window ended with no installer running`. The disk is not written | The same for the burn-in image |
+| The endpoint, to another boot image before the server fetched the old one | `StepFailed` when the fetch window ends: `the fetch window ended before an installer reported`. The disk is not written | The same for the burn-in image |
 | The site, with the window still open | `StepFailed`: `the boot endpoint already holds this operation's install window; the outcome is unknown`. The new site process closes the window, clears the override and does not change power | `StepFailed`: `the boot endpoint already holds this operation's burn-in window, so an earlier site process may have begun the burn-in`. The server is powered off, the override cleared and the window closed |
 | Both, before the new site process looks | `StepFailed` with the outcome unknown, whatever the server shows: the site's begun record says an earlier process began the install. A boot override that is still pending is left in place. `DeadlineExceeded` after the deadline. Nothing is sent to the server | The same, never `Stale`. Nothing is sent, and the image powers the server off by itself no later than the plan's duration plus 15 minutes after it started |
 | Either or both, for an operation created during the roll that no site process began | It runs once the new site process is up, if its deadline leaves it the time | The same |
@@ -2626,7 +2631,7 @@ failed with its own message:
 | Negative | Message | Target disk |
 | --- | --- | --- |
 | `neg-wrong-uuid` | the installer failed before writing the disk: `system-uuid-mismatch` | unchanged |
-| `neg-firmware-trust` | the fetch window ended with no installer running: its config was not received | unchanged; no loader served; failed 20 to 25 minutes after admission |
+| `neg-firmware-trust` | the fetch window ended before an installer reported: firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint | unchanged; no loader served; failed 20 to 25 minutes after admission |
 | `neg-site-restart` | the boot endpoint already holds this operation's install window; the outcome is unknown | **written**, then disarmed |
 
 Those runs also had a `neg-endpoint-restart`, from when a restarted endpoint lost its windows. It failed with `the boot endpoint restarted or lost the install window`, and is now the positive `endpoint-restart` phase. In the restart negative the installer keeps going after the site has failed the install:

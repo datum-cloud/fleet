@@ -143,7 +143,7 @@ func TestHTTPSInstallSucceedsWithTheArmOnAnotherNIC(t *testing.T) {
 
 func TestHTTPSInstallNothingFetchedNamesTheArmedNIC(t *testing.T) {
 	const (
-		prefix = "the fetch window ended with no installer running: "
+		prefix = "the fetch window ended before an installer reported: "
 		taken  = "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it"
 		held   = "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
 			"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device"

@@ -502,8 +502,10 @@ func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core H
 				return &site.Cause{Message: "the installer reports an erase this worker did not authorize"}
 			case !core.now().Before(fetchExpires) && status.Served.Config:
 				return &site.Cause{Message: "the fetch window ended with no installer running: its config was fetched and nothing reported back; no drive was erased"}
+			case !core.now().Before(fetchExpires) && status.ConfigHandedOut():
+				return &site.Cause{Message: fetchEndedUnreported + configHandedOut + "; no drive was erased"}
 			case !core.now().Before(fetchExpires):
-				return &site.Cause{Message: "the fetch window ended with no installer running: " + core.nothingFetched(ctx, work, plan.boot, status) + "; no drive was erased"}
+				return &site.Cause{Message: fetchEndedUnreported + core.nothingFetched(ctx, work, plan.boot, status) + "; no drive was erased"}
 			}
 		}
 		if read && powerErr == nil && power.State == "Off" {

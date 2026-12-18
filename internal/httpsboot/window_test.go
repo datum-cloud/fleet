@@ -1363,3 +1363,50 @@ func TestEvidenceClientReportsInstallsOff(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 }
+
+type cutWriter struct{ *httptest.ResponseRecorder }
+
+func (cutWriter) Write([]byte) (int, error) { return 0, errors.New("the connection was cut") }
+
+func TestWindowTellsAWorkerThatAsksWhetherTheConfigWasTaken(t *testing.T) {
+	for name, test := range map[string]struct {
+		fetch         func(*installFixture, string)
+		taken, served bool
+	}{
+		"never fetched": {fetch: func(*installFixture, string) {}},
+		"cut on the way": {taken: true, fetch: func(f *installFixture, path string) {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.RemoteAddr = installSource.String() + ":40000"
+			f.boot.ServeHTTP(cutWriter{httptest.NewRecorder()}, r)
+		}},
+		"served": {taken: true, served: true, fetch: func(f *installFixture, path string) {
+			call(f.boot, http.MethodGet, path, installSource, nil, false)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := newAuthority(t)
+			f := newInstallFixture(t, func(o *InstallOptions) { o.RootPEM = ca.pem })
+			f.root = string(ca.pem)
+			_, evidence := tlsBootService(t, f.server, ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)))
+			client := evidenceClient(t, f, evidence.URL, ca.pem, tokenFile(t))
+			request := f.defaultRequest()
+			key := WindowKey(request.Operation)
+			f.open(request)
+			f.pin(request, installSource)
+			test.fetch(f, WindowPath(f.capability(installSource, installMACs[0]), WindowConfig))
+			for _, closed := range []bool{false, true} {
+				if closed {
+					f.close(key)
+				}
+				status, found, err := client.Window(t.Context(), key)
+				if err != nil || !found || status.Closed != closed || status.ConfigTaken == nil || *status.ConfigTaken != test.taken || status.Served.Config != test.served || status.ConfigHandedOut() != test.taken {
+					t.Fatalf("closed %v: %+v %v", closed, status, err)
+				}
+				unasked := call(f.evidence, http.MethodGet, EvidenceWindowPath(key), workerSource, nil, true)
+				if unasked.code != http.StatusOK || strings.Contains(unasked.body, "configTaken") {
+					t.Fatalf("a worker that did not ask was answered %d %s", unasked.code, unasked.body)
+				}
+			}
+		})
+	}
+}
