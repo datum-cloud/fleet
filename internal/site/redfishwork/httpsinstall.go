@@ -429,6 +429,7 @@ type installPlan struct {
 	// names a bootstrap Secret, and empty for one that names none.
 	bootstrap         string
 	recordOverwritten bool
+	absentPartners    bool
 }
 
 func (p installPlan) expectation() httpsboot.ReportExpectation {
@@ -466,11 +467,17 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	default:
 		return installPlan{}, unsupported("HTTPS install requires staff authority or an allocation's admitted HTTPS install inputs")
 	}
+	if refusal := custody.AbsentPartnersNeedNetworkBoot(spec); refusal != nil {
+		return installPlan{}, refusal
+	}
 	if refusal := custody.OnlyNetworkBoot(spec.Delivery); refusal != nil {
 		return installPlan{}, refusal
 	}
 	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return installPlan{}, refusal
+	}
+	if allocation != nil && spec.OverwriteMembersWithAbsentPartners {
+		return installPlan{}, &custody.Refusal{Reason: custody.ReasonServiceInstallInputs, Message: "only a staff installation overwrites members whose partners are absent"}
 	}
 	if spec.Bootstrap != nil || (allocation != nil && (spec.BootstrapSecretRef != nil || work.Bootstrap() != nil || sealed.RecordFromSnapshot(&work.Snapshot) != nil)) {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this HTTPS installation does not support the supplied bootstrap data"}
@@ -499,7 +506,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	}
 	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
 		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap,
-		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted}, nil
+		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted, absentPartners: spec.OverwriteMembersWithAbsentPartners}, nil
 }
 
 // installBootstrap is the admitted bootstrap digest of an installation that
@@ -734,7 +741,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		return nil, err
 	}
 	root := k.rootOutcome(work)
-	evidence, err = k.evidence(work, closeFailedAt, root)
+	evidence, err = k.evidence(work, plan, closeFailedAt, root)
 	if err != nil {
 		return nil, err
 	}
@@ -887,7 +894,7 @@ const (
 	rootKeptStep  = stepInstallRestore + rootKept
 )
 
-func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root string) (any, error) {
+func (k HTTPSInstall) evidence(work *site.Work, plan installPlan, closeFailedAt time.Time, root string) (any, error) {
 	entry, verified, err := journalEntry(work, stepReportVerified)
 	if err != nil {
 		return nil, err
@@ -896,7 +903,7 @@ func (k HTTPSInstall) evidence(work *site.Work, closeFailedAt time.Time, root st
 	if !verified || entry.State != site.StepDone || json.Unmarshal(entry.Payload, &first) != nil {
 		return nil, &site.Cause{Message: "the install journal holds no verified first-boot report"}
 	}
-	evidence := ops.InstallationEvidence{FirstBoot: &first}
+	evidence := ops.InstallationEvidence{FirstBoot: &first, OverwriteMembersWithAbsentPartners: plan.absentPartners}
 	// A prepare step is in the evidence exactly when the worker changed the
 	// server: it enrolled the boot root, or powered the server off. They
 	// follow the window, as they did in the run.
@@ -1410,7 +1417,7 @@ func ownWindow(work *site.Work, status httpsboot.WindowStatus) bool {
 func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (installWindow, bool, error) {
 	request := func(now, fetchExpires time.Time, token string) httpsboot.OpenRequest {
 		config := httpsboot.InstallConfig{Version: httpsboot.InstallConfigVersion, Operation: plan.key, SystemUUID: plan.systemUUID, Hostname: plan.hostname,
-			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes},
+			TargetDisk: httpsboot.TargetDiskConfig{Serial: plan.serial, MinBytes: httpsboot.DefaultMinDiskBytes, OverwriteMembersWithAbsentPartners: plan.absentPartners},
 			Image:      httpsboot.ImageConfig{URL: plan.imageURL, Digest: plan.imageDigest},
 			Report:     httpsboot.ReportConfig{URL: httpsboot.ReportURL(k.BootURL.Addr, plan.key), Token: token}, TrustPEM: k.RootPEM}
 		return httpsboot.OpenRequest{RequireDiskBoot: plan.pinnedBootMAC, Device: work.Device, Operation: work.Key(), Fence: work.Fence, MACs: record.MACs,

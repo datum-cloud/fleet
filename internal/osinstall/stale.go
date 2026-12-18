@@ -2,6 +2,7 @@ package osinstall
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -62,16 +63,20 @@ type mdMember struct {
 }
 
 type traced struct {
-	name string
-	lvm  *lvmPV
-	md   *mdMember
+	name  string
+	lvm   *lvmPV
+	md    *mdMember
+	layer string
 }
 
 var (
 	lvmLabel    = []byte("LABELONE")
 	lvmType     = []byte("LVM2 001")
 	lvmMDAMagic = []byte(" LVM2 x[5A%r0N*>")
+	luksMagics  = [][]byte{[]byte("LUKS\xba\xbe"), []byte("SKUL\xba\xbe")}
 )
+
+const typeLUKS = "crypto_LUKS"
 
 const (
 	mdMagic      = 0xa92b4efc
@@ -124,6 +129,9 @@ func traceDevice(sys fs.FS, name string) (traced, error) {
 	}
 	defer closeDevice()
 	found := traced{name: name}
+	if slices.ContainsFunc(luksMagics, func(magic []byte) bool { return bytes.HasPrefix(head, magic) }) {
+		found.layer = typeLUKS
+	}
 	if found.lvm, err = parseLVM(head, read); err != nil {
 		return traced{}, fmt.Errorf("/dev/%s: %w", name, err)
 	}
@@ -440,16 +448,19 @@ func partitionStart(sys fs.FS, target disk, name string) (int64, error) {
 }
 
 type stalePlan struct {
-	sys     fs.FS
-	target  disk
-	disks   []disk
-	mine    []traced
-	others  []traced
-	members []staleMember
+	sys            fs.FS
+	target         disk
+	absentPartners bool
+	disks          []disk
+	mine           []traced
+	otherNames     []string
+	others         []traced
+	members        []staleMember
+	acceptedAbsent *staleMember
 }
 
-func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMember, error) {
-	plan := stalePlan{sys: sys, target: target}
+func traceStaleMembers(sys fs.FS, target disk, own []probedDevice, absentPartners bool) (*stalePlan, error) {
+	plan := &stalePlan{sys: sys, target: target, absentPartners: absentPartners}
 	for _, device := range own {
 		if len(device.Members) == 0 {
 			continue
@@ -466,22 +477,21 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMembe
 		plan.mine = append(plan.mine, found)
 	}
 	if len(plan.mine) == 0 {
-		return nil, nil
+		return plan, nil
 	}
 	var err error
 	if plan.disks, err = nvmeDisks(sys); err != nil {
 		return nil, refuse(CodeDiskProbe, err)
 	}
-	names, err := otherDevices(sys, target)
-	if err != nil {
+	if plan.otherNames, err = otherDevices(sys, target); err != nil {
 		return nil, refuse(CodeDiskProbe, err)
 	}
-	for _, name := range names {
+	for _, name := range plan.otherNames {
 		found, err := traceDevice(sys, name)
 		if err != nil {
 			return nil, refuse(CodeDiskProbe, fmt.Errorf("trace the LVM and md members of %s: %w", name, err))
 		}
-		if found.lvm != nil || found.md != nil {
+		if found.lvm != nil || found.md != nil || found.layer != "" {
 			plan.others = append(plan.others, found)
 		}
 	}
@@ -498,7 +508,7 @@ func traceStaleMembers(sys fs.FS, target disk, own []probedDevice) ([]staleMembe
 	if err := status.Validate(); err != nil {
 		return nil, untraceable(target, plan.members[0].Device, plan.members[0].Type, plan.members[0].UUID, fmt.Errorf("its record cannot be posted: %w", err))
 	}
-	return plan.members, nil
+	return plan, nil
 }
 
 func untraceable(target disk, name, kind, uuid string, err error) error {
@@ -530,6 +540,181 @@ func (p *stalePlan) incomplete(member, kind, uuid, volume, missing string) error
 	return &Refusal{Code: CodeDiskMember,
 		Conflict: validConflict(httpsboot.DiskConflict{Target: member, Device: member, Serial: p.target.Serial, UUID: uuid, Type: kind}),
 		Err:      fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of %s, and %s on no other disk the installer can see; it overwrites only volumes with every member on the target", member, p.target.Serial, kind, uuid, volume, missing)}
+}
+
+func (p *stalePlan) absent(member, kind, uuid, volume, missing string) error {
+	refusal := p.incomplete(member, kind, uuid, volume, missing).(*Refusal)
+	refusal.Err = fmt.Errorf("%w, unless a staff installation sets overwriteMembersWithAbsentPartners", refusal.Err)
+	return refusal
+}
+
+func (p *stalePlan) accept(name, kind, uuid, volume string) {
+	if p.acceptedAbsent == nil {
+		p.acceptedAbsent = &staleMember{OverwrittenMember: httpsboot.OverwrittenMember{Device: name, Type: kind, UUID: uuid, Volume: volume}}
+	}
+}
+
+func (p *stalePlan) onlyAbsentRolesMissing(uuid string, members []traced, events uint64, raidDisks int) error {
+	for _, member := range members {
+		if member.md.events == events && member.md.role >= 0 && member.md.role < raidDisks {
+			continue
+		}
+		return &Refusal{Code: CodeDiskMember,
+			Conflict: validConflict(httpsboot.DiskConflict{Target: member.name, Device: member.name, Serial: p.target.Serial, UUID: uuid, Type: typeMD}),
+			Err: fmt.Errorf("%s (disk serial %s) is a %s with UUID %s of md array %s that holds no active role in the array's newest generation, event count %d, so a member the array is missing may be on the target; overwriteMembersWithAbsentPartners covers only members on no disk the installer can see",
+				member.name, p.target.Serial, typeMD, uuid, uuid, events)}
+	}
+	return nil
+}
+
+var (
+	partitionTables  = []string{"gpt", "dos", "pmbr"}
+	plainFilesystems = []string{"ext2", "ext3", "ext4", "xfs", "vfat", "msdos", "exfat", "ntfs", "iso9660", "udf", "squashfs", "swap"}
+)
+
+func (p *stalePlan) checkHiddenPartners(ctx context.Context, run Runner, scanned []probedDevice) error {
+	if p.acceptedAbsent == nil {
+		return nil
+	}
+	for _, d := range p.disks {
+		if d.Name != p.target.Name && d.SizeBytes == 0 {
+			return p.noCapacity(d.Name)
+		}
+	}
+	if err := p.checkSCSICapacity(); err != nil {
+		return err
+	}
+	orphans := map[string]bool{}
+	for _, other := range p.others {
+		switch {
+		case other.md != nil:
+			return p.untracedLayer(other.name, typeMD, other.md.uuid)
+		case other.layer != "":
+			return p.untracedLayer(other.name, other.layer, "")
+		case other.lvm.mdas == 0 || other.lvm.orphaned != other.lvm.mdas:
+			return p.mayHide(other.name, typeLVM, dashedPV(other.lvm.id), "is a physical volume that is not known to be outside a volume group, and the installer cannot trace through logical volumes")
+		}
+		orphans[other.name] = true
+	}
+	for _, name := range p.otherNames {
+		if err := p.checkPlain(ctx, run, name, orphans[name]); err != nil {
+			return err
+		}
+	}
+	for _, device := range scanned {
+		if ownedBy(p.target, device.Name) {
+			continue
+		}
+		for _, key := range []string{"TYPE", "SEC_TYPE"} {
+			if kind := device.Values[key]; kind != "" && !plainContent(kind, orphans[device.Name]) {
+				return p.untracedLayer(device.Name, kind, device.Values["UUID"])
+			}
+		}
+	}
+	return nil
+}
+
+var (
+	scsiDisk = regexp.MustCompile(`^sd[a-z]+$`)
+	usbBus   = regexp.MustCompile(`/usb[0-9]+/`)
+)
+
+func (p *stalePlan) checkSCSICapacity() error {
+	entries, err := fs.ReadDir(p.sys, "sys/block")
+	if err != nil {
+		return refuse(CodeDiskProbe, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !scsiDisk.MatchString(name) {
+			continue
+		}
+		dir := path.Join("sys/block", name)
+		if size, err := readInt(p.sys, path.Join(dir, "size")); err == nil && size > 0 {
+			continue
+		}
+		if removable, err := readTrimmed(p.sys, path.Join(dir, "removable")); err == nil && removable == "1" {
+			continue
+		}
+		device, err := fs.ReadLink(p.sys, dir)
+		if err != nil {
+			return refuse(CodeDiskProbe, fmt.Errorf("find the bus of %s, which reports no capacity: %w", name, err))
+		}
+		if !usbBus.MatchString(device) {
+			return p.noCapacity(name)
+		}
+	}
+	return nil
+}
+
+func (p *stalePlan) noCapacity(name string) error {
+	return p.mayHide(name, "", "", "reports no capacity, so the installer cannot read it")
+}
+
+func plainContent(kind string, orphan bool) bool {
+	return slices.Contains(plainFilesystems, strings.ToLower(kind)) || (orphan && strings.EqualFold(kind, typeLVM))
+}
+
+func (p *stalePlan) checkPlain(ctx context.Context, run Runner, name string, orphan bool) error {
+	dev := "/dev/" + name
+	out, err := run.Run(ctx, "wipefs", "--no-act", "--noheadings", "--output", "TYPE", dev)
+	if err != nil {
+		return refuse(CodeDiskProbe, fmt.Errorf("list the signatures of %s: %w", name, err))
+	}
+	kinds := strings.Fields(string(out))
+	uuid := ""
+	out, err = run.Run(ctx, "blkid", "-p", "-o", "export", dev)
+	var exit *ExitError
+	switch {
+	case err == nil:
+		records, err := parseExport(out)
+		if err != nil || len(records) != 1 {
+			return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s printed %d records: %w", dev, len(records), errors.Join(err, errors.New("want exactly one"))))
+		}
+		uuid = records[0].Values["UUID"]
+		for _, key := range []string{"TYPE", "SEC_TYPE", "PTTYPE"} {
+			if kind := records[0].Values[key]; kind != "" {
+				kinds = append(kinds, kind)
+			}
+		}
+	case errors.As(err, &exit) && exit.Code == 2 && len(bytes.TrimSpace(out)) == 0 && strings.TrimSpace(exit.Stderr) == "":
+	default:
+		return refuse(CodeDiskProbe, fmt.Errorf("blkid -p %s: %w", dev, err))
+	}
+	table := false
+	for _, kind := range kinds {
+		switch {
+		case plainContent(kind, orphan):
+		case slices.Contains(partitionTables, strings.ToLower(kind)):
+			table = true
+		default:
+			return p.untracedLayer(name, kind, uuid)
+		}
+	}
+	if table && !slices.ContainsFunc(p.otherNames, func(other string) bool {
+		_, err := fs.Stat(p.sys, path.Join("sys/block", name, other))
+		return err == nil
+	}) {
+		return p.mayHide(name, "", "", "has a partition table but no partition the kernel shows")
+	}
+	return nil
+}
+
+func (p *stalePlan) untracedLayer(other, kind, uuid string) error {
+	return p.mayHide(other, kind, uuid, "holds a "+kind+withUUID(uuid)+" the installer cannot trace through")
+}
+
+func (p *stalePlan) mayHide(other, kind, uuid, why string) error {
+	member := p.acceptedAbsent
+	serial := p.serial(other)
+	where := other
+	if serial != "" {
+		where += " (NVMe serial " + serial + ")"
+	}
+	return &Refusal{Code: CodeDiskMember,
+		Conflict: validConflict(httpsboot.DiskConflict{Target: member.Device, Device: other, Serial: serial, UUID: uuid, Type: kind}),
+		Err: fmt.Errorf("%s is a %s with UUID %s of %s whose missing members are on no disk the installer can see, but %s %s, so a missing member may sit inside it; overwriteMembersWithAbsentPartners applies only when every other disk holds nothing but partitions, plain filesystems and space without a signature",
+			member.Device, member.Type, member.UUID, member.Volume, where, why)}
 }
 
 func (p *stalePlan) traceLVM() error {
@@ -596,7 +781,11 @@ func (p *stalePlan) traceLVM() error {
 				if other, ok := others[member]; ok {
 					return p.reaches(found.name, typeLVM, uuid, "volume group "+vg.name, other, dashedPV(member))
 				}
-				return p.incomplete(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
+				if p.absentPartners {
+					p.accept(found.name, typeLVM, uuid, "volume group "+vg.name)
+					continue
+				}
+				return p.absent(found.name, typeLVM, uuid, "volume group "+vg.name, "physical volume "+dashedPV(member)+" is")
 			}
 		}
 		start, err := partitionStart(p.sys, p.target, found.name)
@@ -653,12 +842,21 @@ func (p *stalePlan) traceMD() error {
 				active++
 			}
 		}
-		if a.raidDisks <= 0 || active < a.raidDisks {
+		if p.absentPartners && active < a.raidDisks && a.raidDisks > 0 {
+			if err := p.onlyAbsentRolesMissing(uuid, a.members, a.events, a.raidDisks); err != nil {
+				return err
+			}
+			p.accept(first, typeMD, uuid, "md array "+uuid)
+		}
+		if a.raidDisks <= 0 || (active < a.raidDisks && !p.absentPartners) {
 			counted := fmt.Sprintf("%d of its %d members are on the target", active, a.raidDisks)
 			if a.mixed {
 				counted = fmt.Sprintf("only %d of its %d members on the target are from its newest generation, event count %d", active, a.raidDisks, a.events)
 			}
-			return p.incomplete(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
+			if a.raidDisks <= 0 {
+				return p.incomplete(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
+			}
+			return p.absent(first, typeMD, uuid, "md array "+uuid, counted+", and the rest are")
 		}
 		for _, member := range a.members {
 			start, err := partitionStart(p.sys, p.target, member.name)

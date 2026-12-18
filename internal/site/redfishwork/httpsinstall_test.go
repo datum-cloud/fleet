@@ -1039,6 +1039,51 @@ func TestHTTPSInstallRecordsTheOverwrittenMembersOnlyWhenAccepted(t *testing.T) 
 	}
 }
 
+func TestHTTPSInstallSendsAndRecordsTheAbsentPartnersOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		optIn    bool
+		customer bool
+		phase    ops.Phase
+	}{
+		{"a staff installation without the opt-in", false, false, ops.PhaseSucceeded},
+		{"a staff installation with the opt-in", true, false, ops.PhaseSucceeded},
+		{"an allocation's installation with the opt-in", true, true, ops.PhaseFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			if tc.customer {
+				r.customer(t)
+			}
+			spec := r.spec
+			spec.OverwriteMembersWithAbsentPartners = tc.optIn
+			snapshot, operation, deadline := r.work.Snapshot, r.work.Operation, r.work.Deadline
+			r.reassign(t, spec)
+			r.work.Snapshot, r.work.Operation, r.work.Deadline = snapshot, operation, deadline
+			result, evidence := r.run(t)
+			if result.Phase != tc.phase {
+				t.Fatalf("%+v", result)
+			}
+			if tc.customer {
+				opens, _ := r.endpoint.counts()
+				if result.Reason != custody.ReasonServiceInstallInputs || opens != 0 {
+					t.Fatalf("an allocation's opt-in: %+v, %d window opens", result, opens)
+				}
+				return
+			}
+			r.endpoint.mu.Lock()
+			request := r.endpoint.requests[r.bmc.key]
+			r.endpoint.mu.Unlock()
+			if request.Config.TargetDisk.OverwriteMembersWithAbsentPartners != tc.optIn {
+				t.Fatalf("the installer config's target disk %+v; want the opt-in %v", request.Config.TargetDisk, tc.optIn)
+			}
+			if evidence.OverwriteMembersWithAbsentPartners != tc.optIn {
+				t.Fatalf("the evidence records the opt-in as %v; want %v", evidence.OverwriteMembersWithAbsentPartners, tc.optIn)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallSucceedsOnTheInstalledOSReport(t *testing.T) {
 	r := newInstallRun(t)
 	result, evidence := r.run(t)

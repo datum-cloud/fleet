@@ -152,6 +152,9 @@ func (k Installation) Check(ctx context.Context, work *site.Work) *custody.Refus
 	if err := json.Unmarshal(work.Inputs, &spec); err != nil {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
+	if refusal := custody.AbsentPartnersNeedNetworkBoot(spec); refusal != nil {
+		return refusal
+	}
 	if spec.Authority.ServiceRequest != nil {
 		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site runs no staff installation; only a hardware site's HTTPS install does"}
 	}

@@ -636,6 +636,8 @@ spec:
                   message: network boot records no virtual media inputs
                 - rule: self.method != 'VirtualMedia' || (has(self.addresses) && has(self.mediaService) && has(self.fetchWindow) && has(self.reportWindow) && has(self.reportAddress))
                   message: virtual media records the site's address mode, media service, phase windows and the Machine's report address
+              overwriteMembersWithAbsentPartners:
+                type: boolean
             required:
             - creator
             - deviceRef
@@ -646,6 +648,10 @@ spec:
             x-kubernetes-validations:
             - rule: self == oldSelf
               message: an operation spec is immutable after create
+            - rule: '!has(self.overwriteMembersWithAbsentPartners) || !self.overwriteMembersWithAbsentPartners || has(self.authority.serviceRequest)'
+              message: only a staff installation overwrites members whose partners are absent
+            - rule: '!has(self.overwriteMembersWithAbsentPartners) || !self.overwriteMembersWithAbsentPartners || (has(self.delivery) && self.delivery.method == ''NetworkBoot'')'
+              message: only a network boot installation overwrites members whose partners are absent
           status:
             type: object
             properties:

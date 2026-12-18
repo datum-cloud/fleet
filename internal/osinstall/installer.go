@@ -209,7 +209,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 		return refuse(CodeEFIVars, err)
 	}
 	in.efiBefore = efiBefore
-	target, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk.Serial, config.TargetDisk.MinBytes)
+	target, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk)
 	if err != nil {
 		return err
 	}
@@ -225,7 +225,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	if err := checkCollisions(ctx, in.Run, target, image.Layout, stale); err != nil {
 		return err
 	}
-	again, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk.Serial, config.TargetDisk.MinBytes)
+	again, stale, err := checkTarget(ctx, in.Sys, in.Run, config.TargetDisk)
 	if err != nil {
 		return err
 	}

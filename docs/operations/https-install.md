@@ -910,7 +910,57 @@ target, and nothing has it active, mounted or open. The installer reads
 the LVM and md metadata itself and never activates anything. It refuses
 `target-disk-member` when a member is on another disk, naming that device,
 its NVMe serial and the volume group or array, and when a member is on no
-disk it can see. A `written` install lists the members it overwrote in the
+disk it can see.
+
+An old OS mirrored across two disks still leaves a degraded array on the
+target after a [disk wipe](../development/device-custody.md#device-disk-wipes)
+clears the other disk: its partner is now on no disk the installer can see,
+which it refuses. When staff know the other members are gone, a staff
+installation sets `spec.overwriteMembersWithAbsentPartners: true`, and the
+installer overwrites a member whose partners are on no visible disk. It
+still refuses a member with a partner on another visible disk, and an LVM
+physical volume whose volume group's metadata it cannot read anywhere. It
+also refuses an md array whose target members are not all active members
+of the array's newest generation, since a member the array is missing
+could then be on the target.
+
+A missing partner could also sit inside something on another disk that the
+installer does not open, such as a logical volume or a LUKS container. So
+the opt-in applies only when every signature `wipefs` and `blkid` find on
+the other disks and their partitions is a partition table, a plain
+filesystem (ext2, ext3, ext4, XFS, FAT, exFAT, NTFS, ISO 9660, UDF or
+SquashFS) or swap. Anything else is refused `target-disk-member`, naming
+the device: an md member, LUKS, ZFS, btrfs, firmware RAID, a multipath
+component, or any type the installer does not know. An LVM physical volume
+on another disk is refused too, unless its own metadata shows that it
+belongs to no volume group. So are a partition table whose partitions the
+kernel does not show, and an NVMe namespace or a fixed SATA or SAS disk
+that reports no capacity. An empty removable or USB disk, such as BMC
+virtual media, is not refused.
+
+The installer cannot recognise everything. A disk or partition with no
+signature, such as plain dm-crypt, a LUKS volume with a detached header
+or a partly wiped disk, looks the same as a wiped one and is accepted,
+so staff must know that the other disks hold no partner. It also does
+not look for image files inside a filesystem, for partitions deleted
+from a table or that the kernel left out while showing others, or for
+disks behind a controller that shows none.
+
+Only a staff installation that uses network boot can set the opt-in; an
+allocation's installation and a virtual media installation are refused.
+The installation's evidence records
+`overwriteMembersWithAbsentPartners`.
+
+Roll out custody, in the manager, before the sites, and set the opt-in
+only once a release that carries it has reached the manager, the boot
+endpoint and every site. Custody decodes evidence strictly: a site worker
+that ships first sends the opt-in, the installer overwrites the disk, and
+an older custody then rejects the evidence and marks the installation
+failed after the disk is already written. The installer also decodes
+strictly, so an older installer refuses an opted-in config and the install
+fails closed before it writes anything.
+
+A `written` install lists the members it overwrote in the
 `BootWindow`'s `status.installer.overwritten` and in the installation's
 evidence as `overwrittenMembers`; see
 [installer step 7](../../hack/installer/README.md#what-the-installer-does).

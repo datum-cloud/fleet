@@ -237,6 +237,12 @@ func DeviceInstallationKind() Kind {
 					return refuse(ReasonBootstrapUnsupported, "only a staff installation names a bootstrap Secret")
 				}
 			}
+			if installation.Spec.OverwriteMembersWithAbsentPartners && !serviceInstallation(installation) {
+				return refuse(ReasonServiceInstallInputs, "only a staff installation overwrites members whose partners are absent")
+			}
+			if refusal := AbsentPartnersNeedNetworkBoot(installation.Spec); refusal != nil {
+				return refusal
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal
@@ -310,6 +316,9 @@ func DeviceInstallationKind() Kind {
 			}
 			if err := validateOverwrittenMembers(evidence.OverwrittenMembers); err != nil {
 				return err
+			}
+			if evidence.OverwriteMembersWithAbsentPartners && !operation.(*ops.DeviceInstallation).Spec.OverwriteMembersWithAbsentPartners {
+				return errors.New("the evidence records overwriteMembersWithAbsentPartners, which the installation did not set")
 			}
 			return validateSteps(evidence.Steps)
 		}),

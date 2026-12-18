@@ -337,6 +337,13 @@ func OnlyNetworkBoot(delivery ops.DeliveryInput) *Refusal {
 	return nil
 }
 
+func AbsentPartnersNeedNetworkBoot(spec ops.DeviceInstallationSpec) *Refusal {
+	if spec.OverwriteMembersWithAbsentPartners && spec.Delivery.Method != ops.DeliveryNetworkBoot {
+		return refuse(ReasonDeliveryInputs, "only a network boot installation overwrites members whose partners are absent")
+	}
+	return nil
+}
+
 // validHostAddress reports whether address is one IP address without a
 // prefix length or zone.
 func validHostAddress(address string) bool {

@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 // nvmeNamespace matches an NVMe namespace's block device. Hidden multipath
@@ -176,8 +178,8 @@ func validateInactiveDisk(ctx context.Context, run Runner, target disk) error {
 // checkTarget selects the target and refuses one that is in use, carries a
 // member signature, shares a filesystem with another device, or is smaller
 // than minBytes.
-func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minBytes int64) (disk, []staleMember, error) {
-	target, err := selectTarget(sys, serial)
+func checkTarget(ctx context.Context, sys fs.FS, run Runner, want httpsboot.TargetDiskConfig) (disk, []staleMember, error) {
+	target, err := selectTarget(sys, want.Serial)
 	if err != nil {
 		return disk{}, nil, err
 	}
@@ -188,13 +190,16 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minB
 	if err != nil {
 		return disk{}, nil, err
 	}
-	stale, err := traceStaleMembers(sys, target, own)
+	plan, err := traceStaleMembers(sys, target, own, want.OverwriteMembersWithAbsentPartners)
 	if err != nil {
 		return disk{}, nil, err
 	}
 	others, err := probeOthers(ctx, run)
 	if err != nil {
 		return disk{}, nil, refuse(CodeDiskProbe, err)
+	}
+	if err := plan.checkHiddenPartners(ctx, run, others); err != nil {
+		return disk{}, nil, err
 	}
 	disks, err := nvmeDisks(sys)
 	if err != nil {
@@ -203,10 +208,10 @@ func checkTarget(ctx context.Context, sys fs.FS, run Runner, serial string, minB
 	if err := checkSharedFilesystems(target, disks, own, others); err != nil {
 		return disk{}, nil, err
 	}
-	if target.SizeBytes < minBytes {
-		return disk{}, nil, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, minBytes))
+	if target.SizeBytes < want.MinBytes {
+		return disk{}, nil, refuse(CodeDiskTooSmall, fmt.Errorf("%s holds %d bytes, fewer than the %d required", target.Name, target.SizeBytes, want.MinBytes))
 	}
-	return target, stale, nil
+	return target, plan.members, nil
 }
 
 // systemUUID reads DMI's product UUID in lowercase.

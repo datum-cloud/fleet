@@ -588,6 +588,9 @@ func TestServiceInstallation(t *testing.T) {
 				member := ops.OverwrittenMemberEvidence{Device: "nvme0n1p3", Type: "linux_raid_member", UUID: "6b1e2f3a-1111-4222-8333-944455556666"}
 				ev.OverwrittenMembers = []ops.OverwrittenMemberEvidence{member, member}
 			}, ops.PhaseFailed, ReasonInvalidEvidence},
+			"an absent partners opt-in the installation did not set": {func(ev *ops.InstallationEvidence) {
+				ev.OverwriteMembersWithAbsentPartners = true
+			}, ops.PhaseFailed, ReasonInvalidEvidence},
 			"reported in 2001": {func(ev *ops.InstallationEvidence) {
 				ev.FirstBoot.ReportedAt = metav1.NewTime(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 			}, ops.PhaseFailed, ReasonInvalidEvidence},
@@ -825,6 +828,9 @@ func TestCheckServiceInstallationShape(t *testing.T) {
 		"two target disks":  {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = append(s.TargetDisks, "serial:OTHER") }, ReasonServiceInstallInputs},
 		"a disk by name":    {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = []string{"disk-0"} }, ReasonServiceInstallInputs},
 		"an unknown serial": {func(s *ops.DeviceInstallationSpec) { s.TargetDisks = []string{"serial:OTHER"} }, ReasonTargetDisks},
+		"the absent partners opt-in": {func(s *ops.DeviceInstallationSpec) {
+			s.OverwriteMembersWithAbsentPartners = true
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := serviceInstallSpec(device)
@@ -1236,6 +1242,59 @@ func TestInstallationReadsThatFailWaitInsteadOfFailing(t *testing.T) {
 			}
 			if refusal := tc.check(empty); refusal == nil || refusal.Reason != tc.reason || refusal.Retry {
 				t.Fatalf("an object that does not exist: refusal = %+v, want a final %s", refusal, tc.reason)
+			}
+		})
+	}
+}
+
+func TestOnlyAStaffInstallationOverwritesMembersWithAbsentPartners(t *testing.T) {
+	kind := DeviceInstallationKind()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-partners"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(9)}}}
+	allocation := serviceInstallSpec(device)
+	allocation.Authority = ops.Authority{AllocationRef: &ops.LocalReference{Name: "alloc-partners"}}
+	allocation.HTTPSInstall = &ops.HTTPSInstallInput{BootMACAddress: "02:00:00:00:00:01"}
+	allocation.OverwriteMembersWithAbsentPartners = true
+	refusal := kind.Check(context.Background(), &Admission{Device: device, Operation: &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: InstallationName("alloc-partners", "request-1"), Namespace: "default"}, Spec: allocation}})
+	if refusal == nil || refusal.Reason != ReasonServiceInstallInputs || !strings.Contains(refusal.Message, "only a staff installation") {
+		t.Fatalf("an allocation's installation with the opt-in: refusal = %+v", refusal)
+	}
+	for _, delivery := range []ops.DeliveryInput{{Method: ops.DeliveryVirtualMedia}, virtualMedia, {}} {
+		for who, authority := range map[string]ops.Authority{"staff": serviceInstallSpec(device).Authority, "allocation": allocation.Authority} {
+			spec := serviceInstallSpec(device)
+			spec.Authority, spec.Delivery, spec.OverwriteMembersWithAbsentPartners = authority, delivery, true
+			if authority.AllocationRef != nil {
+				spec.HTTPSInstall = allocation.HTTPSInstall
+			}
+			name := InstallationName("alloc-partners", "request-1")
+			if authority.AllocationRef == nil {
+				name = "install-partners"
+			}
+			refusal := kind.Check(context.Background(), &Admission{Device: device, Operation: &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: spec}})
+			want := "only a network boot installation"
+			if authority.AllocationRef != nil {
+				want = "only a staff installation"
+			}
+			if refusal == nil || !strings.Contains(refusal.Message, want) {
+				t.Errorf("%s with delivery %q and the opt-in: refusal = %+v; want %q", who, delivery.Method, refusal, want)
+			}
+		}
+	}
+	staff := serviceInstallSpec(device)
+	optedIn := staff
+	optedIn.OverwriteMembersWithAbsentPartners = true
+	for _, test := range []struct {
+		name     string
+		spec     ops.DeviceInstallationSpec
+		evidence string
+		ok       bool
+	}{
+		{"opted in and recorded", optedIn, `{"overwriteMembersWithAbsentPartners":true}`, true},
+		{"opted in and not recorded", optedIn, `{}`, true},
+		{"recorded without the opt-in", staff, `{"overwriteMembersWithAbsentPartners":true}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := kind.Evidence(&ops.DeviceInstallation{Spec: test.spec}, []byte(test.evidence)); test.ok != (err == nil) {
+				t.Fatalf("err = %v", err)
 			}
 		})
 	}
