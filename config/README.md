@@ -819,6 +819,7 @@ metrics off. A deployment can alert on these series:
 | `fleet_manager_unsynced_watch_projects{side, group, kind}` | Projects in which the manager has not yet read a kind it watches. `side` is `project` for engaged projects and `provider` for the provider project |
 | `fleet_stranded_servers{state}` | Servers in a state that can keep them out of use, by [state](../docs/development/server-status.md#servers-that-stay-out-of-use). A failed pass keeps the last values |
 | `fleet_server_status_last_pass_timestamp_seconds` | When the server status last read every server. 0 on a replica that does not lead, so use the maximum |
+| `fleet_delivery_last_pass_timestamp_seconds` | When the custody coordinator last [completed a pass](../docs/operations/site-execution.md#checking-the-coordinator-after-an-upgrade). 0 on a replica that does not lead, so use the maximum |
 
 Only the elected leader runs controllers, so a standby replica reports no
 reconciles and no unsynced kinds.

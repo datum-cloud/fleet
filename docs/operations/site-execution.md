@@ -1054,6 +1054,48 @@ endpoint. They do not qualify a server or a cluster.
   assignment naming another cell and one below the Device's stored fence.
   The site starts neither, leaves its store unchanged and writes no result.
 
+## Checking the coordinator after an upgrade
+
+After you upgrade the manager, check that its custody coordinator works. It
+makes a pass about every second and logs only a pass that fails, so a quiet log
+does not show that it runs. This does:
+
+```promql
+time() - max(fleet_delivery_last_pass_timestamp_seconds)
+```
+
+`fleet_delivery_last_pass_timestamp_seconds` is the Unix time the coordinator
+last completed a pass. The result must be small and stay small. A pass that
+reports any error does not count, even if it settled every other Device.
+
+A replica that does not lead reports 0, as does a new leader until its first
+completed pass, and a manager that stops leading returns to 0. The maximum is
+therefore the leader's time. If no replica completed a pass, the result is the
+whole Unix time, so an age alert fires then too:
+
+```yaml
+- alert: FleetCoordinatorStale
+  expr: time() - max(fleet_delivery_last_pass_timestamp_seconds) > 300
+  for: 5m
+- alert: FleetCoordinatorMissing
+  expr: absent(fleet_delivery_last_pass_timestamp_seconds)
+  for: 5m
+```
+
+The `for` gives a new leader time for its first pass. The second alert covers a
+manager that is down or not scraped. Set these alerts only where the manager
+runs the coordinator, with `--physical-site-config` or synthetic staging.
+Elsewhere the series stays 0.
+
+When the age grows, read the manager's log:
+
+- `coordinator pass incomplete` means that passes run and fail. The error names
+  each Device or cell at fault. One Device that fails on every pass, such as one
+  that [cannot be placed](#routing-a-providers-physical-devices), keeps the
+  series still while work for the others goes on.
+- No such line means that no replica leads, or that a pass does not end. Check
+  the manager's Pods and its leader Lease.
+
 ## Rollouts and restarts
 
 A rollout of the site waits for the operations that run. The site
