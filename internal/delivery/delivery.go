@@ -326,6 +326,7 @@ func (s *Sites) relayEndpoint(ctx context.Context, name string, device *inventor
 var (
 	_ custody.Sites           = (*Sites)(nil)
 	_ custody.PayloadCarriers = (*Sites)(nil)
+	_ custody.PlacedSites     = (*Sites)(nil)
 )
 
 // siteOf returns the name of the one site serving the Device, or "".
@@ -356,6 +357,12 @@ func (s *Sites) Serving(device *inventory.Device) []string {
 		return []string{name}
 	}
 	return nil
+}
+
+// Unplaced reports that facilities place the Devices and that this one has
+// no site now, such as before the first pass that can read its placement.
+func (s *Sites) Unplaced(device *inventory.Device) bool {
+	return len(s.Facilities) > 0 && s.siteOf(device.Name) == ""
 }
 
 // ErrSiteUnrecorded means custody does not record which site an operation

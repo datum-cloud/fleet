@@ -49,6 +49,15 @@ type PayloadCarriers interface {
 	CarriesPayloads(device *inventory.Device) bool
 }
 
+// PlacedSites is implemented by Sites that place each Device by its
+// inventory while the coordinator runs. Unplaced reports that no site serves
+// the Device now and that a later pass can place it. An operation for it
+// waits. Where routing never changes, a Device that no site serves is not
+// unplaced.
+type PlacedSites interface {
+	Unplaced(device *inventory.Device) bool
+}
+
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
 	// Seen is the highest fence the site has stored. Admission sets the new
@@ -940,6 +949,12 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 // for an operation every row and holder precondition admits.
 func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admission) decision {
 	operation, custody, device, row, now := admission.Operation, admission.Custody, admission.Device, admission.Row, admission.Now
+	// Only the site recorded at admission runs the operation, so it waits
+	// while the Device has no site yet. What that site offers is not known
+	// before then either.
+	if placed, ok := c.Sites.(PlacedSites); ok && placed.Unplaced(device) {
+		return decision{phase: ops.PhasePending, reason: ReasonDeviceUnplaced, message: "waiting for a site to serve the Device: its DeviceClaim, Rack or Facility is missing, could not be read, or names no site", retry: true}
+	}
 	// Rule 7, the kind's own checks, runs before the shared identity and
 	// key checks, so a kind's more specific reason, such as a system UUID
 	// that is not recorded, is the one reported.
@@ -987,13 +1002,11 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 			return fail(ReasonSnapshotInvalid, "%s", err.Error())
 		}
 	}
-	// Only the site recorded at admission runs the operation, so it waits
-	// until one serves the Device.
-	serving := c.Sites.Serving(device)
-	if len(serving) != 1 {
-		return decision{phase: ops.PhasePending, reason: ReasonDeviceUnplaced, message: "waiting for one site to serve the Device", retry: true}
+	d := decision{row: row, extra: extra}
+	if serving := c.Sites.Serving(device); len(serving) == 1 {
+		d.site = serving[0]
 	}
-	return decision{row: row, extra: extra, site: serving[0]}
+	return d
 }
 
 // unlogged reports whether the refusal is not the one last logged for the

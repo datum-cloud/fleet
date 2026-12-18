@@ -82,6 +82,15 @@ type fakeSites struct {
 	methods []OfferedMethod
 	// unknown makes the site report no current declaration.
 	unknown bool
+	// placing makes a Device that no site serves wait for one.
+	placing bool
+}
+
+func (s *fakeSites) Unplaced(device *inventory.Device) bool {
+	s.mu.Lock()
+	placing := s.placing
+	s.mu.Unlock()
+	return placing && len(s.Serving(device)) == 0
 }
 
 func (s *fakeSites) DeliveryMethods(context.Context, string, *inventory.Device) ([]OfferedMethod, bool, error) {

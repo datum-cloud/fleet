@@ -193,7 +193,7 @@ the two cells share one or not, and a Device can move back.
   gets its first operation once this one ended, at a higher fence. If the
   recorded cell is removed from the file, the operation is delivered nowhere
   and ends at its deadline.
-- **An operation waits for a cell.** While no cell serves the Device, a new
+- **An operation waits for a cell.** With `facilitySites` set, while no cell serves the Device, a new
   operation stays `Pending` with reason `DeviceUnplaced`. It is admitted once a
   cell serves the Device, or ends `Expired` as any other waiting operation.
 - **Each cell has its own fence report.** The first cell of a hub to serve the
