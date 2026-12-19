@@ -83,8 +83,8 @@ func wipeInputs(message string) *custody.Refusal {
 }
 
 func wipeBoots(boot *HTTPSInstall) *custody.Refusal {
-	if boot != nil && boot.Refuse != "" {
-		return notRun(boot.Refuse)
+	if boot != nil && boot.refusal() != "" {
+		return notRun(boot.refusal())
 	}
 	if boot == nil || boot.Endpoint == nil || !boot.BootURL.Addr.Is4() || boot.LoaderDigest == "" || boot.InstallerDigest == "" || len(boot.RootSHA256) != 64 || boot.RootPEM == "" {
 		return notRun("this site has no HTTPS boot settings, so it wipes no disks")

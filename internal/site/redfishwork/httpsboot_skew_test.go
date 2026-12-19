@@ -65,6 +65,9 @@ func TestHTTPSInstallBuildSkewIsRefusedBeforeAnyWriteAndClears(t *testing.T) {
 		"the site's settings contradict its build": {
 			func(r *installRun) { r.worker.Refuse = "a setting asserts another build" }, func(r *installRun) { r.worker.Refuse = "" },
 			ReasonUnsupportedTarget, "a setting asserts another build", 0},
+		"the site's earlier boot roots cannot be used": {
+			func(r *installRun) { r.worker.RefuseRootRemoval = "earlier boot roots cannot be used" }, func(r *installRun) { r.worker.RefuseRootRemoval = "" },
+			ReasonUnsupportedTarget, "earlier boot roots cannot be used", 0},
 		"the site's build and settings name no digest": {
 			func(r *installRun) {
 				r.worker.LoaderDigest, r.worker.InstallerDigest, r.worker.Refuse = "", "", "this site's image carries no boot digests"

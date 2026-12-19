@@ -447,6 +447,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 			return nil, nil, err
 		}
 		if install != nil {
+			logBootRoots(ctrl.Log, install)
 			runner.Kinds["DeviceInstallation"] = *install
 		}
 		// A burn-in commissioning boots over the install's HTTPS boot

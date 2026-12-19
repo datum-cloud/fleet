@@ -340,6 +340,11 @@ boot check; no bundle names them, so no deployment takes them. Nothing builds
 against a placeholder, and a pull request builds the image against a
 throwaway root and pushes nothing.
 
+A boot CA is self-signed, and its common name is
+`fleet-boot-https-<name>-ca`, with lowercase letters, digits and hyphens in
+`<name>`. A site recognizes a root of an earlier build by that name, so a root
+with another name could not be removed from servers later.
+
 To publish releases for an environment, commit its boot CA's certificate as
 `build/boot-https/roots/release.pem`, record its fingerprint below, and set
 `BOOT_HTTPS_RELEASE_ADDRESS`:

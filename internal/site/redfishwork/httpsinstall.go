@@ -65,6 +65,10 @@ type HTTPSInstall struct {
 	// digest. Every run is refused with it before a credential is read,
 	// so a digest left empty beside it is never compared with anything.
 	Refuse string
+	// RefuseRootRemoval, when set, is why this site runs no install and no
+	// wipe: its earlier boot roots cannot be used. Burn-ins remove no root
+	// and still run.
+	RefuseRootRemoval string
 	// Poll is how often the worker reads the endpoint and the BMC while it
 	// waits. It defaults to httpsboot.WindowPollInterval.
 	Poll time.Duration
@@ -551,11 +555,18 @@ func installHostname(device string) string {
 	return device
 }
 
+func (k HTTPSInstall) refusal() string {
+	if k.Refuse != "" && k.RefuseRootRemoval != "" {
+		return k.Refuse + "; " + k.RefuseRootRemoval
+	}
+	return k.Refuse + k.RefuseRootRemoval
+}
+
 // CheckInputs refuses, before a credential is read, every installation at
 // a site that has a reason to run none.
 func (k HTTPSInstall) CheckInputs(assignment site.Assignment) *custody.Refusal {
-	if k.Refuse != "" {
-		return unsupported(k.Refuse)
+	if why := k.refusal(); why != "" {
+		return unsupported(why)
 	}
 	var spec ops.DeviceInstallationSpec
 	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {

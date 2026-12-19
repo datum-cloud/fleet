@@ -350,7 +350,11 @@ cleared the boot override and the URI, firmware no longer needs it.
   `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, as
   [Configuring a site](#configuring-a-site) shows. The worker never enrolls
   one, and removes every copy of each it finds wherever it removes the boot
-  root. A root in neither file is never recognised.
+  root. A root in neither file is never recognised. An entry must be a
+  self-signed CA with the common name `fleet-boot-https-<name>-ca`, so a
+  vendor's certificate listed by mistake is never deleted. An expired root is
+  accepted. A removal the BMC applies at the next boot is checked after the
+  disk boot, as it is for the boot root.
 - **A disk wipe.** A
   [disk wipe](../development/device-custody.md#the-disk-wipe-worker) clears
   the way for the install that follows it, which needs the boot root, so the
@@ -1139,13 +1143,16 @@ offers no install. All of them are optional objects in the Deployment.
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
 The four required `FLEET_HTTPS_*` keys are all or none. With
-`FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read makes
-the site refuse every install and burn-in, and one that holds anything but
-certificates stops the site at start. A partial set of the four stops the
-site at start and names the missing keys. None of them is a digest: a published site
-image carries the digests of the loader and the installer its own publish
-run built, and expects the endpoint to serve those. See
-[Following a build](#following-a-build).
+`FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE` set, a file that cannot be read or used
+makes the site refuse every install, disk wipe and release wipe. Any text
+outside the certificates, a comment included, makes it unusable, and so does
+an entry that is not a Fleet boot root. Power operations and burn-ins still
+run. The refusal and the site's log name the entry and what to correct. The
+site logs the SHA-256 fingerprint of each root it loads at start. A partial set
+of the four stops the site at start and names the missing keys. None of them is
+a digest: a published site image carries the digests of the loader and the
+installer its own publish run built, and expects the endpoint to serve those.
+See [Following a build](#following-a-build).
 
 Two more keys are optional and belong in no published deployment:
 

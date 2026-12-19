@@ -4097,6 +4097,41 @@ func TestHTTPSInstallRemovesAnEarlierBuildsBootRoot(t *testing.T) {
 	}
 }
 
+func TestHTTPSInstallReadsAStagedEarlierRootAgainAfterTheDiskBoot(t *testing.T) {
+	for name, test := range map[string]struct {
+		listed  bool
+		outcome string
+	}{
+		"applied by the disk boot": {false, rootRemoved},
+		"still listed after it":    {true, rootKept},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.worker.Now = fastClock()
+			earlier := testRootPEM(t)
+			r.bmc.stageRemovals, r.bmc.dropBodies, r.bmc.booted = true, true, true
+			r.bmc.earlierPEM, r.bmc.olderCopies = earlier, []string{"earlier-1"}
+			r.worker.EarlierRootsPEM = []string{earlier}
+			r.bmc.onReset = func(kind string) {
+				r.bmc.mu.Lock()
+				defer r.bmc.mu.Unlock()
+				if kind == "On" && slices.Contains(r.bmc.staged, "earlier-1") && test.listed {
+					r.bmc.olderCopies = []string{"earlier-1"}
+				}
+			}
+			result, evidence := r.run(t)
+			r.bmc.mu.Lock()
+			defer r.bmc.mu.Unlock()
+			if result.Phase != ops.PhaseSucceeded || !slices.Contains(stepNames(evidence), stepInstallRestore+test.outcome) || !slices.Contains(r.bmc.staged, "earlier-1") {
+				t.Fatalf("%+v after DELETEs %v, evidence %v", result, r.bmc.staged, stepNames(evidence))
+			}
+			if r.bmc.certificate || (len(r.bmc.olderCopies) != 0) != test.listed {
+				t.Fatalf("enrolled %v beside %v", r.bmc.certificate, r.bmc.olderCopies)
+			}
+		})
+	}
+}
+
 func TestHTTPSInstallCarriesTheInstallersRefusalDetailToTheMessage(t *testing.T) {
 	posted, err := os.ReadFile(filepath.Join("..", "..", "httpsboot", "testdata", "target-disk-member-status.json"))
 	if err != nil {

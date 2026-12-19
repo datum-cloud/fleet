@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -10,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/go-logr/logr"
 
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
@@ -91,10 +95,7 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if err != nil {
 		return nil, err
 	}
-	earlier, earlierRefusal, err := earlierRoots(getenv(earlierRootsEnv), fingerprint)
-	if err != nil {
-		return nil, err
-	}
+	earlier, earlierRefusal := earlierRoots(getenv(earlierRootsEnv), fingerprint)
 	if err := checkEvidenceToken(getenv("FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE")); errors.Is(err, errTokenUnreadable) {
 		return &redfishwork.HTTPSInstall{Refuse: "this site's evidence token is unreadable, so the site runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE names a file that cannot be read; create key " + evidenceTokenKey + " in Secret " + evidenceTokenSecret + " and restart the site"}, nil
 	} else if err != nil {
@@ -115,41 +116,87 @@ func hardwareHTTPSInstall(getenv func(string) string) (*redfishwork.HTTPSInstall
 	if len(unknown) != 0 {
 		noDigests = "this site's image carries no boot digests and " + strings.Join(unknown, " and ") + map[bool]string{false: " is", true: " are"}[len(unknown) > 1] + " not set, so the site runs no HTTPS install and no burn-in; run a site image published together with its boot image, or set the digests of the build the boot endpoint serves"
 	}
-	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, EarlierRootsPEM: earlier, Endpoint: endpoint,
-		Refuse: strings.Join(slices.DeleteFunc([]string{noDigests, loaderRefusal, installerRefusal, earlierRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
+	return &redfishwork.HTTPSInstall{BootURL: bootURL, LoaderDigest: loader, InstallerDigest: installer, RootPEM: string(root), RootSHA256: fingerprint, EarlierRootsPEM: earlier, RefuseRootRemoval: earlierRefusal, Endpoint: endpoint,
+		Refuse: strings.Join(slices.DeleteFunc([]string{noDigests, loaderRefusal, installerRefusal}, func(refusal string) bool { return refusal == "" }), "; ")}, nil
 }
 
-const maxEarlierRoots = 16
+const (
+	maxEarlierRoots  = 16
+	certificateBegin = "-----BEGIN CERTIFICATE-----"
+)
 
-func earlierRoots(path, current string) (roots []string, refusal string, err error) {
+var fleetRootName = regexp.MustCompile(`^(fleet-boot-https-[a-z0-9-]+-ca|fleet-https-install-lab-root)$`)
+
+func earlierRoots(path, current string) (roots []string, refusal string) {
 	if path == "" {
-		return nil, "", nil
+		return nil, ""
 	}
+	const stopped = ", so the site runs no HTTPS install and no disk wipe: "
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "this site's earlier boot roots are unreadable, so the site runs no HTTPS install and no burn-in: " + earlierRootsEnv + " names a file that cannot be read; create key " + earlierRootsKey + " in ConfigMap " + bootRootConfigMap + " or remove the setting, and restart the site", nil
+		return nil, "this site's earlier boot roots are unreadable" + stopped + earlierRootsEnv + " names a file that cannot be read; create key " + earlierRootsKey + " in ConfigMap " + bootRootConfigMap + " or remove the setting, and restart the site"
 	}
+	roots, err = parseEarlierRoots(string(data), current)
+	if err != nil {
+		return nil, "this site's earlier boot roots cannot be used" + stopped + err.Error() + "; correct key " + earlierRootsKey + " in ConfigMap " + bootRootConfigMap + " and restart the site"
+	}
+	return roots, ""
+}
+
+func parseEarlierRoots(data, current string) ([]string, error) {
+	var roots []string
 	seen := map[string]bool{current: true}
-	for rest := []byte(strings.TrimSpace(string(data))); len(rest) > 0; {
-		block, after := pem.Decode(rest)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return nil, "", errors.New(earlierRootsEnv + " must hold only PEM certificates")
+	rest := strings.TrimSpace(data)
+	for entry := 1; rest != ""; entry++ {
+		if !strings.HasPrefix(rest, certificateBegin) {
+			return nil, fmt.Errorf("entry %d does not start with a PEM certificate, and the file must hold nothing else", entry)
 		}
-		certificate := string(pem.EncodeToMemory(block))
-		fingerprint, err := redfish.BootCertificateSHA256(certificate)
+		block, after := pem.Decode([]byte(rest))
+		if block == nil || len(block.Headers) != 0 || strings.Count(rest[:len(rest)-len(after)], "-----BEGIN ") != 1 {
+			return nil, fmt.Errorf("entry %d is not one whole PEM certificate", entry)
+		}
+		rest = strings.TrimSpace(string(after))
+		certificate, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", earlierRootsEnv, err)
+			return nil, fmt.Errorf("entry %d is not a certificate that parses", entry)
 		}
-		if !seen[fingerprint] {
-			seen[fingerprint] = true
-			roots = append(roots, certificate)
+		body := string(pem.EncodeToMemory(block))
+		fingerprint, err := redfish.BootCertificateSHA256(body)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d: %w", entry, err)
 		}
+		if seen[fingerprint] {
+			continue
+		}
+		if !fleetBootRoot(certificate) {
+			return nil, fmt.Errorf("entry %d, with SHA-256 fingerprint %s, is not a Fleet boot root, which is a self-signed CA with the common name fleet-boot-https-<name>-ca", entry, fingerprint)
+		}
+		seen[fingerprint] = true
+		roots = append(roots, body)
 		if len(roots) > maxEarlierRoots {
-			return nil, "", fmt.Errorf("%s holds more than %d boot roots", earlierRootsEnv, maxEarlierRoots)
+			return nil, fmt.Errorf("the file holds more than %d boot roots", maxEarlierRoots)
 		}
-		rest = []byte(strings.TrimSpace(string(after)))
 	}
-	return roots, "", nil
+	return roots, nil
+}
+
+func fleetBootRoot(certificate *x509.Certificate) bool {
+	return certificate.IsCA && certificate.BasicConstraintsValid && fleetRootName.MatchString(certificate.Subject.CommonName) &&
+		bytes.Equal(certificate.RawSubject, certificate.RawIssuer) && certificate.CheckSignatureFrom(certificate) == nil
+}
+
+func logBootRoots(log logr.Logger, install *redfishwork.HTTPSInstall) {
+	if install.RootSHA256 != "" {
+		log.Info("loaded the boot root", "sha256", install.RootSHA256)
+	}
+	for _, root := range install.EarlierRootsPEM {
+		if fingerprint, err := redfish.BootCertificateSHA256(root); err == nil {
+			log.Info("loaded an earlier boot root, which installs and disk wipes remove", "sha256", fingerprint)
+		}
+	}
+	if install.RefuseRootRemoval != "" {
+		log.Info("the site refuses every HTTPS install and disk wipe", "reason", install.RefuseRootRemoval)
+	}
 }
 
 // expectedDigest is the digest the site expects the endpoint to serve: the
