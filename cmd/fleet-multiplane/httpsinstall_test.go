@@ -22,9 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/hardware"
@@ -54,9 +56,36 @@ func (windowClient) ConfirmDiskBoot(context.Context, string, httpsboot.DiskBootC
 }
 
 func syntheticRoot(t *testing.T) string {
+	return rootNamed(t, "synthetic root")
+}
+
+func fleetRoot(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(rootNamed(t, "fleet-boot-https-example-ca"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func certificatePEM(t *testing.T, template, parent *x509.Certificate) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.SerialNumber, template.NotBefore, template.NotAfter = big.NewInt(5), time.Now(), time.Now().Add(time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func rootNamed(t *testing.T, name string) string {
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	template := &x509.Certificate{SerialNumber: big.NewInt(4), Subject: pkix.Name{CommonName: "synthetic root"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	template := &x509.Certificate{SerialNumber: big.NewInt(4), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
 	der, _ := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	root := filepath.Join(t.TempDir(), "root.pem")
 	if err := os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
@@ -513,26 +542,118 @@ func TestAHardwareSiteTakesTheBootRootsOfEarlierBuilds(t *testing.T) {
 	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || install.EarlierRootsPEM != nil {
 		t.Fatalf("without the setting = %+v, %v", install, err)
 	}
-	first, second := read(syntheticRoot(t)), read(syntheticRoot(t))
-	values[earlierRootsEnv] = tokenFile(t, first+read(values["FLEET_HTTPS_BOOT_ROOT_FILE"])+second+first)
-	install, err := hardwareHTTPSInstall(lookup(values))
-	if err != nil || install.Refuse != "" || len(install.EarlierRootsPEM) != 2 || install.EarlierRootsPEM[0] != first || install.EarlierRootsPEM[1] != second {
-		t.Fatalf("with two earlier roots, the current one and a repeat = %+v, %v", install, err)
-	}
-	values[earlierRootsEnv] = filepath.Join(t.TempDir(), "absent")
-	if install, err := hardwareHTTPSInstall(lookup(values)); err != nil || !strings.Contains(install.Refuse, "earlier boot roots are unreadable") || !strings.Contains(install.Refuse, "key earlier-roots.pem in ConfigMap fleet-site-https-boot-root") {
-		t.Fatalf("with an unreadable file = %+v, %v", install, err)
-	}
+	first, second := fleetRoot(t), fleetRoot(t)
 	for name, body := range map[string]string{
-		"not a certificate": "not a certificate",
-		"a key":             first + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
-		"a broken one":      "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-		"too many":          first + manyRoots(t, maxEarlierRoots),
+		"two, the current one and a repeat": first + read(values["FLEET_HTTPS_BOOT_ROOT_FILE"]) + second + first,
+		"space around the certificates":     "\r\n \n" + first + "\n\t\n" + strings.ReplaceAll(second, "\n", "\r\n") + "\n\n",
 	} {
 		values[earlierRootsEnv] = tokenFile(t, body)
-		if _, err := hardwareHTTPSInstall(lookup(values)); err == nil || !strings.Contains(err.Error(), earlierRootsEnv) {
-			t.Errorf("%s: %v", name, err)
+		install, err := hardwareHTTPSInstall(lookup(values))
+		if err != nil || install.Refuse != "" || install.RefuseRootRemoval != "" || !slices.Equal(install.EarlierRootsPEM, []string{first, second}) {
+			t.Fatalf("%s = %+v, %v", name, install, err)
 		}
+	}
+}
+
+func TestEveryRootFleetBuildsWithIsAnEarlierRoot(t *testing.T) {
+	committed, err := filepath.Glob(filepath.Join("..", "..", "build", "boot-https", "roots", "*.pem"))
+	if err != nil || len(committed) == 0 {
+		t.Fatalf("committed roots %v, %v", committed, err)
+	}
+	for _, path := range append(committed, rootNamed(t, "fleet-https-install-lab-root")) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if roots, err := parseEarlierRoots(string(data), ""); err != nil || len(roots) != 1 {
+			t.Errorf("%s: %d roots, %v", path, len(roots), err)
+		}
+	}
+}
+
+func TestAnEarlierRootsFileASiteCannotUseStopsOnlyInstallsAndWipes(t *testing.T) {
+	withWindowClient(t)
+	first := fleetRoot(t)
+	ca := func(name string) *x509.Certificate {
+		return &x509.Certificate{Subject: pkix.Name{CommonName: name}, IsCA: true, BasicConstraintsValid: true}
+	}
+	leaf := ca("fleet-boot-https-example-ca")
+	leaf.IsCA = false
+	broken := "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	for name, scenario := range map[string]struct{ body, says string }{
+		"not a certificate":              {"not a certificate", "entry 1 does not start with a PEM certificate"},
+		"text before a certificate":      {"subject=example\n" + first, "entry 1 does not start with a PEM certificate"},
+		"text between certificates":      {first + "# the next one\n" + fleetRoot(t), "entry 2 does not start with a PEM certificate"},
+		"text after a certificate":       {first + "trailing", "entry 2 does not start with a PEM certificate"},
+		"a key":                          {first + "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", "entry 2 does not start with a PEM certificate"},
+		"a broken block before one":      {"-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n" + first, "entry 1 is not one whole PEM certificate"},
+		"a cut off block":                {first[:len(first)/2], "entry 1 is not one whole PEM certificate"},
+		"a header in the block":          {strings.Replace(first, certificateBegin+"\n", certificateBegin+"\nNote: example\n\n", 1), "entry 1 is not one whole PEM certificate"},
+		"a body that does not parse":     {first + broken, "entry 2 is not a certificate that parses"},
+		"a vendor's CA":                  {certificatePEM(t, ca("Example Vendor HTTP Boot CA"), ca("Example Vendor HTTP Boot CA")), "is not a Fleet boot root"},
+		"a name that only holds Fleet's": {certificatePEM(t, ca("not-fleet-boot-https-example-ca"), ca("not-fleet-boot-https-example-ca")), "is not a Fleet boot root"},
+		"a root another CA issued":       {certificatePEM(t, ca("fleet-boot-https-example-ca"), ca("Example Vendor CA")), "is not a Fleet boot root"},
+		"a certificate that is no CA":    {certificatePEM(t, leaf, leaf), "is not a Fleet boot root"},
+		"too many":                       {manyRoots(t, maxEarlierRoots+1), "more than 16 boot roots"},
+		"no file":                        {"", "earlier boot roots are unreadable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := installEnv(t)
+			values[earlierRootsEnv] = filepath.Join(t.TempDir(), "absent")
+			if scenario.body != "" {
+				values[earlierRootsEnv] = tokenFile(t, scenario.body)
+			}
+			install, err := hardwareHTTPSInstall(lookup(values))
+			if err != nil {
+				t.Fatalf("the file stopped the site: %v", err)
+			}
+			if install.EarlierRootsPEM != nil || !strings.Contains(install.RefuseRootRemoval, "key earlier-roots.pem in ConfigMap fleet-site-https-boot-root") {
+				t.Fatalf("%+v", install)
+			}
+			for kind, refusal := range map[string]*custody.Refusal{
+				"an install":     install.CheckInputs(installAssignment(t)),
+				"a disk wipe":    redfishwork.HTTPSWipe{Boot: install}.CheckInputs(admitted(t, "DeviceDiskWipe", ops.DeviceDiskWipeSpec{})),
+				"a release wipe": redfishwork.HTTPSDeviceWipe{Boot: install}.CheckInputs(admitted(t, "DeviceWipe", ops.DeviceWipeSpec{})),
+			} {
+				if refusal == nil || !strings.Contains(refusal.Message, scenario.says) {
+					t.Errorf("%s = %+v, want it refused with %q", kind, refusal, scenario.says)
+				}
+			}
+			if refusal := (redfishwork.HTTPSBurnIn{Boot: install}).CheckInputs(burnInAssignment(t)); refusal != nil {
+				t.Errorf("a burn-in was refused: %+v", refusal)
+			}
+		})
+	}
+}
+
+func TestASiteLogsTheFingerprintOfEachBootRoot(t *testing.T) {
+	withWindowClient(t)
+	values := installEnv(t)
+	first, second := fleetRoot(t), fleetRoot(t)
+	values[earlierRootsEnv] = tokenFile(t, first+second)
+	logged := func() string {
+		install, err := hardwareHTTPSInstall(lookup(values))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines strings.Builder
+		logBootRoots(funcr.New(func(_, args string) { lines.WriteString(args + "\n") }, funcr.Options{}), install)
+		return lines.String()
+	}
+	current, err := os.ReadFile(values["FLEET_HTTPS_BOOT_ROOT_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := logged()
+	for _, root := range []string{string(current), first, second} {
+		fingerprint, err := httpsboot.RootFingerprint([]byte(root))
+		if err != nil || !strings.Contains(lines, fingerprint) {
+			t.Errorf("the log lacks %s, %v:\n%s", fingerprint, err, lines)
+		}
+	}
+	values[earlierRootsEnv] = tokenFile(t, "not a certificate")
+	if lines := logged(); !strings.Contains(lines, "refuses every HTTPS install and disk wipe") || !strings.Contains(lines, "entry 1") {
+		t.Errorf("the log does not say why installs stopped:\n%s", lines)
 	}
 }
 
@@ -540,11 +661,7 @@ func manyRoots(t *testing.T, count int) string {
 	t.Helper()
 	var roots strings.Builder
 	for range count {
-		data, err := os.ReadFile(syntheticRoot(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		roots.Write(data)
+		roots.WriteString(fleetRoot(t))
 	}
 	return roots.String()
 }
