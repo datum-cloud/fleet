@@ -157,10 +157,10 @@ describe('physical record creation', () => {
       expect(requests).toHaveBeenCalledTimes(2);
     }
   });
-  it('limits device edits to the display name, preserving identity and components', async () => {
-    const requests = vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response(device)).mockResolvedValueOnce(response(device));
+  it('refuses to edit a Device display name before sending anything', async () => {
+    const requests = vi.fn();
     vi.stubGlobal('fetch', requests);
-    await editInventoryLabel(device, values, new InventoryOperationScope().begin());
-    expect(JSON.parse(requests.mock.calls[2][1].body).map((operation: { path: string }) => operation.path)).toEqual(['/metadata/uid', '/metadata/resourceVersion', '/spec/displayName']);
+    await expect(editInventoryLabel(device, values, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 409 });
+    expect(requests).not.toHaveBeenCalled();
   });
 });

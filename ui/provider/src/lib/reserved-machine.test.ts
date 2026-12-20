@@ -26,11 +26,23 @@ const allocation = (machineName: string): AllocationRecord => ({
 
 describe('deliveredName', () => {
   const capacity = { namespace: 'fleet-provider', name: 'central1-baremetal-01' };
+  const PINNED = ['machine-thjep', 'machine-yesyx', 'machine-b2syd'];
 
   it('names the Machine machine- and five Crockford characters, the same every time', () => {
     const name = deliveredName(capacity, PROJECT);
     expect(name).toMatch(/^machine-[0-9a-hjkmnp-tv-z]{5}$/);
     expect(deliveredName({ ...capacity }, PROJECT)).toBe(name);
+  });
+
+  it('gives fixed names for a fixed server and project', () => {
+    // Pinned so a change to the hash or its inputs shows up here: every flow, old and new, must agree on these.
+    expect([0, 1, 2].map((n) => deliveredName(capacity, PROJECT, n))).toEqual(PINNED);
+  });
+
+  it('gives a server a new set of names when it moves to another project', () => {
+    const here = Array.from({ length: NAME_CANDIDATES + 1 }, (_, n) => deliveredName(capacity, PROJECT, n));
+    const there = Array.from({ length: NAME_CANDIDATES + 1 }, (_, n) => deliveredName(capacity, 'example-project-bravo', n));
+    expect(there.filter((name) => here.includes(name))).toEqual([]);
   });
 
   it('never repeats the server name, and differs by server, project and candidate', () => {
