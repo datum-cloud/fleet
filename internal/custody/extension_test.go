@@ -130,7 +130,7 @@ func TestExtensionSeams(t *testing.T) {
 		time.Sleep(1100 * time.Millisecond)
 		behind := e.installation(device, "alloc-wait", "request-behind")
 		e.settle(device.Name)
-		if status := e.requirePhase(behind, ops.PhasePending, ReasonOperationInProgress); !strings.Contains(status.Message, "older queued operation") {
+		if status := e.requirePhase(behind, ops.PhasePending, ReasonOperationInProgress); !strings.Contains(status.Message, "older queued operation: a "+testProviderKind+" that waits with "+reasonTestRefuse) {
 			t.Fatalf("message = %s", status.Message)
 		}
 		// The condition clears within the bound, and the operation is

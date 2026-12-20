@@ -285,6 +285,9 @@ reason is gone. A staff operation not admitted within five minutes, for
 example because the coordinator is down, ends as `Cancelled` with reason
 `Expired`.
 
+A `Pending` operation has a `Waiting` condition with the reason it waits and
+the time the wait was first recorded.
+
 Metal admission, including IAM, entitlement, and quota, still follows the
 [machine lifecycle admission
 ordering](../machine-lifecycle/README.md#admission-ordering). Custody orders

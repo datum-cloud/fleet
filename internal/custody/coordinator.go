@@ -752,6 +752,10 @@ type decision struct {
 	bootstrap *sealed.Resolved
 }
 
+// queuedAhead is the oldest operation that waits, and why. Later queued
+// operations wait behind it.
+type queuedAhead struct{ kind, reason string }
+
 // undecidedRetry is how soon a check that could not decide runs again.
 const undecidedRetry = 5 * time.Second
 
@@ -774,7 +778,7 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 		return Outcome{Changed: true}, nil
 	}
 	superseded := c.superseded(candidates, custody)
-	queued := false
+	var ahead *queuedAhead
 	var result Outcome
 	for _, candidate := range candidates {
 		operation, kind := candidate.operation, candidate.kind
@@ -782,7 +786,7 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 		if superseded[operation.GetUID()] {
 			d = decision{phase: ops.PhaseCancelled, reason: ReasonSuperseded, message: "a newer pending operation for the same authority replaced it"}
 		} else {
-			d = c.decide(ctx, kind, operation, custody, device, queued)
+			d = c.decide(ctx, kind, operation, custody, device, ahead)
 		}
 		if d.phase == "" {
 			// Every precondition holds on the custody just read.
@@ -790,8 +794,8 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 			outcome.Changed = true
 			return outcome, err
 		}
-		if d.phase == ops.PhasePending {
-			queued = true
+		if d.phase == ops.PhasePending && ahead == nil {
+			ahead = &queuedAhead{kind: kind.GVK.Kind, reason: d.reason}
 		}
 		if d.reason == ReasonDeviceUnplaced {
 			if since := waitingSince(operation, custody); result.WaitingForSite == 0 || since.Before(result.WaitingSince) {
@@ -858,6 +862,9 @@ func authorityKey(authority ops.Authority) string {
 }
 
 // mark records a decision that is not an admission. It never writes custody.
+// It reports a change only for a new phase or reason: a check's message can
+// quote an error that differs at every read, and an older definition drops the
+// condition, so neither may ask for another reconcile.
 func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decision) (bool, error) {
 	current := operation.OperationStatus()
 	want := ops.OperationStatus{Phase: d.phase, Reason: d.reason, Message: d.message}
@@ -869,16 +876,21 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 			record.ResolvedAt = finished
 			want.ResolvedBootstrap = &record
 		}
-	} else if current.Phase == d.phase && current.Reason == d.reason {
-		return false, nil
+	} else {
+		want.Admission = current.Admission
+		want.Conditions = slices.Clone(current.Conditions)
+		meta.SetStatusCondition(&want.Conditions, metav1.Condition{Type: ops.ConditionWaiting, Status: metav1.ConditionTrue, ObservedGeneration: operation.GetGeneration(),
+			LastTransitionTime: metav1.NewTime(c.now()), Reason: d.reason, Message: BoundMessage(d.message)})
 	}
-	return c.writeStatus(ctx, operation, want)
+	decided := current.Phase != d.phase || current.Reason != d.reason
+	wrote, err := c.writeStatus(ctx, operation, want)
+	return wrote && decided, err
 }
 
 // decide evaluates the admission preconditions for one candidate in order.
 // The first that fails decides. Queue rows wait in Pending for conditions
 // that can clear; staff rows and everything else end.
-func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Operation, custody *ops.DeviceCustody, device *inventory.Device, queueAhead bool) decision {
+func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Operation, custody *ops.DeviceCustody, device *inventory.Device, ahead *queuedAhead) decision {
 	cfg := c.config()
 	now := c.now()
 	envelope := operation.Envelope()
@@ -938,10 +950,10 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 	}
 	// Precondition 4: one active operation.
-	if custody.Spec.ActiveOperation != nil || (row.Queue && queueAhead && !kind.BMCOnly) {
+	if custody.Spec.ActiveOperation != nil || (row.Queue && ahead != nil && !kind.BMCOnly) {
 		if row.Queue && custody.Spec.ActiveOperation == nil {
 			// An older queued operation is waiting, such as for discovery.
-			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation"}
+			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for an older queued operation: a " + ahead.kind + " that waits with " + ahead.reason}
 		}
 		if row.Queue {
 			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting for the running operation"}

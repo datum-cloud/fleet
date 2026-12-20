@@ -1205,6 +1205,23 @@ no sealed store call, no snapshot field and no status field.
   the reason it was still pending with. A waiting installation asks BMC
   discovery for a read at once when discovery runs with
   [`refreshForInstallations`](../operations/bmc-discovery.md#scheduling).
+- **Waiting shows.** A `Pending` operation carries a `Waiting` condition that is
+  `True` with the reason and message of its status. Its `lastTransitionTime` is
+  when the wait was first recorded and does not move when the reason changes;
+  the message follows the latest check. An operation held back by an older one
+  names that operation's kind and reason. The condition goes away once the
+  operation is admitted or ends. A provider or release operation whose check
+  cannot decide has no bound: its deterministic name could not be created
+  again, and the allocation still expects its result. To list the waits:
+
+  ```sh
+  kubectl get deviceinstallations,devicewipes,devicepoweroperations -o json |
+    jq -r '.items[] | . as $o | .status.conditions[]? | select(.type == "Waiting") |
+      [.lastTransitionTime, $o.spec.deviceRef.name, $o.kind, .reason, .message] | @tsv' | sort
+  ```
+
+  With a definition older than the condition, the API server drops it, and the
+  status reason and message still show the wait.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -2821,6 +2838,7 @@ a real API server:
 | Area | Tests |
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
+| A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |
