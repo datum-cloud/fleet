@@ -72,8 +72,10 @@ Do not start until each of these holds.
 | Retire Devices, delete and create inventory records | `fleet.datumapis.com-inventory-editor`. No other inventory role can delete. |
 | Delete DeviceHostReports | `fleet.datumapis.com-inventory-host-reporter` |
 | Disable, delete and register capacity, set reservations | `metal.datumapis.com-provider`, plus `get` on Devices |
+| Read operations, custody, cleaning policies and commissioning plans for steps 1 and 2 | `fleet.datumapis.com-device-operations-viewer` |
+| Read AssetNotes and ServerStatuses for step 2 | `fleet.datumapis.com-asset-note-viewer`, `fleet.datumapis.com-server-status-viewer` |
 | Edit NetBoxSource and NetBoxMapping | The importer's namespace on the management cluster, `netbox-provider-system` by default |
-| Edit BMC credentials | Discovery's credential namespace on the management cluster, and `fleet-site` on each cell |
+| Edit BMC and telemetry credentials | Discovery's credential namespace on the management cluster, `fleet-site` on each cell, and the hardware telemetry namespace |
 | Operation role bindings, manager configuration, importer image | The deploying repository |
 
 ### Shell setup
@@ -104,13 +106,22 @@ new_id() {
 
 Fleet has no switch that pauses all work. Block each source of work instead.
 
-1. **Disable every capacity.** Disabled capacity is never allocated, and
-   disabling is always admitted.
+1. **Save the capacity, then disable it and clear every adoption.**
+   Disabled capacity is never picked for sale, and disabling is always
+   admitted. Adopted capacity is the exception: a reserved-only Machine of
+   its project binds it only while it is `Disabled`. Clear `spec.adoption`
+   so nothing binds it during the move. Step 10 restores it from the saved
+   copy.
 
    ```sh
+   pk get machinecapacities.metal.datumapis.com -o json > "$BACKUP/machinecapacities.json"
    pk get machinecapacities.metal.datumapis.com -o name | while read -r c; do
      pk patch "$c" --type merge -p '{"spec":{"allocationPolicy":"Disabled"}}'
    done
+   jq -r '.items[] | select(.spec.adoption != null) | .metadata.name' "$BACKUP/machinecapacities.json" \
+     | while read -r c; do
+         pk patch machinecapacity "$c" --type merge -p '{"spec":{"adoption":null}}'
+       done
    ```
 
 2. **Turn off automatic BMC resets.** Remove `bmcRecovery` from the
@@ -124,35 +135,41 @@ Fleet has no switch that pauses all work. Block each source of work instead.
    `fleet.datumapis.com-device-installation-requester`,
    `fleet.datumapis.com-device-commissioning-operator`,
    `fleet.datumapis.com-device-disk-wipe-operator`,
-   `fleet.datumapis.com-device-bmc-reset-operator` and
+   `fleet.datumapis.com-device-bmc-reset-operator`,
+   `fleet.datumapis.com-device-session-requester` and
    `fleet.datumapis.com-device-wipe-requester`. Moving a Device to
    `Decommissioning` alone does not stop power operations or BMC resets.
-4. **Confirm that nothing runs or waits.** Each command must print nothing.
+4. **Confirm that nothing runs or waits.** Define this function, then run
+   it. It must print nothing. Step 3 runs it again.
 
    ```sh
-   # Allocations that are not Released.
-   pk get machineallocations.metal.datumapis.com -o json | jq -r \
-     '.items[] | select(.status.phase != "Released") | "\(.metadata.name) \(.status.phase)"'
-
-   # Custody with a holder or a running operation.
-   pk get devicecustodies.fleet.datumapis.com -o json | jq -r \
-     '.items[] | select(.spec.activeOperation != null or (.spec.holder.type | IN("None","Retired") | not))
-      | "\(.metadata.name) \(.spec.holder.type)"'
-
-   # Operations that have not ended.
-   for kind in $OPERATIONS; do
-     pk get "$kind.fleet.datumapis.com" -o json | jq -r --arg k "$kind" \
-       '.items[] | select((.status.phase // "Pending") | IN("Succeeded","Failed","Cancelled") | not)
-        | "\($k)/\(.metadata.name) \(.status.phase // "Pending")"'
-   done
+   idle_check() {
+     # Allocations that are not Released.
+     pk get machineallocations.metal.datumapis.com -o json | jq -r \
+       '.items[] | select(.status.phase != "Released") | "allocation \(.metadata.name) \(.status.phase)"'
+     # Custody with a holder or a running operation.
+     pk get devicecustodies.fleet.datumapis.com -o json | jq -r \
+       '.items[] | select(.spec.activeOperation != null or (.spec.holder.type | IN("None","Retired") | not))
+        | "custody \(.metadata.name) \(.spec.holder.type)"'
+     # Operations that have not ended.
+     for kind in $OPERATIONS; do
+       pk get "$kind.fleet.datumapis.com" -o json | jq -r --arg k "$kind" \
+         '.items[] | select((.status.phase // "Pending") | IN("Succeeded","Failed","Cancelled") | not)
+          | "\($k)/\(.metadata.name) \(.status.phase // "Pending")"'
+     done
+     # Capacity that is enabled or adopted.
+     pk get machinecapacities.metal.datumapis.com -o json | jq -r \
+       '.items[] | select(.spec.allocationPolicy != "Disabled" or .spec.adoption != null) | "capacity \(.metadata.name)"'
+   }
+   idle_check
    ```
 
    A staff operation that waits is cancelled after five minutes. An operation
    that an allocation or a release created waits with no time limit. Do not
    continue while one is listed.
 
-**Check:** the three commands print nothing, every capacity reports
-`allocationPolicy: Disabled`, and the manager runs without `bmcRecovery`.
+**Check:** `idle_check` prints nothing, and the manager runs without
+`bmcRecovery`.
 
 ## 2. Stop the importer and save every record
 
@@ -169,7 +186,6 @@ Fleet has no switch that pauses all work. Block each source of work instead.
        devicecommissioningplans devicecommissioningplanapprovals; do
      pk get "$kind.fleet.datumapis.com" -o json > "$BACKUP/$kind.json"
    done
-   pk get machinecapacities.metal.datumapis.com -o json > "$BACKUP/machinecapacities.json"
    pk get machineallocations.metal.datumapis.com -o json > "$BACKUP/machineallocations.json"
    kubectl --context "<provider-project-context>" get \
      machineofferings.provider.metal.datumapis.com,machineofferingassignments.provider.metal.datumapis.com \
@@ -212,7 +228,9 @@ The proposal deletes capacity before retiring Devices. Admission refuses that
 order: capacity is deleted only once it is `Disabled`, its Device is gone or
 `Retired`, and no allocation that is not `Released` names it.
 
-1. Retire every Device. Only `Decommissioning` moves to `Retired`.
+1. Move every Device to `Decommissioning`. This step can still be undone:
+   `Decommissioning` moves back to `Active`. A Device that is not `Active`
+   is not allocated, adopted or commissioned.
 
    ```sh
    pk get devices.fleet.datumapis.com -o json \
@@ -220,6 +238,14 @@ order: capacity is deleted only once it is `Disabled`, its Device is gone or
      | while read -r d; do
          pk patch device "$d" --type merge -p '{"spec":{"lifecycle":"Decommissioning"}}'
        done
+   ```
+
+2. Run `idle_check` from step 1 again. Something may have started between
+   step 1 and now. Do not continue until it prints nothing.
+3. Retire every Device. Only `Decommissioning` moves to `Retired`, and
+   `Retired` cannot be undone.
+
+   ```sh
    pk get devices.fleet.datumapis.com -o json \
      | jq -r '.items[] | select(.spec.lifecycle == "Decommissioning") | .metadata.name' \
      | while read -r d; do
@@ -230,7 +256,7 @@ order: capacity is deleted only once it is `Disabled`, its Device is gone or
    Custody moves each free, retired Device's holder to `Retired`. No operation
    is admitted on it after that.
 
-2. Delete the capacity.
+4. Delete the capacity.
 
    ```sh
    pk delete machinecapacities.metal.datumapis.com --all
@@ -274,8 +300,9 @@ Deleting these records sends nothing to a server:
 - **The site's DHCP reservations** come from admitted boot records, not from
   Devices, so they do not change.
 
-**Check:** every inventory list is empty, and the only custody left records a
-held server.
+**Check:** every inventory list is empty. The custody coordinator deletes
+the custody of each deleted Device on its next pass, so wait until the
+second command prints nothing: the only custody left records a held server.
 
 ```sh
 for kind in $INVENTORY; do echo "$kind $(pk get "$kind.fleet.datumapis.com" -o json | jq '.items | length')"; done
@@ -307,14 +334,17 @@ writes a Rack or a claim in it.
    - each `spec.facilities[].facilityRef.name` in the NetBoxMapping, with a
      new `spec.revision`;
    - `facilitySites[].facilities` in the manager's physical site
-     configuration. A Facility missing there leaves its Devices unplaced, and
-     their operations wait;
+     configuration. A Device whose Facility is not listed there is served by
+     the primary cell, which may have no route to its BMC or no credential
+     for it. Update the configuration and restart the manager before step 6
+     creates any Device;
    - any file in the deploying repository that holds a Facility or Site
      record or name. Where the importer runs with shared write authority, pin
      the new mapping revision and resource version as its runbook describes.
 
 **Check:** every `facilityRef` in the mapping names a Facility that exists,
-and every new name matches the ID format.
+every new name matches the ID format, and the manager runs with the new
+`facilitySites`.
 
 ```sh
 mk get netboxmapping <mapping> -o json | jq -r '.spec.facilities[].facilityRef.name' \
@@ -405,9 +435,9 @@ Restore these where the saved record has them:
 - **Records the importer does not create:** PowerPanels, and any record
   created through the staff portal or by hand, with no
   `netbox.miloapis.com/id` label. Create each under a new ID, as in step 5.
-- **PowerFeed `spec.panelRef`:** it names a panel by name and UID, so set it
-  to the new PowerPanel's name and UID. Whether this importer release writes
-  `panelRef` was not verified; check the new feed first.
+- **PowerFeed `spec.panelRef`:** the importer writes no PowerPanels and no
+  `panelRef`. Set it on every PowerFeed whose saved record has one, to the new
+  PowerPanel's name and UID.
 - **Device labels** that a `DeviceCommissioningPlan` selects on. A plan
   selects Devices by label, so a Device without them has no current plan.
 - **Device `spec.reportedPlacement`**, with its Facility and Rack names
@@ -458,7 +488,27 @@ Device changes.
    needs no restart. See [credential names](site-execution.md#credential-names).
    A Redfish-mode site instead reads a Secret named `bmc-` and the first 20 hex
    digits of the SHA-256 of `default/<name>`. Create it under the new Device's
-   name, with the same three annotations as discovery's Secret.
+   name, with the label `fleet.datumapis.com/bmc-credential: "true"` and the
+   same three annotations as discovery's Secret. The site ignores a Secret
+   without the label.
+
+   ```sh
+   printf 'bmc-%s\n' "$(printf '%s' "default/<new name>" | shasum -a 256 | cut -c 1-20)"
+   ```
+
+4. Where the manager runs hardware telemetry, repoint each Secret labelled
+   `fleet.datumapis.com/telemetry-credential: "true"`. The controller matches
+   it to a Device on five annotations, and two of them change:
+   `fleet.datumapis.com/device-name` and `fleet.datumapis.com/device-uid`.
+
+   ```sh
+   uid=$(pk get device "<new name>" -o jsonpath='{.metadata.uid}')
+   kubectl --context "<telemetry-cluster-context>" -n "<telemetry namespace>" annotate secret "<secret>" --overwrite \
+     fleet.datumapis.com/device-name="<new name>" fleet.datumapis.com/device-uid="$uid"
+   ```
+
+   `fleet.datumapis.com/project`, `fleet.datumapis.com/project-uid` and
+   `fleet.datumapis.com/device-namespace` stay as they are.
 
 Re-approve a pin only if discovery reports `PinMismatch`. That means the BMC
 presents another key than the one approved, and needs the out-of-band check
@@ -500,10 +550,15 @@ A Device is done when `IdentityMatched=True` with reason `Matched` and
 saved one. When it prints nothing, step 9 is done.
 
 ```sh
-join <(jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' "$BACKUP/devices.json" | sort) \
-     <(pk get devices.fleet.datumapis.com -o json | jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' | sort) \
+join -a 1 -a 2 -e missing -o 0,1.2,2.2 \
+  <(jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' "$BACKUP/devices.json" | sort) \
+  <(pk get devices.fleet.datumapis.com -o json | jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' | sort) \
   | awk '$2 != $3'
 ```
+
+Each line is a serial, the saved UUID and the new one. `missing` in the
+second column is a Device that did not exist before, and in the third a
+Device that was not created again or whose serial changed.
 
 A UUID that differs from the saved one is a wrong server or a wrong record.
 Stop for that Device: a UUID cannot be changed without retiring and
@@ -546,11 +601,21 @@ Devices that had capacity before.
    pk patch machinecapacity "<new claim name>" --type merge --patch-file "$BACKUP/patch.json"
    ```
 
-3. Set `spec.adoption` in a second patch, for capacity that had it. Adoption
-   needs the reservation to name a Project first.
-
 Leave the capacity `Disabled`. Enabling it for sale is a separate decision,
 and it is not `Available` until the server passes commissioning again.
+
+3. **Restore adoption last, as a deliberate change.** Adopted capacity that is
+   `Disabled` and reserved binds a reserved-only Machine of its project, with
+   no commissioning. Restoring `spec.adoption` therefore reopens binding for
+   that server. Do it only once the steps above are checked, and only when
+   the project may take the server again. Patch each capacity that had it on
+   its own: adoption needs the reservation to name a Project first.
+
+   ```sh
+   jq --arg o "<old claim name>" '.items[] | select(.metadata.name == $o) | {spec: {adoption: .spec.adoption}}' \
+     "$BACKUP/machinecapacities.json" > "$BACKUP/adoption.json"
+   pk patch machinecapacity "<new claim name>" --type merge --patch-file "$BACKUP/adoption.json"
+   ```
 
 **Check:** each reservation names the same project as before, and each
 offering grants the same projects.
@@ -588,10 +653,12 @@ installs on it, as before the move.
 
 | Where it stopped | What to do |
 | --- | --- |
-| Before step 3 | Nothing is lost. Resume the source as it was, restore the bindings and `bmcRecovery`, and set each capacity's `allocationPolicy` back from the saved records. |
-| During step 3, some Devices `Retired` | Those Devices cannot return to `Active`. Finish the move for the whole inventory: references between records need every record moved at once. |
+| Before any Device is `Retired` | Nothing is lost. Move each `Decommissioning` Device back to `Active`, resume the source as it was, restore the bindings and `bmcRecovery`, and restore each capacity's `allocationPolicy` and `spec.adoption` from the saved records. |
+| Some Devices `Retired` in step 3 | Those Devices cannot return to `Active`. Finish the move for the whole inventory: references between records need every record moved at once. |
 | During step 4 | Run the delete loop again. Each delete is safe to repeat. |
 | An old-version importer, or Flux, recreated deleted records under old names | Suspend that writer, then retire and delete those records again. The new importer would otherwise find them by their labels and keep their names. |
 | The importer stalls in step 6 | Read `status.records` and follow the importer's runbook. Do not edit `status.reservedNames` while a create's outcome is unknown: that can duplicate a record. |
 | A Device's endpoint, serial or UUID differs from the saved record | Leave its credential where it is and register no capacity for it. Correct the source record, then retire and delete the Device so the importer creates it again. |
+| A failure after step 4, with every old record deleted | Start again from step 5. The saved JSON holds everything the later steps restore. |
+| A record NetBox no longer has, so the importer does not create it again | Create it by hand from the saved JSON under a new ID, as in step 5, then restore its details as in step 7. |
 | Capacity registration says another capacity `has unresolved physical identity` | A capacity whose Device is gone still exists. Delete it as in step 3. |
