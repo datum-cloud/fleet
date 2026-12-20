@@ -315,7 +315,15 @@ type OperationStatus struct {
 	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
 	// Evidence is the kind's typed result evidence, as recorded in custody.
 	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
+	// Conditions holds ConditionWaiting while the operation is Pending, and
+	// nothing once it is admitted or ended.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// ConditionWaiting is True while an operation waits to be admitted. Its
+// reason and message are the status's own, and its transition time is when
+// the wait was first recorded, however often the reason changes.
+const ConditionWaiting = "Waiting"
 
 // OperationAdmission records the fence custody admitted an operation at.
 type OperationAdmission struct {
