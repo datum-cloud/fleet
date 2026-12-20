@@ -63,8 +63,8 @@ func run() error {
 	pin := fs.String("pin", "", "the BMC's approved key digest; the probe connects only to that key (redfish-probe)")
 	clientID := fs.String("client-id", "", "identity the probe's requests carry as their User-Agent, so the lab BMC audit can tell them apart (redfish-probe)")
 	syncToken := fs.String("sync-token-file", "", "file holding the DHCP synchronizer bearer token; serves the reservation feed (site)")
-	installationDeadline := fs.Duration("installation-deadline", 0, "replace the installation deadline for operations this coordinator admits (coordinator)")
-	skewMargin := fs.Duration("skew-margin", 0, "replace the margin after a deadline before the coordinator declares it exceeded (coordinator)")
+	installationDeadline := fs.Duration("installation-deadline", 0, "replace the installation deadline for operations this coordinator admits; lab runs only, needs FLEET_LAB_COORDINATOR_OVERRIDES=lab-run (coordinator)")
+	skewMargin := fs.Duration("skew-margin", 0, "replace the margin after a deadline before the coordinator declares it exceeded; lab runs only, needs FLEET_LAB_COORDINATOR_OVERRIDES=lab-run (coordinator)")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate the DHCP feed or media service serves (site, media-service)")
 	tlsKey := fs.String("tls-key", "", "TLS key of the DHCP feed or media service (site, media-service)")
 	listen := fs.String("listen", "127.0.0.1:18443", "listen address (media-service)")
@@ -87,6 +87,10 @@ func run() error {
 	}
 	switch os.Args[1] {
 	case "coordinator":
+		options, err := coordinatorOptions(os.Getenv, *installationDeadline, *skewMargin)
+		if err != nil {
+			return err
+		}
 		config, err := multiplane.ReadConfig(*configPath)
 		if err != nil {
 			return err
@@ -94,7 +98,7 @@ func run() error {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		fmt.Println("coordinator: custody coordinator running")
-		return multiplane.Coordinate(ctx, config, multiplane.CoordinatorOptions{InstallationDeadline: *installationDeadline, SkewMargin: *skewMargin}, func(err error) {
+		return multiplane.Coordinate(ctx, config, options, func(err error) {
 			fmt.Fprintf(os.Stderr, "%s coordinator: pass incomplete: %v\n", time.Now().UTC().Format(time.RFC3339), err)
 		})
 	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-unreported", "media-install-download", "media-install-lost", "media-install":

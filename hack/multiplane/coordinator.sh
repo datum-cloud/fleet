@@ -22,7 +22,7 @@ case $action in
   if [[ ${FLEET_MULTIPLANE_RUNTIME:-colima} == ci ]]; then skew_default=30s; else skew_default=2m; fi
   skew=${FLEET_MULTIPLANE_SKEW_MARGIN:-$skew_default}
   [[ $skew =~ ^[1-9][0-9]*[sm]$ ]] || { echo 'coordinator: FLEET_MULTIPLANE_SKEW_MARGIN must be seconds or minutes, such as 30s' >&2; exit 64; }
-  nohup "$state/fleet-multiplane-host" coordinator --config "$state/acceptance.json" "--skew-margin=$skew" "${@:3}" >>"$state/coordinator.log" 2>&1 </dev/null &
+  FLEET_LAB_COORDINATOR_OVERRIDES=lab-run nohup "$state/fleet-multiplane-host" coordinator --config "$state/acceptance.json" "--skew-margin=$skew" "${@:3}" >>"$state/coordinator.log" 2>&1 </dev/null &
   echo $! >"$pidfile"
   sleep 2
   kill -0 "$(cat "$pidfile")" || { echo 'coordinator: exited at start; see coordinator.log in the state directory' >&2; exit 1; }

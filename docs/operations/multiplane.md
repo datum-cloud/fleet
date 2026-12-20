@@ -237,6 +237,9 @@ scenario still proves the same outcome, and production defaults are unchanged:
 | `FLEET_MULTIPLANE_INSTALLATION_DEADLINE` | `2m` | 40 minutes | The short-deadline installation ends `Failed` |
 | `FLEET_MULTIPLANE_SKEW_MARGIN` | `30s` in CI mode, `2m` otherwise | 2 minutes | The coordinator waits this long past a deadline before declaring it exceeded |
 
+The coordinator refuses both overrides unless `FLEET_LAB_COORDINATOR_OVERRIDES`
+is `lab-run`. The lab script sets it and a site's deployment does not.
+
 The skew margin covers clock skew between the coordinator and a site. In CI
 mode every process reads one Linux kernel clock. A Colima VM's clock can drift
 from the workstation's, so that run keeps the production margin. The deadline
