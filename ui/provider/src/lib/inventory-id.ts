@@ -1,7 +1,9 @@
 // Inventory resource names: ten characters of lowercase Crockford base32
 // (no i, l, o or u), starting with a letter so that YAML never reads one as a
 // number. See docs/enhancements/inventory-names.
-const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+/** Lowercase Crockford base32. */
+export const CROCKFORD = '0123456789abcdefghjkmnpqrstvwxyz';
+const ALPHABET = CROCKFORD;
 const LETTERS = ALPHABET.slice(10);
 const LENGTH = 10;
 

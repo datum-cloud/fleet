@@ -17,13 +17,12 @@ import type { Machine as RawMachine } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOffering } from './api';
 import { isReservedFor, projectRef, sameConsumer } from './capacity-state';
 import { readFailure, writeFailure } from './failure';
-import { capacityLabel } from './display-names';
-import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { CROCKFORD } from './inventory-id';
 import { ALLOCATIONS_KEY, CONSUMER_MACHINES_KEY, PROJECT_MACHINES_KEY, RESERVED_MACHINES_KEY, createProjectMachine, fetchProjectLocations, fetchProjectMachines, type ProjectLocation } from './machines';
 import { isReclaimed } from './machine-state';
 import { inOfferingPool } from './offerings';
-import { allocationRecords, bindingPhase, capacityDevices, withBinding, type AllocationRecord } from './reservation';
-import { capacityProfiles, nameSafe, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
+import { allocationRecords, bindingPhase, withBinding, type AllocationRecord } from './reservation';
+import { capacityProfiles, reservedOfferingStep, shortHash, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineOffering, type MachineCapacity, type MachineOffering, type MachineProfile } from '../types';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
@@ -32,14 +31,12 @@ const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 
 /** Machines the UI creates go here, where customers create theirs. */
 export const MACHINE_NAMESPACE = 'default';
-/** A Machine's name is a DNS label: at most this many characters. */
-const NAME_LIMIT = 63;
 
 /** What one Deliver a machine step needs. */
 export interface MachineTarget {
   project: string;
   capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'pool' | 'labels'>;
-  /** The server's display name, for what the page says. The Machine's name comes from the server's records (serverName). */
+  /** The server's display name, for what the page says. The Machine's name never comes from it (deliveredName). */
   label: string;
   /** The reserved-only offering, whose name is the customer's class. */
   offering: string;
@@ -48,23 +45,22 @@ export interface MachineTarget {
   location: string;
 }
 
-/** How many tagged names a new Machine tries after the plain one: deterministic, and bounded. */
+/** How many other names a new Machine tries after the first: deterministic, and bounded. */
 export const NAME_CANDIDATES = 5;
 
-/** A Machine name from the server's display name: lowercase, digits and hyphens, at most 63 characters. */
-export function machineName(label: string): string {
-  return nameSafe(label).slice(0, NAME_LIMIT).replace(/-+$/, '') || 'machine';
-}
-
 /**
- * The name with a short tag from the server's resource name, for when another
- * Machine has the plain name; the nth candidate after the first adds a small
- * counter, as each reclaimed Machine keeps the name it had.
+ * The nth name (from 0) Deliver a machine tries for a server in a project:
+ * "machine-" and five Crockford base32 characters hashed from the server and
+ * the project. It becomes the customer's hostname, so it says nothing about
+ * our hardware. Every flow for the same server and project tries the same
+ * names in the same order, so the API's 409 keeps a second flow from
+ * creating another Machine. A later name is for when a Machine of another
+ * server, or a reclaimed one, has the earlier one.
  */
-export function suffixedName(base: string, capacity: Pick<MachineCapacity, 'name' | 'namespace'>, n = 1): string {
-  const hash = shortHash(`${capacity.namespace ?? ''}/${capacity.name}`).slice(0, 5);
-  const tag = n > 1 ? `${hash}-${n}` : hash;
-  return `${base.slice(0, NAME_LIMIT - tag.length - 1).replace(/-+$/, '')}-${tag}`;
+export function deliveredName(capacity: Pick<MachineCapacity, 'name' | 'namespace'>, project: string, n = 0): string {
+  const hash = parseInt(shortHash(`${capacity.namespace ?? ''}/${capacity.name}/${project}${n ? `#${n}` : ''}`), 16);
+  const tag = Array.from({ length: 5 }, (_, i) => CROCKFORD[(hash >>> (i * 5)) & 31]).join('');
+  return `machine-${tag}`;
 }
 
 /** The profile a Machine on the server names once the offering step is written: the first the offering allows that the server fits. */
@@ -254,19 +250,6 @@ export interface MachineOutcome {
   created: boolean;
 }
 
-/**
- * The name the server's Machine takes, from the server's records alone, so
- * that two flows for the same server always choose the same one and the
- * API's 409 keeps the second from creating another: the Device's display
- * name (read for a server in the inventory), else the capacity's name, as
- * capacityLabel reads them.
- */
-async function serverName(server: MachineCapacity): Promise<string> {
-  if (server.namespace !== INVENTORY_NAMESPACE || !server.device) return machineName(capacityLabel(server));
-  const devices = await read('Devices', capacityDevices);
-  return machineName(capacityLabel(server, devices.find((d) => d.metadata.name === server.device)));
-}
-
 /** The project's Machines, allocations and servers as they are now, and this server among them. */
 async function readState(target: MachineTarget) {
   const { project } = target;
@@ -289,8 +272,8 @@ async function readState(target: MachineTarget) {
  * state is read again, until a Machine of another project no longer holds
  * the server, within the same bounded wait, and checked once more right
  * before the create. A
- * Machine with the chosen name is never taken for this server's: the name
- * moves to its suffixed form. A 409 reads the state again, so a Machine a
+ * Machine with the chosen name is never taken for this server's: the step
+ * tries the next name. A 409 reads the state again, so a Machine a
  * concurrent flow just created for this server counts as already there.
  * `signal` stops the step before any write.
  */
@@ -304,7 +287,6 @@ export async function createReservedMachine(target: MachineTarget, signal?: Abor
     existingMachine({ capacity: state.server, project, offering: shape, machines: state.machines, capacities: state.capacities, allocations: state.allocations });
   const found = already(first);
   if (found) return { name: found.name, created: false };
-  const base = await serverName(first.server);
   const locationRef = await projectLocation(project, first.server);
   await waitForPublication(offering, project, PUBLICATION_WAIT, signal);
   stopIfAborted(signal);
@@ -315,7 +297,7 @@ export async function createReservedMachine(target: MachineTarget, signal?: Abor
     await sleep(PUBLICATION_WAIT.intervalMs, signal);
     state = await readState(target);
   }
-  const names = [base, ...Array.from({ length: NAME_CANDIDATES }, (_, i) => suffixedName(base, target.capacity, i + 1))];
+  const names = Array.from({ length: NAME_CANDIDATES + 1 }, (_, i) => deliveredName(target.capacity, project, i));
   for (const name of names) {
     stopIfAborted(signal);
     const waiting = already(state);

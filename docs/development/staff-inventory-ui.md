@@ -2017,10 +2017,11 @@ the signed-in staff member, into the customer project:
 
 - It waits, at most 30 seconds, for the offering's `status.reservations` to
   show the class published in the project.
-- It creates one Machine in namespace `default`, named as a DNS label from
-  the server's records alone (its Device's display name, else the capacity's
-  name) so that two flows for one server choose the same name and the API's
-  409 stops the second, with the reserved-only class, the first
+- It creates one Machine in namespace `default`, named `machine-` and five
+  Crockford base32 characters hashed from the server and the project. The
+  name becomes the customer's hostname, so it never comes from our hardware
+  names. Two flows for one server and project choose the same name, and the
+  API's 409 stops the second. The Machine has the reserved-only class, the first
   profile the offering allows that the server fits, and a Location. Fleet's
   allocator does not pick servers by location, so any Location of the project
   serves: its only usable one (not deleting, not Ready False), or the one the
@@ -2030,8 +2031,8 @@ the signed-in staff member, into the customer project:
   many as the project's free reserved servers in the pool, counts as already
   there. This is checked before the wait, again right before the create, and
   again after a 409. A Machine that merely has the chosen name is never
-  taken for this server's: the name moves to a five-character suffix from the
-  server's resource name. Leaving the page during the wait stops the step
+  taken for this server's: the step tries the next of five more names hashed
+  the same way. Leaving the page during the wait stops the step
   before any write.
 
 The result line says "Reserved <server> for <project> and created Machine

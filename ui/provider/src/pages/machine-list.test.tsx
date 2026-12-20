@@ -3,6 +3,7 @@ import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import CapacityList from './capacity-list';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
+import { deliveredName } from '../lib/reserved-machine';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
 import { fetchConsumerMachines, mapLimited } from '../lib/machines';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -613,7 +614,7 @@ describe('Project view: a reserved server made usable', () => {
     expect(created[0]).toMatchObject({ metadata: { name: 'edge-metal-reserved' }, spec: { capacity: { reservedOnly: true, machineCapacities: { namespace: 'fleet-provider', selector: { matchLabels: { 'fleet.datumapis.com/capacity-pool': 'edge-metal' } } } } } });
     await waitFor(() => expect(within(servers).queryByTestId('fleet-plugin-make-usable')).toBeNull());
     // Then the Machine, on its own: the project has one Location.
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created Machine edge1-baremetal-02 for edge1-baremetal-02 in Example Org / Alpha.');
-    expect(machines).toEqual([{ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Machine', metadata: { name: 'edge1-baremetal-02', namespace: 'default' }, spec: { machineClassRef: { name: 'edge-metal-reserved' }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } } }]);
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`Created Machine ${deliveredName(FIXTURE_CAPACITIES.find((c) => c.metadata.name === 'edge1-baremetal-02')!.metadata, 'example-project-alpha')} for edge1-baremetal-02 in Example Org / Alpha.`);
+    expect(machines).toEqual([{ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Machine', metadata: { name: deliveredName(FIXTURE_CAPACITIES.find((c) => c.metadata.name === 'edge1-baremetal-02')!.metadata, 'example-project-alpha'), namespace: 'default' }, spec: { machineClassRef: { name: 'edge-metal-reserved' }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } } }]);
   });
 });
