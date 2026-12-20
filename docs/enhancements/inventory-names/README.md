@@ -176,6 +176,9 @@ deleted, and removing the allocation first wipes the drives.
 
 Activity and operation history stays under the old names.
 
+The [inventory move runbook](../../operations/inventory-move.md) gives the
+commands and checks for each step, and where the code differs from this plan.
+
 ## Drawbacks
 
 - People must look up an ID to learn what it refers to.
