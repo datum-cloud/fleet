@@ -83,6 +83,9 @@ func parseEnrollment(b []byte, commissioning bool) (Enrollment, error) {
 	if err := checkInstances(e.DHCP, e.DHCPInstances); err != nil {
 		return Enrollment{}, err
 	}
+	if !commissioning && len(e.Targets) == 0 {
+		return Enrollment{}, errors.New("a Redfish enrollment names no targets")
+	}
 	if commissioning && (len(e.Targets) != 1 || d.Decode(new(any)) != io.EOF) {
 		return Enrollment{}, errors.New("requires exactly one commissioning target")
 	}

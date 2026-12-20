@@ -71,3 +71,15 @@ func TestASyncedSiteNamesItsDHCPInstances(t *testing.T) {
 		}
 	}
 }
+
+func TestAnEnrollmentWithoutTargetsIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty list": enrollment(""),
+		"null list":  `{"dhcp":"static","targets":null}`,
+		"no list":    `{"dhcp":"static"}`,
+	} {
+		if _, err := ParseEnrollment([]byte(body)); err == nil {
+			t.Errorf("%s: enrollment accepted", name)
+		}
+	}
+}
