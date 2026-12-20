@@ -200,7 +200,7 @@ faults:
       from: The Manager and System documents and the text of the HTTP 500 were recorded from this model. The rest of the service is made up.
     hardware:
       result: partly
-      evidence: Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. No long run without a hang is recorded.
+      evidence: Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. A 72-hour staging run with the hourly System read kept every controller healthy, but thermal telemetry had two gaps of five and seven minutes whose cause is not known, so no long run without a hang is shown yet.
 
   - issue: 587
     title: HTTP boot goes out of the first NIC whatever NIC was asked for
@@ -313,8 +313,8 @@ faults:
       source: partly
       from: Discovery reads the documents recorded from this model. The recovery test starts from a condition written by hand.
     hardware:
-      result: unproven
-      evidence: The fault was reproduced on hardware before the fix. The issue records no automatic reset of an idle server.
+      result: worked
+      evidence: An idle server's hung controller of this model recovered with nobody ordering a reset, after discovery's next hourly read found it hung.
 
   - issue: 709
     title: An install can use up the reads the controller serves
