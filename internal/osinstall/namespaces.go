@@ -2,7 +2,9 @@ package osinstall
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"path"
 	"slices"
@@ -75,16 +77,12 @@ func parseNamespaceList(page []byte) ([]uint32, error) {
 
 // checkWholeDrive refuses a planned disk whose drive can hold data the
 // erase does not reach: capacity outside every namespace, a namespace that
-// is allocated and not attached, or a namespace attached to the controller
+// is allocated and not attached, or a namespace attached to a controller
 // other than the planned one. Each is where a customer's earlier namespace
 // can still be, because deleting or detaching a namespace need not clear
-// its flash.
+// its flash. Every controller that reaches the namespace is asked.
 func (in *Installer) checkWholeDrive(named disk) error {
 	dir := path.Join("sys/block", named.Name)
-	controller, err := readTrimmed(in.Sys, path.Join(dir, "device/dev"))
-	if err != nil {
-		return refuse(CodeEraseDriveUnread, fmt.Errorf("disk %s names no readable NVMe controller: %w", named.Serial, err))
-	}
 	nsidText, err := readTrimmed(in.Sys, path.Join(dir, "nsid"))
 	if err != nil {
 		return refuse(CodeEraseDriveUnread, fmt.Errorf("disk %s has no readable namespace ID: %w", named.Serial, err))
@@ -93,10 +91,54 @@ func (in *Installer) checkWholeDrive(named disk) error {
 	if err != nil || nsid == 0 {
 		return refuse(CodeEraseDriveUnread, fmt.Errorf("disk %s has namespace ID %q", named.Serial, nsidText))
 	}
+	controllers, err := namespaceControllers(in.Sys, dir)
+	if err != nil {
+		return refuse(CodeEraseDriveUnread, fmt.Errorf("disk %s names no readable NVMe controller: %w", named.Serial, err))
+	}
+	for _, controller := range controllers {
+		if err := in.checkController(named, uint32(nsid), controller); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// namespaceControllers returns the character device numbers of the
+// controllers that reach the namespace at dir. Without native multipath the
+// namespace's device is its controller. With it, the namespace's device is
+// the subsystem, and each path under multipath names one controller.
+func namespaceControllers(sys fs.FS, dir string) ([]string, error) {
+	if controller, err := readTrimmed(sys, path.Join(dir, "device/dev")); err == nil {
+		return []string{controller}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	paths, err := fs.ReadDir(sys, path.Join(dir, "multipath"))
+	if err != nil {
+		return nil, fmt.Errorf("its device has no dev file and it has no multipath paths: %w", err)
+	}
+	var controllers []string
+	for _, entry := range paths {
+		if !hiddenNVMePath.MatchString(entry.Name()) {
+			return nil, fmt.Errorf("multipath path %q is not an NVMe path", entry.Name())
+		}
+		controller, err := readTrimmed(sys, path.Join("sys/block", entry.Name(), "device/dev"))
+		if err != nil {
+			return nil, fmt.Errorf("path %s: %w", entry.Name(), err)
+		}
+		controllers = append(controllers, controller)
+	}
+	if len(controllers) == 0 {
+		return nil, errors.New("it has no multipath paths")
+	}
+	return controllers, nil
+}
+
+func (in *Installer) checkController(named disk, nsid uint32, controller string) error {
 	identify := func(cns uint8) ([]byte, error) {
 		page, err := in.Host.NVMeIdentify(controller, cns)
 		if err != nil {
-			return nil, refuse(CodeEraseDriveUnread, fmt.Errorf("identify CNS %02xh of the controller of disk %s: %w", cns, named.Serial, err))
+			return nil, refuse(CodeEraseDriveUnread, fmt.Errorf("identify CNS %02xh of controller %s of disk %s: %w", cns, controller, named.Serial, err))
 		}
 		return page, nil
 	}
@@ -115,8 +157,8 @@ func (in *Installer) checkWholeDrive(named disk) error {
 	if err != nil {
 		return refuse(CodeEraseDriveUnread, fmt.Errorf("disk %s: active namespaces: %w", named.Serial, err))
 	}
-	if !slices.Equal(active, []uint32{uint32(nsid)}) {
-		return refuse(CodeEraseNamespaces, fmt.Errorf("the controller of disk %s has namespaces %v attached; the erase covers only namespace %d", named.Serial, active, nsid))
+	if !slices.Equal(active, []uint32{nsid}) {
+		return refuse(CodeEraseNamespaces, fmt.Errorf("controller %s of disk %s has namespaces %v attached; the erase covers only namespace %d", controller, named.Serial, active, nsid))
 	}
 	if !capacity.Management {
 		// Without namespace management no namespace was ever created or
@@ -124,7 +166,7 @@ func (in *Installer) checkWholeDrive(named disk) error {
 		return nil
 	}
 	if capacity.Total.Sign() == 0 {
-		return refuse(CodeEraseDriveUnread, fmt.Errorf("the controller of disk %s manages namespaces and reports no total capacity, so its unallocated capacity is unknown", named.Serial))
+		return refuse(CodeEraseDriveUnread, fmt.Errorf("controller %s of disk %s manages namespaces and reports no total capacity, so its unallocated capacity is unknown", controller, named.Serial))
 	}
 	if capacity.Unallocated.Sign() != 0 {
 		return refuse(CodeEraseUnallocated, fmt.Errorf("disk %s has %s of its %s bytes outside every namespace", named.Serial, capacity.Unallocated, capacity.Total))

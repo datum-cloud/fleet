@@ -3,8 +3,10 @@ package osinstall
 import (
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"math/big"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/fstest"
 
@@ -144,5 +146,65 @@ func TestParseNamespaceListStopsAtZeroAndRefusesDisorder(t *testing.T) {
 	binary.LittleEndian.PutUint32(page[4:], 1)
 	if _, err := parseNamespaceList(page); err == nil {
 		t.Fatal("a list out of order was parsed")
+	}
+}
+
+// multipath makes nvme1n1 a native multipath namespace: its device is the
+// subsystem, which has no dev file, and it is reached through one path per
+// controller.
+func multipath(sys fstest.MapFS, controllers ...string) {
+	delete(sys, "sys/block/nvme1n1/device/dev")
+	for i, controller := range controllers {
+		path := "nvme1c" + strconv.Itoa(i) + "n1"
+		sys["sys/block/nvme1n1/multipath/"+path] = &fstest.MapFile{Mode: fs.ModeSymlink}
+		sys["sys/block/"+path+"/device/dev"] = &fstest.MapFile{Data: []byte(controller + "\n")}
+	}
+}
+
+// TestEraseAsksEveryControllerOfAMultipathNamespace erases a namespace
+// reached through two controllers only when both show it alone, and
+// refuses it when either shows more or cannot be found.
+func TestEraseAsksEveryControllerOfAMultipathNamespace(t *testing.T) {
+	const first, second = "238:7", "238:8"
+	t.Run("both controllers show only the namespace", func(t *testing.T) {
+		l := newEraseLab(t)
+		multipath(l.sys, first, second)
+		if err := l.install(); err != nil {
+			t.Fatalf("erase: %v\n%s", err, l.log.String())
+		}
+		for _, want := range []string{first + "/10", second + "/10"} {
+			if !slices.Contains(l.host.identified, want) {
+				t.Fatalf("identified %v; want %s", l.host.identified, want)
+			}
+		}
+	})
+	for name, test := range map[string]struct {
+		setup func(*eraseLab)
+		code  string
+	}{
+		"the second controller has another namespace attached": {func(l *eraseLab) {
+			multipath(l.sys, first, second)
+			drive := healthyDrive()
+			drive.active, drive.allocated = []uint32{1, 2}, []uint32{1, 2}
+			l.host.drives = map[string]*fakeDrive{second: drive}
+		}, CodeEraseNamespaces},
+		"no path names a controller": {func(l *eraseLab) {
+			multipath(l.sys)
+		}, CodeEraseDriveUnread},
+		"a path whose controller cannot be read": {func(l *eraseLab) {
+			multipath(l.sys, first)
+			delete(l.sys, "sys/block/nvme1c0n1/device/dev")
+		}, CodeEraseDriveUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newEraseLab(t)
+			test.setup(l)
+			if err := l.install(); RefusalCode(err) != test.code {
+				t.Fatalf("refused %v; want %s", err, test.code)
+			}
+			if !l.untouched(l.first) || !l.untouched(l.second) {
+				t.Fatal("a refused erase wrote to a disk")
+			}
+		})
 	}
 }

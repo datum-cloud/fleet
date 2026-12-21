@@ -2557,8 +2557,10 @@ detaching a namespace need not clear its flash, so the installer refuses a
 drive with any unallocated capacity, any namespace allocated and not attached,
 or any attached namespace other than the planned one, and a drive whose answer
 it cannot read. A drive without namespace management has only the namespaces
-it shipped with, and is refused only for a second one. It asks again each
-time it checks the disks, before each disk is erased. The worker then checks,
+it shipped with, and is refused only for a second one. A namespace that
+native NVMe multipath reaches through several controllers is checked through
+each of them. It asks again each time it checks the disks, before each disk
+is erased. The worker then checks,
 in this order, that:
 
 - the operation's fence is still the Device's highest, and it clears its own
