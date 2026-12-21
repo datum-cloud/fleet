@@ -49,9 +49,10 @@ export function recheckInventoryPermission(client: QueryClient) {
   return client.invalidateQueries({ queryKey: PERMISSION_QUERY_KEY });
 }
 
+/** Whether staff may edit the record's display name. Never a Device's: Devices are known by their inventory ID. */
 export function canEditInventoryLabel(record: ManagedRecord): boolean {
   const { metadata } = record;
-  return inInventoryNamespace(record) && ['Facility', 'Rack', 'Device', 'Cable'].includes(record.kind ?? '') && !!metadata.uid && !!metadata.resourceVersion && !metadata.deletionTimestamp &&
+  return inInventoryNamespace(record) && ['Facility', 'Rack', 'Cable'].includes(record.kind ?? '') && !!metadata.uid && !!metadata.resourceVersion && !metadata.deletionTimestamp &&
     !Object.keys({ ...metadata.labels, ...metadata.annotations }).some(key => /fluxcd\.io|argocd|inventory.*owner/i.test(key)) &&
     !!metadata.managedFields?.length && metadata.managedFields.every(field => field.manager === INVENTORY_FIELD_MANAGER && !field.subresource);
 }
