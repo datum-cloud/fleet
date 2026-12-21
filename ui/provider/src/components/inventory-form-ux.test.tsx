@@ -47,7 +47,7 @@ function setup(kind: ManagedKind = 'Facility', record?: management.ManagedRecord
 }
 function change(label: string, value: string) { setField(screen.getByLabelText(label), value); }
 function fill(kind: ManagedKind) {
-  change('Record name', 'synthetic-record'); change('Display name', 'Synthetic record');
+  if (kind !== 'Device') change('Display name', 'Synthetic record');
   if (kind === 'Rack') change('Facility', facilities[0].metadata.name);
   if (kind === 'Device') { change('Planned slot', 'plan-uid'); change('Model', 'Synthetic model'); change('Serial number', 'SYNTHETIC'); }
   if (kind === 'DeviceClaim') { change('Hardware model', 'model-uid'); change('Location', 'facility-uid'); }
@@ -57,6 +57,9 @@ function fill(kind: ManagedKind) {
   }
 }
 
+// A created Device is named by its ID, which is all there is to find it by.
+const created = (kind: ManagedKind) => kind === 'Device' ? /^Device [a-hjkmnp-tv-z][0-9a-hjkmnp-tv-z]{9} created\.$/ : `${kind === 'DeviceClaim' ? 'Planned slot' : kind} created.`;
+
 it.each(['Facility', 'Rack', 'Device', 'Cable', 'DeviceClaim'] as const)('validates and acknowledges %s creation in its non-expanding surface', async kind => {
   create.mockResolvedValue({} as never);
   setup(kind);
@@ -64,15 +67,19 @@ it.each(['Facility', 'Rack', 'Device', 'Cable', 'DeviceClaim'] as const)('valida
   expect(screen.queryByRole('dialog') !== null).toBe(kind === 'Facility' || kind === 'Rack');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   expect(create).not.toHaveBeenCalled();
-  expect(screen.getByLabelText('Record name')).toHaveAttribute('aria-invalid', 'true');
+  // The ID is generated, so no form asks for a record name; a Device has no display name either.
+  const first = kind === 'Device' ? 'Model' : 'Display name';
+  expect(screen.queryByLabelText('Record name')).not.toBeInTheDocument();
+  if (kind === 'Device') expect(screen.queryByLabelText('Display name')).not.toBeInTheDocument();
+  expect(screen.getByLabelText(first)).toHaveAttribute('aria-invalid', 'true');
   expect(screen.getByRole('alert')).toHaveFocus();
-  fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: /Record name/ }));
-  expect(screen.getByLabelText('Record name')).toHaveFocus();
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: new RegExp(`^${first}`) }));
+  expect(screen.getByLabelText(first)).toHaveFocus();
   fill(kind);
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText(`${kind === 'DeviceClaim' ? 'Planned slot' : kind} created.`);
+  await screen.findByText(created(kind));
   expect(create).toHaveBeenCalledTimes(1);
-  expect(create.mock.calls[0][1]).toMatchObject({ namespace: 'default', name: 'synthetic-record' });
+  expect(create.mock.calls[0][1]).toMatchObject({ namespace: 'default', name: expect.stringMatching(/^[a-hjkmnp-tv-z][0-9a-hjkmnp-tv-z]{9}$/) });
   expect(screen.queryByLabelText('Display name')).not.toBeInTheDocument();
 });
 
@@ -82,13 +89,13 @@ it.each(['Device', 'Cable', 'DeviceClaim'] as const)('starts %s task authority a
   fill(kind);
   expect(screen.getByRole('button', { name: 'Create record' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
-  await screen.findByText(`${kind === 'DeviceClaim' ? 'Planned slot' : kind} created.`);
+  await screen.findByText(created(kind));
   expect(create).toHaveBeenCalledTimes(1);
 });
 
-it.each(['Facility', 'Rack', 'Device', 'Cable'] as const)('edits only the display name of %s using its captured baseline', async kind => {
+it.each(['Facility', 'Rack', 'Cable'] as const)('edits only the display name of %s using its captured baseline', async kind => {
   const metadata = { ...facilities[0].metadata, uid: `${kind}-uid`, resourceVersion: '19', managedFields: [{ manager: management.INVENTORY_FIELD_MANAGER }] };
-  const record = kind === 'Device' ? { ...device, metadata } : { ...facilities[0], kind, metadata };
+  const record = { ...facilities[0], kind, metadata };
   edit.mockResolvedValue({} as never);
   setup(kind, record);
   expect(screen.getByRole('dialog', { name: 'Edit display name' })).toBeInTheDocument();
@@ -103,7 +110,6 @@ it.each(['Facility', 'Rack', 'Device', 'Cable'] as const)('edits only the displa
 
 it('traps dialog focus, confirms dirty Escape/Cancel, and returns focus to the opener', async () => {
   setup();
-  // Display name is the first field; the record name follows it.
   const name = screen.getByLabelText('Display name');
   await waitFor(() => expect(name).toHaveFocus());
   fireEvent.keyDown(name, { key: 'Tab', shiftKey: true });
@@ -128,7 +134,7 @@ it('keeps pending and unknown writes open and never labels leaving as cancellati
   const router = setup(); fill('Facility');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
-  fireEvent.keyDown(screen.getByLabelText('Record name'), { key: 'Escape' });
+  fireEvent.keyDown(screen.getByLabelText('Display name'), { key: 'Escape' });
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   await act(async () => { await router.navigate('/elsewhere'); });
   expect(router.state.location.pathname).toBe('/');
@@ -144,28 +150,47 @@ it('keeps pending and unknown writes open and never labels leaving as cancellati
 });
 
 it('protects dirty task navigation and unload without persisting the draft', async () => {
-  const router = setup('Device'); change('Display name', 'Private draft');
+  const router = setup('Device'); change('Model', 'Private draft');
   const unload = new Event('beforeunload', { cancelable: true });
   window.dispatchEvent(unload);
   expect(unload.defaultPrevented).toBe(true);
   await act(async () => { await router.navigate('/elsewhere'); });
-  expect(screen.getByLabelText('Display name')).toHaveValue('Private draft');
+  expect(screen.getByLabelText('Model')).toHaveValue('Private draft');
   vi.mocked(window.confirm).mockReturnValue(true);
   await act(async () => { await router.navigate('/elsewhere'); });
   await screen.findByText('Other page');
   await act(async () => { await router.navigate(-1); });
-  expect(screen.getByLabelText('Display name')).toHaveValue('');
+  expect(screen.getByLabelText('Model')).toHaveValue('');
 });
 
 it('does not echo reference choices into validation summaries or steal focus while correcting fields', () => {
   setup('Device');
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   expect(screen.getByRole('alert')).not.toHaveTextContent(claim.spec.displayName!);
-  const name = screen.getByLabelText('Record name');
+  const name = screen.getByLabelText('Model');
   name.focus();
   fireEvent.input(name, { target: { value: 'synthetic' } });
   expect(name).toHaveFocus();
   expect(name).not.toHaveAttribute('aria-invalid');
+});
+
+it('gives each form a new ID, and a repeated save the same one', async () => {
+  create.mockRejectedValue(new ApiError(422, 'refused'));
+  setup(); fill('Facility');
+  fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
+  await screen.findByText(/could not accept these values/);
+  fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+  vi.mocked(window.confirm).mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: 'Create facility' })); fill('Facility');
+  fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(3));
+  const [first, repeat, reopened] = create.mock.calls.map(call => call[1].name);
+  expect(repeat).toBe(first);
+  expect(reopened).not.toBe(first);
 });
 
 it('keeps reported-location correction separate and confirms dirty dismissal', async () => {

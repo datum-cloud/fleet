@@ -271,7 +271,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   }
 
   const management =
-    (['Facility', 'Rack', 'Device', 'Cable'].includes(section.kind) || (section.kind === 'DeviceClaim' && selectedName === null)) &&
+    (['Facility', 'Rack', 'Cable'].includes(section.kind) || (['Device', 'DeviceClaim'].includes(section.kind) && selectedName === null)) &&
     (selectedName === null || selected) ? <InventoryManagement
       compact
       key={`${section.kind}/${selectedNamespace}/${selectedName ?? ''}`}

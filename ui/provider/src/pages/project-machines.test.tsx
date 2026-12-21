@@ -3,6 +3,7 @@ import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import ProjectMachineDetail from './project-machine-detail';
 import { FIXTURE_ASSIGNMENTS, FIXTURE_CAPACITIES, FIXTURE_INVENTORY_CAPACITIES, FIXTURE_OFFERINGS, fixtureProfiles } from '../lib/fixtures';
 import { inventoryFixture } from '../lib/inventory-fixtures';
+import { deliveredName } from '../lib/reserved-machine';
 import { FIXTURE_ALLOCATIONS, FIXTURE_CONSUMER_PROJECTS, fixtureProjectLabel, fixtureProjectMachines } from '../lib/machine-fixtures';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -240,9 +241,9 @@ describe('Project page: Deliver a machine', () => {
     await waitFor(() => expect(create).not.toBeDisabled());
     expect(within(dialog).queryByRole('combobox')).toBeNull();
     fireEvent.click(create);
-    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent('Created Machine central1-baremetal-04 for central1-baremetal-04 in Example Org / Bravo.');
+    expect(await screen.findByTestId('fleet-plugin-result')).toHaveTextContent(`Created Machine ${deliveredName(FIXTURE_CAPACITIES.find((c) => c.metadata.name === 'central1-baremetal-04')!.metadata, BRAVO)} for central1-baremetal-04 in Example Org / Bravo.`);
     expect(JSON.parse(String(machineWrites()[0][1]!.body))).toMatchObject({
-      metadata: { name: 'central1-baremetal-04', namespace: 'default' },
+      metadata: { name: deliveredName(FIXTURE_CAPACITIES.find((c) => c.metadata.name === 'central1-baremetal-04')!.metadata, BRAVO), namespace: 'default' },
       spec: { machineClassRef: { name: RESERVED }, machineProfileRef: { name: 'general-purpose-24c-128g' }, locationRef: { name: 'example-location' } },
     });
   });

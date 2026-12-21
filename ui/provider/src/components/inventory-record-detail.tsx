@@ -14,7 +14,7 @@ import { claimCatalog, claimModelLabel, deviceCatalog, deviceModelLabel, FUNCTIO
 import { depthLabel, deviceDepth } from '../lib/device-depth';
 import { interfaceAddresses, typeTitle } from '../lib/device-connections';
 import { facilityIdentifiers, facilitySites } from '../lib/site-membership';
-import { displayLabel, sharedValue } from '../lib/display-names';
+import { displayLabel, labelWithModel, sharedValue } from '../lib/display-names';
 import { DeviceConnections } from './device-connections';
 import type { ComponentHighlight } from './device-faceplate';
 import { FaceplateDrawing, modelDrawingModel } from './faceplate-drawing';
@@ -240,7 +240,7 @@ export function cableDetail(cable: PhysicalRecord, helpers: DetailHelpers): Deta
   };
   const endWords = (target: EndTarget | undefined) => {
     const record = target && !inventory.issues?.[target.kind] ? find(target.kind, namespace, target.name)?.record : undefined;
-    return record ? recordLabel(record as PhysicalRecord) : 'This end';
+    return record ? labelWithModel(record) : 'This end';
   };
   for (const { side, targets } of sides) {
     const unreadable = targets.some(target => target && inventory.issues?.[target.kind]);

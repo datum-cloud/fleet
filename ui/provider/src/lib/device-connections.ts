@@ -7,7 +7,7 @@
 
 import type { CableEndpoint, ChassisFace, ComponentPosition, ComponentTemplate, Device, PhysicalComponent, PhysicalRecord, RackFace } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
-import { condensedName, humanName, isGeneratedName } from './display-names';
+import { condensedName, humanName, isGeneratedName, labelWithModel } from './display-names';
 import { deviceCatalog } from './hardware-catalog';
 import { connectorKind, type ConnectorKind } from './connector-kind';
 import { componentChassisFace, componentRackFace, deviceMountedFace } from './rack-faces';
@@ -167,10 +167,10 @@ const positionsOf = (component?: { positions?: number }) => component?.positions
 
 /** A Device's title, never its generated resource name. */
 export function deviceTitle(device: Device) {
-  return humanName(device) ?? ([device.spec.identity.manufacturer, device.spec.identity.model].filter(Boolean).join(' ') || 'Unnamed device');
+  return humanName(device) ? labelWithModel(device) : ([device.spec.identity.manufacturer, device.spec.identity.model].filter(Boolean).join(' ') || 'Unnamed device');
 }
 
-const recordLabel = humanName;
+const recordLabel = (record: Parameters<typeof labelWithModel>[0]) => humanName(record) && labelWithModel(record);
 
 function endKey(endpoint: CableEndpoint) {
   const kind = endpoint.deviceRef ? 'Device' : endpoint.powerFeedRef ? 'PowerFeed' : '';

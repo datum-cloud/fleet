@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineStepAborted, existingMachine, heldElsewhere, locationProblem, machineFailedAfterReserve, machineName, machineResult, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, suffixedName, usableLocations, waitForPublication } from './reserved-machine';
+import { MachineStepAborted, existingMachine, heldElsewhere, locationProblem, machineFailedAfterReserve, deliveredName, machineResult, NAME_CANDIDATES, machineTarget, MachineStepError, PUBLICATION_WAIT, stepProfile, usableLocations, waitForPublication } from './reserved-machine';
 import { ApiError } from './api';
 import { FIXTURE_CAPACITIES, fixtureProfiles } from './fixtures';
 import type { AllocationRecord } from './reservation';
@@ -24,22 +24,24 @@ const allocation = (machineName: string): AllocationRecord => ({
   status: { phase: 'Active' },
 });
 
-describe('machineName', () => {
-  it('makes a DNS label from the server display name', () => {
-    expect(machineName('Example server 01')).toBe('example-server-01');
-    expect(machineName('  Rack 2 / U14 (GPU)  ')).toBe('rack-2-u14-gpu');
-    expect(machineName('***')).toBe('machine');
-    expect(machineName('a'.repeat(80))).toHaveLength(63);
+describe('deliveredName', () => {
+  const capacity = { namespace: 'fleet-provider', name: 'central1-baremetal-01' };
+
+  it('names the Machine machine- and five Crockford characters, the same every time', () => {
+    const name = deliveredName(capacity, PROJECT);
+    expect(name).toMatch(/^machine-[0-9a-hjkmnp-tv-z]{5}$/);
+    expect(deliveredName({ ...capacity }, PROJECT)).toBe(name);
   });
 
-  it('adds a short tag from the server for the second choice, still at most 63 characters', () => {
-    const tagged = suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' });
-    expect(tagged).toMatch(/^example-server-01-[0-9a-f]{5}$/);
-    expect(suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' })).toBe(tagged);
-    expect(suffixedName('a'.repeat(63), { name: 'x' })).toHaveLength(63);
-    // Further candidates add a counter after the same tag, still within the limit.
-    expect(suffixedName('example-server-01', { namespace: 'fleet-provider', name: 'central1-baremetal-01' }, 2)).toBe(`${tagged}-2`);
-    expect(suffixedName('a'.repeat(63), { name: 'x' }, 3)).toHaveLength(63);
+  it('never repeats the server name, and differs by server, project and candidate', () => {
+    expect(deliveredName(capacity, PROJECT)).not.toContain('central');
+    const names = new Set([
+      deliveredName(capacity, PROJECT),
+      deliveredName({ ...capacity, name: 'central1-baremetal-02' }, PROJECT),
+      deliveredName(capacity, 'example-project-bravo'),
+      ...Array.from({ length: NAME_CANDIDATES }, (_, i) => deliveredName(capacity, PROJECT, i + 1)),
+    ]);
+    expect(names.size).toBe(NAME_CANDIDATES + 3);
   });
 });
 

@@ -4,6 +4,8 @@
 // the record's own page. Labels are for reading only: writes, links, query keys
 // and React keys keep using resource names.
 
+import { isInventoryID } from './inventory-id';
+
 /**
  * A record that may carry a human name. Inventory kinds record it in
  * `spec.displayName`; platform records (Projects, Organizations) in the
@@ -20,6 +22,17 @@ export function recordedName(record: Named): string | undefined {
 /** The display name, or the record name when no display name is recorded. */
 export function displayLabel(record: Named): string {
   return recordedName(record) || record.metadata.name;
+}
+
+/**
+ * The label for a view that shows no model beside it. A Device known only by
+ * its inventory ID is named with its model ("EX-1U-C · k7m2x9q4ab"), since the
+ * ID alone says nothing. Everything else reads as displayLabel().
+ */
+export function labelWithModel(record: Named & { spec?: { identity?: { model?: string } } }): string {
+  const label = displayLabel(record);
+  const model = record.spec?.identity?.model?.trim();
+  return model && label === record.metadata.name && isInventoryID(label) ? `${model} · ${label}` : label;
 }
 
 // Resource names that importers generate (`netbox-00000000000000000000295e`),
@@ -52,7 +65,8 @@ function chosenName(record: Named): string | undefined {
  * and registered capacity is named from its slot, often an importer's
  * generated DeviceClaim name, so the server it
  * stands for names it: the Device's display name when the capacity records the
- * Device incarnation it was registered for and this Device is it. Otherwise
+ * Device incarnation it was registered for and this Device is it, or that
+ * Device's inventory ID when it has no display name. Otherwise
  * the capacity's own name when it reads as human, then the Device's, then the
  * capacity's name.
  */
@@ -60,6 +74,8 @@ export function capacityLabel(capacity: { name: string; device?: string; deviceU
   const sameDevice = !!device && !!capacity.deviceUID && device.metadata.name === capacity.device && device.metadata.uid === capacity.deviceUID;
   const recorded = sameDevice ? chosenName(device) : undefined;
   if (recorded) return recorded;
+  // Not the capacity's own ID, which is its slot's.
+  if (sameDevice && isInventoryID(device.metadata.name)) return device.metadata.name;
   for (const candidate of [capacity.name, capacity.device]) if (candidate && !isGeneratedName(candidate)) return candidate;
   return capacity.name;
 }

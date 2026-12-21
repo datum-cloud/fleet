@@ -95,7 +95,7 @@ describe('physical record creation', () => {
     expect(body.spec.claimRef).toEqual({ name: 'plan' });
     expect(body.spec.identity).toEqual({ model: 'Example', serial: 'SYNTHETIC-1' });
     expect(body.spec.components[0].type).toBe('NetworkPort');
-    expect(Object.keys(body.spec).sort()).toEqual(['claimRef', 'components', 'displayName', 'identity', 'topologyAuthority'].sort());
+    expect(Object.keys(body.spec).sort()).toEqual(['claimRef', 'components', 'identity', 'topologyAuthority'].sort());
     expect(body.status).toBeUndefined();
   });
   it('refuses a plan without a catalog model, before any request', () => {

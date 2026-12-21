@@ -29,7 +29,6 @@ it.each(['create-unmount', 'edit-unmount'])('revokes pending authority on %s', a
   const mounted = render(<QueryClientProvider client={new QueryClient()}><InventoryManagement kind="Facility" record={editing ? original : undefined} facilities={[]} /></QueryClientProvider>);
   await findEnabledButton({ name: editing ? 'Edit display name' : 'Create facility' });
   fireEvent.click(screen.getByRole('button', { name: editing ? 'Edit display name' : 'Create facility' }));
-  if (!editing) fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Retained safe input' } });
   fireEvent.click(screen.getByRole('button', { name: editing ? 'Save changes' : 'Create record' }));
   await waitFor(() => expect(release).toBeDefined());
@@ -60,7 +59,6 @@ it.each(['create', 'edit'])('%s: hiding the tab mid-save leaves the form and the
   const editing = mode === 'edit';
   render(<QueryClientProvider client={new QueryClient()}><InventoryManagement kind="Facility" record={editing ? original : undefined} facilities={[]} /></QueryClientProvider>);
   fireEvent.click(await findEnabledButton({ name: editing ? 'Edit display name' : 'Create facility' }));
-  if (!editing) fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Kept across tab switch' } });
   fireEvent.click(screen.getByRole('button', { name: editing ? 'Save changes' : 'Create record' }));
   await waitFor(() => expect(release).toBeDefined());

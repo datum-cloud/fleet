@@ -64,11 +64,11 @@ export interface InventoryFormValues extends HardwareFields {
   height: string;
 }
 
-export function inventoryPayload(kind: 'Facility' | 'Rack', values: InventoryFormValues): PhysicalRecord & { apiVersion: string } {
+export function inventoryPayload(kind: 'Facility' | 'Rack', values: InventoryFormValues, named = true): PhysicalRecord & { apiVersion: string } {
   if (values.namespace !== INVENTORY_NAMESPACE) throw new ApiError(422, 'This inventory UI only manages the default namespace.');
   const resourceName = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
   if (!resourceName.test(values.name) || values.name.length > 253 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(values.namespace) || values.namespace.length > 63) throw new ApiError(422, 'Enter a valid record name and namespace.');
-  if (!values.displayName.trim() || values.displayName.trim().length > 253) throw new ApiError(422, 'A display name is required (at most 253 characters).');
+  if (named && (!values.displayName.trim() || values.displayName.trim().length > 253)) throw new ApiError(422, 'A display name is required (at most 253 characters).');
   if (kind === 'Rack' && !resourceName.test(values.facility)) throw new ApiError(422, 'Choose a facility in this namespace.');
   if (kind === 'Rack' && values.height && (!/^\d+$/.test(values.height) || Number(values.height) < 1 || Number(values.height) > 100)) throw new ApiError(422, 'Rack height must be a whole number from 1 to 100, or left blank when unknown.');
   return { apiVersion: 'fleet.datumapis.com/v1alpha1', kind, metadata: { name: values.name, namespace: values.namespace }, spec: {
@@ -83,7 +83,7 @@ async function requirePermission(kind: ManagedKind, namespace: string, verb: 'cr
 
 export async function createInventoryRecord(kind: ManagedKind, values: InventoryFormValues, operation: InventoryOperation) {
   operation.assertCurrent();
-  const common = inventoryPayload(kind === 'Rack' ? 'Rack' : 'Facility', values);
+  const common = inventoryPayload(kind === 'Rack' ? 'Rack' : 'Facility', values, kind !== 'Device');
   const payload = kind === 'Device' || kind === 'Cable' || kind === 'DeviceClaim' ? hardwarePayload(kind, values, common) : common;
   await requirePermission(kind, values.namespace, 'create');
   operation.assertCurrent();

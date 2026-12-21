@@ -82,7 +82,6 @@ it('invalidates authority synchronously before React commits the session transit
   render(<RouterProvider router={router} />);
   await findEnabledButton({ name: 'Create facility' });
   fireEvent.click(screen.getByRole('button', { name: 'Create facility' }));
-  fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: values.displayName } });
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   await waitFor(() => expect(releaseReview).toBeDefined());
@@ -109,7 +108,6 @@ it('must not send a create after the initiating authenticated principal unmounts
   render(<RouterProvider router={router} />);
   await findEnabledButton({ name: 'Create facility' });
   fireEvent.click(screen.getByRole('button', { name: 'Create facility' }));
-  fireEvent.change(screen.getByLabelText('Record name'), { target: { value: values.name } });
   fireEvent.change(screen.getByLabelText('Display name'), { target: { value: values.displayName } });
   fireEvent.click(screen.getByRole('button', { name: 'Create record' }));
   await waitFor(() => expect(releaseReview).toBeDefined());

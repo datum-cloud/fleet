@@ -16,7 +16,7 @@ import type { Inventory } from '../inventory';
 import { classifyFeeds, feedPath, FEED_CLASS_WORDS, psuFeeds, type FeedClass, type PsuFeed } from '../lib/power-paths';
 import { viewNames } from '../lib/device-connections';
 import { feedCapacity } from '../lib/power-capacity';
-import { displayLabel, humanName } from '../lib/display-names';
+import { humanName, labelWithModel } from '../lib/display-names';
 import { CapacityBar, usePortTelemetry, useTelemetry } from './power-telemetry';
 import { OutletTiles } from './power-feed-path';
 import { inventoryHref } from './inventory-location';
@@ -99,7 +99,7 @@ export function RackPowerRedundancy({ rack, feeds, devices, inventory }: { rack:
       {/* The columns show which feeds each PSU reaches; a single-feed row is marked by colour, with the words as tooltip and accessible text. */}
       {table.map(row => <div role="row" key={row.device.metadata.name} className="inventory-redundancy-row" data-class={row.class} title={row.class === 'single' ? FEED_CLASS_WORDS.single : undefined}>
         <div role="rowheader" className="inventory-redundancy-device">
-          <Link to={inventoryHref('Device', row.device.metadata.namespace, row.device.metadata.name)}>{displayLabel(row.device)}</Link>
+          <Link to={inventoryHref('Device', row.device.metadata.namespace, row.device.metadata.name)}>{labelWithModel(row.device)}</Link>
           <span className="inventory-visually-hidden">{FEED_CLASS_WORDS[row.class]}</span>
         </div>
         {columns.map(column => {

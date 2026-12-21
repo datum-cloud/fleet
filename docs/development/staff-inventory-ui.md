@@ -60,7 +60,7 @@ field or view.
    badges. A Device adds one strip of identity facts under it. A control
    that is unavailable explains why in its tooltip and accessible
    description, not in a sentence beside it. Page actions, including
-   **Edit display name**, sit in the header beside **Refresh inventory**.
+   **Edit display name** (except on a Device), sit in the header beside **Refresh inventory**.
    The generated resource name and creation date close every record page
    as one quiet **Record** line ("Record example-rack-a01 · created
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
@@ -323,8 +323,11 @@ archives (these are source observations, not authenticated visual acceptance):
   tooltip and accessible description. The status line holds save results
   only and takes no space when empty; a create page, which has no trigger,
   shows the reason as its one line.
-- Display name comes first; the record name follows it as a slug until the
-  operator edits it. Hints are one short line under the field they protect:
+- Display name comes first. The form generates the record name, a random
+  inventory ID, and never asks for it. One form keeps one ID, so a save
+  repeated after an unknown outcome cannot create a second record. A Device
+  has no display name: its form asks for none, and the result names its ID.
+  Hints are one short line under the field they protect:
   "Can't be changed later" (planned slot, catalog model, plan
   location), "Real serial or system UUID required. Not an asset tag or
   provider ID", "Physical ports and parts only — no interfaces or IPs" and
@@ -457,7 +460,7 @@ pixel identity or completed authenticated staging acceptance.
   No guessed ports, cable lengths or live connectivity. Reference owner UID/resourceVersion is retained
   and checked before creation; the API still cannot atomically reserve endpoints.
 - Edit display name only for records with established
-  portal ownership. No device identity, claim binding, components, topology,
+  portal ownership, and never for a Device. No device identity, claim binding, components, topology,
   placement, lifecycle, status or operational changes are exposed through edit.
 - Correct Device-reported location in a separate form, including the first report
   on an existing Device. Evidence reference, reason and explicit
@@ -766,11 +769,8 @@ picture of the device and a dense table of its components. Top to bottom:
    when only some PSUs report, ◷ when stale); its age and "observed, not
    verified" are the tooltip and accessible text. A Device whose model is
    not from a readable catalog shows the recorded model; the reason is its
-   tooltip and the catalog banner. **Edit display name** is
-   disabled for records the portal does not own; the reason ("Managed
-   elsewhere — not editable here") is the control's tooltip and
-   accessible description, not a sentence on the page. Issue banners follow,
-   one compact line each.
+   tooltip and the catalog banner. A Device's name cannot be edited. Issue
+   banners follow, one compact line each.
 2. **Picture.** Always shown, never toggled. The drawn faceplate when the
    DeviceType records a layout (see [Faceplate drawing](#faceplate-drawing)),
    otherwise the grouped port tiles captioned "Layout not recorded". Faces
@@ -1265,7 +1265,10 @@ or any name with a run of twelve or more hex digits, or a UID) by default.
 name condensing, uses the display name, or the resource name when it reads as a
 human name (`pdu-a.rack-01.ex1`). The generated-name test applies only to
 resource names: a recorded display name, even a twelve-digit asset number, is
-used as given, unless it only repeats the resource name as importers write it. Without one, a Cable is named by its medium
+used as given, unless it only repeats the resource name as importers write it. A Device
+with no display name is named by its inventory ID (`k7m2x9q4ab`). Where no model
+is shown beside it, such as a connection card, a cable end or the rack panel,
+`labelWithModel()` puts the model first ("EX-1U-C · k7m2x9q4ab"). Without a display name, a Cable is named by its medium
 ("Copper cable") and a peer by its kind ("Unnamed device"). When two different
 records would read the same, `viewNames()` adds a short suffix from the
 resource name ("Copper cable #295e"). A denied peer is never named or
@@ -1277,8 +1280,8 @@ The same helpers name things on the Servers and Machines pages. `recordedName()`
 then `kubernetes.io/description`, annotation for platform Projects and
 Organizations. A MachineCapacity carries no name of its own, so
 `capacityLabel()` names it by the display name of the Device it was registered
-for, only when the capacity records that Device's UID and the Device read has
-it. Labels can repeat: where two capacity rows, or two Devices in the
+for, or by that Device's inventory ID when it has none, only when the capacity
+records that Device's UID and the Device read has it. Labels can repeat: where two capacity rows, or two Devices in the
 registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
@@ -2065,10 +2068,11 @@ the signed-in staff member, into the customer project:
 
 - It waits, at most 30 seconds, for the offering's `status.reservations` to
   show the class published in the project.
-- It creates one Machine in namespace `default`, named as a DNS label from
-  the server's records alone (its Device's display name, else the capacity's
-  name) so that two flows for one server choose the same name and the API's
-  409 stops the second, with the reserved-only class, the first
+- It creates one Machine in namespace `default`, named `machine-` and five
+  Crockford base32 characters hashed from the server and the project. The
+  name becomes the customer's hostname, so it never comes from our hardware
+  names. Two flows for one server and project choose the same name, and the
+  API's 409 stops the second. The Machine has the reserved-only class, the first
   profile the offering allows that the server fits, and a Location. Fleet's
   allocator does not pick servers by location, so any Location of the project
   serves: its only usable one (not deleting, not Ready False), or the one the
@@ -2078,8 +2082,8 @@ the signed-in staff member, into the customer project:
   many as the project's free reserved servers in the pool, counts as already
   there. This is checked before the wait, again right before the create, and
   again after a 409. A Machine that merely has the chosen name is never
-  taken for this server's: the name moves to a five-character suffix from the
-  server's resource name. Leaving the page during the wait stops the step
+  taken for this server's: the step tries the next of five more names hashed
+  the same way. Leaving the page during the wait stops the step
   before any write.
 
 The result line says "Reserved <server> for <project> and created Machine

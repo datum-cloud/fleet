@@ -38,11 +38,6 @@ export const systemUUIDPattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
  */
 export class InventoryValidationError extends ApiError {}
 
-/** A record name derived from a display name: lowercase letters, digits, '-' and '.'. */
-export function recordNameFrom(displayName: string) {
-  return displayName.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/-{2,}/g, '-').slice(0, 253).replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-}
-
 /** The serial-or-UUID rule, as the message the Serial and System UUID fields show. */
 export function deviceIdentityProblems(values: Pick<HardwareFields, 'serial' | 'systemUUID'>) {
   return {
@@ -76,7 +71,7 @@ export function hardwarePayload(kind: 'Device' | 'Cable' | 'DeviceClaim', values
     if ([values.manufacturer, values.model, values.serial, values.assetTag].some(value => (value?.length ?? 0) > 253)) throw new InventoryValidationError(422, 'Hardware fields must be at most 253 characters.');
     const components = values.components ?? [];
     if (components.length > 256 || new Set(components.map(component => component.id)).size !== components.length || components.some(component => !component.id.trim() || component.id.length > 63 || !component.name.trim() || component.name.length > 253 || !componentTypes.includes(component.type) || (component.connector?.length ?? 0) > 253 || !Number.isInteger(component.positions) || component.positions! < 1 || component.positions! > 256)) throw new InventoryValidationError(422, 'Review component IDs, names, types, and positions.');
-    return { ...common, kind, spec: { displayName: values.displayName.trim(), claimRef: { name: values.claim.name }, ...(values.catalog && { deviceTypeRef: { name: values.catalog.name } }), identity: { model: values.model.trim(), ...(values.manufacturer?.trim() && { manufacturer: values.manufacturer.trim() }), ...(values.serial?.trim() && { serial: values.serial.trim() }), ...(values.systemUUID && { systemUUID: values.systemUUID }) }, ...(values.assetTag?.trim() && { assetTag: values.assetTag.trim() }), topologyAuthority: 'Cable', components } };
+    return { ...common, kind, spec: { claimRef: { name: values.claim.name }, ...(values.catalog && { deviceTypeRef: { name: values.catalog.name } }), identity: { model: values.model.trim(), ...(values.manufacturer?.trim() && { manufacturer: values.manufacturer.trim() }), ...(values.serial?.trim() && { serial: values.serial.trim() }), ...(values.systemUUID && { systemUUID: values.systemUUID }) }, ...(values.assetTag?.trim() && { assetTag: values.assetTag.trim() }), topologyAuthority: 'Cable', components } };
   }
   const lanes = values.cableLanes ?? [];
   if (!cableMedia.includes(values.medium ?? '') || !lanes.length || lanes.length > 64 || new Set(lanes.map(lane => lane.id)).size !== lanes.length) throw new InventoryValidationError(422, 'Choose a medium and one or more uniquely named lanes.');
