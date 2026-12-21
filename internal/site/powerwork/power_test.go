@@ -49,6 +49,7 @@ type bmc struct {
 	offReads, offLeft int
 	// hideReset hides LastResetTime, as some BMCs do.
 	hideReset bool
+	resetForm string
 	// offered are the advertised reset types.
 	offered []string
 	// uuid is what the System reports; a swap changes it.
@@ -149,6 +150,9 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": path + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": b.offered}}}
 	if !b.hideReset {
 		system["LastResetTime"] = b.reset.Format(time.RFC3339)
+		if b.resetForm != "" {
+			system["LastResetTime"] = b.resetForm
+		}
 	}
 	if b.offLeft > 0 && strings.TrimSuffix(r.URL.Path, "/") == path {
 		if b.offLeft--; b.offLeft == 0 {
@@ -426,6 +430,35 @@ func TestAResetThatNeverTookEffectFails(t *testing.T) {
 			// it did, so the operation fails and only one reset was sent.
 			if result.Phase != ops.PhaseFailed || b.count() != 1 {
 				t.Fatalf("result = %+v, %d resets", result, b.count())
+			}
+		})
+	}
+}
+
+func TestAnUnprovenRestartSaysWhatTheBMCReported(t *testing.T) {
+	for name, check := range map[string]struct {
+		fault func(*bmc)
+		says  string
+	}{
+		"no reset time":         {func(b *bmc) { b.hideReset = true }, "the BMC reported no last reset time"},
+		"an unreadable one":     {func(b *bmc) { b.resetForm = "yesterday" }, "in a form Fleet cannot read"},
+		"a readable one, stuck": {func(b *bmc) { b.drop = true }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBMC(t, "On")
+			check.fault(b)
+			result, err := runner(t, b).Run(context.Background(), assignment(b, "op-1", staff(ops.PowerForceRestart)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Phase != ops.PhaseFailed || result.Reason != site.ReasonStep || b.count() != 1 {
+				t.Fatalf("result = %+v, %d resets", result, b.count())
+			}
+			if check.says == "" && strings.Contains(result.Message, "only seeing the server off") {
+				t.Fatalf("message blames the reset time: %q", result.Message)
+			}
+			if check.says != "" && !strings.Contains(result.Message, check.says) {
+				t.Fatalf("message %q does not say %q", result.Message, check.says)
 			}
 		})
 	}
