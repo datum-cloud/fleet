@@ -120,13 +120,12 @@ const (
 	// nvmeIoctlAdminCommand is NVME_IOCTL_ADMIN_CMD, _IOWR('N', 0x41,
 	// struct nvme_admin_cmd).
 	nvmeIoctlAdminCommand = 0xC0484E41
-	nvmeOpcodeIdentify    = 0x06
 )
 
-// NVMeIdentify opens the controller's character device read-only through a
-// node under /dev/char and sends Identify. A positive return from the ioctl
-// is the command's NVMe status, which fails the read.
-func (LinuxHost) NVMeIdentify(dev string, cns uint8) ([]byte, error) {
+// NVMeAdmin opens the controller's character device read-only through a
+// node under /dev/char and sends the command. A positive return from the
+// ioctl is the command's NVMe status, which fails it.
+func (LinuxHost) NVMeAdmin(dev string, request AdminCommand) ([]byte, error) {
 	node, err := deviceNode("/dev/char", dev, unix.S_IFCHR)
 	if err != nil {
 		return nil, err
@@ -136,17 +135,21 @@ func (LinuxHost) NVMeIdentify(dev string, cns uint8) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	page := make([]byte, identifyPageBytes)
-	command := nvmeAdminCommand{Opcode: nvmeOpcodeIdentify, Address: uint64(uintptr(unsafe.Pointer(&page[0]))), DataLen: identifyPageBytes, CDW10: uint32(cns), TimeoutMS: 30_000}
+	command := nvmeAdminCommand{Opcode: request.Opcode, NSID: request.NSID, CDW10: request.CDW10, CDW11: request.CDW11, TimeoutMS: 30_000}
+	var data []byte
+	if request.DataLen > 0 {
+		data = make([]byte, request.DataLen)
+		command.Address, command.DataLen = uint64(uintptr(unsafe.Pointer(&data[0]))), request.DataLen
+	}
 	status, _, errno := unix.Syscall(unix.SYS_IOCTL, file.Fd(), nvmeIoctlAdminCommand, uintptr(unsafe.Pointer(&command)))
-	runtime.KeepAlive(page)
+	runtime.KeepAlive(data)
 	if errno != 0 {
 		return nil, errno
 	}
 	if status != 0 {
-		return nil, fmt.Errorf("the controller answered NVMe status %#x", status)
+		return nil, &NVMeStatusError{Status: uint32(status)}
 	}
-	return page, nil
+	return data, nil
 }
 
 func (LinuxHost) PowerOff() error {

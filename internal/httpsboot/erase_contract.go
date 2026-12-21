@@ -64,13 +64,26 @@ type EraseConfig struct {
 	TrustPEM     string        `json:"trustPEM"`
 }
 
-// EraseDisk is one planned disk.
+// EraseDisk is one planned disk, and how to erase it.
 type EraseDisk struct {
 	Serial    string `json:"serial"`
 	SizeBytes int64  `json:"sizeBytes"`
+	// Method is EraseOverwrite when empty: the installer writes a random
+	// pattern over every byte and reads it back. EraseBlockErase has the
+	// drive sanitize itself with a block erase, which also reaches the
+	// flash the host cannot address, and the installer then reads every
+	// byte back as the value the drive says an erased block holds.
+	Method string `json:"method,omitempty"`
 }
 
-// ErasedDisk is how far the erase of one planned disk has come.
+// Erase methods an EraseDisk names.
+const (
+	EraseOverwrite  = ""
+	EraseBlockErase = "BlockErase"
+)
+
+// ErasedDisk is how far the erase of one planned disk has come. For a block
+// erase, WrittenBytes is how much of the disk the drive's sanitize covered.
 type ErasedDisk struct {
 	Serial        string `json:"serial"`
 	SizeBytes     int64  `json:"sizeBytes"`
@@ -119,6 +132,8 @@ func (d EraseDisk) validate() error {
 		return errors.New("httpsboot: an erased disk serial is not [A-Za-z0-9._-]{1,56}")
 	case d.SizeBytes <= 0:
 		return errors.New("httpsboot: an erased disk has no size")
+	case d.Method != EraseOverwrite && d.Method != EraseBlockErase:
+		return fmt.Errorf("httpsboot: erase method %q is not %s or empty", d.Method, EraseBlockErase)
 	}
 	return nil
 }

@@ -1092,6 +1092,9 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 | `erase-capacity-unallocated` | A planned drive has capacity outside every namespace, which a deleted namespace can leave holding data | As above |
 | `erase-namespaces-hidden` | A planned drive has a namespace the erase does not cover: allocated and not attached, or attached with no disk the server shows | As above |
 | `erase-drive-unreadable` | The installer could not read a planned drive's namespaces and capacity from its controller | As above |
+| `erase-sanitize-unsupported` | A drive planned for a block erase does not support one | As above |
+| `erase-sanitize-unverifiable` | A drive planned for a block erase does not say what its erased blocks read as, so a read back could not prove the erase | As above |
+| `erase-sanitize-failed` | The drive refused or failed its block erase, or its sanitize status could not be read. A failed sanitize leaves the drive refusing reads and writes until another sanitize succeeds | Perhaps |
 | `erase-not-authorized` | The site did not let the installer write | No |
 | `erase-failed` | A disk could not be written, flushed or read | Yes |
 | `erase-readback-mismatch` | A disk did not read back what was written. Replace it | Yes |

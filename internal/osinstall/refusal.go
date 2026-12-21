@@ -70,6 +70,9 @@ const (
 	CodeEraseNamespaces   = "erase-namespaces-hidden"
 	CodeEraseDriveUnread  = "erase-drive-unreadable"
 
+	CodeSanitizeUnsupported  = "erase-sanitize-unsupported"
+	CodeSanitizeUnverifiable = "erase-sanitize-unverifiable"
+
 	CodeWipeFailed           = httpsboot.WipeCodeFailed
 	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
 	CodeWipeRefusedAfterWipe = httpsboot.WipeCodeRefusedAfterWipe
@@ -79,6 +82,9 @@ const (
 	CodeEraseRevoked  = "erase-revoked"
 	CodeEraseSilent   = "erase-endpoint-silent"
 	CodeEraseLimit    = "erase-time-limit"
+	// CodeSanitizeFailed is a sanitize that may have begun: the drive
+	// refused or failed it, or its status cannot be read.
+	CodeSanitizeFailed = "erase-sanitize-failed"
 
 	CodeWrite              = "write-failed"
 	CodeReadback           = "readback-mismatch"
@@ -170,6 +176,9 @@ var mayHaveWritten = map[string]bool{
 	CodeEraseNamespaces:   false,
 	CodeEraseDriveUnread:  false,
 
+	CodeSanitizeUnsupported:  false,
+	CodeSanitizeUnverifiable: false,
+
 	CodeWipeFailed:           true,
 	CodeWipeRemaining:        true,
 	CodeWipeRefusedAfterWipe: true,
@@ -179,6 +188,8 @@ var mayHaveWritten = map[string]bool{
 	CodeEraseRevoked:  true,
 	CodeEraseSilent:   true,
 	CodeEraseLimit:    true,
+
+	CodeSanitizeFailed: true,
 
 	CodeWrite:              true,
 	CodeReadback:           true,

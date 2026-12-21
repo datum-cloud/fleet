@@ -95,7 +95,11 @@ func (e *eraseRun) erase(ctx context.Context) error {
 		if err := e.within(ctx, 0); err != nil {
 			return err
 		}
-		if err := e.eraseDisk(ctx, index, named); err != nil {
+		wipe := e.eraseDisk
+		if e.config.Disks[index].Method == httpsboot.EraseBlockErase {
+			wipe = e.blockErase
+		}
+		if err := wipe(ctx, index, named); err != nil {
 			return err
 		}
 		in.logf("erased and read back %s, serial %s, %d bytes", named.Path(), named.Serial, named.SizeBytes)
@@ -137,6 +141,11 @@ func (e *eraseRun) plannedDisks(ctx context.Context) ([]disk, error) {
 		}
 		if err := in.checkWholeDrive(named); err != nil {
 			return nil, err
+		}
+		if wanted.Method == httpsboot.EraseBlockErase {
+			if _, err := in.checkBlockErase(named); err != nil {
+				return nil, err
+			}
 		}
 		found = append(found, named)
 	}
