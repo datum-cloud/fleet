@@ -1,0 +1,9 @@
+# Reusable and opt-in: no root in this repository includes it. A deploying
+# repository adds it to the root it applies to the Milo control plane, where
+# inventory records are admitted, once every record has a random ID: turning
+# it on is the last step of moving the inventory to random IDs. See
+# docs/development/README.md#inventory-names.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - policy.yaml

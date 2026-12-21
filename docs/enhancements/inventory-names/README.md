@@ -26,7 +26,10 @@ to a Site, Facility or Rack, and need to recognize it.
 A customer's server takes its hostname from their Machine, not from the
 hardware underneath it.
 
-Everything below is proposed. Nothing here is implemented.
+Everything below is proposed, except the API check on the name format. That
+check is implemented as an opt-in part of a deployment, to be turned on once
+every record has moved. See the
+[implementation status](../../development/README.md#inventory-names).
 
 ## Motivation
 

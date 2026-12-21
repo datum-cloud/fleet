@@ -1,0 +1,69 @@
+# An inventory record is named with a random ID: ten lowercase Crockford
+# base32 characters, which leave out i, l, o and u, starting with a letter so
+# that YAML never reads the name as a number. Whatever creates a record, such
+# as the staff portal or an importer, picks the ID at random. See
+# docs/enhancements/inventory-names/README.md.
+#
+# Only CREATE is checked. Kubernetes names cannot change, so checking every
+# create covers every record, and a record created before this policy keeps
+# its name and can still be updated and deleted. The move to random IDs
+# deletes the old records, so it depends on this.
+#
+# A create that sets generateName instead of a name is checked against the
+# name the API server generated. Its random suffix is not in this format, so
+# such a create is refused.
+#
+# Kinds in fleet.datumapis.com that are checked: every operator-written
+# inventory record. Kinds that are not:
+#
+# - devicehostreports: named after its Device, and its CRD already requires
+#   metadata.name == spec.deviceRef.name.
+# - The device-operations kinds (custodies, installations, wipes, power,
+#   sessions, commissioning, BMC resets, cleaning policies, asset notes,
+#   sealed payloads, server statuses): they record actions on or facts about
+#   a Device rather than physical inventory, and a Device's custody is named
+#   after the Device.
+#
+# Nothing outside fleet.datumapis.com is checked. MachineCapacity is named
+# after its planned slot, and Machines keep the names their owners give them.
+#
+# An evaluation error denies the create (failurePolicy: Fail).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-inventory-name-format
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE]
+        resources:
+          - deviceclaims
+          - devices
+          - facilities
+          - sites
+          - racks
+          - cables
+          - powerpanels
+          - powerfeeds
+          - manufacturers
+          - devicetypes
+  validations:
+    - expression: >-
+        object.metadata.name.matches('^[a-hjkmnp-tv-z][0-9a-hjkmnp-tv-z]{9}$')
+      reason: Invalid
+      message: >-
+        An inventory record must be named with a random ID: ten lowercase
+        letters or digits, starting with a letter, without i, l, o or u,
+        such as k7m2x9q4ab. Pick a new ID and create the record again.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-inventory-name-format
+spec:
+  policyName: fleet-inventory-name-format
+  validationActions: [Deny]

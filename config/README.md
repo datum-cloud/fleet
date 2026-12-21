@@ -35,6 +35,16 @@ repository includes it, and `hack/validate-overlay-isolation.sh` fails if one
 does or if the component's policy is weakened. See
 [Device deletion protection](../docs/development/inventory-capacity-registration.md#device-deletion-protection).
 
+`config/components/inventory-name-format` is another reusable component: a
+ValidatingAdmissionPolicy and binding that refuse to create an inventory record
+whose name is not a random ID, ten lowercase Crockford base32 characters that
+start with a letter. It checks creates only, so records with older names stay
+updatable and deletable. A deploying repository adds it to its Milo root once
+every record has moved to an ID; turned on earlier, it refuses the importer's
+creates under the old names. No root in this repository includes it, and
+`hack/validate-overlay-isolation.sh` fails if one does. See
+[Inventory names](../docs/development/README.md#inventory-names).
+
 The synthetic staging overlay excludes the inert-registration service. Pair it
 with `config/milo-synthetic` in a **separate non-production Milo control
 plane**, not production `config/milo`. That root preserves the
