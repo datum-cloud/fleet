@@ -774,6 +774,22 @@ It also needs the site's [HTTPS boot settings](https-install.md#configuring-a-si
 How it works and what it checks is in
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 
+**Off, the site's servers are not given out.** The site reports to the manager
+whether it runs release wipes: only with the setting on and its HTTPS boot
+settings in place. Every release wipes its server, unless nothing could have
+run on it: capacity bound allocation-only. So the manager gives no Machine a
+server whose release would wipe it at a site that does not report that it
+wipes. That is every adopted server and every server with an install target.
+Its capacity reads `Available=False` with `NoReleaseWipe`, and a Machine that
+would get it waits and says why. A server bound before keeps its Machine.
+The site answers for itself, not for each server, so check the drives first:
+a server with a drive the worker refuses is still given out, and its release
+then holds it.
+
+Roll out the sites before the manager. A site of an earlier build reports
+nothing, and the manager takes that as no release wipes, so it stops giving
+out that site's servers until the site is updated.
+
 **Before you turn it on:**
 
 1. Roll out the `BootWindow` and `DeviceCustody` CRDs, the boot endpoint and
@@ -783,7 +799,9 @@ How it works and what it checks is in
    is written once and read once. A wipe that runs out of time fails, and its
    next step starts from the beginning.
 3. Check which drives your servers have. Only NVMe drives can be wiped.
-4. List the held releases and read what they wait for:
+4. Roll out every site serving the servers before the manager of this build,
+   and turn the setting on, or the manager stops giving out those servers.
+5. List the held releases and read what they wait for:
 
 ```sh
 kubectl get machineallocations -o wide
@@ -976,6 +994,7 @@ one customer's disks to another.
 | `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it |
 | `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
 | `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
+| `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
 
 ### Commissioning at a hardware cell
 

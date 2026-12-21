@@ -177,12 +177,13 @@ two states counts in both.
 | `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
 | `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
+| `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
 
 For what staff can do, see [a server that stays out of
 use](../operations/site-execution.md#a-server-that-stays-out-of-use). The
 reasons of a release come from the allocation's `Cleaning` condition; see
 [Allocation, installation and
-release](device-custody.md#allocation-installation-and-release). The last two
+release](device-custody.md#allocation-installation-and-release). The last three
 are reasons of the capacity's `Available` condition.
 
 During the grace a release reads `WaitingForDrive`. It is not counted, and does
