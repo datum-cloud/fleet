@@ -30,7 +30,9 @@ order or adds a step, the step says so.
 >   capacity registration refuses it.
 > - **Retiring a Device cannot be undone.** `Retired` is terminal. Step 3 is
 >   the point after which the old records cannot be kept.
-> - **The API name-format check does not exist yet.** Step 11 waits for it.
+> - **The name-format check covers every provider project at once.** It is
+>   installed on the Milo API server, so step 11 waits until every provider
+>   project there has moved.
 
 ## Preconditions
 
@@ -606,8 +608,9 @@ jq -r '.items[] | "\(if .spec.deviceRef then "installed" else "planned" end) \(.
    Register each planned capacity under its slot's new DeviceClaim name,
    from `$BACKUP/names.tsv`. MachineProfiles are not inventory records, so
    the saved profile name still holds. If `names.tsv` lists no new
-   DeviceClaim, the slot was not imported. Create it as step 7 says, then
-   register the capacity.
+   DeviceClaim, the slot was not imported. List it as `Physical` in the
+   NetBox mapping, as the importer's runbook says for planned slots, and
+   wait for the importer to create the claim. Then register the capacity.
 
    ```sh
    old="<old claim name>"
@@ -670,10 +673,31 @@ Device names differ between the two lists. Translate them with
 
 ## 11. Turn on the name-format check
 
-> [!WARNING]
-> **Not yet possible.** No API check refuses an inventory record whose name is
-> not a random ID. It is a later Fleet change. Until it ships, step 6's format
-> check is the only one.
+The `config/components/inventory-name-format` component refuses to create an
+inventory record whose name is not a random ID. It checks creates only, so a
+record with an old name can still be updated and deleted. See the
+[deployment guide](../../config/README.md).
+
+1. Confirm every provider project on the Milo API server has finished this
+   move. Run step 6's check in each one. The check refuses any create under
+   an old name, including an older importer's.
+2. In the deploying repository, add the component to the Milo root and let
+   Flux apply it.
+
+**Check:** creating a record with an old-style name is refused, and nothing
+is created.
+
+```sh
+pk create --dry-run=server -f - <<'YAML'
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Facility
+metadata: {name: name-check-test, namespace: default}
+spec: {displayName: Name check test}
+YAML
+```
+
+The API server must refuse it with `An inventory record must be named with a
+random ID`. A server-side dry run passes through admission and stores nothing.
 
 ## Afterwards
 
