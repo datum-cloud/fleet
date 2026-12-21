@@ -78,8 +78,8 @@ func (e *eraseRun) erase(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, named := range checked {
-		e.disks = append(e.disks, httpsboot.ErasedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes})
+	for index, named := range checked {
+		e.disks = append(e.disks, httpsboot.ErasedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Method: e.config.Disks[index].Method})
 	}
 	if err := e.awaitAuthorization(ctx); err != nil {
 		return err

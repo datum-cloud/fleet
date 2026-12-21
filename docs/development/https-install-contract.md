@@ -771,8 +771,15 @@ overwrites the disk. With it the drive erases itself with an NVMe Sanitize
 block erase, which also reaches flash the host cannot address, and the
 installer reads every byte back as the value the namespace says an erased
 block holds. `writtenBytes` then counts how much of the disk the sanitize
-covered. No site sends the method yet, and an endpoint or installer from
-before it refuses the config.
+covered. An endpoint or installer from before the method refuses the config.
+
+Each disk the installer posts names the method its config gave it, and leaves
+`method` out for an overwrite. The first post fixes it, as it fixes the serial
+number and size. Before it authorizes the erase, and on each read after, the
+site requires each disk's method to be one the drive's plan lists and the
+wipe's admission accepts. A site process that opened the window also requires
+the method it asked for. One that took the erase over cannot know which an
+earlier process asked for, so it records the method the post names.
 
 `limitSeconds` is how long the installer may work, counted from when it asked
 for the config. The site sends the time from the open until 10 minutes before
@@ -800,8 +807,8 @@ of the installer, and the first post fixes it for the window:
 | `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
 
 Anything else changes nothing and is answered 409: a post from another run,
-other disks or sizes than before, less progress than before, and a post after
-a final one. Once the window closed, every post is answered 404. The installer
+other disks, sizes or methods than before, less progress than before, and a
+post after a final one. Once the window closed, every post is answered 404. The installer
 stops at either.
 
 The site lets the installer write with
@@ -825,8 +832,14 @@ so wipes that take days do not keep other servers from installing.
 
 The `BootWindow` CRD keeps the erase in `status.erase`, and `spec.purpose` is
 `Erase`. Roll the CRD out before the endpoint, and the endpoint before the
-site. An earlier endpoint cannot read a window of this kind, so do not roll it
-back while one is open.
+site. A CRD from before a disk's `method` drops it. The site then refuses an
+erase whose ready post lacks the method it asked for, before any disk is
+written. If it read the method before the API server dropped it, the
+installer's next post for that disk is answered 409, which ends the erase
+after that disk was erased. An endpoint from before the method answers the
+installer's first post with 400, before any disk is written. An earlier
+endpoint cannot read a window of this kind, so do not roll it back while one
+is open.
 
 ### Installer bootstrap status
 

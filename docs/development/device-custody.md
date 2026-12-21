@@ -1493,14 +1493,16 @@ lab's targets each have one emulated NVMe drive.
   release starts the next step. The clean handoff makes the same check. A
   list of names only repeats the plan, so a physical server needs more: its
   evidence lists each planned drive in `drives` by name, serial number and
-  size, with as many bytes overwritten and read back as the drive holds. The
-  coordinator refuses a success whose `drives` do not match the plan exactly.
+  size, the method that erased it, and as many bytes erased and read back as
+  the drive holds. The method is `Overwrite` or `BlockErase`, one the drive's
+  plan lists, with `Full` verification. The coordinator refuses a success
+  whose `drives` do not match the plan exactly.
   The release reads the evidence of a physical server's wipe again and keeps
   the server held without it, and so do the bind and the check before an
   installation.
 
 Not implemented yet: drive inventory from commissioning, and the in-band
-methods other than overwrite and their evidence.
+methods other than overwrite and block erase, and their evidence.
 
 ### Cutover decisions
 
@@ -2545,8 +2547,12 @@ The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it
 shares with the install worker under `devicewipe-` names. It refuses a plan
 before it sends anything when a drive has no serial number or size, shares its
-serial number with another, is not NVMe, or has any plan but overwrite with a
-full read back. The window serves only the boot MAC the snapshot records.
+serial number with another, or is not NVMe. Each drive is erased by the first
+method its plan lists, in the rule's order, that the worker runs: `BlockErase`
+or `Overwrite`, both with a `Full` read back. It counts `BlockErase` only
+when the coordinator that admitted the wipe takes its evidence, and refuses a
+drive whose plan lists neither. The window serves only the boot MAC the
+snapshot records.
 
 **The installer writes nothing until it is let.** It finds each planned disk
 by serial number, refuses a server with a missing, extra, duplicated or
@@ -2585,8 +2591,7 @@ erase and that the namespace says its erased blocks read as zeros or as
 runs, starts its own block erase, polls the drive's sanitize status, and then
 reads every byte back as the erased value. A block erase that fails leaves the
 drive refusing reads and writes until another sanitize succeeds. A sanitize carries on through a power loss,
-so a later try waits for it before it starts another. No site plans a block
-erase yet. It checks the server's whole
+so a later try waits for it before it starts another. It checks the server's whole
 disk set again before each disk. Any difference or mismatch ends the erase.
 It posts its progress every minute, and starts no write later than five minutes
 after the last post the endpoint took. Data it wrote before that may still go
@@ -2630,7 +2635,17 @@ three steps, and the release starts the next. One that finds no window reports t
 A site sends its evidence only under an admission whose snapshot sets
 `wipeEvidenceDrives` to `accepted`, which shows that the coordinator reads
 `drives` and gave the wipe a deadline from its plan. It refuses any other wipe
-before it sends anything.
+before it sends anything. It plans a block erase only when the snapshot also
+sets `wipeEvidenceBlockErase` to `accepted`, which shows that the coordinator
+takes a block erase as proof. Under an earlier coordinator, a drive whose plan
+also lists `Overwrite` is overwritten, and any other is refused.
+
+The evidence names, for each drive, the method the installer reports in its
+posts, not the one this worker would plan. Before it authorizes the erase, and
+on each read after, the worker requires each reported method to be one the
+drive's plan lists and the admission accepts, and a worker that opened the
+window requires the method it asked for. A site process that takes over a wipe
+an earlier build began records what that build asked for.
 
 ### The disk wipe worker
 

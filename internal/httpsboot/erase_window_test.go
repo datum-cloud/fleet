@@ -210,6 +210,36 @@ func TestEraseWindowRecordsProgressOfOneRunOnly(t *testing.T) {
 	}
 }
 
+// TestEraseWindowKeepsEachDisksMethod checks that the method a ready post
+// names for a disk is the one every later post names.
+func TestEraseWindowKeepsEachDisksMethod(t *testing.T) {
+	w := openErase(t)
+	blockErase := func(state string, done ...int64) ErasePost {
+		post := erasePost(state, done...)
+		post.Disks[1].Method = EraseBlockErase
+		return post
+	}
+	w.post(blockErase(EraseReady))
+	w.grant(nil)
+	if code := w.post(blockErase(EraseRunning, 1<<42, 4096)); code != http.StatusNoContent {
+		t.Fatalf("erasing: %d", code)
+	}
+	if status, _ := w.status(WindowKey(eraseOp)); status.Erase.Disks[0].Method != EraseOverwrite || status.Erase.Disks[1].Method != EraseBlockErase {
+		t.Fatalf("status %+v", status.Erase.Disks)
+	}
+	if code := w.post(erasePost(EraseRunning, 1<<42, 1<<42)); code != http.StatusConflict {
+		t.Fatalf("a post that drops the method: %d", code)
+	}
+	unknown := blockErase(EraseRunning, 1<<42, 1<<42)
+	unknown.Disks[1].Method = "CryptographicErase"
+	if code := w.post(unknown); code != http.StatusBadRequest {
+		t.Fatalf("a post that names a method the contract does not have: %d", code)
+	}
+	if code := w.post(blockErase(EraseDone, 1<<42, 1<<42)); code != http.StatusNoContent {
+		t.Fatalf("erased: %d", code)
+	}
+}
+
 func TestEraseWindowAnswersNobodyOnceItCloses(t *testing.T) {
 	w := openErase(t)
 	w.post(erasePost(EraseReady))

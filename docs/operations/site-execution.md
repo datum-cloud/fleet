@@ -911,9 +911,12 @@ more, also once the drive is back.
 See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes-proof-follows-its-drives).
 
 **What it does not do.** It erases NVMe drives only. A server with a SATA or SAS
-drive in its plan is refused before anything is sent, and stays held. It
-overwrites the one namespace each drive exposes, and does not reach blocks the
-drive has retired or keeps in reserve. A drive with capacity outside that
+drive in its plan is refused before anything is sent, and stays held. An
+overwrite reaches only the one namespace each drive exposes, not the blocks the
+drive has retired or keeps in reserve. A block erase reaches those too, and is
+used for a drive whose cleaning plan lists `BlockErase` first; see
+[the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
+A drive with capacity outside that
 namespace, or with another namespace, is refused before anything is written,
 because a namespace a customer deleted or detached can still hold their data.
 Each such try fails at once, so the release uses its three tries and the server

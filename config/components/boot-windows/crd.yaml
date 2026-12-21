@@ -246,6 +246,7 @@ spec:
                       properties:
                         serial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
                         sizeBytes: {type: integer, format: int64, minimum: 1}
+                        method: {type: string, enum: [BlockErase]}
                         writtenBytes: {type: integer, format: int64, minimum: 0}
                         verifiedBytes: {type: integer, format: int64, minimum: 0}
               # Absent on a window that requires a disk boot reads as

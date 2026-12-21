@@ -30,6 +30,13 @@ const (
 	// erases physical drives runs no wipe without it.
 	SnapshotWipeDrives = "wipeEvidenceDrives"
 	WipeDrivesAccepted = "accepted"
+	// SnapshotWipeBlockErase is the snapshot field a manager that takes a
+	// drive's BlockErase evidence as proof sets to WipeBlockEraseAccepted.
+	// A site worker plans no block erase without it, so a manager from
+	// before it never receives evidence it would refuse after the drives
+	// were erased.
+	SnapshotWipeBlockErase = "wipeEvidenceBlockErase"
+	WipeBlockEraseAccepted = "accepted"
 
 	wipeEvidenceLimit = 16 << 10
 )
@@ -67,7 +74,7 @@ func checkWipeTime(wipe *ops.DeviceWipe) *Refusal {
 }
 
 func wipeSnapshot(admission *Admission) map[string]string {
-	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted}
+	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted, SnapshotWipeBlockErase: WipeBlockEraseAccepted}
 	optional := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 	if system := discoveredSystem(admission.Device); system != nil {
 		optional[SnapshotSystemID] = system.ID
@@ -93,10 +100,12 @@ func validateWipeEvidence(_ ops.Operation, evidence *ops.WipeEvidence) error {
 }
 
 // WipeProvesDrives reports why a wipe's evidence does not show that each
-// planned drive, named by its serial number, was overwritten and read back
-// from its first byte to its last, or nil when it does. A wipe of a physical
-// server counts only with this.
+// planned drive, named by its serial number, was erased by Overwrite or
+// BlockErase, as its plan allows, and read back from its first byte to its
+// last, or nil when it does. A wipe of a physical server counts only with
+// this.
 func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
+	provable := []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}
 	proven := map[string]ops.DriveWipeEvidence{}
 	for _, drive := range evidence.Drives {
 		if _, twice := proven[drive.SerialNumber]; twice {
@@ -112,10 +121,10 @@ func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 		switch {
 		case !ok || drive.Name != planned.Name || drive.CapacityBytes != planned.CapacityBytes:
 			return fmt.Errorf("the wipe's evidence does not name planned drive %s by its serial number and size", planned.Name)
-		case drive.Method != ops.MethodOverwrite || !slices.Contains(planned.Methods, drive.Method) || drive.Verify != ops.VerifyFull:
+		case !slices.Contains(provable, drive.Method) || !slices.Contains(planned.Methods, drive.Method) || drive.Verify != ops.VerifyFull:
 			return fmt.Errorf("the wipe's evidence shows drive %s cleaned another way than planned", planned.Name)
 		case drive.OverwrittenBytes != planned.CapacityBytes || drive.VerifiedBytes != planned.CapacityBytes:
-			return fmt.Errorf("the wipe's evidence does not show every byte of drive %s overwritten and read back", planned.Name)
+			return fmt.Errorf("the wipe's evidence does not show every byte of drive %s erased and read back", planned.Name)
 		}
 	}
 	return nil

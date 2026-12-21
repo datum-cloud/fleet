@@ -50,6 +50,11 @@ func TestBlockEraseHasTheDriveEraseItselfAndReadsItBack(t *testing.T) {
 			if done.State != httpsboot.EraseDone || !done.Disks[0].Complete() || !done.Disks[1].Complete() {
 				t.Fatalf("final post %+v", done)
 			}
+			for _, post := range l.posts {
+				if len(post.Disks) != 2 || post.Disks[0].Method != httpsboot.EraseOverwrite || post.Disks[1].Method != httpsboot.EraseBlockErase {
+					t.Fatalf("a post does not say how each disk is erased: %+v", post)
+				}
+			}
 			if l.host.poweroff != 1 {
 				t.Fatalf("powered off %d times", l.host.poweroff)
 			}
