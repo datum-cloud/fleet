@@ -36,6 +36,11 @@ const (
 	// must also ship the deletion protection component.
 	inventoryComponent = "components/inventory"
 
+	// The inventory name check is opt-in too: a deploying repository turns it
+	// on once every record has a random ID, so no root here may render it.
+	nameFormat          = "fleet-inventory-name-format"
+	nameFormatComponent = "components/inventory-name-format"
+
 	// deletionProtectionExpression is the only admitted rule: a Device DELETE
 	// passes when its namespace is being deleted, it is Retired, or the
 	// request's username is listed exactly in the parameter ConfigMap's
@@ -104,6 +109,9 @@ func main() {
 	if err := checkDeletionProtection("standalone", standaloneObjects, false); err != nil {
 		fatalf("render %s: %v", standaloneRoot, err)
 	}
+	if err := checkNameFormat("standalone", standaloneObjects); err != nil {
+		fatalf("render %s: %v", standaloneRoot, err)
+	}
 	componentPresent := false
 	if _, err := os.Stat(filepath.Join(configRoot, filepath.FromSlash(deletionProtectionComponent))); err == nil {
 		componentPresent = true
@@ -142,6 +150,11 @@ func main() {
 		componentChecked = componentChecked || required
 		if err := checkDeletionProtection(relative, objects, required); err != nil {
 			fatalf("render %s: %v", root, err)
+		}
+		if relative != nameFormatComponent {
+			if err := checkNameFormat(relative, objects); err != nil {
+				fatalf("render %s: %v", root, err)
+			}
 		}
 	}
 	if checked == 0 {
@@ -357,6 +370,21 @@ func checkDeletionProtection(root string, objects []*unstructured.Unstructured, 
 	// parameter (which skips the policy), is rejected.
 	if _, hasParamRef := binding.Object["spec"].(map[string]any)["paramRef"]; hasParamRef {
 		return fmt.Errorf("%s: Device deletion binding must not set paramRef; deploying repositories enable the cleanup identity", root)
+	}
+	return nil
+}
+
+// checkNameFormat forbids the inventory name policy and its binding in a
+// root: deploying repositories turn the check on after moving their records.
+func checkNameFormat(root string, objects []*unstructured.Unstructured) error {
+	for _, object := range objects {
+		if object.GetAPIVersion() != "admissionregistration.k8s.io/v1" {
+			continue
+		}
+		policyName, _, _ := unstructured.NestedString(object.Object, "spec", "policyName")
+		if (object.GetKind() == "ValidatingAdmissionPolicy" || object.GetKind() == "ValidatingAdmissionPolicyBinding") && (object.GetName() == nameFormat || policyName == nameFormat) {
+			return fmt.Errorf("%s renders the inventory name check; no root in this repository may include %s, deploying repositories turn it on after moving their records", root, nameFormatComponent)
+		}
 	}
 	return nil
 }

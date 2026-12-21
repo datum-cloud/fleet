@@ -461,6 +461,22 @@ EOF
 expect_failure "renamed Device deletion policy copied into a fleet root" "renders Device deletion protection"
 rm -rf "$fixture_root/config/overlays/renamed-protection"
 
+# The inventory name check is opt-in as well. The component renders on its
+# own, and a root that includes it is rejected.
+name_component="$fixture_root/config/components/inventory-name-format"
+mkdir -p "$name_component"
+cp "$repo_root/config/components/inventory-name-format/kustomization.yaml" "$repo_root/config/components/inventory-name-format/policy.yaml" "$name_component/"
+"$repo_root/hack/validate-overlay-isolation.sh" "$fixture_root/config" "$fixture_root/config/standalone"
+mkdir -p "$fixture_root/config/milo-production"
+cat >"$fixture_root/config/milo-production/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../base/safe]
+components: [../components/inventory-name-format]
+EOF
+expect_failure "fleet root including the inventory name check" "milo-production renders the inventory name check"
+rm -rf "$fixture_root/config/milo-production"
+
 # Each weakening below is rendered through the component itself.
 weakened() {
   description=$1

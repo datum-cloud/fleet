@@ -185,7 +185,16 @@ func (api *liveAPI) installHandler(handler *Handler) *httptest.Server {
 // environment that opts in would.
 func (api *liveAPI) installDeletionProtection(probe *inventory.Device) {
 	api.t.Helper()
-	data, err := os.ReadFile("../../config/components/device-deletion-protection/policy.yaml")
+	api.apply("../../config/components/device-deletion-protection/policy.yaml")
+	api.eventually("Device deletion policy", func() bool {
+		return apierrors.IsForbidden(api.admin.Delete(context.Background(), probe, client.DryRunAll))
+	})
+}
+
+// apply creates every object in a manifest file.
+func (api *liveAPI) apply(path string) {
+	api.t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		api.t.Fatal(err)
 	}
@@ -203,9 +212,6 @@ func (api *liveAPI) installDeletionProtection(probe *inventory.Device) {
 			api.t.Fatal(err)
 		}
 	}
-	api.eventually("Device deletion policy", func() bool {
-		return apierrors.IsForbidden(api.admin.Delete(context.Background(), probe, client.DryRunAll))
-	})
 }
 
 func (api *liveAPI) eventually(what string, condition func() bool) {

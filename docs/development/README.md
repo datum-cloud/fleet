@@ -904,6 +904,41 @@ tests run API-server validation offline, including pruning of retired fields,
 and check IAM. No deployment of this physical extension, physical verification, concurrent
 reservation, deletion safety, adoption or new hardware-effect path is established.
 
+### Inventory names
+
+The API check from the [inventory names](../enhancements/inventory-names/README.md)
+proposal is **implemented and tested against an API server**, as an opt-in
+component. The rest of that proposal is not implemented.
+`config/components/inventory-name-format` holds a ValidatingAdmissionPolicy
+and binding named `fleet-inventory-name-format`. The policy refuses to create
+a DeviceClaim, Device, Facility, Site, Rack, Cable, PowerPanel, PowerFeed,
+Manufacturer or DeviceType unless its name matches
+`^[a-hjkmnp-tv-z][0-9a-hjkmnp-tv-z]{9}$`: ten lowercase Crockford base32
+characters, the first a letter. The refusal is `422 Invalid` and gives the
+format with an example.
+
+- **Only creates are checked.** A name cannot change, so a record created
+  before the check keeps its name and can still be updated and deleted. Moving
+  the inventory deletes those records and creates them again with IDs.
+- **A `generateName` create is refused.** The API server generates the name
+  before admission, and its suffix is not an ID.
+- **Not checked:** a DeviceHostReport, which the CRD names after its Device;
+  the device-operations kinds, which are not physical inventory; and every
+  kind outside `fleet.datumapis.com`, such as MachineCapacity, which is named
+  after its DeviceClaim, and Machine.
+- **Who includes it.** No root in this repository renders it, and
+  `hack/validate-overlay-isolation.sh` fails if one does. A deploying
+  repository adds it to its Milo root as the last step of moving the inventory
+  to IDs. Turned on earlier, it refuses the importer's creates under the old
+  names.
+- **Tests.** `TestInventoryNameFormat` in `internal/registration` creates
+  every kind against a real API server, with Device deletion protection
+  installed beside the check. `TestNameFormatPolicyOffline` compares the
+  expression with the format, stated without a regular expression, for every
+  printable character at three positions and every length up to 12.
+  `TestNameFormatPolicyScope` fails when an inventory kind is added without a
+  decision about its names.
+
 ## Activity policies
 
 [Activity policies](activity-policies.md) are **implemented and tested
