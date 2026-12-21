@@ -45,7 +45,8 @@ it.each(managed)('rejects foreign %s permission, creation and record edits witho
   expect(await inventoryPermission(kind, 'other', 'patch', 'synthetic')).toBe(false);
   await expect(createInventoryRecord(kind, { ...values, namespace: 'other' }, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 422 });
   const record = { kind, metadata: { name: 'synthetic', namespace: 'other', uid: 'uid', resourceVersion: '1', managedFields: [{ manager: INVENTORY_FIELD_MANAGER }] }, spec: { displayName: 'Foreign' } };
-  await expect(editInventoryLabel(record as Parameters<typeof editInventoryLabel>[0], values, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 409 });
+  // A kind with no display name is refused as invalid; a labelled kind outside default as unowned.
+  await expect(editInventoryLabel(record as Parameters<typeof editInventoryLabel>[0], values, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: ['Facility', 'Rack', 'Cable'].includes(kind) ? 409 : 422 });
   expect(fetch).not.toHaveBeenCalled();
 });
 
