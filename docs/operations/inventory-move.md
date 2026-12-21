@@ -256,7 +256,9 @@ order: capacity is deleted only once it is `Disabled`, its Device is gone or
    Custody moves each free, retired Device's holder to `Retired`. No operation
    is admitted on it after that.
 
-4. Delete the capacity.
+4. Delete the capacity. This includes planned capacity, which names a
+   DeviceClaim and no Device. Step 10 registers both kinds again from the
+   copy saved in step 1.
 
    ```sh
    pk delete machinecapacities.metal.datumapis.com --all
@@ -434,7 +436,8 @@ Restore these where the saved record has them:
 
 - **Records the importer does not create:** PowerPanels, and any record
   created through the staff portal or by hand, with no
-  `netbox.miloapis.com/id` label. Create each under a new ID, as in step 5.
+  `netbox.miloapis.com/id` label. Create each under a new ID, as in step 5,
+  and add its `kind`, old name and new name to `$BACKUP/names.tsv`.
 - **PowerFeed `spec.panelRef`:** the importer writes no PowerPanels and no
   `panelRef`. Set it on every PowerFeed whose saved record has one, to the new
   PowerPanel's name and UID.
@@ -553,12 +556,13 @@ saved one. When it prints nothing, step 9 is done.
 join -a 1 -a 2 -e missing -o 0,1.2,2.2 \
   <(jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' "$BACKUP/devices.json" | sort) \
   <(pk get devices.fleet.datumapis.com -o json | jq -r '.items[] | "\(.spec.identity.serial) \(.spec.identity.systemUUID // "-")"' | sort) \
-  | awk '$2 != $3'
+  | awk '$2 != $3 && !($2 == "-" && $3 != "missing")'
 ```
 
 Each line is a serial, the saved UUID and the new one. `missing` in the
 second column is a Device that did not exist before, and in the third a
-Device that was not created again or whose serial changed.
+Device that was not created again or whose serial changed. A Device saved
+with `-` had no UUID before, so the check skips whatever UUID it has now.
 
 A UUID that differs from the saved one is a wrong server or a wrong record.
 Stop for that Device: a UUID cannot be changed without retiring and
@@ -566,11 +570,23 @@ recreating the Device again.
 
 ## 10. Register the capacity and its reservations again
 
-Capacity takes its DeviceClaim's name, so each one is new. Register only
-Devices that had capacity before.
+Capacity takes its DeviceClaim's name, so each one is new. Register again
+only the capacity saved in step 1. It is one of two kinds:
 
-1. Register each capacity. The staff portal's registration form sends this
-   same request.
+- **Installed capacity** names a Device in `spec.deviceRef`.
+- **Planned capacity** names only a DeviceClaim, and an expected
+  MachineProfile in `spec.expectedMachineProfileRef`. It holds a slot, and
+  often a reservation, for a server that has not arrived.
+
+List each kind with its old name:
+
+```sh
+jq -r '.items[] | "\(if .spec.deviceRef then "installed" else "planned" end) \(.metadata.name)"' \
+  "$BACKUP/machinecapacities.json"
+```
+
+1. Register each installed capacity. The staff portal's registration form
+   sends this same request.
 
    ```sh
    pk get device "<new name>" -o json | jq --arg op "$(new_id)" '{
@@ -587,10 +603,34 @@ Devices that had capacity before.
    Admission requires the Device's current resourceVersion. Discovery's status
    writes change it, so run the command again when it is refused for that.
 
+   Register each planned capacity under its slot's new DeviceClaim name,
+   from `$BACKUP/names.tsv`. MachineProfiles are not inventory records, so
+   the saved profile name still holds. If `names.tsv` lists no new
+   DeviceClaim, the slot was not imported. Create it as step 7 says, then
+   register the capacity.
+
+   ```sh
+   old="<old claim name>"
+   new="$(awk -F '\t' -v o="$old" '$1 == "deviceclaims" && $2 == o {print $3}' "$BACKUP/names.tsv")"
+   jq --arg o "$old" --arg n "$new" --arg op "$(new_id)" '.items[] | select(.metadata.name == $o) | {
+     apiVersion: "metal.datumapis.com/v1alpha1", kind: "MachineCapacity",
+     metadata: {name: $n, namespace: "default", annotations: {
+       "fleet.datumapis.com/registration-operation": $op}},
+     spec: ({deviceClaimRef: {name: $n}, expectedMachineProfileRef: .spec.expectedMachineProfileRef,
+       expectedDelivery: .spec.expectedDelivery,
+       allocationPolicy: "Disabled", reclaimPolicy: "Retain", cleaningPolicyRef: {name: ""}}
+       | with_entries(select(.value != null)))}' "$BACKUP/machinecapacities.json" \
+     | pk create --field-manager=fleet-capacity-registration -f -
+   ```
+
+   Planned capacity carries only the operation annotation, because it pins
+   no Device.
+
 2. Restore the saved settings, with the capacity still `Disabled`: the
    `fleet.datumapis.com/capacity-pool` label, `spec.cleaningPolicyRef`,
    `spec.locationRef`, `spec.reservedFor`, `spec.reservationReleasePolicy`
-   and `spec.httpsInstall`.
+   and `spec.httpsInstall`. Planned capacity has no `httpsInstall`, so the
+   patch leaves it out.
 
    ```sh
    jq --arg o "<old claim name>" '.items[] | select(.metadata.name == $o)
