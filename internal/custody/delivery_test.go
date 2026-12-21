@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -301,6 +302,9 @@ func (t twoSites) Serving(*inventory.Device) []string { return []string{"site-a"
 func (t twoSites) Fence(context.Context, string, *inventory.Device) (SiteFence, bool, error) {
 	return SiteFence{}, false, nil
 }
+func (t twoSites) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
 func (t twoSites) DeliveryMethods(_ context.Context, site string, _ *inventory.Device) ([]OfferedMethod, bool, error) {
 	methods, known := t[site]
 	return methods, known, nil
@@ -323,6 +327,43 @@ func TestOfferedIsWhatEveryServingSiteOffers(t *testing.T) {
 	}
 	if _, known, _ := Offered(context.Background(), twoSites{"site-a": {media()}}, &inventory.Device{}); known {
 		t.Fatal("a site that has reported no declaration counted as known")
+	}
+}
+
+// wipingSites serves one Device from the sites it names, each reporting
+// whether it runs release wipes.
+type wipingSites struct {
+	twoSites
+	runs    map[string]bool
+	serving []string
+	err     error
+}
+
+func (w wipingSites) Serving(*inventory.Device) []string { return w.serving }
+func (w wipingSites) ReleaseWipes(_ context.Context, site string, _ *inventory.Device) (bool, error) {
+	return w.runs[site], w.err
+}
+
+// TestReleaseWipesRunOnlyWhereEveryServingSiteSaysSo fails closed: a site
+// that does not say, or a Device no site serves, has no release wipe.
+func TestReleaseWipesRunOnlyWhereEveryServingSiteSaysSo(t *testing.T) {
+	device := &inventory.Device{}
+	both := []string{"site-a", "site-b"}
+	for name, test := range map[string]struct {
+		sites Sites
+		want  bool
+		fails bool
+	}{
+		"every serving site wipes":      {wipingSites{runs: map[string]bool{"site-a": true, "site-b": true}, serving: both}, true, false},
+		"one serving site does not say": {wipingSites{runs: map[string]bool{"site-a": true}, serving: both}, false, false},
+		"no site serves the Device":     {wipingSites{runs: map[string]bool{"site-a": true}}, false, false},
+		"a site cannot be read":         {wipingSites{runs: map[string]bool{"site-a": true}, serving: both[:1], err: errors.New("unreachable")}, false, true},
+		"no sites":                      {nil, true, false},
+	} {
+		runs, err := ReleaseWipesRun(context.Background(), test.sites, device)
+		if runs != test.want || (err != nil) != test.fails {
+			t.Errorf("%s: %v, %v", name, runs, err)
+		}
 	}
 }
 

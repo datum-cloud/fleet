@@ -511,9 +511,17 @@ func TestStaffReinstallAUsedServerAndNoCustomerGetsItWithoutAWipe(t *testing.T) 
 		if staff.Status.Phase != ops.PhaseSucceeded || !Free(env.custody(device.Name), env.device(device.Name)) {
 			t.Fatalf("setting %v: the staff installation ended %+v", setting, staff.Status)
 		}
+		// The site still cannot wipe, so the server is refused for that
+		// first. A site that wipes is no reason to bind it either.
+		if next, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrNoReleaseWipe) {
+			t.Fatalf("setting %v: another project's request at a site that cannot wipe = %+v, %v", setting, next, err)
+		}
+		sites := env.allocator.Sites
+		env.allocator.Sites = wiping{sites}
 		if next, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) {
 			t.Fatalf("setting %v: another project's request after the staff installation = %+v, %v", setting, next, err)
 		}
+		env.allocator.Sites = sites
 	}
 }
 

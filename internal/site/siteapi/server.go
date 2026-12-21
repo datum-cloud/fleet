@@ -91,6 +91,11 @@ type RelayReport struct {
 	Endpoint string `json:"endpoint,omitempty"`
 }
 
+// WipeReport says whether the site runs release wipes.
+type WipeReport struct {
+	ReleaseWipes bool `json:"releaseWipes"`
+}
+
 // Handler serves the site API behind a bearer token. methods is the site's
 // enrollment of delivery methods, in its order of preference, and relay is
 // the endpoint where a management session's client reaches the site's
@@ -104,6 +109,9 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 	})
 	mux.HandleFunc("GET /v1/relay-endpoint", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, RelayReport{Endpoint: relay})
+	})
+	mux.HandleFunc("GET /v1/release-wipes", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, WipeReport{ReleaseWipes: dispatcher != nil && dispatcher.Runner != nil && dispatcher.Runner.Runs(site.KindReleaseWipe)})
 	})
 	mux.HandleFunc("PUT /v1/assignments", func(w http.ResponseWriter, r *http.Request) {
 		var delivery Delivery

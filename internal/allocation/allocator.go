@@ -66,6 +66,10 @@ var (
 	// request carries no accepted class, offering and profile to select a
 	// Device with.
 	ErrNotAccepted = errors.New("allocation: a new allocation needs an accepted class, offering and profile")
+	// ErrNoReleaseWipe means the server's release would need a wipe that a
+	// site serving it does not report it runs, so the release could never
+	// free it. It is not bound until the site reports that it wipes.
+	ErrNoReleaseWipe = errors.New("the site serving the server does not report that it wipes released servers")
 	// ErrCleaningUncovered means the capacity names no CleaningPolicy, or
 	// one that does not exist or is not valid.
 	ErrCleaningUncovered = capacity.ErrUnresolved
@@ -666,7 +670,7 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		offer = passes.Pass()
 	}
 	var failed error
-	var uncovered error
+	var uncovered, unwiped error
 	for index := range capacities.Items {
 		capacity := &capacities.Items[index]
 		// Planned capacity, with no Device attached, is never a candidate, and
@@ -729,13 +733,24 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		if !offered || !matches(request.Profile.Spec, hardware) {
 			continue
 		}
+		// Every release but an allocation-only one wipes the server, so a
+		// matching server its site cannot wipe is skipped, and said so.
+		if !a.allocationOnly(capacity) {
+			if runs, err := custody.ReleaseWipesRun(ctx, a.Sites, device); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+				continue
+			} else if !runs {
+				unwiped = fmt.Errorf("capacity %s: %w", capacity.Name, ErrNoReleaseWipe)
+				continue
+			}
+		}
 		return capacity, device, hardware, nil
 	}
 	if failed != nil {
 		return nil, nil, fleetv1.Hardware{}, failed
 	}
-	if uncovered != nil {
-		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, uncovered)
+	if skipped := errors.Join(uncovered, unwiped); skipped != nil {
+		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, skipped)
 	}
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
 }

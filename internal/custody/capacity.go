@@ -121,6 +121,13 @@ type CapacityInputs struct {
 	// install on it. The allocator refuses each of them a used server that no
 	// verified wipe shows clean.
 	InstallsNeedWipe bool
+	// NoReleaseWipe is true when the server's release would wipe it and a
+	// site serving it does not report that it runs release wipes. The
+	// allocator binds it to nobody, because its release could never free it.
+	NoReleaseWipe bool
+	// ReleaseWipeUnknown is true when a site serving the server could not be
+	// asked whether it runs release wipes.
+	ReleaseWipeUnknown bool
 }
 
 // CapacityProjection is the derived status: the three conditions and the
@@ -221,6 +228,10 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "CleaningPolicyUnresolved", "the cleaning policy reference does not resolve")
 	case in.InstallsNeedWipe && custody.Held != nil && !wiped(custody):
 		available = no(ConditionAvailable, "WipeRequired", "an allocation held the server before, and no verified wipe since is its latest operation")
+	case in.ReleaseWipeUnknown:
+		available = condition(ConditionAvailable, metav1.ConditionUnknown, ReasonReleaseWipeUnknown, "a site serving the server could not be asked whether it runs release wipes")
+	case in.NoReleaseWipe:
+		available = no(ConditionAvailable, ReasonNoReleaseWipe, "its release would wipe it, and a site serving it does not report that it runs release wipes")
 	default:
 		available = condition(ConditionAvailable, metav1.ConditionTrue, "Available", "the server can be allocated")
 	}

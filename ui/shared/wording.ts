@@ -359,6 +359,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   CustodyMissing: 'No custody record',
   WipeProofEnded: 'Keep out of use',
   WipeRequired: 'Needs a wipe',
+  NoReleaseWipe: 'Site does not wipe',
   StillAllocated: 'Still allocated',
   // Why a server a customer let go, or lost, stays held.
   WaitingForDrive: 'Waiting for a drive',
@@ -376,6 +377,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',
+  ReleaseWipeUnknown: 'Site wipe unchecked',
   // The list's own, when no current summary was read.
   IdentityNotChecked: 'Identity not checked',
   DiscoveryStale: 'Discovery stale',

@@ -110,10 +110,24 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads, UnverifiedHandoff: flags.physicalUnverifiedHandoff},
 		BootstrapKey: bootstrapDigestKey(flags.bootstrapDigestKeyFile, log)}
 
-	// The capacity status must ask for a wipe exactly where the allocator does.
+	// The capacity status must ask for a wipe exactly where the allocator
+	// does, and withhold a server its site cannot wipe on release where the
+	// allocator does.
 	physicalHTTPS := flags.physicalLifecycle && !flags.syntheticStaging
+	var allocationOnly func(string) bool
+	if flags.syntheticStaging {
+		// A Device the synthetic site does not enroll has no boot or install
+		// inputs here. It is bound allocation-only, and only to the project
+		// its capacity is reserved for.
+		allocationOnly = func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok }
+	}
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace),
-		PhysicalHTTPS: physicalHTTPS}
+		PhysicalHTTPS: physicalHTTPS, AllocationOnly: allocationOnly}
+	// Only where the manager binds servers does a release free them, so
+	// only there is a server its site cannot wipe withheld.
+	if flags.syntheticStaging || flags.physicalLifecycle {
+		projector.Sites = sites
+	}
 	// The capacity projector's identity also writes the server summaries:
 	// one writer of derived status, reading what it already reads plus the
 	// allocations that name each server.
@@ -144,10 +158,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		allocator.UnverifiedHandoff = flags.physicalUnverifiedHandoff
 		return allocator, loop, nil, nil
 	}
-	// A Device the synthetic site does not enroll has no boot or install
-	// inputs here. It is bound allocation-only, and only to the project
-	// its capacity is reserved for.
-	allocator.AllocationOnly = func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok }
+	allocator.AllocationOnly = allocationOnly
 	// The synthetic site enrolls one boot NIC and one disk per Device.
 	allocator.BootInterface, allocator.TargetDisks = "primary", []string{"disk-0"}
 	// Synthetic staging has no BMC discovery. The manager writes fixture

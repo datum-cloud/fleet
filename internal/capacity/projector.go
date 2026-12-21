@@ -108,7 +108,13 @@ type Projector struct {
 	// server only after a verified wipe. Set it on the projector that writes
 	// status. The allocator checks the wipe itself and says why it refuses.
 	PhysicalHTTPS bool
-	Now           func() time.Time
+	// Sites is what the sites serving each Device report, and AllocationOnly
+	// the allocator's setting of that name. Capacity whose release would wipe
+	// the server is not Available while a site serving it does not report
+	// that it runs release wipes. Nil Sites decides nothing.
+	Sites          custody.Sites
+	AllocationOnly func(device string) bool
+	Now            func() time.Time
 }
 
 func (p *Projector) now() time.Time {
@@ -222,6 +228,15 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		}
 	}
 	in.InstallsNeedWipe = p.PhysicalHTTPS && capacity.Spec.HTTPSInstall != nil
+	// Every release but an allocation-only one wipes the server, and an
+	// adopted server is never allocation-only.
+	allocationOnly := (p.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (p.AllocationOnly != nil && p.AllocationOnly(device.Name))
+	if capacity.Spec.Adoption != nil || !allocationOnly {
+		// A site that cannot be read leaves Available Unknown, never True.
+		runs, err := custody.ReleaseWipesRun(ctx, p.Sites, device)
+		in.ReleaseWipeUnknown = err != nil
+		in.NoReleaseWipe = err == nil && !runs
+	}
 	return in, nil
 }
 

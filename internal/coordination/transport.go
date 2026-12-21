@@ -101,6 +101,10 @@ type Observation struct {
 	// Relay is the site's relay endpoint, on a report handoff. Nil means the
 	// site reports none.
 	Relay *RelayDeclaration `json:"relay,omitempty"`
+	// ReleaseWipes is true, on a report handoff, when the site runs release
+	// wipes. False, or a site that never says, means it cannot wipe the
+	// Device when it is released.
+	ReleaseWipes bool `json:"releaseWipes,omitempty"`
 }
 
 // RelayDeclaration is where a management session's client reaches the
@@ -421,6 +425,20 @@ func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, e
 		return "", false, nil
 	}
 	return observation.Relay.Endpoint, true, nil
+}
+
+// ReleaseWipes reports whether the site says, on the Device's report
+// handoff, that it runs release wipes. A missing or foreign report says no.
+func (h *Hub) ReleaseWipes(ctx context.Context, device string) (bool, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
+		return false, nil
+	}
+	return observation.ReleaseWipes, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

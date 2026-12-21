@@ -576,7 +576,8 @@ Machine, and Fleet still starts nothing on it by itself.
   keeps every other check a candidate passes: an `Active`, identified
   Device of the registered incarnation, custody with no holder and no
   active operation, no allocation still naming the Device, no shared
-  identity, and the declared hardware matching the Machine's profile. The
+  identity, every site serving it reporting that it runs release wipes, and
+  the declared hardware matching the Machine's profile. The
   normal search never offers adopted capacity, ordinary Machines of the
   project included, and another project's Machine never binds it. The
   quota claim is taken as for any Machine.
@@ -1771,9 +1772,8 @@ inputs, and nothing else writes them.
   commissionings once, not once per capacity, and so does each projector
   pass. A capacity whose reads or evaluation fail is skipped; the error is
   returned only when nothing is offered.
-- **Never Available by mistake.** Two reasons cover a free server that nobody
-  can be given. Both are also refused by the allocator, so neither stops
-  anything that worked.
+- **Never Available by mistake.** Three reasons cover a free server that
+  nobody can be given. The allocator refuses each too.
   - `StillAllocated`: custody has no holder, but an `Active` or `Releasing`
     allocation names the server. It also shows for a moment at the end of each
     release.
@@ -1786,6 +1786,17 @@ inputs, and nothing else writes them.
     not see each reason the allocator has to refuse a wipe, such as a drive added
     since. A server that was never used stays `Available`, also on a site that
     asks for a verified wipe of every server.
+  - `NoReleaseWipe`: the server's release would wipe it, and a site serving
+    it does not report that it runs release wipes, so the release could never
+    free it. Every release wipes but an allocation-only one, so this covers
+    every adopted server and every server with an install target. A site that
+    has not reported does not wipe. The allocator skips such a server and says
+    why; a Machine waiting for an adopted one waits with that reason. A server
+    already bound keeps its Machine. A site that cannot be asked leaves
+    `Available` `Unknown` with `ReleaseWipeUnknown`. The site answers for
+    itself, not for each server: a server whose drives its worker refuses, such
+    as one with a drive that is not NVMe, is still given out, and its release
+    then holds it.
 - **Grants.** Every identity that evaluates capacity, the Metal provider and
   the projector, lists Devices across the provider project, because a
   duplicate in any namespace withdraws an offer.
@@ -2542,6 +2553,11 @@ A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
 nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
 [release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
 each wipe with `UnsupportedKind`, as a site with no worker does.
+The site reports whether it runs release wipes with each Device's report, and
+in the site API: only with a worker that is on and has HTTPS boot settings it
+can use. The manager gives out no server whose release would wipe it unless
+every site serving it reports that it does; see `NoReleaseWipe` under
+[capacity status](#capacity-status).
 
 The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it

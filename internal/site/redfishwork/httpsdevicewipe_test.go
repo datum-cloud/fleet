@@ -960,3 +960,26 @@ func TestAReleaseWipeReadsAnIncompleteIdentityAgainAfterTheErase(t *testing.T) {
 		})
 	}
 }
+
+// TestAReleaseWipeIsOnOnlyWithBootSettingsAndNotTurnedOff is what the site
+// reports to the hub: a worker turned off, or one without HTTPS boot
+// settings it can use, runs no release wipe.
+func TestAReleaseWipeIsOnOnlyWithBootSettingsAndNotTurnedOff(t *testing.T) {
+	r := newReleaseTest(t)
+	if !r.worker.Enabled() {
+		t.Fatal("a worker with its boot settings is off")
+	}
+	off := r.worker
+	off.Off = true
+	unbooted := r.worker
+	unbooted.Boot = nil
+	unrooted := r.worker
+	boot := *r.worker.Boot
+	boot.RootSHA256 = strings.Repeat("0", 64)
+	unrooted.Boot = &boot
+	for name, worker := range map[string]HTTPSDeviceWipe{"turned off": off, "no boot settings": unbooted, "a boot root of another fingerprint": unrooted} {
+		if worker.Enabled() {
+			t.Errorf("%s: on", name)
+		}
+	}
+}

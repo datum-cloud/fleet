@@ -178,6 +178,14 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	return plan, nil
 }
 
+// Enabled reports whether the worker wipes released servers: the site's
+// setting for it is on and its HTTPS boot settings are complete.
+func (k HTTPSDeviceWipe) Enabled() bool {
+	return !k.Off && wipeBoots(k.Boot) == nil
+}
+
+var _ site.Switchable = HTTPSDeviceWipe{}
+
 func (k HTTPSDeviceWipe) CheckInputs(assignment site.Assignment) *custody.Refusal {
 	if k.Off {
 		return notRun("this site does not erase released servers: its setting for that is off")
