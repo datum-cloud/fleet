@@ -30,9 +30,9 @@ order or adds a step, the step says so.
 >   capacity registration refuses it.
 > - **Retiring a Device cannot be undone.** `Retired` is terminal. Step 3 is
 >   the point after which the old records cannot be kept.
-> - **The name-format check covers every provider project at once.** It is
->   installed on the Milo API server, so step 11 waits until every provider
->   project there has moved.
+> - **The name-format check is turned on once, in the Milo root.** Step 11
+>   waits until every provider project it reaches has moved, because it
+>   refuses creates under old names.
 
 ## Preconditions
 
@@ -607,10 +607,21 @@ jq -r '.items[] | "\(if .spec.deviceRef then "installed" else "planned" end) \(.
 
    Register each planned capacity under its slot's new DeviceClaim name,
    from `$BACKUP/names.tsv`. MachineProfiles are not inventory records, so
-   the saved profile name still holds. If `names.tsv` lists no new
-   DeviceClaim, the slot was not imported. List it as `Physical` in the
-   NetBox mapping, as the importer's runbook says for planned slots, and
-   wait for the importer to create the claim. Then register the capacity.
+   the saved profile name still holds.
+
+   If `names.tsv` lists no new DeviceClaim, the slot was not imported:
+   - **NetBox has the slot:** list it as `Physical` in the NetBox mapping,
+     with a new `revision`, as the importer's runbook says for planned
+     slots. Placement cannot change once the claim exists, so correct it in
+     NetBox first. When the importer has created the claim, add it to the
+     name map:
+
+     ```sh
+     printf 'deviceclaims\t%s\t%s\n' "<old claim name>" "<new claim name>" >> "$BACKUP/names.tsv"
+     ```
+
+   - **NetBox lacks the slot:** create the claim by hand under a new ID, as
+     in step 5, and add it to `names.tsv` the same way.
 
    ```sh
    old="<old claim name>"
@@ -678,14 +689,15 @@ inventory record whose name is not a random ID. It checks creates only, so a
 record with an old name can still be updated and deleted. See the
 [deployment guide](../../config/README.md).
 
-1. Confirm every provider project on the Milo API server has finished this
-   move. Run step 6's check in each one. The check refuses any create under
-   an old name, including an older importer's.
+1. Confirm every provider project the Milo root serves has finished this
+   move. Run step 6's check in each one. Where the component applies, it
+   refuses any create under an old name, including an older importer's.
 2. In the deploying repository, add the component to the Milo root and let
    Flux apply it.
 
-**Check:** creating a record with an old-style name is refused, and nothing
-is created.
+**Check:** in each provider project, creating a record with an old-style
+name is refused, and nothing is created. Run this with `pk` pointed at each
+project in turn. A project that accepts it is not covered by the check.
 
 ```sh
 pk create --dry-run=server -f - <<'YAML'
@@ -696,8 +708,8 @@ spec: {displayName: Name check test}
 YAML
 ```
 
-The API server must refuse it with `An inventory record must be named with a
-random ID`. A server-side dry run passes through admission and stores nothing.
+The refusal must start `An inventory record must be named with a random ID`.
+A server-side dry run passes through admission and stores nothing.
 
 ## Afterwards
 
