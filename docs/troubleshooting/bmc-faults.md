@@ -48,7 +48,7 @@ here.
 | [600](https://github.com/datum-cloud/fleet/issues/600) | The BMC refuses to restore the boot order | Supermicro, AS-1126HS-TN | `merged` | `unproven` |
 | [665](https://github.com/datum-cloud/fleet/issues/665) | Redfish refuses everyone and looks like a wrong password | Supermicro, unknown | `merged` | `unproven` |
 | [690](https://github.com/datum-cloud/fleet/issues/690) | Fleet cannot reset a BMC whose Redfish service has failed | Supermicro, MSI, unknown | `merged` | `unproven` |
-| [693](https://github.com/datum-cloud/fleet/issues/693) | A hung BMC on an idle server stays hung | MSI, CX171-S4056 | `merged` | `unproven` |
+| [693](https://github.com/datum-cloud/fleet/issues/693) | A hung BMC on an idle server stays hung | MSI, CX171-S4056 | `merged` | `worked` |
 | [709](https://github.com/datum-cloud/fleet/issues/709) | An install can use up the reads the controller serves | MSI, CX171-S4056 | `partial` | `unproven` |
 
 ### 312: A rejected BMC credential is sent again before its interval
@@ -145,7 +145,7 @@ here.
   - `TestWhatASiteRecordsForEachBMCFault` in `internal/site/bmcwork`, proves the fix
   - `TestWhatDiscoveryRecordsForEachBMCFault` in `internal/bmcdiscovery`, proves the fault
 - **Fixture:** `partly`. The Manager and System documents and the text of the HTTP 500 were recorded from this model. The rest of the service is made up.
-- **On hardware:** `partly`. Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. No long run without a hang is recorded.
+- **On hardware:** `partly`. Fleet reset a hung controller of this model and the waiting install finished. The System answered after 2m29s. A 72-hour staging run with the hourly System read kept every controller healthy, but thermal telemetry had two gaps of five and seven minutes whose cause is not known, so no long run without a hang is shown yet.
 
 ### 587: HTTP boot goes out of the first NIC whatever NIC was asked for
 
@@ -201,7 +201,7 @@ here.
   - `TestAHungBMCOnAnIdleServerGetsOneReset` in `internal/bmcrecovery`, proves the fix
   - `TestWhatDiscoveryRecordsForEachBMCFault` in `internal/bmcdiscovery`, proves the fix
 - **Fixture:** `partly`. Discovery reads the documents recorded from this model. The recovery test starts from a condition written by hand.
-- **On hardware:** `unproven`. The fault was reproduced on hardware before the fix. The issue records no automatic reset of an idle server.
+- **On hardware:** `worked`. An idle server's hung controller of this model recovered with nobody ordering a reset, after discovery's next hourly read found it hung.
 
 ### 709: An install can use up the reads the controller serves
 
