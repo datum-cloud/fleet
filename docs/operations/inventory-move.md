@@ -47,8 +47,11 @@ Do not start until each of these holds.
   ones by its labels and reserves names in `status.reservedNames`. The staff
   portal must be the version that creates records with random IDs and refuses
   Device display names.
-- **The UUID completer runs**, if any Device records a system UUID today. See
-  [step 9](#9-wait-for-discovery-to-record-each-system-uuid).
+- **The UUID completer has recorded a UUID in this provider project**, if
+  any Device records a system UUID today. Prove it with
+  [the check below](#prove-the-uuid-completer-works). Step 3 retires every
+  Device, and a recreated Device gets its UUID back only from the completer.
+  If the completer cannot write, no server can be registered again.
 - **You hold the roles below**, scoped to the provider project.
 - **Nothing else writes inventory.** List the field managers of the
   inventory kinds with the command below, after the
@@ -79,6 +82,37 @@ Do not start until each of these holds.
 | Edit NetBoxSource and NetBoxMapping | The importer's namespace on the management cluster, `netbox-provider-system` by default |
 | Edit BMC and telemetry credentials | Discovery's credential namespace on the management cluster, `fleet-site` on each cell, and the hardware telemetry namespace |
 | Operation role bindings, manager configuration, importer image | The deploying repository |
+
+### Prove the UUID completer works
+
+Run this after the [shell setup](#shell-setup). Two things must hold.
+
+1. **A Device in this project holds a UUID the completer wrote.** This lists
+   each such Device. It must print at least one name.
+
+   ```sh
+   pk get devices.fleet.datumapis.com -o json | jq -r '.items[]
+     | select(.spec.identity.systemUUID != null)
+     | select(any(.metadata.managedFields[]?;
+         .manager == "fleet-uuid-completer" and .subresource == null
+         and (.fieldsV1."f:spec"."f:identity"."f:systemUUID" != null)))
+     | .metadata.name'
+   ```
+
+   If it prints nothing, the completer has never completed a Device here.
+   Do not start the move. Import one new server without a UUID, for
+   example the next one racked, and wait until the completer records its
+   UUID. Each Device it lists then proves the whole path: admission, the
+   completer's identity and role, and discovery's evidence.
+
+2. **The completer runs now.** In the manager's metrics,
+   `fleet_device_uuid_completer_configured` is 1, and the largest
+   `fleet_device_uuid_completer_last_sync_timestamp_seconds` across
+   replicas is less than five minutes old. See the completer's
+   [metrics](../development/imported-device-uuid.md#metrics).
+
+A completion found by the first check may be old. The second shows the
+completer still reads Devices with its own credential.
 
 ### Shell setup
 
@@ -225,6 +259,11 @@ done
 ```
 
 ## 3. Retire the Devices and delete the capacity
+
+Run the second part of
+[Prove the UUID completer works](#prove-the-uuid-completer-works) again
+first. Past this step, a completer that has stopped leaves every server
+without a UUID until it is fixed.
 
 The proposal deletes capacity before retiring Devices. Admission refuses that
 order: capacity is deleted only once it is `Disabled`, its Device is gone or
