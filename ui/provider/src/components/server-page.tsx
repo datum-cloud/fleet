@@ -1,6 +1,6 @@
 // The staff Server page: the Device page, for a Device that is a server
 // (proposal §3 "The Server page", slice 6). A condensed header with the Power
-// action, then one column of cards (server-cards.tsx), every one the same
+// and Qualify actions, then one column of cards (server-cards.tsx), every one the same
 // datum-ui Card, with
 // no tabs: what is it and is it OK first, the hardware and its cabling after,
 // and History and Records collapsed at the bottom. Non-server Devices keep the
@@ -13,6 +13,7 @@ import { useProjectLabels } from '../lib/reservation';
 import { recordView, type RecordView } from '../lib/server-page';
 import { indexServerStatuses, missingFrom, serverState, summaryForDevice, useServerStatuses, useSummaryClock, type RawServerStatus, type ServerStateView } from '../lib/server-status';
 import { DevicePowerControl } from './device-power';
+import { QualifyControl } from './qualify-dialog';
 import { ServerCards, serverCardId } from './server-cards';
 import type { DetailHelpers, DetailView } from './inventory-record-detail';
 import { useDeviceCapacity } from '../lib/device-capacity';
@@ -34,10 +35,12 @@ export function useServerSummary(device: RawDevice): { status?: RawServerStatus;
   return { status, state, projectLabel, now, records };
 }
 
-/** The header's one action: Power ▾, a menu of the actions the BMC offers. */
+/** The header's actions: Power ▾, a menu of the actions the BMC offers, and Qualify. */
 export function ServerActions({ device }: { device: RawDevice }) {
+  const { state, records } = useServerSummary(device);
   return <div className="server-actions flex flex-wrap items-center gap-2" role="group" aria-label={W.actions.label} data-testid="fleet-plugin-server-actions">
     <DevicePowerControl device={device} menu label={W.actions.power} />
+    <QualifyControl device={device} state={state} machine={!!records.machine} label={W.actions.qualify} />
   </div>;
 }
 

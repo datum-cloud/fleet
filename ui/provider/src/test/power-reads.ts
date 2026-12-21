@@ -1,8 +1,8 @@
 // The Device page's power reads: power operations, custody, the caller's
-// identity and the power operator permission. Tests that count inventory
+// identity and the permission to power and to qualify. Tests that count inventory
 // reads count these apart.
 export function isPowerRead(url: string, init?: RequestInit) {
-  return /\/(devicepoweroperations|devicecustodies)\b|selfsubjectreviews/.test(url) || (url.includes('selfsubjectaccessreviews') && String(init?.body ?? '').includes('"devicepoweroperations"'));
+  return /\/(devicepoweroperations|devicecustodies)\b|selfsubjectreviews/.test(url) || (url.includes('selfsubjectaccessreviews') && /"device(poweroperations|commissionings)"/.test(String(init?.body ?? '')));
 }
 
 // The Devices list and Device page's capacity reads: the Capacity and

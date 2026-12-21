@@ -418,6 +418,22 @@ Machine reads **In use**; API phase names stay in popovers.
   only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.
+- **Qualify** is one dialog, from the Server page's action bar and the row
+  menu on Servers (`components/qualify-dialog.tsx`,
+  `lib/commissioning.ts`). It reads what Fleet will check, names everything
+  in the way, and sends one `DeviceCommissioning` under the server's current
+  plan, with a reason and the server's name typed. It writes no plan: without
+  one it shows what a plan must match. Recent operations and Operations show
+  a finished run as **Passed** or **Failed** with why, from its evidence, and
+  a request Fleet refused or lost as **Refused** or **No result**. See
+  [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).
+  `lib/commissioning-vectors.json` holds the digest and request Go produces.
+  Both languages test against it; after a deliberate change, rewrite it from
+  the repository root:
+
+  ```sh
+  UPDATE_COMMISSIONING_VECTORS=1 go test ./internal/custody -run TestCommissioningVectors
+  ```
 - **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox
   column (datum-ui's selection column), a selection that survives filters
   and grouping, **Select group** in the bar when grouped, and the rack page's
@@ -842,7 +858,9 @@ fixture build replaces every API read with synthetic data:
 
 Add `?fixture=<scenario>` to a preview URL to deny whole collections, as a
 403 would: `power-feeds-denied`, `devices-denied` or `cables-denied`
-(`FIXTURE_SCENARIOS`). The scenario is read once per page load.
+(`FIXTURE_SCENARIOS`). `qualify-<state>`, such as `qualify-ready` or
+`qualify-failed`, puts the Qualify dialog or its result in that state
+(`src/lib/commissioning-fixtures.ts`). The scenario is read once per page load.
 
 `?fixture=fleet-scale` swaps the Servers list's records for 2,000 synthetic
 servers over three sites and four facilities (`src/lib/fleet-scale-fixture.ts`),

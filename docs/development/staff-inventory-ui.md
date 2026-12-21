@@ -1151,10 +1151,10 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 - **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state, as the site page's
-  header. The one action is **Power ▾** (the existing power control as a menu
-  of the actions the BMC offers). The sale button, Edit record, refresh and
-  More are left off this page; there is no BMC reset or Qualify action in the
-  UI.
+  header. The actions are **Power ▾** (the existing power control as a menu
+  of the actions the BMC offers) and **Qualify**
+  ([below](#server-page-qualify)). The sale button, Edit record, refresh and
+  More are left off this page; there is no BMC reset in the UI.
 - **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
   datum-ui Card, with the same header and no hint sentence in it. One card per
   topic, in page order. There are no tabs. Anything Fleet does not record reads
@@ -1197,7 +1197,7 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 The fixture preview has no metrics, so switch traffic is left out there.
 `server-page.test.tsx` covers a healthy server, one needing action, one in
 use, one with no summary, a stale summary, Not recorded values, recent
-operations, the header's one action, the collapsed cards, ports and feeds,
+operations, the header's actions, the collapsed cards, ports and feeds,
 and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
@@ -1215,6 +1215,55 @@ and `server-page-history`.
   card reads the four operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
+
+### Server page: Qualify
+
+**Qualify** asks Fleet to qualify one server under its current plan. It is on
+the Server page and in each row's menu on Servers, for a server with or
+without a sale record. It is not on a project's Machines pages, and bulk
+qualification is not built. `lib/commissioning.ts` holds the rules and the
+request, `components/qualify-dialog.tsx` the dialog, and `QUALIFY_WORDS` its
+words.
+
+- **Where it is offered.** `qualifyUnavailable` reads the summary's stage,
+  holder and first reason code, never its English next step. A server that a
+  customer holds, that is being released, that is retired, or whose BMC has
+  not been read has no menu entry; the Server page shows the button disabled
+  with the reason. Without a current summary it stays offered, as the dialog
+  reads the live records. Without permission to create
+  `devicecommissionings`, the button is hidden and the menu entry disabled.
+- **The check.** The dialog reads the Device, its custody, its earlier
+  requests, every plan, the other Devices, and the sale records and
+  allocations that say whether the server is adopted. It lists every blocker
+  the coordinator would refuse for. What the coordinator would wait for (a
+  discovery that has not caught up) is a warning, and the request can still be
+  sent. A server with no custody record is not blocked: the coordinator writes
+  one. The plan is chosen by `CurrentPlan`'s rule.
+- **Left to Fleet.** How old discovery may be, and whether the site serves the
+  Device, holds the plan's image and offers network boot. The browser cannot
+  read these.
+- **The request.** The one `hack/commissioning-request commission` prints:
+  the plan's content as Go encodes it, its name, generation, digest and UID
+  (or approval name, for a plan without a method), the `device-uid` label and
+  the caller as creator. The browser computes the digest, so it needs HTTPS.
+  `commissioning-vectors.json` holds Go's output for the cases where the two
+  languages differ, and a test in each reads it. A plan bound to one server
+  for a diagnostic needs a preflight record, so the dialog refers it to the
+  tool.
+- **Sending.** The dialog reads the records again and stops if a blocker
+  appeared or the plan changed. It then sends one POST. The name is generated,
+  so a request sent twice would qualify the server twice: after a reply that
+  never came, the dialog does not offer to send again until the page is
+  reloaded.
+- **Results.** A run whose server failed ends in phase `Succeeded` with
+  `status.evidence.result: Failed`. `operationOutcome` in `lib/operations.ts`
+  reads it as Failed, with the phase that failed and the mismatches. Phase
+  `Failed` means Fleet refused the request (Refused) or never got a result (No
+  result), and is not shown as a failed burn-in.
+- **No plan.** The dialog shows the labels and hardware a plan must match and
+  points to "Writing the plan" in
+  [HTTPS burn-in](../operations/https-burnin.md#writing-the-plan). It writes
+  no plan.
 
 ### Device page cards (implemented in the UI)
 

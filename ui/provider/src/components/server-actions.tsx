@@ -9,8 +9,10 @@ import { ReserveCapacityDialog } from './reserve-capacity-dialog';
 import { SetLocationDialog, type LocationTarget } from './set-location-dialog';
 import type { Result } from './result-note';
 import { RowMenu } from './row-menu';
+import { QualifyDialog, type QualifyTarget } from './qualify-dialog';
 import { SaleDialog, useSalePermission, type SaleTarget } from './sale-dialog';
 import { isReservedFor } from '../lib/capacity-state';
+import { useQualifyDenied } from '../lib/commissioning';
 import type { ServerStateView } from '../lib/server-status';
 import { capacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
@@ -25,6 +27,10 @@ export interface ServerActions {
   startSale?: (target: SaleTarget) => void;
   /** Why this staff user cannot change sale settings, or undefined when they can. */
   saleBlocked?: string;
+  /** Opens Qualify; absent where the page does not offer it. */
+  startQualify?: (target: QualifyTarget) => void;
+  /** Why this staff user cannot qualify a server, or undefined when they can. */
+  qualifyBlocked?: string;
   /** The dialogs; render once on the page. */
   dialogs: ReactNode;
 }
@@ -34,11 +40,13 @@ export interface ServerActions {
  * said with `show`; `onWritten` then refreshes what the page reads beyond the
  * capacities, which every reservation write refreshes itself.
  */
-export function useServerActions({ show, clear, onWritten, projectLabel, sale = false }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean }): ServerActions {
+export function useServerActions({ show, clear, onWritten, projectLabel, sale = false, qualify = false }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean; /** Offer Qualify: the Servers list does, a project's pages do not. */ qualify?: boolean }): ServerActions {
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const [locating, setLocating] = useState<LocationTarget>();
   const [selling, setSelling] = useState<SaleTarget>();
+  const [qualifying, setQualifying] = useState<QualifyTarget>();
+  const qualifyBlocked = useQualifyDenied(qualify);
   const saleBlocked = useSalePermission('default', sale);
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
@@ -54,6 +62,10 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   const startSale = useCallback((target: SaleTarget) => {
     clear();
     setSelling(target);
+  }, [clear]);
+  const startQualify = useCallback((target: QualifyTarget) => {
+    clear();
+    setQualifying(target);
   }, [clear]);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
@@ -74,12 +86,14 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     startCreate,
     startSetLocation,
     ...(sale && { startSale, saleBlocked }),
+    ...(qualify && { startQualify, qualifyBlocked }),
     dialogs: (
       <>
         <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
         <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={created} />
         <SetLocationDialog capacity={locating} onClose={() => setLocating(undefined)} onDone={created} />
         <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
+        <QualifyDialog target={qualifying} onClose={() => setQualifying(undefined)} onDone={created} />
       </>
     ),
   };

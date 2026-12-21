@@ -28,6 +28,12 @@ vi.mock('../components/sale-dialog', async () => ({
   useSalePermissions: () => salePermission.blocked,
 }));
 
+// Whether they may qualify servers: allowed. Its own tests are in qualify-dialog.test.tsx.
+vi.mock('../lib/commissioning', async () => ({
+  ...(await vi.importActual<typeof import('../lib/commissioning')>('../lib/commissioning')),
+  useQualifyDenied: () => undefined,
+}));
+
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
   return { ...actual, useMachineCapacities: vi.fn(), useMachineProfiles: vi.fn(), useMachineOfferings: vi.fn(), useDeleteMachineCapacity: vi.fn() };
@@ -710,7 +716,7 @@ describe('CapacityList names', () => {
     expect(within(table).getByRole('link', { name: 'Example Org / Edge' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/machines?project=${PROJECT}`);
     expect(within(table).queryByText(CAPACITY)).toBeNull();
     expect(within(table).queryByText(DEVICE)).toBeNull();
-    expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
+    expect(await menuActions('Example server 01')).toEqual(['Qualify…', 'Edit reservation…', 'Release reservation…', 'Delete…']);
     // One Device list and one read each for the project and its organization.
     const reads = fetcher.mock.calls.map(([url]) => String(url));
     expect(reads.filter((url) => url.includes('/devices?'))).toHaveLength(1);
@@ -1443,7 +1449,7 @@ describe('CapacityList names', () => {
     const state = await screen.findByTestId('fleet-plugin-capacity-state');
     expect(state).toHaveTextContent(/^Needs action$/);
     expect(state).toHaveAttribute('data-tone', 'attention');
-    await waitFor(async () => expect(await menuActions('Example server 01')).toEqual(['Set Location…', 'Reserve… (disabled)', 'Delete…']));
+    await waitFor(async () => expect(await menuActions('Example server 01')).toEqual(['Qualify…', 'Set Location…', 'Reserve… (disabled)', 'Delete…']));
   });
 
   it('sets the Location in one click when the provider has exactly one usable', async () => {
@@ -1509,7 +1515,7 @@ describe('CapacityList names', () => {
     mockResult({ data: [registered] });
     const first = renderPage();
     await screen.findByText('Example Org / Edge');
-    await waitFor(async () => expect(await menuActions('Example server 01')).toEqual(['Deliver a machine…', 'Edit reservation…', 'Release reservation…', 'Delete…']));
+    await waitFor(async () => expect(await menuActions('Example server 01')).toEqual(['Qualify…', 'Deliver a machine…', 'Edit reservation…', 'Release reservation…', 'Delete…']));
     await rowAction('Example server 01', 'Deliver a machine…');
     const dialog = await screen.findByRole('dialog');
     const create = await within(dialog).findByRole('button', { name: 'Deliver' });
@@ -1525,7 +1531,7 @@ describe('CapacityList names', () => {
     await screen.findByText('Example Org / Edge');
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('/machines?'))).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
+    expect(await menuActions('Example server 01')).toEqual(['Qualify…', 'Edit reservation…', 'Release reservation…', 'Delete…']);
     second.unmount();
 
     // A Machine is bound to it.
@@ -2558,14 +2564,14 @@ describe('CapacityList names', () => {
       expect(servers().sort()).toEqual(['Example server 01', 'Example server 02', 'example-orphan-capacity']);
       // The Device with a sale record is one row, named by its Device, with its sale actions.
       expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
-      expect(await menuActions('Example server 01')).toEqual(['Edit reservation…', 'Release reservation…', 'Delete…']);
+      expect(await menuActions('Example server 01')).toEqual(['Qualify…', 'Edit reservation…', 'Release reservation…', 'Delete…']);
       // The server Device with no sale record: health is the summary's like any server's (Unknown without one), the
-      // missing sale record is a sale fact in the Offering column, registered from its Device page, and no row action.
+      // missing sale record is a sale fact in the Offering column, registered from its Device page. Qualify, its next step, is its only row action.
       const unsoldRow = row(table, 'Example server 02');
       const state = within(unsoldRow).getByTestId('fleet-plugin-capacity-state');
       expect(state).not.toHaveTextContent(/No sale record/);
       expect(unsoldRow).toHaveTextContent('No sale record');
-      expect(within(unsoldRow).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+      expect(await menuActions('Example server 02')).toEqual(['Qualify…']);
       fireEvent.click(state);
       expect(within(await screen.findByTestId('fleet-plugin-capacity-state-popover')).getByRole('link', { name: 'Register server' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${UNSOLD}&namespace=default`);
       fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
