@@ -62,7 +62,8 @@ Do not start until each of these holds.
   deleted records under their old names.
 
   Flux's `kustomize-controller` is the exception, but only for Facilities
-  and Sites: step 5 renames those in the deploying repository. If Flux
+  and Sites: step 2 suspends its Kustomization, and step 5 renames them in
+  the deploying repository. If Flux
   applies any other inventory kind, move that kind out of Flux first, or
   rename it in the deploying repository in step 5 as well.
 
@@ -246,6 +247,12 @@ Fleet has no switch that pauses all work. Block each source of work instead.
    mk patch netboxsource "$SOURCE" --type merge -p '{"spec":{"suspend":true}}'
    ```
 
+   If Flux applies any Facility or Site, also suspend the Flux Kustomization
+   that applies them, for example with `flux suspend kustomization <name>`.
+   Suspending only its GitRepository is not enough: the Kustomization keeps
+   applying the last revision it fetched, and would recreate the records
+   step 4 deletes. Step 5 resumes it.
+
 2. Save the records as JSON.
 
    ```sh
@@ -395,9 +402,8 @@ Where Flux applies a Facility or a Site, its manager is
 `kustomize-controller`, and its source is a manifest in the deploying
 repository. Change it there, not with `pk create`:
 
-1. Before step 4, suspend the Flux Kustomization that applies them.
-   Suspending only its GitRepository is not enough: the Kustomization keeps
-   applying the last revision it fetched.
+1. Confirm the Flux Kustomization that applies them is still suspended, as
+   step 2 left it.
 2. In the manifest, replace the record's name with a new ID, and replace each
    Facility name a Site's `spec.facilityRefs` lists.
 3. Add each Facility's old and new names to `$BACKUP/names.tsv`, as the
