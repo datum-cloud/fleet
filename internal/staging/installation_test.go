@@ -18,6 +18,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/tenancy"
@@ -33,17 +34,24 @@ const (
 // resolves images through the provider project's publication records.
 type installer struct {
 	*stack
+	project controller.ProjectIdentity
 	public  client.Client
 	handler InstallationHandler
 	n       int
 }
 
+// installer is the default consumer project.
 func (s *stack) installer() *installer {
+	s.t.Helper()
+	return s.installerFor(consumerProject)
+}
+
+func (s *stack) installerFor(project controller.ProjectIdentity) *installer {
 	s.t.Helper()
 	var uids int
 	public := fake.NewClientBuilder().WithScheme(stackScheme(s.t)).
 		WithStatusSubresource(&fleetv1.Machine{}, &fleetv1.MachineClass{}, &fleetv1.MachineProfile{}, &fleetv1.MachineImage{}, &fleetv1.Installation{}).
-		WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: types.UID("namespace-" + consumerProject.UID)}}).
+		WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: types.UID("namespace-" + project.UID)}}).
 		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
 			if object.GetGeneration() == 0 {
 				object.SetGeneration(1)
@@ -57,12 +65,12 @@ func (s *stack) installer() *installer {
 			}
 			return c.Create(ctx, object, opts...)
 		}}).Build()
-	s.publish(public, consumerProject)
+	s.publish(public, project)
 	images := &catalog.Catalog{Provider: s.admin, Publisher: tenancy.Project(providerProject.RouteName), Namespace: providerNamespace,
 		Authorize: func(context.Context, *fleetv1.Installation, *fleetv1.MachineImage, *fleetv1.MachineImage) error {
 			return nil
 		}}
-	return &installer{stack: s, public: public, handler: InstallationHandler{Handler: s.handlerFor(public, consumerProject), Images: images}}
+	return &installer{stack: s, project: project, public: public, handler: InstallationHandler{Handler: s.handlerFor(public, project), Images: images}}
 }
 
 // publishImage defines a provider image and publishes it to the consumer.
@@ -73,7 +81,14 @@ func (i *installer) publishImage(name, availability string) {
 		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
 	}}
 	i.create(source)
-	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", name); err != nil {
+	i.receiveImage(name)
+}
+
+// receiveImage publishes a provider image that already exists to this
+// installer's project.
+func (i *installer) receiveImage(name string) {
+	i.t.Helper()
+	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(i.project, i.public), "default", name); err != nil {
 		i.t.Fatal(err)
 	}
 }
@@ -96,7 +111,7 @@ func (i *installer) ask(machine *fleetv1.Machine, image, predecessor string) *fl
 
 func (i *installer) reconcile(installation *fleetv1.Installation) {
 	i.t.Helper()
-	request := manager.ProjectRequest{AuthorityID: consumerProject.AuthorityID, ProjectUID: consumerProject.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID}
+	request := manager.ProjectRequest{AuthorityID: i.project.AuthorityID, ProjectUID: i.project.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID}
 	if out := i.handler.ReconcileEvent(i.ctx, request); out.RetryError != nil {
 		i.t.Fatal(out.RetryError)
 	}
@@ -124,7 +139,7 @@ func (i *installer) operations() []ops.DeviceInstallation {
 func (i *installer) bound(name string) *fleetv1.Machine {
 	i.t.Helper()
 	machine := i.claimIn(i.public, name, profileName)
-	drive(i.t, i.ctx, i.handlerFor(i.public, consumerProject), consumerProject, machine, 2)
+	drive(i.t, i.ctx, i.handlerFor(i.public, i.project), i.project, machine, 2)
 	return i.getIn(i.public, machine)
 }
 
