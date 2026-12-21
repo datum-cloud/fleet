@@ -82,6 +82,33 @@ func TestBlockEraseRefusesADriveItCannotProveBeforeAnythingIsSent(t *testing.T) 
 	}
 }
 
+func TestBlockEraseRefusesADiskSomethingElseHoldsBeforeTheDriveIsSentAnything(t *testing.T) {
+	l, _ := blockEraseLab(t)
+	// The installer opens and closes each disk when it plans the erase and
+	// again before each disk's erase, so the fourth open of the block erased
+	// disk is the block erase's own. Something takes the disk just before it.
+	opens := 0
+	l.host.beforeOpen = func(opened string) {
+		if opened != "/dev/nvme1n1" {
+			return
+		}
+		opens++
+		l.host.openErr = nil
+		if opens == 4 {
+			l.host.openErr = errors.New("device or resource busy")
+		}
+	}
+	if err := l.install(); RefusalCode(err) != CodeDiskInUse {
+		t.Fatalf("refused %v; want %s", err, CodeDiskInUse)
+	}
+	if len(l.host.admin) != 0 || !l.untouched(l.second) {
+		t.Fatalf("a held disk was sent sanitize commands %v", l.host.admin)
+	}
+	if MayHaveWritten(CodeDiskInUse) {
+		t.Fatalf("%s says a disk may have been written", CodeDiskInUse)
+	}
+}
+
 func TestBlockEraseThatDoesNotFinishLeavesTheDiskUnproven(t *testing.T) {
 	for name, test := range map[string]struct {
 		drive func(*fakeDrive)

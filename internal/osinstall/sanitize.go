@@ -58,8 +58,11 @@ func (in *Installer) checkBlockErase(named disk) (blockErasable, error) {
 
 // blockErase has the drive sanitize itself with a block erase, waits for
 // it to end, and then reads every byte of the disk back as the value an
-// erased block holds. A sanitize an earlier start left running is waited
-// out first, so this erase's own sanitize always runs. Each wait is
+// erased block holds. It holds the disk open exclusively from before the
+// sanitize to the end of the read back, as the overwrite does from its first
+// write, so a disk that is mounted, held or swapped is refused before the
+// drive is sent anything. A sanitize an earlier start left running is
+// waited out first, so this erase's own sanitize always runs. Each wait is
 // bounded by the erase's lease and time limit, as the overwrite is.
 func (e *eraseRun) blockErase(ctx context.Context, index int, named disk) (err error) {
 	in, progress := e.in, &e.disks[index]
@@ -67,6 +70,15 @@ func (e *eraseRun) blockErase(ctx context.Context, index int, named disk) (err e
 	if err != nil {
 		return err
 	}
+	device, err := in.openTarget(named)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := device.Close(); err == nil && closeErr != nil {
+			err = refuse(CodeEraseFailed, closeErr)
+		}
+	}()
 	status, err := e.sanitizeEnded(ctx, drive, named)
 	if err != nil {
 		return err
@@ -102,7 +114,7 @@ func (e *eraseRun) blockErase(ctx context.Context, index int, named disk) (err e
 	}
 	progress.WrittenBytes = named.SizeBytes
 	in.logf("disk %s: block erase done; reading it back", named.Serial)
-	return e.readBackErased(ctx, progress, named, drive.value)
+	return e.readBackErased(ctx, device, progress, named, drive.value)
 }
 
 // sanitizeEnded waits while the drive runs a sanitize, and returns the
@@ -126,19 +138,10 @@ func (e *eraseRun) sanitizeEnded(ctx context.Context, drive blockErasable, named
 	}
 }
 
-// readBackErased reads every byte of the disk past the page cache and
+// readBackErased reads every byte of the open disk past the page cache and
 // requires each to be value.
-func (e *eraseRun) readBackErased(ctx context.Context, progress *httpsboot.ErasedDisk, named disk, value byte) (err error) {
+func (e *eraseRun) readBackErased(ctx context.Context, device Target, progress *httpsboot.ErasedDisk, named disk, value byte) error {
 	in := e.in
-	device, err := in.openTarget(named)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := device.Close(); err == nil && closeErr != nil {
-			err = refuse(CodeEraseFailed, closeErr)
-		}
-	}()
 	if err := device.FlushBuffers(); err != nil {
 		return refuse(CodeEraseFailed, err)
 	}
