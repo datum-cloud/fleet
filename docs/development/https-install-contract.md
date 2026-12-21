@@ -766,6 +766,14 @@ it as `config.json`:
 }
 ```
 
+A disk may also name `"method": "BlockErase"`. Without it the installer
+overwrites the disk. With it the drive erases itself with an NVMe Sanitize
+block erase, which also reaches flash the host cannot address, and the
+installer reads every byte back as the value the namespace says an erased
+block holds. `writtenBytes` then counts how much of the disk the sanitize
+covered. No site sends the method yet, and an endpoint or installer from
+before it refuses the config.
+
 `limitSeconds` is how long the installer may work, counted from when it asked
 for the config. The site sends the time from the open until 10 minutes before
 the window ends. Each time the endpoint serves the config, it lowers that to

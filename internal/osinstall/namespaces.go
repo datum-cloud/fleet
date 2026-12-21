@@ -136,7 +136,7 @@ func namespaceControllers(sys fs.FS, dir string) ([]string, error) {
 
 func (in *Installer) checkController(named disk, nsid uint32, controller string) error {
 	identify := func(cns uint8) ([]byte, error) {
-		page, err := in.Host.NVMeIdentify(controller, cns)
+		page, err := identify(in.Host, controller, cns, 0)
 		if err != nil {
 			return nil, refuse(CodeEraseDriveUnread, fmt.Errorf("identify CNS %02xh of controller %s of disk %s: %w", cns, controller, named.Serial, err))
 		}

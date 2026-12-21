@@ -2577,7 +2577,16 @@ the fence, the boot secret's digest and the run, and the endpoint takes it for
 no other. A report from another run, or from an earlier window, is refused.
 
 **The erase.** The installer overwrites one disk at a time with random data,
-flushes it, reads all of it back and compares. It checks the server's whole
+flushes it, reads all of it back and compares. A disk whose plan names a
+block erase is not written by the installer. Before it posts `ready`, the
+installer requires that the drive's controller supports a Sanitize block
+erase and that the namespace says its erased blocks read as zeros or as
+`0xFF`. When the disk's turn comes, it waits out any sanitize the drive still
+runs, starts its own block erase, polls the drive's sanitize status, and then
+reads every byte back as the erased value. A block erase that fails leaves the
+drive refusing reads and writes until another sanitize succeeds. A sanitize carries on through a power loss,
+so a later try waits for it before it starts another. No site plans a block
+erase yet. It checks the server's whole
 disk set again before each disk. Any difference or mismatch ends the erase.
 It posts its progress every minute, and starts no write later than five minutes
 after the last post the endpoint took. Data it wrote before that may still go

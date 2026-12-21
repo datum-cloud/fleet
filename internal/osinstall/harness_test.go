@@ -245,6 +245,7 @@ type fakeHost struct {
 	// management, no unallocated capacity, and namespace 1 alone.
 	drives     map[string]*fakeDrive
 	identified []string
+	admin      []string
 	beforeOpen func(path string)
 	nodes      []string
 	opened     []string
@@ -281,16 +282,31 @@ func (h *fakeHost) BlockNode(dev string) (string, error) {
 	return "/dev/block/" + dev, nil
 }
 
-// fakeDrive is what one NVMe controller answers to Identify.
+// fakeDrive is what one NVMe controller answers to admin commands.
 type fakeDrive struct {
 	management         bool
 	total, unallocated uint64
 	active, allocated  []uint32
 	err                error
+
+	// noBlockErase clears BES in SANICAP, and dlfeat is DLFEAT.
+	noBlockErase bool
+	dlfeat       byte
+	// log is the Sanitize Status log. A sanitize runs for runFor reads
+	// of it, then ends failed when failSanitize is set, and otherwise
+	// done with target filled with the value dlfeat names, unless
+	// keepData is set.
+	log          sanitizeStatus
+	runFor       int
+	failSanitize bool
+	keepData     bool
+	sanitizeErr  error
+	sanitized    int
+	target       *memTarget
 }
 
 func healthyDrive() *fakeDrive {
-	return &fakeDrive{management: true, total: 1 << 40, active: []uint32{1}, allocated: []uint32{1}}
+	return &fakeDrive{management: true, total: 1 << 40, active: []uint32{1}, allocated: []uint32{1}, dlfeat: 1, runFor: 2}
 }
 
 func (d *fakeDrive) page(cns uint8) []byte {
@@ -307,6 +323,11 @@ func (d *fakeDrive) page(cns uint8) []byte {
 		}
 		binary.LittleEndian.PutUint64(page[280:], d.total)
 		binary.LittleEndian.PutUint64(page[296:], d.unallocated)
+		if !d.noBlockErase {
+			binary.LittleEndian.PutUint32(page[328:], sanicapBlockErase)
+		}
+	case IdentifyNamespace:
+		page[33] = d.dlfeat
 	case IdentifyActiveNamespaces:
 		list(d.active)
 	case IdentifyAllocatedNamespaces:
@@ -315,16 +336,69 @@ func (d *fakeDrive) page(cns uint8) []byte {
 	return page
 }
 
-func (h *fakeHost) NVMeIdentify(dev string, cns uint8) ([]byte, error) {
-	h.identified = append(h.identified, fmt.Sprintf("%s/%02x", dev, cns))
+func (d *fakeDrive) readLog() []byte {
+	if d.log.State == sanitizeRunning {
+		if d.runFor--; d.runFor <= 0 {
+			d.log.State, d.log.Progress = sanitizeDone, 0
+			if d.failSanitize {
+				d.log.State = sanitizeFailed
+			} else if d.target != nil && !d.keepData {
+				value, _ := erasedValue(d.page(IdentifyNamespace))
+				for i := range d.target.data {
+					d.target.data[i] = value
+				}
+			}
+		} else {
+			d.log.Progress += 0x4000
+		}
+	}
+	page := make([]byte, sanitizeLogBytes)
+	binary.LittleEndian.PutUint16(page[0:], d.log.Progress)
+	binary.LittleEndian.PutUint16(page[2:], uint16(d.log.State))
+	binary.LittleEndian.PutUint32(page[4:], uint32(d.log.Action))
+	return page
+}
+
+// drive is the controller's fake, a healthy drive until a test sets one.
+func (h *fakeHost) drive(dev string) *fakeDrive {
+	if h.drives == nil {
+		h.drives = map[string]*fakeDrive{}
+	}
 	drive, ok := h.drives[dev]
 	if !ok {
 		drive = healthyDrive()
+		h.drives[dev] = drive
 	}
-	if drive.err != nil {
-		return nil, drive.err
+	return drive
+}
+
+func (h *fakeHost) NVMeAdmin(dev string, command AdminCommand) ([]byte, error) {
+	drive := h.drive(dev)
+	switch command.Opcode {
+	case nvmeOpcodeIdentify:
+		h.identified = append(h.identified, fmt.Sprintf("%s/%02x", dev, command.CDW10))
+		if drive.err != nil {
+			return nil, drive.err
+		}
+		return drive.page(uint8(command.CDW10)), nil
+	case nvmeOpcodeGetLogPage:
+		if command.CDW10&0xFF != logSanitizeStatus || command.DataLen != sanitizeLogBytes {
+			return nil, &NVMeStatusError{Status: 0x2}
+		}
+		return drive.readLog(), nil
+	case nvmeOpcodeSanitize:
+		h.admin = append(h.admin, fmt.Sprintf("%s/sanitize/%x", dev, command.CDW10))
+		switch {
+		case drive.sanitizeErr != nil:
+			return nil, drive.sanitizeErr
+		case drive.log.State == sanitizeRunning:
+			return nil, &NVMeStatusError{Status: 0x1D}
+		}
+		drive.sanitized++
+		drive.log = sanitizeStatus{State: sanitizeRunning, Action: uint8(command.CDW10 & sanitizeActionMask)}
+		return nil, nil
 	}
-	return drive.page(cns), nil
+	return nil, &NVMeStatusError{Status: 0x1}
 }
 
 func (h *fakeHost) Sync()           { h.synced++ }
