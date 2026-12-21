@@ -49,10 +49,12 @@ export function recheckInventoryPermission(client: QueryClient) {
   return client.invalidateQueries({ queryKey: PERMISSION_QUERY_KEY });
 }
 
+const LABELLED_KINDS = ['Facility', 'Rack', 'Cable'];
+
 /** Whether staff may edit the record's display name. Never a Device's: Devices are known by their inventory ID. */
 export function canEditInventoryLabel(record: ManagedRecord): boolean {
   const { metadata } = record;
-  return inInventoryNamespace(record) && ['Facility', 'Rack', 'Cable'].includes(record.kind ?? '') && !!metadata.uid && !!metadata.resourceVersion && !metadata.deletionTimestamp &&
+  return inInventoryNamespace(record) && LABELLED_KINDS.includes(record.kind ?? '') && !!metadata.uid && !!metadata.resourceVersion && !metadata.deletionTimestamp &&
     !Object.keys({ ...metadata.labels, ...metadata.annotations }).some(key => /fluxcd\.io|argocd|inventory.*owner/i.test(key)) &&
     !!metadata.managedFields?.length && metadata.managedFields.every(field => field.manager === INVENTORY_FIELD_MANAGER && !field.subresource);
 }
@@ -105,6 +107,8 @@ export async function createInventoryRecord(kind: ManagedKind, values: Inventory
 
 export async function editInventoryLabel(original: ManagedRecord, values: InventoryFormValues, operation: InventoryOperation) {
   operation.assertCurrent();
+  if (original.kind === 'Device') throw new ApiError(422, 'Devices have no display name. A Device is known by its inventory ID.');
+  if (!LABELLED_KINDS.includes(original.kind ?? '')) throw new ApiError(422, 'Only Facilities, Racks and Cables have a display name to edit.');
   if (!canEditInventoryLabel(original)) throw new ApiError(409, 'This record needs an explicit ownership review before editing.');
   const kind = original.kind as ManagedKind;
   const namespace = original.metadata.namespace ?? '';

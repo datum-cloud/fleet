@@ -160,7 +160,7 @@ describe('physical record creation', () => {
   it('refuses to edit a Device display name before sending anything', async () => {
     const requests = vi.fn();
     vi.stubGlobal('fetch', requests);
-    await expect(editInventoryLabel(device, values, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 409 });
+    await expect(editInventoryLabel(device, values, new InventoryOperationScope().begin())).rejects.toMatchObject({ status: 422, message: expect.stringContaining('Devices have no display name') });
     expect(requests).not.toHaveBeenCalled();
   });
 });
