@@ -473,8 +473,8 @@ func TestClientRejectsUntrustedTLSAndEnvironmentProxy(t *testing.T) {
 	}
 }
 
-// Observe reads the BMC's LastResetTime, in the lab's microsecond form, and
-// leaves it zero when the BMC reports none or an unreadable time.
+// Observe reads the BMC's LastResetTime in the forms BMCs send, and leaves it
+// zero when the BMC reports none or an unreadable time, flagging the latter.
 func TestObserveReadsTheLastResetTime(t *testing.T) {
 	b := newStub()
 	c := stubClient(t, b, time.Second)
@@ -482,10 +482,16 @@ func TestObserveReadsTheLastResetTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for value, want := range map[any]time.Time{
-		"2026-01-02T03:04:05.123456+00:00": time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC),
-		"2026-01-02T03:04:05Z":             time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		"not a time":                       {},
+	for value, want := range map[any]struct {
+		at         time.Time
+		unreadable bool
+	}{
+		"2026-01-02T03:04:05.123456+00:00": {at: time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)},
+		"2026-01-02T03:04:05Z":             {at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+		"2026-01-02T05:04:05+0200":         {at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+		"2026-01-02T03:04:05":              {at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+		"not a time":                       {unreadable: true},
+		"":                                 {},
 		nil:                                {},
 	} {
 		doc := b.docs["/redfish/v1/Systems/A"].(map[string]any)
@@ -495,8 +501,8 @@ func TestObserveReadsTheLastResetTime(t *testing.T) {
 			doc["LastResetTime"] = value
 		}
 		power, err := c.Observe(context.Background(), sys)
-		if err != nil || !power.LastResetTime.Equal(want) {
-			t.Fatalf("LastResetTime %v: got %v, %v", value, power.LastResetTime, err)
+		if err != nil || !power.LastResetTime.Equal(want.at) || power.ResetTimeUnreadable != want.unreadable {
+			t.Fatalf("LastResetTime %v: got %v unreadable %v, %v", value, power.LastResetTime, power.ResetTimeUnreadable, err)
 		}
 	}
 }

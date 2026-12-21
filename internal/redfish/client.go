@@ -358,8 +358,9 @@ type Power struct {
 	OverrideTarget  string `json:"overrideTarget"`
 	// LastResetTime is when the BMC reports the System last came out of a
 	// reset. It is zero when the BMC reports none or an unreadable time.
-	LastResetTime time.Time `json:"lastResetTime,omitzero"`
-	etag          string
+	LastResetTime       time.Time `json:"lastResetTime,omitzero"`
+	ResetTimeUnreadable bool      `json:"resetTimeUnreadable,omitempty"`
+	etag                string
 	// mode is the BootSourceOverrideMode the System reports, sent back with
 	// a boot override: some BMCs refuse an override that omits it.
 	mode string
@@ -500,9 +501,9 @@ func observe(api *gofish.APIClient, sys System) (Power, error) {
 	if s.ID != sys.ID || !strings.EqualFold(s.UUID, sys.UUID) {
 		return Power{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)
 	}
-	lastReset, _ := time.Parse(time.RFC3339, s.LastResetTime)
+	lastReset, unreadable := resetTime(s.LastResetTime)
 	return Power{State: string(s.PowerState), OverrideEnabled: string(s.Boot.BootSourceOverrideEnabled),
-		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), LastResetTime: lastReset.UTC(), etag: s.ODataEtag, mode: string(s.Boot.BootSourceOverrideMode)}, nil
+		OverrideTarget: string(s.Boot.BootSourceOverrideTarget), LastResetTime: lastReset, ResetTimeUnreadable: unreadable, etag: s.ODataEtag, mode: string(s.Boot.BootSourceOverrideMode)}, nil
 }
 
 // Observe reads the retained System again and re-checks its identity.
@@ -569,4 +570,23 @@ func (c *Client) Reset(ctx context.Context, sys System, kind string) error {
 	resp, err := api.PostWithHeaders(sys.ResetTarget, map[string]string{"ResetType": kind}, nil)
 	schemas.DeferredCleanupHTTPResponse(resp)
 	return classify(err)
+}
+
+var resetTimeLayouts = []string{
+	time.RFC3339Nano,
+	"2006-01-02T15:04:05.999999999-0700",
+	"2006-01-02T15:04:05.999999999",
+}
+
+func resetTime(value string) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range resetTimeLayouts {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC(), false
+		}
+	}
+	return time.Time{}, true
 }

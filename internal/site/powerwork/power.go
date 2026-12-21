@@ -119,10 +119,11 @@ func (Power) Recover(_ context.Context, work *site.Work, _ *custody.Refusal) err
 // command was sent, the power read before it, and the BMC's reset-time
 // baseline that proves a restart.
 type payload struct {
-	RequestSentAt time.Time       `json:"requestSentAt"`
-	Before        observation     `json:"before"`
-	LastResetTime time.Time       `json:"lastResetTime,omitzero"`
-	Action        ops.PowerAction `json:"action"`
+	RequestSentAt       time.Time       `json:"requestSentAt"`
+	Before              observation     `json:"before"`
+	LastResetTime       time.Time       `json:"lastResetTime,omitzero"`
+	ResetTimeUnreadable bool            `json:"resetTimeUnreadable,omitempty"`
+	Action              ops.PowerAction `json:"action"`
 }
 
 type observation struct {
@@ -203,7 +204,7 @@ func (p Power) Run(ctx context.Context, work *site.Work) (any, error) {
 		case action.Resets() && read.State == ops.PowerStateOff:
 			return nil, refuse(ReasonNotPoweredOn, "a %s needs a server that is on", action)
 		}
-		sent = payload{RequestSentAt: p.now(), Before: read, LastResetTime: before.LastResetTime, Action: action}
+		sent = payload{RequestSentAt: p.now(), Before: read, LastResetTime: before.LastResetTime, ResetTimeUnreadable: before.ResetTimeUnreadable, Action: action}
 	}
 	var result *outcome
 	if err := work.Step(ctx, site.Step{
@@ -232,7 +233,7 @@ func (p Power) Run(ctx context.Context, work *site.Work) (any, error) {
 			// the unproven reason, and nothing is sent again.
 			return nil, refuse(site.ReasonStep, "the restart was not observed within %s of the graceful restart command; the operating system may still restart the server, so the outcome is unknown", p.observeWindow(action))
 		}
-		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command", p.observeWindow(action))
+		return nil, refuse(site.ReasonStep, "the requested power result was not observed within %s of the command%s", p.observeWindow(action), unproven(sent))
 	}
 	sentAt := sent.RequestSentAt
 	return evidence(&sentAt, sent.Before, result.after, result.proof), nil
@@ -360,4 +361,14 @@ func evidence(sentAt *time.Time, before, after observation, proof ops.ResetEvide
 
 func observed(value observation) *ops.PowerObservation {
 	return &ops.PowerObservation{State: value.State, ObservedAt: metav1.NewTime(value.ObservedAt)}
+}
+
+func unproven(sent payload) string {
+	if !sent.Action.Resets() || !sent.LastResetTime.IsZero() {
+		return ""
+	}
+	if sent.ResetTimeUnreadable {
+		return "; the BMC reported its last reset time in a form Fleet cannot read, so only seeing the server off could prove the restart, and it never read off"
+	}
+	return "; the BMC reported no last reset time, so only seeing the server off could prove the restart, and it never read off"
 }
