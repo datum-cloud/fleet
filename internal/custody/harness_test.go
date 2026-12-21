@@ -124,6 +124,11 @@ func (s *fakeSites) Serving(device *inventory.Device) []string {
 	return []string{testSite}
 }
 
+// ReleaseWipes reports that the site runs release wipes.
+func (s *fakeSites) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
+	return true, nil
+}
+
 // Fence reports the stored fence as seen, unless a seen fence was set for
 // the Device.
 func (s *fakeSites) Fence(_ context.Context, site string, device *inventory.Device) (SiteFence, bool, error) {

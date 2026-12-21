@@ -215,6 +215,14 @@ func (a *Allocator) adoptable(ctx context.Context, request Request, machine *fle
 	} else if occupant != "" {
 		return nil, none, &adoptionBlock{capacity: machine.Name, reason: "its last use has not been closed yet", detail: "allocation " + occupant + " still names its Device", transient: true}
 	}
+	// An adopted server's release always wipes it. Staff end this by
+	// turning release wipes on at the site, yet it is a wait the customer
+	// reads, as the bind refusal must say why.
+	if runs, err := custody.ReleaseWipesRun(ctx, a.Sites, device); err != nil {
+		return nil, none, err
+	} else if !runs {
+		return nil, none, waiting("its site cannot yet wipe a server when it is released")
+	}
 	if earlier, err := a.adoptedBefore(ctx, device, Name(request.Machine)); err != nil {
 		return nil, none, err
 	} else if earlier != "" {

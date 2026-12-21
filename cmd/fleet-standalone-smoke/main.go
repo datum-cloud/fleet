@@ -127,6 +127,12 @@ func (s simulatorOffer) Fence(context.Context, string, *inventory.Device) (custo
 	return custody.SiteFence{}, false, nil
 }
 
+// ReleaseWipes reports that the simulator site wipes: its runner has a
+// DeviceWipe worker that is always on.
+func (s simulatorOffer) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
+	return true, nil
+}
+
 func (s simulatorOffer) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {
 	return custody.NetworkBootOnly, true, nil
 }

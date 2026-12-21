@@ -42,6 +42,7 @@ var strandedStates = map[string]string{
 	reasonNotACustomer:            "not_a_customer",
 	"WipeProofEnded":              "wipe_proof_ended",
 	"WipeRequired":                "wipe_required",
+	custody.ReasonNoReleaseWipe:   "no_release_wipe",
 }
 
 var (

@@ -119,6 +119,9 @@ type SiteReconciler struct {
 	// client reaches the site's gateway. Nil, "" or an error reports none;
 	// an endpoint that is not valid is not reported.
 	Relay func() (string, error)
+	// ReleaseWipes reports whether the site runs release wipes. Nil reports
+	// that it does not.
+	ReleaseWipes func() bool
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -724,6 +727,7 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
 	}
 	observation.Relay = relay
+	observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
 	}
@@ -814,6 +818,7 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 			if relay, err := r.relay(); err == nil {
 				observation.Relay = relay
 			}
+			observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {

@@ -493,7 +493,7 @@ func TestEveryHealthReason(t *testing.T) {
 	tenant.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
 	gone.Allocations = []metal.MachineAllocation{tenant}
 	run(t, "A namespace is no project", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
-	for _, reason := range []string{"StillAllocated", "WipeRequired"} {
+	for _, reason := range []string{"StillAllocated", "WipeRequired", "NoReleaseWipe"} {
 		run(t, reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
 	}
 
@@ -554,6 +554,10 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonAdopted
 		case "ReasonAllocationsUnreadable":
 			reason = custody.ReasonAllocationsUnreadable
+		case "ReasonNoReleaseWipe":
+			reason = custody.ReasonNoReleaseWipe
+		case "ReasonReleaseWipeUnknown":
+			reason = custody.ReasonReleaseWipeUnknown
 		case "ReasonNoDevice":
 			// Planned capacity has no Device and is never a server: it gets no ServerStatus.
 			continue

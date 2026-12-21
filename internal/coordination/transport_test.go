@@ -950,6 +950,52 @@ func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
 	}
 }
 
+// TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes writes a hold on a
+// report handoff the site has not observed yet. That first observation
+// still says the site wipes.
+func TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes(t *testing.T) {
+	f := newFixture(t)
+	// The hub's first read asks for the report handoff.
+	if _, err := f.hub.ReleaseWipes(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	f.cell.ReleaseWipes = func() bool { return true }
+	if err := f.cell.Hold(f.ctx, device, site.Hold{Name: "example"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
+		t.Fatalf("a site that wipes, after a hold = %v, %v", runs, err)
+	}
+}
+
+// TestTheHubReadsWhetherTheSiteWipes reads, from the report handoff, whether
+// the site runs release wipes, follows a change, and counts a report that
+// does not say as one that does not wipe.
+func TestTheHubReadsWhetherTheSiteWipes(t *testing.T) {
+	f := newFixture(t)
+	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
+		t.Fatalf("an unobserved report wipes: %v %v", runs, err)
+	}
+	f.fed.sync()
+	f.observe()
+	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
+		t.Fatalf("a site that does not say wipes: %v %v", runs, err)
+	}
+	wiping := true
+	f.cell.ReleaseWipes = func() bool { return wiping }
+	f.observe()
+	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
+		t.Fatalf("a site that wipes = %v, %v", runs, err)
+	}
+	wiping = false
+	f.observe()
+	if runs, _ := f.hub.ReleaseWipes(f.ctx, device); runs {
+		t.Fatal("a site that stopped wiping still wipes")
+	}
+}
+
 // TestProgressReachesTheHubUntilTheFinalResult: a running worker's progress
 // is reported on its handoff, is never answered, is never adopted as a
 // result by a restarted site, and gives way to the final result.

@@ -144,6 +144,40 @@ func TestASiteWithoutARelayReportsNone(t *testing.T) {
 	}
 }
 
+// TestASiteSaysWhetherItWipesReleasedServers reports what its runner runs,
+// and a site built before the report, which answers 404, does not wipe.
+func TestASiteSaysWhetherItWipesReleasedServers(t *testing.T) {
+	for name, test := range map[string]struct {
+		kinds map[string]site.Kind
+		want  bool
+	}{
+		"a site with a release wipe worker": {map[string]site.Kind{site.KindReleaseWipe: &serving{}}, true},
+		"a site with none":                  {map[string]site.Kind{"DeviceManagementSession": &serving{}}, false},
+	} {
+		dispatcher := &Dispatcher{Runner: &site.Runner{Kinds: test.kinds}}
+		server := httptest.NewServer(Handler(dispatcher, site.NewStore(nil), nil, custody.NetworkBootOnly, "", func() (string, error) { return token, nil }))
+		remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runs, err := remote.ReleaseWipes(context.Background(), device); err != nil || runs != test.want {
+			t.Errorf("%s: %v, %v", name, runs, err)
+		}
+		server.Close()
+	}
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "refused", status) }))
+		remote, err := NewClient(server.URL, func() (string, error) { return token, nil }, server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runs, err := remote.ReleaseWipes(context.Background(), device); runs || (err != nil) != wantErr {
+			t.Errorf("status %d: %v, %v", status, runs, err)
+		}
+		server.Close()
+	}
+}
+
 // TestASiteBuiltBeforeTheRelayEndpointReportsNone reads a site that answers
 // 404 for the endpoint, as a site built before it existed does, and still
 // treats another refusal as an error.

@@ -279,6 +279,44 @@ func (s relaying) RelayEndpoint(_ context.Context, device string) (string, bool,
 	return s.endpoint, s.reported, s.err
 }
 
+type wiping struct {
+	siteWith
+	runs  bool
+	asked *[]string
+}
+
+func (s wiping) ReleaseWipes(_ context.Context, device string) (bool, error) {
+	*s.asked = append(*s.asked, device)
+	return s.runs, nil
+}
+
+// TestWhetherASiteWipesComesFromThatSite asks the named site for its own
+// Device, and a site that is not configured does not wipe.
+func TestWhetherASiteWipesComesFromThatSite(t *testing.T) {
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}}
+	var asked, other []string
+	sites := NewSites()
+	if err := sites.Attach("a", wiping{runs: true, asked: &asked}, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := sites.Attach("b", wiping{asked: &other}, "server-example-002"); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := sites.ReleaseWipes(context.Background(), "a", device); err != nil || !runs || len(asked) != 1 || asked[0] != "default/server-example-001" || len(other) != 0 {
+		t.Fatalf("site a: %v, %v, asked %v, other %v", runs, err, asked, other)
+	}
+	if runs, err := custody.ReleaseWipesRun(context.Background(), sites, device); err != nil || !runs {
+		t.Fatalf("the serving site wipes: %v, %v", runs, err)
+	}
+	if runs, err := sites.ReleaseWipes(context.Background(), "unknown", device); err != nil || runs {
+		t.Fatalf("a site that is not configured: %v, %v", runs, err)
+	}
+	unrouted := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-009", Namespace: "default"}}
+	if runs, err := custody.ReleaseWipesRun(context.Background(), sites, unrouted); err != nil || runs {
+		t.Fatalf("a Device no site serves: %v, %v", runs, err)
+	}
+}
+
 // TestTheRelayEndpointComesFromTheServingSite asks only the site serving the
 // Device and refuses an endpoint that is not a plain HTTPS origin.
 func TestTheRelayEndpointComesFromTheServingSite(t *testing.T) {

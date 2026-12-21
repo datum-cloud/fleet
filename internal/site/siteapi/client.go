@@ -136,6 +136,21 @@ func (c *Client) RelayEndpoint(ctx context.Context, _ string) (string, bool, err
 	return report.Endpoint, true, nil
 }
 
+// ReleaseWipes reads whether the site runs release wipes. The simulator site
+// reports one answer for every Device it serves. A site built before the
+// report answers 404, which says it does not.
+func (c *Client) ReleaseWipes(ctx context.Context, _ string) (bool, error) {
+	var report WipeReport
+	if err := c.do(ctx, http.MethodGet, "/v1/release-wipes", nil, &report); err != nil {
+		var refused *StatusError
+		if errors.As(err, &refused) && refused.Code == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return report.ReleaseWipes, nil
+}
+
 func (c *Client) Results(ctx context.Context) ([]site.Stored, error) {
 	var held []site.Stored
 	return held, c.do(ctx, http.MethodGet, "/v1/results", nil, &held)

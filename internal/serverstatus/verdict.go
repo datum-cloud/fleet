@@ -125,15 +125,17 @@ var healthy = map[string]finding{
 
 // Available=False and Unknown reasons other than Held and NotHealthy.
 var available = map[string]finding{
-	"CustodyMissing":           {state: stateNotReady, message: "Fleet holds no custody record for the server yet."},
-	"WipeProofEnded":           {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
-	"StillAllocated":           {state: stateNotReady, message: "An allocation that has not ended still names the server, so nobody else is given it.", next: "Check the allocation that names it"},
-	"WipeRequired":             {state: stateNotReady, message: "The server was allocated before, and no verified wipe shows it clean, so no customer can install on it.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
-	"AllocationDisabled":       {state: stateDisabled, message: "The server is not for sale.", next: "Put up for sale"},
-	"DeviceNotActive":          {state: stateRetired, message: "Its Device is being decommissioned or is retired."},
-	"IdentityConflict":         {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},
-	"CleaningPolicyUnresolved": {state: stateNotReady, message: "Its cleaning policy does not exist.", next: "Set a cleaning policy that exists"},
-	"CleaningPolicyUnknown":    {state: stateUnknown, message: "Its cleaning policy could not be checked."},
+	"CustodyMissing":                 {state: stateNotReady, message: "Fleet holds no custody record for the server yet."},
+	"WipeProofEnded":                 {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
+	"StillAllocated":                 {state: stateNotReady, message: "An allocation that has not ended still names the server, so nobody else is given it.", next: "Check the allocation that names it"},
+	"WipeRequired":                   {state: stateNotReady, message: "The server was allocated before, and no verified wipe shows it clean, so no customer can install on it.", next: "Keep it out of use; Fleet cannot wipe a free server yet"},
+	"AllocationDisabled":             {state: stateDisabled, message: "The server is not for sale.", next: "Put up for sale"},
+	custody.ReasonNoReleaseWipe:      {state: stateNotReady, message: "Its site does not wipe released servers, so nobody is given it: its release could never free it.", next: "Turn on release wipes at its site"},
+	"DeviceNotActive":                {state: stateRetired, message: "Its Device is being decommissioned or is retired."},
+	"IdentityConflict":               {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},
+	"CleaningPolicyUnresolved":       {state: stateNotReady, message: "Its cleaning policy does not exist.", next: "Set a cleaning policy that exists"},
+	"CleaningPolicyUnknown":          {state: stateUnknown, message: "Its cleaning policy could not be checked."},
+	custody.ReasonReleaseWipeUnknown: {state: stateUnknown, message: "Its site could not be asked whether it wipes released servers."},
 }
 
 // What holds a server whose Available reason is Held.

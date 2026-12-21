@@ -201,6 +201,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if waiting {
 			return h.pending(ctx, &claim, fleetv1.ReasonAwaitingDelivery, fmt.Sprintf("A server reserved for this project in Location %q has not been delivered or is not yet available.", claim.Spec.LocationRef.Name), nil)
 		}
+		if errors.Is(err, allocation.ErrNoReleaseWipe) && !errors.Is(err, allocation.ErrCleaningUncovered) {
+			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q: the matching servers are at a site that cannot yet wipe a server when it is released.", claim.Spec.LocationRef.Name), nil)
+		}
 		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
 	}
 	if errors.Is(err, allocation.ErrCustodyLost) {

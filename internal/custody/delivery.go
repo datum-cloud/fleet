@@ -212,6 +212,34 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 	return ops.DeliveryInput{}, false
 }
 
+// ReasonNoReleaseWipe is why a server is not bound or offered: its release
+// would need a wipe that a site serving it does not report it runs.
+const ReasonNoReleaseWipe = "NoReleaseWipe"
+
+// ReasonReleaseWipeUnknown is why a server is not offered while a site
+// serving it cannot be asked whether it runs release wipes.
+const ReasonReleaseWipeUnknown = "ReleaseWipeUnknown"
+
+// ReleaseWipesRun reports whether every site serving the Device reports that
+// it runs release wipes. A Device no site serves has none to run them. No
+// Sites at all, as in a deployment whose site runs in the manager's process,
+// decides nothing and reports true.
+func ReleaseWipesRun(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	if sites == nil || device == nil {
+		return true, nil
+	}
+	serving := sites.Serving(device)
+	if len(serving) == 0 {
+		return false, nil
+	}
+	for _, site := range serving {
+		if runs, err := sites.ReleaseWipes(ctx, site, device); err != nil || !runs {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // Offered returns the methods every site serving the Device declares, in
 // the first site's order, and whether every serving site reported a current
 // declaration. A Device no site serves is offered nothing, unless a site can

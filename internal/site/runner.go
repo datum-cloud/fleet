@@ -167,6 +167,29 @@ type Kind interface {
 	Run(ctx context.Context, work *Work) (any, error)
 }
 
+// Switchable is a Kind a site setting can turn off. A Kind that is not one
+// always runs.
+type Switchable interface {
+	// Enabled reports whether the kind runs its assignments, or refuses
+	// each before anything is sent.
+	Enabled() bool
+}
+
+// KindReleaseWipe is the kind a release wipes a server with.
+const KindReleaseWipe = "DeviceWipe"
+
+// Runs reports whether the runner has a worker for the kind that is turned
+// on. A site reports it for release wipes, so the manager binds and offers no
+// server whose release it could not wipe.
+func (r *Runner) Runs(kind string) bool {
+	worker, ok := r.Kinds[kind]
+	if !ok {
+		return false
+	}
+	switchable, ok := worker.(Switchable)
+	return !ok || switchable.Enabled()
+}
+
 // InputChecker is a Kind that can refuse an assignment from its admitted
 // inputs alone. The runner asks it before Access reads a credential.
 type InputChecker interface {

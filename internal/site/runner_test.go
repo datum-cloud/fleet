@@ -1165,3 +1165,29 @@ func TestATruncatedSuccessNoteIsLoggedInFull(t *testing.T) {
 		})
 	}
 }
+
+// switched is a kind a site setting turns on or off.
+type switched struct {
+	Kind
+	on bool
+}
+
+func (s switched) Enabled() bool { return s.on }
+
+// TestARunnerRunsAKindOnlyWithAWorkerThatIsOn reports what a site says about
+// release wipes.
+func TestARunnerRunsAKindOnlyWithAWorkerThatIsOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		kinds map[string]Kind
+		want  bool
+	}{
+		"no worker":                {map[string]Kind{"DeviceInstallation": switched{on: true}}, false},
+		"a worker with no setting": {map[string]Kind{KindReleaseWipe: struct{ Kind }{}}, true},
+		"a worker turned on":       {map[string]Kind{KindReleaseWipe: switched{on: true}}, true},
+		"a worker turned off":      {map[string]Kind{KindReleaseWipe: switched{}}, false},
+	} {
+		if runs := (&Runner{Kinds: test.kinds}).Runs(KindReleaseWipe); runs != test.want {
+			t.Errorf("%s: runs %v", name, runs)
+		}
+	}
+}
