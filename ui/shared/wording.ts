@@ -1183,6 +1183,18 @@ export const OPERATIONS_WORDS = {
     Cancelled: 'Cancelled',
     unknown: 'Phase not reported',
   },
+  /**
+   * How a qualification ended. Fleet's phase says whether the run finished, not what it found: a server that failed
+   * its burn-in ends Succeeded with a Failed result, and phase Failed means refused, or no result was recorded.
+   */
+  qualification: {
+    passed: 'Passed',
+    failed: 'Failed',
+    refused: 'Refused',
+    noResult: 'No result',
+    failedAt: { Inspect: 'Failed the hardware inspection', Firmware: 'Failed the firmware check', BurnIn: 'Failed the burn-in' } as Record<string, string>,
+    failedSomewhere: 'Failed its qualification',
+  },
   timing: {
     slow: 'Taking longer than expected',
     slowHint: (expected: string) => `Past its expected ${expected}.`,

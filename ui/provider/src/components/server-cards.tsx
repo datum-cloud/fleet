@@ -26,7 +26,7 @@ import { devicePlacement, placementFacility, zeroUText } from '../lib/device-pla
 import { ACTION_WORDS } from '../lib/device-power';
 import { deviceCatalog, deviceModelLabel, listedTypes } from '../lib/hardware-catalog';
 import { projectHref } from '../lib/links';
-import { operationView, useOperations, type OperationRecord } from '../lib/operations';
+import { operationOutcome, operationView, useOperations, type OperationRecord } from '../lib/operations';
 import { ageWords, firmwareRows, ladder, powerRows, uplinkRows, whoFacts, type UplinkRow } from '../lib/server-page';
 import { useSummaryClock, type ServerHealth } from '../lib/server-status';
 import { DeviceUsage, pluginBase } from './device-usage';
@@ -320,6 +320,9 @@ function LifecycleCard({ device, helpers }: { device: RawDevice; helpers: Detail
   </SiteSection>;
 }
 
+// A qualification's outcome is its result, not its phase; every other kind shows its phase, as before.
+const resultOf = (record: OperationRecord) => record.kind === 'DeviceCommissioning' ? operationOutcome(record) : undefined;
+const detailOf = (record: OperationRecord) => resultOf(record)?.detail ?? record.message ?? record.reason ?? record.why;
 const PHASE_TONE: Record<string, Tone> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 const when = (value?: string) => value ? value.slice(0, 16).replace('T', ' ') : undefined;
 
@@ -346,10 +349,10 @@ export function OperationsCard({ device, scope = 'server', hideEmpty = false }: 
         : records.length === 0 ? <Text as="p" size="sm" textColor="muted" className="px-4 py-3">{O.none}</Text>
           : <CardTable label={O.title} rows={records} rowKey={record => `${record.kind}/${record.name}`} columns={[
             { head: O.operation, cell: record => <span className="font-medium">{name(record)}</span> },
-            { head: O.result, cell: record => <Pill tone={record.phase ? PHASE_TONE[record.phase] ?? 'info' : 'unknown'}>{record.phase ?? O.running}</Pill> },
+            { head: O.result, cell: record => { const result = resultOf(record); return <Pill tone={result?.tone ?? (record.phase ? PHASE_TONE[record.phase] ?? 'info' : 'unknown')}>{result?.label ?? record.phase ?? O.running}</Pill>; } },
             { head: O.started, cell: record => <span className="tabular-nums">{or(when(record.admittedAt ?? record.createdAt))}</span> },
             { head: O.finished, cell: record => <span className="tabular-nums">{or(when(record.finishedAt))}</span> },
-            { head: O.detail, cell: record => <span className="block min-w-64 whitespace-normal break-words" title={record.message}>{record.message ?? record.reason ?? record.why ?? ''}</span>, empty: record => !(record.message ?? record.reason ?? record.why) },
+            { head: O.detail, cell: record => <span className="block min-w-64 whitespace-normal break-words" title={detailOf(record)}>{detailOf(record) ?? ''}</span>, empty: record => !detailOf(record) },
           ]} />}
   </SiteSection>;
 }

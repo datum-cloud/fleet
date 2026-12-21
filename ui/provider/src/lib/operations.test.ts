@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIXTURE_QUALIFICATION, fixtureOperations } from './operation-fixtures';
-import { durationWords, goDurationMs, operationRecord, operationView, recentOperations, runningFor } from './operations';
+import { durationWords, goDurationMs, operationOutcome, operationRecord, operationView, recentOperations, runningFor, type OperationKind, type RawOperation } from './operations';
 
 const MIN = 60_000;
 
@@ -60,5 +60,26 @@ describe('reading the records', () => {
 
   it('words elapsed time in whole units', () => {
     expect([durationWords(45_000), durationWords(12 * MIN), durationWords(130 * MIN), durationWords(120 * MIN)]).toEqual(['45 s', '12 min', '2 h 10 min', '2 h']);
+  });
+});
+
+describe('how a qualification ended', () => {
+  const ended = (kind: OperationKind, status: RawOperation['status']) => operationRecord(kind, { metadata: { name: 'q' }, spec: { deviceRef: { name: 'd' } }, status });
+  const admittedAt = '2026-12-10T10:00:00Z';
+  it('reads its result, not its phase', () => {
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Succeeded', admittedAt, evidence: { result: 'Passed' } }))).toEqual({ label: 'Passed', tone: 'ok' });
+    const failed = ended('DeviceCommissioning', { phase: 'Succeeded', admittedAt, evidence: { result: 'Failed', failedPhase: 'BurnIn', mismatches: ['memory errors', 'cpu'] } });
+    expect(operationOutcome(failed)).toEqual({ label: 'Failed', tone: 'fault', detail: 'Failed the burn-in: memory errors; cpu' });
+    expect(operationView(failed, 0).line).toMatch(/^Qualification · Failed/);
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Succeeded', admittedAt }))?.label).toBe('No result');
+  });
+  it('never reads phase Failed as a failed burn-in', () => {
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', message: 'no plan' }))).toEqual({ label: 'Refused', tone: 'attention', detail: 'no plan' });
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', admittedAt }))?.label).toBe('No result');
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Cancelled' }))?.label).toBe('Cancelled');
+  });
+  it('leaves other kinds and running operations as they were', () => {
+    expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Dispatched' }))).toBeUndefined();
   });
 });
