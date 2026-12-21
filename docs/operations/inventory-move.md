@@ -444,8 +444,8 @@ The loop in step 1 skips the records Flux applies.
      for it. Update the configuration and restart the manager before step 6
      creates any Device;
    - any file in the deploying repository that holds a Facility or Site
-     record or name. Where the importer runs with shared write authority, pin
-     the new mapping revision and resource version as its runbook describes.
+     record or name. Where the importer runs with shared write authority,
+     step 6 pins the new mapping revision and resource version.
 
 **Check:** every `facilityRef` in the mapping names a Facility that exists,
 every new name matches the ID format, and the manager runs with the new
@@ -465,6 +465,24 @@ mk get netboxmapping <mapping> -o json | jq -r '.spec.facilities[].facilityRef.n
    ```sh
    mk patch netboxsource "$SOURCE" --type merge -p '{"spec":{"mode":"Create","suspend":false}}'
    ```
+
+3. Where the importer runs with shared write authority
+   (`fleet.sharedPhysicalWrite` in its manager configuration), pin the source
+   and mapping again. Suspending in step 2 and resuming here each raise the
+   source's `metadata.generation`, and step 5 changed the mapping. Until the
+   pins match, the source reports `Applied=Unknown` with
+   `shared write authority does not match source` and writes nothing.
+   Review the shared plan as the importer's runbook describes, then set
+   `generation`, `mappingRevision` and `mappingResourceVersion` in the
+   deploying repository to the values below, and restart the importer.
+
+   ```sh
+   mk get netboxsource "$SOURCE" -o jsonpath='{.metadata.generation}{"\n"}'
+   mk get netboxmapping <mapping> -o jsonpath='{.spec.revision} {.metadata.resourceVersion}{"\n"}'
+   ```
+
+   Change neither the source nor the mapping after reading them, or pin
+   them again.
 
 The importer creates Racks, PowerFeeds, the hardware catalog, claims, Devices
 and Cables. It does not create Sites, Facilities or PowerPanels. It reserves
