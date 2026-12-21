@@ -7,6 +7,7 @@ import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { GaugeIcon } from 'lucide-react';
+import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 
@@ -20,6 +21,13 @@ export const deployFormSchema = z.object({
     .max(63, 'At most 63 characters.')
     .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, NAME_MESSAGE),
 });
+
+// Lowercase Crockford base32, which leaves out i, l, o and u.
+const SUGGESTION_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
+
+/** A Machine name to start from, such as machine-x7k2p. */
+export const suggestedName = () =>
+  `machine-${Array.from(crypto.getRandomValues(new Uint8Array(5)), (byte) => SUGGESTION_ALPHABET[byte % 32]).join('')}`;
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -76,6 +84,15 @@ export function DeployDialog({
   // One profile needs no choice.
   const initial = preset ?? (options.length === 1 ? optionKey(options[0]) : undefined);
 
+  // A new suggestion each time the dialog opens. It stays while the dialog
+  // closes, since the key below remounts the form when it changes.
+  const [suggestion, setSuggestion] = useState(suggestedName);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setSuggestion(suggestedName());
+  }
+
   const handleSubmit = ({ name, option: key }: z.infer<typeof deployFormSchema>) => {
     const option = options.find((o) => optionKey(o) === key);
     if (!option) return;
@@ -106,12 +123,12 @@ export function DeployDialog({
   return (
     <ConformAdapter>
       <Form.Dialog
-        key={initial ?? 'none'}
+        key={`${initial ?? 'none'}/${suggestion}`}
         open={open}
         onOpenChange={onOpenChange}
         title="Deploy a machine"
         schema={deployFormSchema}
-        defaultValues={{ option: initial }}
+        defaultValues={{ option: initial, name: suggestion }}
         onSubmit={handleSubmit}
         loading={mutation.isPending}
         submitText="Deploy"
@@ -138,7 +155,7 @@ export function DeployDialog({
           <Form.Field
             name="name"
             label="Name"
-            description="Can't be changed later."
+            description="Also the server's hostname. Can't be changed later."
             required>
             <Form.Input autoFocus placeholder="e.g. build-runner" />
           </Form.Field>

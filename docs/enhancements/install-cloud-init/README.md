@@ -586,8 +586,8 @@ other message are new. Failures after the server boots are in
 
 Fleet does no templating. The bytes the user stored are the bytes on disk.
 
-- **Hostname.** Fleet writes `local-hostname` in `meta-data`, derived from
-  the Device's name in `spec.deviceRef.name`; the rule is under
+- **Hostname.** Fleet writes `local-hostname` in `meta-data`: the Machine's
+  name, or the Device's name for a staff installation. The rule is under
   [The seed on the installed disk](#the-seed-on-the-installed-disk).
   cloud-init applies it unless user-data sets `hostname` or `fqdn`.
 - **Anything else per device.** The user starts user-data with
@@ -1158,11 +1158,11 @@ Retry:
 - **Run once.** `instance-id` stays `fleet-<window key>`. The window key
   hashes the operation and its fence, so each installation is a new
   instance and a reboot is not.
-- **Hostname.** `meta-data` carries `local-hostname`, derived from the
-  Device's name. This changes today's behaviour for every installation,
-  with or without a Secret: today Fleet sets none and the image's default
-  applies. A user overrides it with `hostname` or `fqdn` in user-data.
-  - A Device's name is an API object name: up to 253 characters, and it may
+- **Hostname.** `meta-data` carries `local-hostname`: the Machine's name for
+  a customer's installation, and the Device's name for a staff one. This
+  changes today's behaviour for every installation, with or without a
+  Secret: today Fleet sets none and the image's default applies. A user overrides it with `hostname` or `fqdn` in user-data.
+  - Either name is an API object name: up to 253 characters, and it may
     hold dots. A hostname label is at most 63 characters.
   - **If every dot-separated label of the name is 63 characters or fewer,**
     `local-hostname` is the whole name. For a name with dots, cloud-init

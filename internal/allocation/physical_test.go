@@ -159,6 +159,12 @@ func TestPhysicalHTTPSInstallAdmission(t *testing.T) {
 	if operation.Spec.HTTPSInstall == nil || *operation.Spec.HTTPSInstall != *allocation.Spec.HTTPSInstall || !slices.Equal(operation.Spec.TargetDisks, allocation.Spec.TargetDisks) || operation.Spec.Image.Digest != imageDigest || !slices.Equal(operation.Spec.Image.Downloads, []ops.DownloadInput{{Name: httpsboot.OSDownloadName, Reference: artifacts.OSReference}}) {
 		t.Fatalf("incorrect operation: %+v", operation.Spec)
 	}
+	if operation.Spec.Hostname != allocation.Spec.MachineRef.Name || operation.Spec.Hostname == "" {
+		t.Fatalf("hostname %q; want the Machine's name %q", operation.Spec.Hostname, allocation.Spec.MachineRef.Name)
+	}
+	if again, err := env.allocator.Install(env.ctx, allocation, request); err != nil || again.UID != operation.UID {
+		t.Fatalf("replay: %v", err)
+	}
 	artifacts.OSReference = "https://images.example/os.raw@sha256:" + strings.Repeat("c", 64)
 	if _, err := env.allocator.Install(env.ctx, allocation, request); !errors.Is(err, ErrConflict) {
 		t.Fatalf("changed download on replay: %v", err)

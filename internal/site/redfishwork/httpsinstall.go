@@ -512,7 +512,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, unsupported("the admission snapshot's boot MAC differs from the allocation pin")
 	}
 	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
-		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec.DeviceRef.Name), bootstrap: bootstrap,
+		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec), bootstrap: bootstrap,
 		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted, absentPartners: spec.OverwriteMembersWithAbsentPartners,
 		recordPartnerAbsent: work.Snapshot.Extra[custody.SnapshotInstallPartnerAbsent] == custody.InstallPartnerAbsentAccepted}, nil
 }
@@ -545,14 +545,20 @@ func bootstrapConfig(work *site.Work) *httpsboot.BootstrapConfig {
 	return &httpsboot.BootstrapConfig{Digest: payload.Digest, Salt: payload.Salt, Data: payload.Data}
 }
 
-// installHostname is the installed OS's local-hostname: the Device's whole
-// name when it is a valid hostname, and otherwise none, so the image's
-// default applies.
-func installHostname(device string) string {
-	if device == "" || !httpsboot.ValidHostname(device) {
+// installHostname is the installed OS's local-hostname: the one the
+// installation records or, for a staff installation that records none, the
+// Device's name. It is empty, so the image's default applies, when that is
+// not a valid hostname. An allocation's installation never falls back to the
+// Device's name: the customer would see the provider's name for the server.
+func installHostname(spec ops.DeviceInstallationSpec) string {
+	name := spec.Hostname
+	if name == "" && spec.Authority.AllocationRef == nil {
+		name = spec.DeviceRef.Name
+	}
+	if !httpsboot.ValidHostname(name) {
 		return ""
 	}
-	return device
+	return name
 }
 
 func (k HTTPSInstall) refusal() string {

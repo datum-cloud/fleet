@@ -113,7 +113,7 @@ const (
 	MaxBootstrapDataBytes = 96 << 10
 	// BootstrapSaltBytes is the length of a sealed payload's salt.
 	BootstrapSaltBytes = 32
-	// MaxHostnameBytes bounds InstallConfig.Hostname, a Device name.
+	// MaxHostnameBytes bounds InstallConfig.Hostname, a Machine or Device name.
 	MaxHostnameBytes = 253
 	// MaxWindowMACs bounds the MACs one window serves.
 	MaxWindowMACs = 8
@@ -276,7 +276,8 @@ type InstallConfig struct {
 	SystemUUID string `json:"systemUUID"`
 	// Hostname is the installed OS's local-hostname: lowercase labels of
 	// letters, digits and hyphens, joined by dots. The worker sends the
-	// Device's name when it is a valid hostname, and none otherwise.
+	// Machine's name, or the Device's for a staff installation, when it is a
+	// valid hostname, and none otherwise.
 	Hostname   string           `json:"hostname,omitempty"`
 	TargetDisk TargetDiskConfig `json:"targetDisk"`
 	Image      ImageConfig      `json:"image"`
