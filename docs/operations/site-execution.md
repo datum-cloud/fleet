@@ -912,9 +912,13 @@ See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes
 
 **What it does not do.** It erases NVMe drives only. A server with a SATA or SAS
 drive in its plan is refused before anything is sent, and stays held. It
-overwrites the space a drive exposes, and does not reach blocks the drive has
-retired or keeps in reserve. The size the BMC reports for a drive must equal the size the
-server sees to the byte, or the wipe is refused.
+overwrites the one namespace each drive exposes, and does not reach blocks the
+drive has retired or keeps in reserve. A drive with capacity outside that
+namespace, or with another namespace, is refused before anything is written,
+because a namespace a customer deleted or detached can still hold their data.
+Each such try fails at once, so the release uses its three tries and the server
+stays held, as for any failed wipe. The size the BMC reports for a drive must
+equal the size the server sees to the byte, or the wipe is refused.
 
 ### A server that stays out of use
 

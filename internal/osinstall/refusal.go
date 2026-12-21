@@ -66,6 +66,9 @@ const (
 	CodeEraseUnplanned    = "erase-disk-unplanned"
 	CodeEraseDiskSize     = "erase-disk-size"
 	CodeEraseUnauthorized = "erase-not-authorized"
+	CodeEraseUnallocated  = "erase-capacity-unallocated"
+	CodeEraseNamespaces   = "erase-namespaces-hidden"
+	CodeEraseDriveUnread  = "erase-drive-unreadable"
 
 	CodeWipeFailed           = httpsboot.WipeCodeFailed
 	CodeWipeRemaining        = httpsboot.WipeCodeSignaturesRemain
@@ -163,6 +166,9 @@ var mayHaveWritten = map[string]bool{
 	CodeEraseUnplanned:    false,
 	CodeEraseDiskSize:     false,
 	CodeEraseUnauthorized: false,
+	CodeEraseUnallocated:  false,
+	CodeEraseNamespaces:   false,
+	CodeEraseDriveUnread:  false,
 
 	CodeWipeFailed:           true,
 	CodeWipeRemaining:        true,

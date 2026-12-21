@@ -2551,7 +2551,17 @@ full read back. The window serves only the boot MAC the snapshot records.
 **The installer writes nothing until it is let.** It finds each planned disk
 by serial number, refuses a server with a missing, extra, duplicated or
 resized disk, and posts `ready` with the disks it found under a random run
-name. The worker then checks, in this order, that:
+name. It also asks each planned disk's NVMe controller, with Identify, which
+namespaces it has and how much capacity no namespace holds. Deleting or
+detaching a namespace need not clear its flash, so the installer refuses a
+drive with any unallocated capacity, any namespace allocated and not attached,
+or any attached namespace other than the planned one, and a drive whose answer
+it cannot read. A drive without namespace management has only the namespaces
+it shipped with, and is refused only for a second one. A namespace that
+native NVMe multipath reaches through several controllers is checked through
+each of them. It asks again each time it checks the disks, before each disk
+is erased. The worker then checks,
+in this order, that:
 
 - the operation's fence is still the Device's highest, and it clears its own
   boot override;

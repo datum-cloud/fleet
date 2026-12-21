@@ -135,6 +135,9 @@ func (e *eraseRun) plannedDisks(ctx context.Context) ([]disk, error) {
 		if named.SizeBytes != wanted.SizeBytes {
 			return nil, refuse(CodeEraseDiskSize, fmt.Errorf("disk %s holds %d bytes; the plan says %d", wanted.Serial, named.SizeBytes, wanted.SizeBytes))
 		}
+		if err := in.checkWholeDrive(named); err != nil {
+			return nil, err
+		}
 		found = append(found, named)
 	}
 	return found, nil

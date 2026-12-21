@@ -240,6 +240,11 @@ func (m *memTarget) RereadPartitions() error {
 func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
+	// drives answers NVMe Identify by controller device number. A
+	// controller it does not name is one healthy drive: namespace
+	// management, no unallocated capacity, and namespace 1 alone.
+	drives     map[string]*fakeDrive
+	identified []string
 	beforeOpen func(path string)
 	nodes      []string
 	opened     []string
@@ -275,6 +280,53 @@ func (h *fakeHost) BlockNode(dev string) (string, error) {
 	h.nodes = append(h.nodes, dev)
 	return "/dev/block/" + dev, nil
 }
+
+// fakeDrive is what one NVMe controller answers to Identify.
+type fakeDrive struct {
+	management         bool
+	total, unallocated uint64
+	active, allocated  []uint32
+	err                error
+}
+
+func healthyDrive() *fakeDrive {
+	return &fakeDrive{management: true, total: 1 << 40, active: []uint32{1}, allocated: []uint32{1}}
+}
+
+func (d *fakeDrive) page(cns uint8) []byte {
+	page := make([]byte, identifyPageBytes)
+	list := func(ids []uint32) {
+		for i, id := range ids {
+			binary.LittleEndian.PutUint32(page[4*i:], id)
+		}
+	}
+	switch cns {
+	case IdentifyController:
+		if d.management {
+			binary.LittleEndian.PutUint16(page[256:], oacsNamespaceManagement)
+		}
+		binary.LittleEndian.PutUint64(page[280:], d.total)
+		binary.LittleEndian.PutUint64(page[296:], d.unallocated)
+	case IdentifyActiveNamespaces:
+		list(d.active)
+	case IdentifyAllocatedNamespaces:
+		list(d.allocated)
+	}
+	return page
+}
+
+func (h *fakeHost) NVMeIdentify(dev string, cns uint8) ([]byte, error) {
+	h.identified = append(h.identified, fmt.Sprintf("%s/%02x", dev, cns))
+	drive, ok := h.drives[dev]
+	if !ok {
+		drive = healthyDrive()
+	}
+	if drive.err != nil {
+		return nil, drive.err
+	}
+	return drive.page(cns), nil
+}
+
 func (h *fakeHost) Sync()           { h.synced++ }
 func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
 
@@ -488,6 +540,13 @@ func (r *fakeRunner) wrote() []string {
 	return out
 }
 
+// controllerDev is the fake character device number of the controller of
+// namespace name, such as 238:nvme0 for nvme0n1.
+func controllerDev(name string) string {
+	controller, _, _ := strings.Cut(name[len("nvme"):], "n")
+	return "238:nvme" + controller
+}
+
 func lsblkJSON(path string, children ...string) string {
 	childJSON := ""
 	if len(children) > 0 {
@@ -503,6 +562,8 @@ func nvme(fsys fstest.MapFS, name, serial string, sectors int64, logical int) {
 	fsys[dir+"/queue/logical_block_size"] = &fstest.MapFile{Data: []byte(strconv.Itoa(logical) + "\n")}
 	fsys[dir+"/ro"] = &fstest.MapFile{Data: []byte("0\n")}
 	fsys[dir+"/dev"] = &fstest.MapFile{Data: []byte("259:" + name + "\n")}
+	fsys[dir+"/nsid"] = &fstest.MapFile{Data: []byte("1\n")}
+	fsys[dir+"/device/dev"] = &fstest.MapFile{Data: []byte(controllerDev(name) + "\n")}
 	fsys["dev/"+name] = &fstest.MapFile{}
 }
 
