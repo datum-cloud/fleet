@@ -2,7 +2,7 @@ import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch } from './api';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import type { InventoryOperation } from './inventory-operation';
-import { hardwarePayload, validateHardwareReferences, type HardwareFields } from './inventory-hardware';
+import { InventoryValidationError, hardwarePayload, validateHardwareReferences, type HardwareFields } from './inventory-hardware';
 import { inventoryResources } from '../inventory';
 import { readInventoryReference } from './inventory-read-access';
 import { useInventoryRead } from './inventory-read';
@@ -107,8 +107,8 @@ export async function createInventoryRecord(kind: ManagedKind, values: Inventory
 
 export async function editInventoryLabel(original: ManagedRecord, values: InventoryFormValues, operation: InventoryOperation) {
   operation.assertCurrent();
-  if (original.kind === 'Device') throw new ApiError(422, 'Devices have no display name. A Device is known by its inventory ID.');
-  if (!LABELLED_KINDS.includes(original.kind ?? '')) throw new ApiError(422, 'Only Facilities, Racks and Cables have a display name to edit.');
+  if (original.kind === 'Device') throw new InventoryValidationError(422, 'Devices have no display name. A Device is known by its inventory ID.');
+  if (!LABELLED_KINDS.includes(original.kind ?? '')) throw new InventoryValidationError(422, 'Only Facilities, Racks and Cables have a display name to edit.');
   if (!canEditInventoryLabel(original)) throw new ApiError(409, 'This record needs an explicit ownership review before editing.');
   const kind = original.kind as ManagedKind;
   const namespace = original.metadata.namespace ?? '';
