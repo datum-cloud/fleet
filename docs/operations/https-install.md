@@ -2371,8 +2371,12 @@ This build lets a release wipe have an NVMe drive erase itself with a block
 erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
 
 - **Apply the `BootWindow` CRD first,** then roll the manager, the boot
-  endpoint and the sites. With an old CRD the API server drops each disk's
-  `method`, and the erase of a block erased disk ends with its next post.
+  endpoint and the sites. This order is required. With an old CRD the API
+  server drops each disk's `method`. A site that reads the installer's ready
+  post without it refuses the wipe before any drive is written. But a site
+  that reads it while the endpoint still holds the method lets the erase
+  start, and the next post for that disk then conflicts. The drive is erased,
+  the evidence shows it unfinished, and the server stays held.
 - **Roll the manager before the sites.** A manager from an earlier build
   refuses a block erase's evidence after the drive was erased, which holds
   the server. A manager from this build sets `wipeEvidenceBlockErase:

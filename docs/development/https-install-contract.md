@@ -775,8 +775,11 @@ covered. An endpoint or installer from before the method refuses the config.
 
 Each disk the installer posts names the method its config gave it, and leaves
 `method` out for an overwrite. The first post fixes it, as it fixes the serial
-number and size. The site records the method the post names, so a site process
-that takes over an erase records what the installer was asked for.
+number and size. Before it authorizes the erase, and on each read after, the
+site requires each disk's method to be one the drive's plan lists and the
+wipe's admission accepts. A site process that opened the window also requires
+the method it asked for. One that took the erase over cannot know which an
+earlier process asked for, so it records the method the post names.
 
 `limitSeconds` is how long the installer may work, counted from when it asked
 for the config. The site sends the time from the open until 10 minutes before
@@ -829,10 +832,12 @@ so wipes that take days do not keep other servers from installing.
 
 The `BootWindow` CRD keeps the erase in `status.erase`, and `spec.purpose` is
 `Erase`. Roll the CRD out before the endpoint, and the endpoint before the
-site. A CRD from before a disk's `method` drops it, and the installer's next
-post for that disk is then answered 409, which ends the erase. An endpoint from
-before it answers the installer's first post with 400, before any disk is
-written. An earlier endpoint cannot read a window of this kind, so do not roll it
+site. A CRD from before a disk's `method` drops it. The site then refuses an
+erase whose ready post lacks the method it asked for, before any disk is
+written. If it read the method before the API server dropped it, the
+installer's next post for that disk is answered 409, which ends the erase
+after that disk was erased. An endpoint from before the method answers the
+installer's first post with 400, before any disk is written. An earlier endpoint cannot read a window of this kind, so do not roll it
 back while one is open.
 
 ### Installer bootstrap status

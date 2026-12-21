@@ -329,18 +329,46 @@ func TestAReleaseWipeOverwritesWhenTheManagerTakesNoBlockErase(t *testing.T) {
 	}
 }
 
-// TestAReleaseWipeRecordsTheMethodTheInstallerReports stands in for a site
-// process that takes over a wipe another build began: that build asked the
-// installer to overwrite a drive this one would block erase.
-func TestAReleaseWipeRecordsTheMethodTheInstallerReports(t *testing.T) {
+// TestAReleaseWipeAuthorizesOnlyTheMethodItAskedFor stands in for an
+// installer that drops the method, as an earlier installer or a BootWindow
+// CRD from before the method does: nothing is written.
+func TestAReleaseWipeAuthorizesOnlyTheMethodItAskedFor(t *testing.T) {
 	r := newReleaseTest(t)
 	r.assign(blockEraseSpec())
 	r.eraser.methods = []string{"", "", "", ""}
+	r.requireHeld(t, r.finish(t), "by another method than this site asked for")
+	if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+		t.Fatalf("authorized %v, wrote %v", r.authorizations(), r.eraser.wrote())
+	}
+}
+
+// TestAReleaseWipeTakenOverRecordsWhatTheEarlierProcessAskedFor: the
+// earlier process ran under an admission without block erase and overwrote
+// every drive; the one that takes over would block erase drive 1.
+func TestAReleaseWipeTakenOverRecordsWhatTheEarlierProcessAskedFor(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(blockEraseSpec())
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeBlockErase)
+	goOn := r.stopDuring(t, 2)
+	r.work.Snapshot.Extra[custody.SnapshotWipeBlockErase] = custody.WipeBlockEraseAccepted
+	goOn()
 	result := r.finish(t)
 	r.requireProven(t, result)
-	if methods := r.erasedBy(t, result); methods[1] != ops.MethodOverwrite {
+	if methods := r.erasedBy(t, result); !slices.Equal(methods, slices.Repeat([]ops.CleaningMethod{ops.MethodOverwrite}, 4)) {
 		t.Fatalf("the evidence records %v", methods)
 	}
+}
+
+// TestAReleaseWipeTakenOverRefusesAMethodItsAdmissionDoesNotAccept: the
+// earlier process block erased drive 1; the one that takes over runs under
+// an admission that does not accept a block erase.
+func TestAReleaseWipeTakenOverRefusesAMethodItsAdmissionDoesNotAccept(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(blockEraseSpec())
+	goOn := r.stopDuring(t, 2)
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeBlockErase)
+	goOn()
+	r.requireHeld(t, r.finish(t), "the manager that admitted the wipe does not accept")
 }
 
 // TestAReleaseWipeMayTakeLongerThanFortyMinutes checks that the deadline and

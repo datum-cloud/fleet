@@ -64,22 +64,28 @@ var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-wind
 // eraseMethods maps each method this site runs to the installer's name for it.
 var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
 
-// erasedBy is the method the installer reports for a disk.
-func erasedBy(disk httpsboot.ErasedDisk) ops.CleaningMethod {
+// erasedBy is the method the installer reports for a disk, or false for one
+// this site does not run.
+func erasedBy(disk httpsboot.ErasedDisk) (ops.CleaningMethod, bool) {
 	for method, name := range eraseMethods {
 		if name == disk.Method {
-			return method
+			return method, true
 		}
 	}
-	return ops.CleaningMethod(disk.Method)
+	return "", false
 }
 
 var releaseEvidenceSteps = []string{releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
 
 type releasePlan struct {
-	spec  ops.DeviceWipeSpec
-	disks []httpsboot.EraseDisk
-	boot  installPlan
+	spec ops.DeviceWipeSpec
+	// disks is what this process asks the installer for, and runs the
+	// methods it may count under the wipe's admission. opened says this
+	// process opened the window, so disks is what the installer was told.
+	disks  []httpsboot.EraseDisk
+	runs   []ops.CleaningMethod
+	opened bool
+	boot   installPlan
 }
 
 type releaseRun struct {
@@ -146,7 +152,7 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	if assignment.Snapshot.Extra[custody.SnapshotWipeBlockErase] == custody.WipeBlockEraseAccepted {
 		runs = append(runs, ops.MethodBlockErase)
 	}
-	plan := releasePlan{spec: spec}
+	plan := releasePlan{spec: spec, runs: runs}
 	for _, drive := range spec.Drives {
 		if drive.Protocol != ops.ProtocolNVMe {
 			return releasePlan{}, disksUnknown("drive " + drive.Name + " is not an NVMe drive, and this site erases no other")
@@ -301,6 +307,7 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
+	plan.opened = true
 	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
 		return nil, err
 	}
@@ -417,11 +424,31 @@ func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core H
 	}
 }
 
+// plannedOnly checks that the installer reports the planned drives, each to
+// be erased by a method its plan lists and the wipe's admission accepts. A
+// process that took the wipe over cannot know which of those an earlier one
+// asked for; one that opened the window requires the method it asked for.
+// evidenceMethod is the method the evidence records for a disk. Evidence is
+// written only for disks plannedOnly took, so the method is known.
+func evidenceMethod(disk httpsboot.ErasedDisk) ops.CleaningMethod {
+	method, _ := erasedBy(disk)
+	return method
+}
+
 func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
 	if !slices.EqualFunc(plan.disks, disks, func(planned httpsboot.EraseDisk, disk httpsboot.ErasedDisk) bool {
 		return planned.Serial == disk.Serial && planned.SizeBytes == disk.SizeBytes
 	}) {
 		return &site.Cause{Message: "the installer reports other drives than the wipe plans"}
+	}
+	for index, disk := range disks {
+		method, known := erasedBy(disk)
+		switch {
+		case !known || !slices.Contains(plan.runs, method) || !slices.Contains(plan.spec.Drives[index].Methods, method):
+			return &site.Cause{Message: "the installer reports erasing drive " + disk.Serial + " by a method its plan does not list or the manager that admitted the wipe does not accept"}
+		case plan.opened && disk.Method != plan.disks[index].Method:
+			return &site.Cause{Message: "the installer reports erasing drive " + disk.Serial + " by another method than this site asked for"}
+		}
 	}
 	return nil
 }
@@ -624,7 +651,7 @@ func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status http
 	for index, disk := range status.Erase.Disks {
 		planned := plan.spec.Drives[index]
 		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: planned.Name, SerialNumber: disk.Serial, CapacityBytes: disk.SizeBytes,
-			Method: erasedBy(disk), Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
+			Method: evidenceMethod(disk), Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
 		if disk.Complete() {
 			evidence.WipedDisks = append(evidence.WipedDisks, planned.Name)
 		}

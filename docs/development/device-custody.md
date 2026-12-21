@@ -2641,8 +2641,11 @@ takes a block erase as proof. Under an earlier coordinator, a drive whose plan
 also lists `Overwrite` is overwritten, and any other is refused.
 
 The evidence names, for each drive, the method the installer reports in its
-posts, not the one this worker would plan. A site process that takes over a
-wipe an earlier build began records what that build asked for.
+posts, not the one this worker would plan. Before it authorizes the erase, and
+on each read after, the worker requires each reported method to be one the
+drive's plan lists and the admission accepts, and a worker that opened the
+window requires the method it asked for. A site process that takes over a wipe
+an earlier build began records what that build asked for.
 
 ### The disk wipe worker
 
