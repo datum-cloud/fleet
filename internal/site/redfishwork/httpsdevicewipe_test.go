@@ -342,6 +342,19 @@ func TestAReleaseWipeAuthorizesOnlyTheMethodItAskedFor(t *testing.T) {
 	}
 }
 
+// TestAReleaseWipeRefusesAMethodTheDrivesPlanDoesNotList stands in for an
+// installer that reports a block erase of a drive planned only for an
+// overwrite, under an admission that accepts block erases: nothing is
+// written.
+func TestAReleaseWipeRefusesAMethodTheDrivesPlanDoesNotList(t *testing.T) {
+	r := newReleaseTest(t)
+	r.eraser.methods = []string{"", httpsboot.EraseBlockErase, "", ""}
+	r.requireHeld(t, r.finish(t), "by a method its plan does not list")
+	if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+		t.Fatalf("authorized %v, wrote %v", r.authorizations(), r.eraser.wrote())
+	}
+}
+
 // TestAReleaseWipeTakenOverRecordsWhatTheEarlierProcessAskedFor: the
 // earlier process ran under an admission without block erase and overwrote
 // every drive; the one that takes over would block erase drive 1.

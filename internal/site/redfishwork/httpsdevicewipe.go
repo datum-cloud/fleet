@@ -424,10 +424,6 @@ func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core H
 	}
 }
 
-// plannedOnly checks that the installer reports the planned drives, each to
-// be erased by a method its plan lists and the wipe's admission accepts. A
-// process that took the wipe over cannot know which of those an earlier one
-// asked for; one that opened the window requires the method it asked for.
 // evidenceMethod is the method the evidence records for a disk. Evidence is
 // written only for disks plannedOnly took, so the method is known.
 func evidenceMethod(disk httpsboot.ErasedDisk) ops.CleaningMethod {
@@ -435,6 +431,10 @@ func evidenceMethod(disk httpsboot.ErasedDisk) ops.CleaningMethod {
 	return method
 }
 
+// plannedOnly checks that the installer reports the planned drives, each to
+// be erased by a method its plan lists and the wipe's admission accepts. A
+// process that took the wipe over cannot know which of those an earlier one
+// asked for; one that opened the window requires the method it asked for.
 func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
 	if !slices.EqualFunc(plan.disks, disks, func(planned httpsboot.EraseDisk, disk httpsboot.ErasedDisk) bool {
 		return planned.Serial == disk.Serial && planned.SizeBytes == disk.SizeBytes

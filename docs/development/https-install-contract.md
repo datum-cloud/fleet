@@ -837,8 +837,9 @@ erase whose ready post lacks the method it asked for, before any disk is
 written. If it read the method before the API server dropped it, the
 installer's next post for that disk is answered 409, which ends the erase
 after that disk was erased. An endpoint from before the method answers the
-installer's first post with 400, before any disk is written. An earlier endpoint cannot read a window of this kind, so do not roll it
-back while one is open.
+installer's first post with 400, before any disk is written. An earlier
+endpoint cannot read a window of this kind, so do not roll it back while one
+is open.
 
 ### Installer bootstrap status
 
