@@ -122,8 +122,8 @@ Run this after the [shell setup](#shell-setup). Two things must hold.
    - `fleet_device_uuid_completer_configured` is 1;
    - the largest `fleet_device_uuid_completer_last_sync_timestamp_seconds`
      across replicas is less than five minutes old;
-   - `fleet_device_uuid_completion_refusals_total{reason="denied"}` has not
-     risen in the last hour. A write refused for any reason but a conflict
+   - `increase(fleet_device_uuid_completion_refusals_total{reason="denied"}[1h])`
+     is 0. A write refused for any reason but a conflict
      or a duplicate UUID counts as `denied`, for example a revoked grant or
      a changed username. It counts only writes the completer tries, so it
      shows nothing while no Device waits for a UUID.
