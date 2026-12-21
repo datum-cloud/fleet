@@ -58,20 +58,23 @@ Do not start until each of these holds.
   inventory kinds with the command below, after the
   [shell setup](#shell-setup). A manager other than
   `netbox-provider`, `fleet-staff-inventory-ui`, `fleet-uuid-completer` and
-  `kubectl-*` is another writer, for example Flux's `kustomize-controller`.
-  Suspend its source before step 4, or it recreates the deleted records under
-  their old names. Records Flux applies come from the deploying repository,
-  and step 5 changes them there.
+  `kubectl-*` is another writer. Stop it before step 4, or it recreates the
+  deleted records under their old names.
 
-  The command prints how many records each manager has written, its name
-  and the date of its last write. A manager whose last write is old, such as a one-time
-  migration, is no longer writing. Confirm that nothing still runs under
-  that name.
+  Flux's `kustomize-controller` is the exception, but only for Facilities
+  and Sites: step 5 renames those in the deploying repository. If Flux
+  applies any other inventory kind, move that kind out of Flux first, or
+  rename it in the deploying repository in step 5 as well.
+
+  The command prints how many field entries each manager holds, its name
+  and the date of its last write. A manager whose last write is old, such as
+  a one-time migration, is no longer writing. Confirm that nothing still
+  runs under that name.
 
   ```sh
   for kind in $INVENTORY; do
     pk get "$kind.fleet.datumapis.com" -o json --show-managed-fields \
-      | jq -r '.items[].metadata.managedFields[]? | select(.subresource == null) | "\(.manager) \(.time[0:10])"'
+      | jq -r '.items[].metadata.managedFields[]? | select(.subresource == null) | "\(.manager | gsub(" "; "_")) \((.time // "-")[0:10])"'
   done | sort -k2 | awk '{n[$1]++; last[$1] = $2} END {for (m in n) print n[m], m, last[m]}' | sort -k2
   ```
 
@@ -392,14 +395,20 @@ Where Flux applies a Facility or a Site, its manager is
 `kustomize-controller`, and its source is a manifest in the deploying
 repository. Change it there, not with `pk create`:
 
-- In the manifest, replace the record's name with a new ID, and replace each
-  Facility name a Site's `spec.facilityRefs` lists.
-- Add each Facility's old and new names to `$BACKUP/names.tsv`, as the
-  loop below does.
-- Resume the Flux source suspended before step 4, and wait until it
-  reports `Ready`. It creates the records under their new names. With
-  pruning on, it would also delete the old ones, and step 4 has already
-  done that.
+1. Before step 4, suspend the Flux Kustomization that applies them.
+   Suspending only its GitRepository is not enough: the Kustomization keeps
+   applying the last revision it fetched.
+2. In the manifest, replace the record's name with a new ID, and replace each
+   Facility name a Site's `spec.facilityRefs` lists.
+3. Add each Facility's old and new names to `$BACKUP/names.tsv`, as the
+   loop below does.
+4. Check everything else the Kustomization applies. Resuming it applies all
+   of it again, so a NetBoxSource, NetBoxMapping or manager configuration it
+   owns must already hold this move's state: suspended, with the new
+   Facility names.
+5. Resume the Kustomization, and wait until it reports `Ready`. It creates
+   the records under their new names. With pruning on, it would also delete
+   the old ones, and step 4 has already done that.
 
 The loop in step 1 skips the records Flux applies.
 
@@ -536,19 +545,27 @@ Restore these where the saved record has them:
 - **Display names on records the portal created.** Devices get none.
 - **Any other field someone set outside the importer**, such as a
   DeviceType's `spec.class`. This lists each saved record with a manager
-  other than the importer, and the top-level `spec` fields that manager
-  owns:
+  other than the importer, Flux or the UUID completer, and the top-level
+  `spec` fields that manager owns:
 
   ```sh
   for kind in $INVENTORY; do
     jq -r --arg k "$kind" '.items[] | .metadata.name as $n | .metadata.managedFields[]?
-      | select(.subresource == null and .manager != "netbox-provider" and .manager != "kustomize-controller")
-      | "\($k)/\($n) \(.manager) \((.fieldsV1."f:spec" // {}) | keys | map(ltrimstr("f:")) | join(","))"' \
-      "$BACKUP/$kind.json"
+      | select(.subresource == null)
+      | select(.manager | IN("netbox-provider", "kustomize-controller", "fleet-uuid-completer") | not)
+      | ((.fieldsV1."f:spec" // {}) | keys - ["."] | map(ltrimstr("f:"))) as $f
+      | select($f | length > 0)
+      | "\($k)/\($n) \(.manager) \($f | join(","))"' "$BACKUP/$kind.json"
   done
   ```
 
-  Fields Flux owns come back from the deploying repository in step 5.
+  Restore only a field the new record does not have. Leave out:
+  - a field the importer writes on the new record;
+  - identity, `claimRef` and placement, which cannot change;
+  - a Device's `displayName`, because Devices no longer have one.
+
+  Fields Flux owns come back from the deploying repository in step 5. The
+  completer adds each UUID again in step 9.
 
 Write under your own field manager, for example
 `--field-manager=fleet-inventory-move`, and never change a field the
