@@ -60,13 +60,23 @@ Do not start until each of these holds.
   `netbox-provider`, `fleet-staff-inventory-ui`, `fleet-uuid-completer` and
   `kubectl-*` is another writer, for example Flux's `kustomize-controller`.
   Suspend its source before step 4, or it recreates the deleted records under
-  their old names.
+  their old names. Records Flux applies come from the deploying repository,
+  and step 5 changes them there.
+
+  The command prints how many records each manager has written, its name
+  and the date of its last write. A manager whose last write is old, such as a one-time
+  migration, is no longer writing. Confirm that nothing still runs under
+  that name.
 
   ```sh
   for kind in $INVENTORY; do
-    pk get "$kind.fleet.datumapis.com" -o json | jq -r '.items[].metadata.managedFields[]? | select(.subresource == null) | .manager'
-  done | sort | uniq -c
+    pk get "$kind.fleet.datumapis.com" -o json --show-managed-fields \
+      | jq -r '.items[].metadata.managedFields[]? | select(.subresource == null) | "\(.manager) \(.time[0:10])"'
+  done | sort -k2 | awk '{n[$1]++; last[$1] = $2} END {for (m in n) print n[m], m, last[m]}' | sort -k2
   ```
+
+  `kubectl get` leaves out field managers unless `--show-managed-fields` is
+  given. Without it, this prints nothing.
 
 - **A private directory for the saved records**, outside any Git checkout. It
   holds serial numbers, endpoints and identities.
@@ -94,7 +104,7 @@ Run this after the [shell setup](#shell-setup). Two things must hold.
    record, so treat it as a sign, not proof against tampering.
 
    ```sh
-   pk get devices.fleet.datumapis.com -o json | jq -r '.items[]
+   pk get devices.fleet.datumapis.com -o json --show-managed-fields | jq -r '.items[]
      | select(.spec.identity.systemUUID != null)
      | select(any(.metadata.managedFields[]?;
          .manager == "fleet-uuid-completer" and .operation == "Update" and .subresource == null
@@ -238,7 +248,7 @@ Fleet has no switch that pauses all work. Block each source of work instead.
    ```sh
    for kind in $INVENTORY $OPERATIONS devicecustodies serverstatuses assetnotes cleaningpolicies \
        devicecommissioningplans devicecommissioningplanapprovals; do
-     pk get "$kind.fleet.datumapis.com" -o json > "$BACKUP/$kind.json"
+     pk get "$kind.fleet.datumapis.com" -o json --show-managed-fields > "$BACKUP/$kind.json"
    done
    pk get machineallocations.metal.datumapis.com -o json > "$BACKUP/machineallocations.json"
    kubectl --context "<provider-project-context>" get \
@@ -247,7 +257,8 @@ Fleet has no switch that pauses all work. Block each source of work instead.
    mk get netboxsources,netboxmappings -o json > "$BACKUP/importer.json"
    ```
 
-   A Device's saved record includes its status: the observed system UUID and
+   The saved records keep their field managers, so step 7 can find the
+   fields people set by hand. A Device's saved record includes its status: the observed system UUID and
    the BMC key discovery recorded. Steps 8 and 9 compare against them.
 
 3. Save which Device each BMC credential names. This keeps the pins and
@@ -377,11 +388,27 @@ pk get devicecustodies.fleet.datumapis.com -o json | jq -r '.items[] | select(.s
 The importer creates neither, and needs each Facility to exist before it
 writes a Rack or a claim in it.
 
+Where Flux applies a Facility or a Site, its manager is
+`kustomize-controller`, and its source is a manifest in the deploying
+repository. Change it there, not with `pk create`:
+
+- In the manifest, replace the record's name with a new ID, and replace each
+  Facility name a Site's `spec.facilityRefs` lists.
+- Add each Facility's old and new names to `$BACKUP/names.tsv`, as the
+  loop below does.
+- Resume the Flux source suspended before step 4, and wait until it
+  reports `Ready`. It creates the records under their new names. With
+  pruning on, it would also delete the old ones, and step 4 has already
+  done that.
+
+The loop in step 1 skips the records Flux applies.
+
 1. Create each Facility under a new ID, from its saved record, and record the
    old and new names.
 
    ```sh
-   jq -r '.items[].metadata.name' "$BACKUP/facilities.json" | while read -r old; do
+   jq -r '.items[] | select(any(.metadata.managedFields[]?; .manager == "kustomize-controller") | not)
+     | .metadata.name' "$BACKUP/facilities.json" | while read -r old; do
      new=$(new_id)
      jq --arg o "$old" --arg n "$new" '.items[] | select(.metadata.name == $o)
        | del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp,
@@ -391,8 +418,8 @@ writes a Rack or a claim in it.
    done
    ```
 
-2. Create each Site the same way, with every name in `spec.facilityRefs`
-   replaced by the Facility's new name.
+2. Create each Site Flux does not apply the same way, with every name in
+   `spec.facilityRefs` replaced by the Facility's new name.
 3. Update every reference to a Facility:
    - each `spec.facilities[].facilityRef.name` in the NetBoxMapping, with a
      new `spec.revision`;
@@ -507,6 +534,21 @@ Restore these where the saved record has them:
 - **Device `spec.reportedPlacement`**, with its Facility and Rack names
   translated.
 - **Display names on records the portal created.** Devices get none.
+- **Any other field someone set outside the importer**, such as a
+  DeviceType's `spec.class`. This lists each saved record with a manager
+  other than the importer, and the top-level `spec` fields that manager
+  owns:
+
+  ```sh
+  for kind in $INVENTORY; do
+    jq -r --arg k "$kind" '.items[] | .metadata.name as $n | .metadata.managedFields[]?
+      | select(.subresource == null and .manager != "netbox-provider" and .manager != "kustomize-controller")
+      | "\($k)/\($n) \(.manager) \((.fieldsV1."f:spec" // {}) | keys | map(ltrimstr("f:")) | join(","))"' \
+      "$BACKUP/$kind.json"
+  done
+  ```
+
+  Fields Flux owns come back from the deploying repository in step 5.
 
 Write under your own field manager, for example
 `--field-manager=fleet-inventory-move`, and never change a field the
