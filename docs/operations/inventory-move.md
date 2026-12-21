@@ -469,12 +469,20 @@ mk get netboxmapping <mapping> -o json | jq -r '.spec.facilities[].facilityRef.n
 3. Where the importer runs with shared write authority
    (`fleet.sharedPhysicalWrite` in its manager configuration), pin the source
    and mapping again. Suspending in step 2 and resuming here each raise the
-   source's `metadata.generation`, and step 5 changed the mapping. Until the
-   pins match, the source reports `Applied=Unknown` with
-   `shared write authority does not match source` and writes nothing.
-   Review the shared plan as the importer's runbook describes, then set
+   source's `metadata.generation`, and step 5 changed the mapping. After the
+   resume, and after the restart in item 1, the source reports
+   `Applied=Unknown` with `shared write authority does not match source` and
+   writes nothing until the pins match. That hold is expected.
+
+   Where the deploying repository applies the NetBoxSource through Flux,
+   commit the suspend in step 2 and the resume here to it as well, or Flux
+   reverts them and raises the generation again. Read the values below only
+   once the live source matches Git.
+
+   Review the shared plan as the importer's runbook describes. Then set
    `generation`, `mappingRevision` and `mappingResourceVersion` in the
-   deploying repository to the values below, and restart the importer.
+   deploying repository to the values below. Keep `sites` and every other
+   pin as it is. Restart the importer under its existing Lease.
 
    ```sh
    mk get netboxsource "$SOURCE" -o jsonpath='{.metadata.generation}{"\n"}'
@@ -501,7 +509,10 @@ mk get netboxsource "$SOURCE" -o json | jq '{reserved: (.status.reservedNames | 
 
 The import is complete when `Applied=True` reads `no records to write`,
 `Ready=True` reads `complete observation with no conflicts`,
-`status.plan.create` is 0 and `status.reservedNames` is empty.
+`status.plan.create` is 0 and `status.reservedNames` is empty. Under shared
+write authority, `Applied=True` reads
+`no outstanding writes in verified shared plan` and `Ready=True` reads
+`shared plan converged`.
 
 A `Quarantined` or `Unresolved` record that does not clear needs the
 importer's own runbook. Do not delete records to make the importer retry. A
