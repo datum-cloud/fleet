@@ -82,11 +82,14 @@ const (
 	EraseBlockErase = "BlockErase"
 )
 
-// ErasedDisk is how far the erase of one planned disk has come. For a block
-// erase, WrittenBytes is how much of the disk the drive's sanitize covered.
+// ErasedDisk is how far the erase of one planned disk has come. Method is
+// how the installer erases it, as its config named: EraseBlockErase, or
+// empty for an overwrite. For a block erase, WrittenBytes is how much of the
+// disk the drive's sanitize covered.
 type ErasedDisk struct {
 	Serial        string `json:"serial"`
 	SizeBytes     int64  `json:"sizeBytes"`
+	Method        string `json:"method,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
 }
@@ -269,7 +272,7 @@ func (p ErasePost) Validate() error {
 	}
 	planned := make([]EraseDisk, 0, len(p.Disks))
 	for _, disk := range p.Disks {
-		planned = append(planned, EraseDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes})
+		planned = append(planned, EraseDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Method: disk.Method})
 		switch {
 		case disk.WrittenBytes < 0 || disk.WrittenBytes > disk.SizeBytes || disk.VerifiedBytes < 0 || disk.VerifiedBytes > disk.WrittenBytes:
 			return errors.New("httpsboot: an erased disk verified more than it wrote, or wrote more than its size")
@@ -306,7 +309,9 @@ func NewEraseRun() (string, error) {
 }
 
 func sameEraseDisks(a, b []ErasedDisk) bool {
-	return slices.EqualFunc(a, b, func(a, b ErasedDisk) bool { return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes })
+	return slices.EqualFunc(a, b, func(a, b ErasedDisk) bool {
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Method == b.Method
+	})
 }
 
 func eraseAdvances(from, to []ErasedDisk) bool {
@@ -343,7 +348,7 @@ func decideEraseStatus(found *Window, body []byte, readErr error, now time.Time)
 	case final:
 		return conflict("the erase's state is final")
 	case erase.State != "" && len(post.Disks) > 0 && (!sameEraseDisks(erase.Disks, post.Disks) || !eraseAdvances(erase.Disks, post.Disks)):
-		return conflict("the erase names other disks than it was ready for, or lost progress")
+		return conflict("the erase names other disks or methods than it was ready for, or lost progress")
 	case post.State == EraseReady && erase.State == EraseRunning:
 		return conflict("the erase is already running")
 	case post.State == EraseReady && erase.State == EraseReady && erase.AuthorizedAt == nil:

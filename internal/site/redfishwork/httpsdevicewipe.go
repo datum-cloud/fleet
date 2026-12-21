@@ -20,7 +20,11 @@ import (
 // server once from the HTTPS boot endpoint into the installer, which finds
 // every planned drive by its serial number, waits until the worker has
 // rechecked the fence, the BMC, the server and the boot window, and then
-// overwrites each drive and reads it back. The erase goes on without the
+// erases each drive and reads it back. A drive is overwritten, or has the
+// drive block erase itself when its plan prefers that and the manager that
+// admitted the wipe takes the evidence. The evidence records the method the
+// installer reports for each drive, so a site process that takes over a wipe
+// another build began records what that build asked for. The erase goes on without the
 // worker: a worker that stops leaves it running, and the next one follows it.
 type HTTPSDeviceWipe struct {
 	Boot *HTTPSInstall
@@ -56,6 +60,19 @@ const (
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
 	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
 	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe"}
+
+// eraseMethods maps each method this site runs to the installer's name for it.
+var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
+
+// erasedBy is the method the installer reports for a disk.
+func erasedBy(disk httpsboot.ErasedDisk) ops.CleaningMethod {
+	for method, name := range eraseMethods {
+		if name == disk.Method {
+			return method
+		}
+	}
+	return ops.CleaningMethod(disk.Method)
+}
 
 var releaseEvidenceSteps = []string{releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
 
@@ -125,15 +142,20 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	disksUnknown := func(message string) *custody.Refusal {
 		return &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: message}
 	}
-	if _, ok := spec.OverwriteDrives(); !ok {
-		return releasePlan{}, disksUnknown("the plan holds a drive this site cannot overwrite and read back in full")
+	runs := []ops.CleaningMethod{ops.MethodOverwrite}
+	if assignment.Snapshot.Extra[custody.SnapshotWipeBlockErase] == custody.WipeBlockEraseAccepted {
+		runs = append(runs, ops.MethodBlockErase)
 	}
 	plan := releasePlan{spec: spec}
 	for _, drive := range spec.Drives {
 		if drive.Protocol != ops.ProtocolNVMe {
 			return releasePlan{}, disksUnknown("drive " + drive.Name + " is not an NVMe drive, and this site erases no other")
 		}
-		plan.disks = append(plan.disks, httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes})
+		method, ok := drive.FullMethod(runs...)
+		if !ok {
+			return releasePlan{}, disksUnknown("the plan holds drive " + drive.Name + ", which this site cannot erase and read back in full by a method the plan allows and the manager that admitted the wipe accepts")
+		}
+		plan.disks = append(plan.disks, httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: eraseMethods[method]})
 	}
 	if err := httpsboot.ValidateEraseDisks(plan.disks); err != nil {
 		return releasePlan{}, disksUnknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
@@ -585,7 +607,7 @@ func (k HTTPSDeviceWipe) partly(work *site.Work, plan releasePlan, status httpsb
 			left = append(left, disk.Serial)
 		}
 	}
-	message := why + fmt.Sprintf("; %d of %d drives were overwritten and read back", len(done), len(plan.disks))
+	message := why + fmt.Sprintf("; %d of %d drives were erased and read back", len(done), len(plan.disks))
 	if len(left) > 0 {
 		message += ", and not " + strings.Join(left, ", ")
 	}
@@ -602,7 +624,7 @@ func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status http
 	for index, disk := range status.Erase.Disks {
 		planned := plan.spec.Drives[index]
 		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: planned.Name, SerialNumber: disk.Serial, CapacityBytes: disk.SizeBytes,
-			Method: ops.MethodOverwrite, Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
+			Method: erasedBy(disk), Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
 		if disk.Complete() {
 			evidence.WipedDisks = append(evidence.WipedDisks, planned.Name)
 		}

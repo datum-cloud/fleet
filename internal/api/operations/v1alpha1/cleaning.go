@@ -188,6 +188,22 @@ func (in *DeviceWipeSpec) OverwriteDrives() ([]string, bool) {
 	return names, len(names) > 0
 }
 
+// FullMethod returns the first of the drive's planned methods, in the rule's
+// order, that is one of runs and is checked with Full verification. It
+// returns false for a drive that is Missing or Uncovered, or whose plan holds
+// none of them.
+func (d PlannedDrive) FullMethod(runs ...CleaningMethod) (CleaningMethod, bool) {
+	if d.State != "" || d.Verify == nil || d.Verify.Mode != VerifyFull {
+		return "", false
+	}
+	for _, m := range d.Methods {
+		if containsMethod(runs, m) {
+			return m, true
+		}
+	}
+	return "", false
+}
+
 func containsMethod(methods []CleaningMethod, m CleaningMethod) bool {
 	for _, have := range methods {
 		if have == m {

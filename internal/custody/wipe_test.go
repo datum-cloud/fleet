@@ -90,12 +90,46 @@ func TestAPhysicalWipeIsProvenDriveByDrive(t *testing.T) {
 	}
 }
 
+// TestABlockEraseProvesADriveOnlyAsItsPlanAllows plans disk-1 for a block
+// erase, with an overwrite to fall back on, and disk-0 for an overwrite.
+func TestABlockEraseProvesADriveOnlyAsItsPlanAllows(t *testing.T) {
+	blockErased := plannedNVMe("disk-1", 8192, time.Hour)
+	blockErased.Methods = []ops.CleaningMethod{ops.MethodBlockErase, ops.MethodOverwrite}
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Digest: "sha256:pinned"}, Drives: []ops.PlannedDrive{plannedNVMe("disk-0", 4096, time.Hour), blockErased}}}
+	for name, test := range map[string]struct {
+		change func(*ops.WipeEvidence)
+		ok     bool
+	}{
+		"a block erase read back in full":       {func(e *ops.WipeEvidence) { e.Drives[1].Method = ops.MethodBlockErase }, true},
+		"the overwrite the plan falls back on":  {func(*ops.WipeEvidence) {}, true},
+		"a block erase the plan does not allow": {func(e *ops.WipeEvidence) { e.Drives[0].Method = ops.MethodBlockErase }, false},
+		"a block erase checked by canaries": {func(e *ops.WipeEvidence) {
+			e.Drives[1].Method, e.Drives[1].Verify = ops.MethodBlockErase, ops.VerifyCanary
+		}, false},
+		"a block erase not read back in full": {func(e *ops.WipeEvidence) {
+			e.Drives[1].Method, e.Drives[1].VerifiedBytes = ops.MethodBlockErase, e.Drives[1].VerifiedBytes-1
+		}, false},
+		"a method no site proves": {func(e *ops.WipeEvidence) { e.Drives[1].Method = ops.MethodSanitizeOverwrite }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "erased", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:pinned"}
+			for _, drive := range wipe.Spec.Drives {
+				evidence.Drives = append(evidence.Drives, erasedDrive(drive))
+			}
+			test.change(&evidence)
+			if err := PhysicalWipeProven(wipe, &runtime.RawExtension{Raw: []byte(encode(t, evidence))}); (err == nil) != test.ok {
+				t.Fatalf("proven = %v, want %v", err, test.ok)
+			}
+		})
+	}
+}
+
 // TestAWipeSnapshotSaysTheManagerReadsDriveEvidence checks the fields a site
 // worker needs before it erases anything.
 func TestAWipeSnapshotSaysTheManagerReadsDriveEvidence(t *testing.T) {
 	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1"}}}
 	extra := DeviceWipeKind().SnapshotExtra(&Admission{Device: device})
-	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
+	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
 		t.Fatalf("snapshot fields = %v", extra)
 	}
 }

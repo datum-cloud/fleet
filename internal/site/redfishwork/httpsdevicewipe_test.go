@@ -40,6 +40,10 @@ type eraser struct {
 	silent  bool
 	stays   bool
 	run     string
+	// methods, when set, is what the installer reports for each disk in
+	// place of the methods the window was opened with, as an installer that
+	// another site build configured does.
+	methods []string
 }
 
 type releaseTest struct {
@@ -90,6 +94,20 @@ func (e *eraser) boot(l *installLab) {
 		run = eraserRun
 	}
 	disks := slices.Clone(e.disks)
+	l.endpoint.mu.Lock()
+	if request, ok := l.endpoint.requests[key]; ok && request.Erase != nil {
+		for index := range disks {
+			for _, asked := range request.Erase.Disks {
+				if asked.Serial == disks[index].Serial {
+					disks[index].Method = asked.Method
+				}
+			}
+		}
+	}
+	l.endpoint.mu.Unlock()
+	for index, method := range e.methods {
+		disks[index].Method = method
+	}
 	if e.failAt < 0 {
 		post(func(s *httpsboot.EraseStatus) { s.Run, s.State, s.Code = run, httpsboot.InstallerFailed, e.code })
 		return
@@ -158,7 +176,8 @@ func newReleaseTest(t *testing.T) *releaseTest {
 func (r *releaseTest) assign(spec ops.DeviceWipeSpec) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceWipe", "wipe", 1, spec)
-	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted}
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted,
+		custody.SnapshotWipeBlockErase: custody.WipeBlockEraseAccepted}
 	r.work.Deadline = time.Now().Add(custody.DeviceWipeKind().DeadlineFor(r.operation()))
 	r.bmc.key = httpsboot.WindowKey(r.work.Key())
 }
@@ -251,6 +270,79 @@ func TestAReleaseWipeErasesEachPlannedDriveAndRecordsItBySerial(t *testing.T) {
 	}
 }
 
+// blockEraseSpec plans disk-1 for a block erase, with an overwrite to fall
+// back on, and the other drives for an overwrite.
+func blockEraseSpec() ops.DeviceWipeSpec {
+	spec := releaseSpec()
+	spec.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase, ops.MethodOverwrite}
+	return spec
+}
+
+func (r *releaseTest) erasedBy(t *testing.T, result custody.SiteResult) []ops.CleaningMethod {
+	t.Helper()
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	var methods []ops.CleaningMethod
+	for _, drive := range evidence.Drives {
+		methods = append(methods, drive.Method)
+	}
+	return methods
+}
+
+func (r *releaseTest) asked() []string {
+	var methods []string
+	for _, disk := range r.endpoint.requests[r.bmc.key].Erase.Disks {
+		methods = append(methods, disk.Method)
+	}
+	return methods
+}
+
+func TestAReleaseWipeBlockErasesADriveItsPlanPrefers(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(blockEraseSpec())
+	result := r.finish(t)
+	r.requireProven(t, result)
+	if asked := r.asked(); !slices.Equal(asked, []string{"", httpsboot.EraseBlockErase, "", ""}) {
+		t.Fatalf("the installer was asked for %q", asked)
+	}
+	if methods := r.erasedBy(t, result); !slices.Equal(methods, []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase, ops.MethodOverwrite, ops.MethodOverwrite}) {
+		t.Fatalf("the evidence records %v", methods)
+	}
+}
+
+// TestAReleaseWipeOverwritesWhenTheManagerTakesNoBlockErase checks the
+// rollout order: a manager from before block erase refuses its evidence, so
+// a wipe it admitted falls back on the overwrite its plan allows.
+func TestAReleaseWipeOverwritesWhenTheManagerTakesNoBlockErase(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(blockEraseSpec())
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeBlockErase)
+	result := r.finish(t)
+	r.requireProven(t, result)
+	if asked := r.asked(); !slices.Equal(asked, []string{"", "", "", ""}) {
+		t.Fatalf("the installer was asked for %q", asked)
+	}
+	if methods := r.erasedBy(t, result); !slices.Equal(methods, slices.Repeat([]ops.CleaningMethod{ops.MethodOverwrite}, 4)) {
+		t.Fatalf("the evidence records %v", methods)
+	}
+}
+
+// TestAReleaseWipeRecordsTheMethodTheInstallerReports stands in for a site
+// process that takes over a wipe another build began: that build asked the
+// installer to overwrite a drive this one would block erase.
+func TestAReleaseWipeRecordsTheMethodTheInstallerReports(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(blockEraseSpec())
+	r.eraser.methods = []string{"", "", "", ""}
+	result := r.finish(t)
+	r.requireProven(t, result)
+	if methods := r.erasedBy(t, result); methods[1] != ops.MethodOverwrite {
+		t.Fatalf("the evidence records %v", methods)
+	}
+}
+
 // TestAReleaseWipeMayTakeLongerThanFortyMinutes checks that the deadline and
 // the installer's own limit both follow the drives' size and the policy.
 func TestAReleaseWipeMayTakeLongerThanFortyMinutes(t *testing.T) {
@@ -274,8 +366,8 @@ func TestAReleaseWipeThatCouldNotEraseADriveHoldsTheServer(t *testing.T) {
 		code, says string
 		wrote      int
 	}{
-		"a drive that does not read back":   {1, "erase-readback-mismatch", "1 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-B, EXAMPLE-NVME-C, EXAMPLE-NVME-D", 2},
-		"a drive that cannot be written":    {3, "erase-failed", "3 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-D", 4},
+		"a drive that does not read back":   {1, "erase-readback-mismatch", "1 of 4 drives were erased and read back, and not EXAMPLE-NVME-B, EXAMPLE-NVME-C, EXAMPLE-NVME-D", 2},
+		"a drive that cannot be written":    {3, "erase-failed", "3 of 4 drives were erased and read back, and not EXAMPLE-NVME-D", 4},
 		"a missing drive":                   {-1, "wipe-disk-absent", "no drive was erased", 0},
 		"an extra drive":                    {-1, "erase-disk-unplanned", "no drive was erased", 0},
 		"a drive of another size":           {-1, "erase-disk-size", "no drive was erased", 0},
@@ -577,7 +669,7 @@ func TestAReleaseWipeThatLosesItsInstallerHoldsTheServer(t *testing.T) {
 	r := newReleaseTest(t)
 	r.worker.Silence = 100 * time.Millisecond
 	r.eraser.between = func(index int) { r.eraser.silent = index == 2 }
-	r.requireHeld(t, r.finish(t), "the installer reported nothing for 100ms; 2 of 4 drives were overwritten and read back")
+	r.requireHeld(t, r.finish(t), "the installer reported nothing for 100ms; 2 of 4 drives were erased and read back")
 	if r.bmc.power() != "Off" {
 		t.Fatal("the server was left running")
 	}
@@ -640,7 +732,15 @@ func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
 		"a sampled verification":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Verify = &ops.VerifySpec{Mode: "Sampled"} }, reason: custody.ReasonTargetDisks},
 		"no allocation":                  {spec: func(s *ops.DeviceWipeSpec) { s.Authority.AllocationRef = nil }, reason: ReasonUnsupportedTarget},
 		"a manager from before evidence": {extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeDrives) }, reason: ReasonUnsupportedTarget},
-		"no boot NIC":                    {extra: func(a *site.Assignment) { a.Snapshot.BootMACAddress = "" }, reason: ReasonUnsupportedTarget},
+		"a block erase alone, which the manager does not take": {
+			spec:   func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase} },
+			extra:  func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeBlockErase) },
+			reason: custody.ReasonTargetDisks},
+		"a block erase checked by canaries": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Drives[1].Methods, s.Drives[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+		}, reason: custody.ReasonTargetDisks},
+		"a method this site does not run": {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodCryptographicErase} }, reason: custody.ReasonTargetDisks},
+		"no boot NIC":                     {extra: func(a *site.Assignment) { a.Snapshot.BootMACAddress = "" }, reason: ReasonUnsupportedTarget},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newReleaseTest(t)

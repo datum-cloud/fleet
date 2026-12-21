@@ -2365,6 +2365,26 @@ file does, so most builds change nothing here. When one does:
 | The site's installer | `MediaWindowRefused`: `the boot endpoint serves another installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server. Create the installation again once both run the same build` |
 | The burn-in image a plan pins | `MediaWindowRefused`: `the site's boot endpoint serves another burn-in image than the plan pins; …` |
 
+### Rolling onto the build that block erases drives
+
+This build lets a release wipe have an NVMe drive erase itself with a block
+erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
+
+- **Apply the `BootWindow` CRD first,** then roll the manager, the boot
+  endpoint and the sites. With an old CRD the API server drops each disk's
+  `method`, and the erase of a block erased disk ends with its next post.
+- **Roll the manager before the sites.** A manager from an earlier build
+  refuses a block erase's evidence after the drive was erased, which holds
+  the server. A manager from this build sets `wipeEvidenceBlockErase:
+  accepted` in a release wipe's admitted snapshot. A site from this build plans
+  a block erase only under it, and otherwise overwrites a drive whose plan
+  also lists `Overwrite` and refuses any other before anything is sent.
+- **Roll the endpoint before the sites.** An endpoint from an earlier build
+  refuses the installer's first post for a block erased disk, so that wipe
+  fails with no drive erased. Create it again once the endpoint has rolled.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe may block erase a drive, and the earlier manager refuses its evidence.
+
 ### Rolling onto the build that records a wipe's boot root
 
 This build adds `bootRoot` and `bootRootReason` to a disk wipe's evidence.

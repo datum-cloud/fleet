@@ -632,7 +632,9 @@ type WipeEvidence struct {
 }
 
 // DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
-// overwritten, and every byte read back and compared.
+// erased by Method, and every byte read back and compared. For Overwrite,
+// OverwrittenBytes counts the bytes written; for BlockErase, the bytes the
+// drive's own sanitize covered, which is all of them once it reports done.
 type DriveWipeEvidence struct {
 	Name             string         `json:"name"`
 	SerialNumber     string         `json:"serialNumber"`

@@ -265,10 +265,12 @@ type EraseStatus struct {
 	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
 }
 
-// ErasedDisk is how far the erase of one planned disk has come.
+// ErasedDisk is how far the erase of one planned disk has come. Method is
+// BlockErase for a disk the drive erases itself, and empty for an overwrite.
 type ErasedDisk struct {
 	Serial        string `json:"serial"`
 	SizeBytes     int64  `json:"sizeBytes"`
+	Method        string `json:"method,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
 }
