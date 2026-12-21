@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -51,7 +52,12 @@ func (LinuxHost) OpenTarget(path string) (Target, error) {
 
 func (LinuxHost) BlockNode(dev string) (string, error) { return blockNode("/dev/block", dev) }
 
-func blockNode(root, dev string) (string, error) {
+func blockNode(root, dev string) (string, error) { return deviceNode(root, dev, unix.S_IFBLK) }
+
+// deviceNode returns root/dev, a node of kind (S_IFBLK or S_IFCHR) for the
+// device number dev, and creates it when it is missing. It refuses a node
+// there that is anything else.
+func deviceNode(root, dev string, kind uint32) (string, error) {
 	majorText, minorText, ok := strings.Cut(dev, ":")
 	major, majorErr := strconv.ParseUint(majorText, 10, 32)
 	minor, minorErr := strconv.ParseUint(minorText, 10, 32)
@@ -65,8 +71,8 @@ func blockNode(root, dev string) (string, error) {
 		if err := unix.Stat(node, &stat); err != nil {
 			return err
 		}
-		if stat.Mode&unix.S_IFMT != unix.S_IFBLK || uint64(stat.Rdev) != number {
-			return fmt.Errorf("%s is not block device %s", node, dev)
+		if stat.Mode&unix.S_IFMT != kind || uint64(stat.Rdev) != number {
+			return fmt.Errorf("%s is not device %s", node, dev)
 		}
 		return nil
 	}
@@ -78,7 +84,7 @@ func blockNode(root, dev string) (string, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	if err := unix.Mknod(node, unix.S_IFBLK|0o600, int(number)); err != nil && !errors.Is(err, unix.EEXIST) {
+	if err := unix.Mknod(node, kind|0o600, int(number)); err != nil && !errors.Is(err, unix.EEXIST) {
 		return "", fmt.Errorf("create %s: %w", node, err)
 	}
 	if err := check(); err != nil {
@@ -88,6 +94,60 @@ func blockNode(root, dev string) (string, error) {
 }
 
 func (LinuxHost) Sync() { unix.Sync() }
+
+// nvmeAdminCommand is struct nvme_admin_cmd of linux/nvme_ioctl.h.
+type nvmeAdminCommand struct {
+	Opcode      uint8
+	Flags       uint8
+	Reserved    uint16
+	NSID        uint32
+	CDW2, CDW3  uint32
+	Metadata    uint64
+	Address     uint64
+	MetadataLen uint32
+	DataLen     uint32
+	CDW10       uint32
+	CDW11       uint32
+	CDW12       uint32
+	CDW13       uint32
+	CDW14       uint32
+	CDW15       uint32
+	TimeoutMS   uint32
+	Result      uint32
+}
+
+const (
+	// nvmeIoctlAdminCommand is NVME_IOCTL_ADMIN_CMD, _IOWR('N', 0x41,
+	// struct nvme_admin_cmd).
+	nvmeIoctlAdminCommand = 0xC0484E41
+	nvmeOpcodeIdentify    = 0x06
+)
+
+// NVMeIdentify opens the controller's character device read-only through a
+// node under /dev/char and sends Identify. A positive return from the ioctl
+// is the command's NVMe status, which fails the read.
+func (LinuxHost) NVMeIdentify(dev string, cns uint8) ([]byte, error) {
+	node, err := deviceNode("/dev/char", dev, unix.S_IFCHR)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(node, os.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	page := make([]byte, identifyPageBytes)
+	command := nvmeAdminCommand{Opcode: nvmeOpcodeIdentify, Address: uint64(uintptr(unsafe.Pointer(&page[0]))), DataLen: identifyPageBytes, CDW10: uint32(cns), TimeoutMS: 30_000}
+	status, _, errno := unix.Syscall(unix.SYS_IOCTL, file.Fd(), nvmeIoctlAdminCommand, uintptr(unsafe.Pointer(&command)))
+	runtime.KeepAlive(page)
+	if errno != 0 {
+		return nil, errno
+	}
+	if status != 0 {
+		return nil, fmt.Errorf("the controller answered NVMe status %#x", status)
+	}
+	return page, nil
+}
 
 func (LinuxHost) PowerOff() error {
 	unix.Sync()

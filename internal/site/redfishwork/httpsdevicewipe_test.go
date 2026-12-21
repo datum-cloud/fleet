@@ -274,11 +274,13 @@ func TestAReleaseWipeThatCouldNotEraseADriveHoldsTheServer(t *testing.T) {
 		code, says string
 		wrote      int
 	}{
-		"a drive that does not read back": {1, "erase-readback-mismatch", "1 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-B, EXAMPLE-NVME-C, EXAMPLE-NVME-D", 2},
-		"a drive that cannot be written":  {3, "erase-failed", "3 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-D", 4},
-		"a missing drive":                 {-1, "wipe-disk-absent", "no drive was erased", 0},
-		"an extra drive":                  {-1, "erase-disk-unplanned", "no drive was erased", 0},
-		"a drive of another size":         {-1, "erase-disk-size", "no drive was erased", 0},
+		"a drive that does not read back":   {1, "erase-readback-mismatch", "1 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-B, EXAMPLE-NVME-C, EXAMPLE-NVME-D", 2},
+		"a drive that cannot be written":    {3, "erase-failed", "3 of 4 drives were overwritten and read back, and not EXAMPLE-NVME-D", 4},
+		"a missing drive":                   {-1, "wipe-disk-absent", "no drive was erased", 0},
+		"an extra drive":                    {-1, "erase-disk-unplanned", "no drive was erased", 0},
+		"a drive of another size":           {-1, "erase-disk-size", "no drive was erased", 0},
+		"a drive with unallocated capacity": {-1, "erase-capacity-unallocated", "no drive was erased", 0},
+		"a drive with a hidden namespace":   {-1, "erase-namespaces-hidden", "no drive was erased", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newReleaseTest(t)

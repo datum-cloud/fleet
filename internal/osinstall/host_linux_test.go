@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -102,5 +103,23 @@ func TestBlockNodeCreatesAMissingNodeOrRefuses(t *testing.T) {
 	}
 	if again, err := blockNode(root, "259:4"); err != nil || again != node {
 		t.Fatalf("an existing node: %s, %v", again, err)
+	}
+}
+
+// TestNVMeAdminCommandMatchesTheKernel keeps the command the size of struct
+// nvme_admin_cmd, which the ioctl number encodes.
+func TestNVMeAdminCommandMatchesTheKernel(t *testing.T) {
+	const ioc = uint32(3<<30 | 72<<16 | 'N'<<8 | 0x41)
+	if size := unsafe.Sizeof(nvmeAdminCommand{}); size != 72 {
+		t.Fatalf("nvmeAdminCommand is %d bytes; struct nvme_admin_cmd is 72", size)
+	}
+	if nvmeIoctlAdminCommand != ioc {
+		t.Fatalf("NVME_IOCTL_ADMIN_CMD is %#x; want %#x", nvmeIoctlAdminCommand, ioc)
+	}
+	if offset := unsafe.Offsetof(nvmeAdminCommand{}.CDW10); offset != 40 {
+		t.Fatalf("cdw10 is at %d; the kernel has it at 40", offset)
+	}
+	if offset := unsafe.Offsetof(nvmeAdminCommand{}.Result); offset != 68 {
+		t.Fatalf("result is at %d; the kernel has it at 68", offset)
 	}
 }

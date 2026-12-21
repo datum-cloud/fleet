@@ -31,6 +31,10 @@ type Host interface {
 	// writing. path must name a block device.
 	OpenTarget(path string) (Target, error)
 	BlockNode(dev string) (string, error)
+	// NVMeIdentify sends Identify with the CNS value to the NVMe
+	// controller whose character device is dev, as major:minor, and
+	// returns the 4096-byte page it answers.
+	NVMeIdentify(dev string, cns uint8) ([]byte, error)
 	// Sync flushes every filesystem.
 	Sync()
 	// PowerOff powers the machine off at once.
