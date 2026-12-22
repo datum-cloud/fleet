@@ -682,6 +682,21 @@ describe('the install dialog', () => {
     });
 
     it.each([
+      // Fleet would keep such an install for the next machine of the name.
+      ['is being released', () => machine({}, { deletionTimestamp: ago(0) })],
+      ['lost its server', () => withReasons('CustodyLost')],
+      ['runs an existing system', () => withReasons('', 'AdoptedUnobserved')],
+    ])('requests nothing on a machine that %s by then', async (_, changed) => {
+      const dialog = await filled();
+      server.machine = changed();
+      await submit(dialog);
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("m has changed and can't be installed now. Nothing was requested."));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(server.writes).toEqual([]);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ['fails', () => Response.json({ message: SECRET }, { status: 500 })],
       ['gets no answer', () => { throw new TypeError(SECRET); }],
       ['gives no UID', () => Response.json(machine({}, { uid: undefined }))],

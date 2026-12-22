@@ -1,4 +1,4 @@
-import type { OsImage } from '../installs';
+import { canInstall, type OsImage } from '../installs';
 import { ApiError, useCreateInstall, useImages, useReadMachine } from '../lib/api';
 import { parseSshKeys, reusableKeys } from '../lib/ssh-keys';
 import type { ExpectedPredecessor } from '../../../shared/installation-api';
@@ -107,13 +107,17 @@ function InstallForm({
     // The request names the machine and can't name its UID, and the page reads
     // the machine only every few seconds. So it is read once more here: another
     // machine may have taken the name, and this would erase its disk.
-    const machineUID = await readMachine(machineName).then(({ uid }) => uid, () => undefined);
+    const machine = await readMachine(machineName).catch(() => undefined);
     // Closed during the read, so the customer no longer asks for this.
     if (!stillOpen.current) return;
-    if (!machineUID || !request.machineUID) return setError(ERRORS.unchecked);
-    if (machineUID !== request.machineUID) {
+    if (!machine?.uid || !request.machineUID) return setError(ERRORS.unchecked);
+    // Fleet keeps an install asked for during a release, and runs it on the next
+    // machine of the name. So a machine that is no longer offered one gets none.
+    const refusal =
+      machine.uid !== request.machineUID ? ERRORS.replaced : !canInstall(machine) ? ERRORS.unavailable : undefined;
+    if (refusal) {
       // Not in the dialog, which closes: what it was opened for is gone.
-      toast.error(ERRORS.replaced(machineName));
+      toast.error(refusal(machineName));
       return onClose();
     }
     try {
