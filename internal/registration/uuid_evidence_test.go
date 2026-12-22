@@ -1,6 +1,7 @@
 package registration
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -30,10 +31,26 @@ func TestObservedCompletionUUID(t *testing.T) {
 	if candidate, err := ObservedCompletionUUID(device, now); err != nil || candidate != uuid || device.Spec.Identity.SystemUUID != "" {
 		t.Fatalf("candidate %q, error %v, stored %q", candidate, err, device.Spec.Identity.SystemUUID)
 	}
+	for name, extra := range map[string]inventory.ObservedSystem{
+		"baseboard with no serial or UUID": {ID: "baseboard", Manufacturer: "Example"},
+		"baseboard with its own identity":  {ID: "baseboard", UUID: "a0000000-0000-4000-8000-000000000003", SerialNumber: "other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fixture()
+			device.Status.Discovery.Inventory.Systems = append([]inventory.ObservedSystem{extra}, device.Status.Discovery.Inventory.Systems...)
+			if candidate, err := ObservedCompletionUUID(device, now); err != nil || candidate != uuid {
+				t.Fatalf("candidate %q, error %v", candidate, err)
+			}
+		})
+	}
 	for name, change := range map[string]func(*inventory.Device){
 		"already set": func(d *inventory.Device) { d.Spec.Identity.SystemUUID = uuid },
+		"no system":   func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems = nil },
 		"ambiguous": func(d *inventory.Device) {
-			d.Status.Discovery.Inventory.Systems = append(d.Status.Discovery.Inventory.Systems, inventory.ObservedSystem{})
+			d.Status.Discovery.Inventory.Systems = append(d.Status.Discovery.Inventory.Systems, inventory.ObservedSystem{UUID: "a0000000-0000-4000-8000-000000000002", SerialNumber: "example-serial"})
+		},
+		"shared UUID": func(d *inventory.Device) {
+			d.Status.Discovery.Inventory.Systems = append(d.Status.Discovery.Inventory.Systems, inventory.ObservedSystem{ID: "baseboard", UUID: strings.ToUpper(uuid)})
 		},
 		"wrong serial": func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].SerialNumber = "other" },
 		"zero UUID": func(d *inventory.Device) {

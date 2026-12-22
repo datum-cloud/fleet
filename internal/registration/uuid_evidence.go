@@ -2,6 +2,7 @@ package registration
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -21,8 +22,8 @@ func ObservedCompletionUUID(device *inventory.Device, now time.Time) (string, er
 	}
 	read := discovery.Inventory
 	age := now.Sub(read.ObservedAt.Time)
-	if read.Endpoint != device.Spec.BMC.Endpoint || !read.ObservedAt.Equal(discovery.LastAttemptAt) || age < 0 || age > 15*time.Minute || len(read.Systems) != 1 {
-		return "", errors.New("latest attempt must have freshly observed exactly one system at the current endpoint")
+	if read.Endpoint != device.Spec.BMC.Endpoint || !read.ObservedAt.Equal(discovery.LastAttemptAt) || age < 0 || age > 15*time.Minute || len(read.Systems) == 0 {
+		return "", errors.New("latest attempt must have freshly observed the server at the current endpoint")
 	}
 	for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique} {
 		condition := meta.FindStatusCondition(device.Status.Conditions, kind)
@@ -30,9 +31,26 @@ func ObservedCompletionUUID(device *inventory.Device, now time.Time) (string, er
 			return "", errors.New("missing current discovery condition: " + kind)
 		}
 	}
-	system := read.Systems[0]
-	if system.SerialNumber != device.Spec.Identity.Serial {
+	// A server may report more than one System, such as a GPU baseboard
+	// beside the host. The host is the one System that reports the recorded
+	// serial, and no other System may share its UUID.
+	var system *inventory.ObservedSystem
+	for i := range read.Systems {
+		if read.Systems[i].SerialNumber != device.Spec.Identity.Serial {
+			continue
+		}
+		if system != nil {
+			return "", errors.New("more than one observed system reports the inventory serial")
+		}
+		system = &read.Systems[i]
+	}
+	if system == nil {
 		return "", errors.New("observed serial differs from inventory")
+	}
+	for i := range read.Systems {
+		if &read.Systems[i] != system && strings.EqualFold(read.Systems[i].UUID, system.UUID) {
+			return "", errors.New("another observed system reports the same UUID")
+		}
 	}
 	candidate := *device
 	candidate.Spec.Identity.SystemUUID = system.UUID
