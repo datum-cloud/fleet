@@ -10,7 +10,7 @@ import { FIXTURE_NAMES, inventoryFixture } from './inventory-fixtures';
 import type { RawOperation } from './operations';
 import type { AllocationRecord } from './reservation';
 
-const SCENARIOS = ['ready', 'waiting', 'no-plan', 'ambiguous', 'blocked', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
+const SCENARIOS = ['ready', 'waiting', 'no-plan', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
 export type QualifyScenario = (typeof SCENARIOS)[number];
 
 /** The Qualify state the address asks the preview for. */
@@ -21,14 +21,14 @@ export function qualifyScenario(): QualifyScenario | undefined {
 
 const MODEL_LABEL = 'fleet.datumapis.com/hardware-model';
 const KEY = 'ab'.repeat(32);
-const plan = (name: string): CommissioningPlan => ({
+const plan = (name: string, method: string | undefined = 'HTTPSBootBurnIn', labels: Record<string, string> = { [MODEL_LABEL]: 'example-r1' }): CommissioningPlan => ({
   metadata: { name, namespace: 'default', uid: `synthetic-plan-${name}`, generation: 1 },
   spec: {
     creator: { username: 'plan-author@example.com' },
-    deviceSelector: { matchLabels: { [MODEL_LABEL]: 'example-r1' } },
+    deviceSelector: { matchLabels: labels },
     content: {
       inspection: { cpu: { architecture: 'amd64', cores: 64 }, memory: { capacity: '512Gi' }, disks: { count: 2, minCapacity: '400Gi' }, interfaces: { count: 2 } },
-      burnIn: { method: 'HTTPSBootBurnIn', image: { name: 'fleet-burnin', digest: `sha256:${'0'.repeat(64)}` }, duration: '10m0s' },
+      burnIn: { ...(method && { method }), image: { name: 'fleet-burnin', digest: `sha256:${'0'.repeat(64)}` }, duration: '10m0s' },
     },
   },
 });
@@ -105,6 +105,11 @@ export async function fixtureQualifyFacts(name: string): Promise<QualifyFacts> {
     case 'waiting': return { ...facts, device: { value: { ...device, status: undefined } }, devices: { error: 'Permission denied (403)' }, capacities: { error: 'Read failed (503)' } };
     case 'no-plan': return { ...facts, plans: { value: [] } };
     case 'ambiguous': return { ...facts, plans: { value: [plan('example-r1-burnin-v1'), plan('example-r1-burnin-v2')] } };
+    case 'not-active': return { ...facts, device: { value: { ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } } } };
+    // A plan of the removed method counts only for the Device its target label names.
+    case 'old-plan': return { ...facts, plans: { value: [plan('example-r1-ssh-v1', 'RunningHostSSH', { 'fleet.datumapis.com/burnin-target': device.metadata.uid! })] }, device: { value: { ...device, metadata: { ...device.metadata, labels: { ...device.metadata.labels, 'fleet.datumapis.com/burnin-target': device.metadata.uid! } } } } };
+    // Only a plan that names no method boots from the primary interface.
+    case 'no-interface': return { ...facts, plans: { value: [plan('example-r1-network-v1', '')] }, device: { value: { ...device, spec: { ...device.spec, interfaces: [] } } } };
     case 'adopted': return { ...facts, capacities: { value: FIXTURE_INVENTORY_CAPACITIES.map(item => item.spec.deviceRef?.name === name ? { ...item, spec: { ...item.spec, adoption: { hardware: {} } } } : item) } };
     case 'unreadable': return { ...facts, plans: { error: 'Permission denied (403)' }, custody: { error: 'Read failed (503)' } };
     case 'blocked': {
