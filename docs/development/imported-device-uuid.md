@@ -15,7 +15,7 @@ No per-Device deployment configuration is required. The webhook evaluates each r
 
 ## Complete and verify
 
-Admission re-reads the live Device, requires current discovery conditions and one matching system observed at its current endpoint within 15 minutes, checks the caller's permission, and searches for duplicate identities. The old UID, resourceVersion and claim must match the live Device. Only the observed UUID may be added; clearing or replacing it is denied. `go run ./cmd/fleet-uuid-preflight < device.json` checks snapshot evidence but cannot authorize a write. In the target provider context:
+Admission re-reads the live Device, requires current discovery conditions and an observation at its current endpoint within 15 minutes in which exactly one System reports the recorded serial and no other System reports its UUID, checks the caller's permission, and searches for duplicate identities. The old UID, resourceVersion and claim must match the live Device. Only the observed UUID may be added; clearing or replacing it is denied. `go run ./cmd/fleet-uuid-preflight < device.json` checks snapshot evidence but cannot authorize a write. In the target provider context:
 
 ```sh
 kubectl -n default patch devices.fleet.datumapis.com example-device --type=json -p='[
@@ -90,7 +90,7 @@ Not guaranteed:
 
 ### When a UUID does not appear
 
-Discovery and completion do not compare identity the same way. Discovery ignores case and spacing in a serial, and accepts the System's SKU in its place. Completion needs the recorded serial to equal the System's serial exactly. So every discovery condition can be True while completion refuses. The manager then logs the reason once, and again when it changes. It does not log an observation that is only too old: the next discovery pass replaces it.
+Discovery and completion do not compare identity the same way. Discovery ignores case and spacing in a serial, and accepts the System's SKU in its place. Completion needs the recorded serial to equal the System's serial exactly. A server can report more than one System, such as a GPU baseboard beside the host; completion takes the UUID of the one System with that serial. So every discovery condition can be True while completion refuses. The manager then logs the reason once, and again when it changes. It does not log an observation that is only too old: the next discovery pass replaces it.
 
 ### Metrics
 
