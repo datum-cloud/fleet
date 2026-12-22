@@ -484,7 +484,7 @@ export const INSTALL_WORDS = {
     forbidden: "You don't have permission to install on this machine.",
     refused: "The install wasn't accepted. Nothing was requested.",
     replaced: (machine: string) => `${machine} was released, and a new machine has its name. Nothing was requested.`,
-    unavailable: (machine: string) => `${machine} has changed and can't be installed now. Nothing was requested.`,
+    unavailable: (machine: string) => `${machine} has changed, so an operating system can't be installed on it. Nothing was requested.`,
     unchecked: "This machine couldn't be checked. Nothing was requested. Try again.",
     unconfirmed: "The install couldn't be confirmed. Check the machine's page before you try again.",
   },

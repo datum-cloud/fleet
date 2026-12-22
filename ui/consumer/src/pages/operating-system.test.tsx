@@ -690,7 +690,7 @@ describe('the install dialog', () => {
       const dialog = await filled();
       server.machine = changed();
       await submit(dialog);
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("m has changed and can't be installed now. Nothing was requested."));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("m has changed, so an operating system can't be installed on it. Nothing was requested."));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(server.writes).toEqual([]);
       expect(toast.success).not.toHaveBeenCalled();
