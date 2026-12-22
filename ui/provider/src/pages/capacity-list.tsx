@@ -40,7 +40,8 @@ import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type Serv
 import type { MachineCapacity, MachineOffering, MachineProfile } from '../types';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { namedType } from '../lib/hardware-catalog';
-import { fitsProfile } from '../lib/profile-fit';
+import { capacityProfiles } from '../lib/reserved-offering';
+import { offeringsFor } from '../lib/device-capacity';
 import { hardwareSummary } from '../lib/server-hardware';
 import type { ServerPlacement } from '../lib/server-placement';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -142,8 +143,9 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   // The profiles and hardware models each row's Hardware cell reads: the models listed, else those the placement read.
   const hardwareRecords = useMemo<HardwareRecords>(() => ({
     profiles: profiles.data,
+    offerings: offerings.data,
     types: modelsRead.types ?? placement.records?.filter((record) => record.kind === 'DeviceType'),
-  }), [profiles.data, modelsRead.types, placement.records]);
+  }), [profiles.data, modelsRead.types, placement.records, offerings.data]);
   const rows = useMemo(
     () =>
       bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, slot, arrived }): CapacityTableRow => {
@@ -433,6 +435,8 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
+  // Which columns collapse is read from every server the page lists (a site's page: the site's), before search and filters.
+  const columnRows = useMemo(() => (pinned ? rows?.filter((row) => pinned.includes(row.facets?.facility?.key ?? '')) : rows), [rows, pinned]);
   // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Copy link,
   // grouping by facility or the Operation and Next step columns; All servers keeps them all.
   const listFeatures = { bulk: !siteKey, copyLink: !siteKey, groups: siteKey ? SITE_GROUPS_OMITTED : NONE, columns: siteKey ? SITE_COLUMNS_OMITTED : NONE };
@@ -464,7 +468,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       </span>
     </div>
   );
-  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
+  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare columnRows={columnRows} selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   if (movedTo) {
     const next = new URLSearchParams(params);
@@ -695,6 +699,8 @@ function offeringOf(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offer
 /** What the Hardware cell reads beyond the row: the profiles and the hardware models. */
 interface HardwareRecords {
   profiles?: MachineProfile[];
+  /** The offerings: a matching profile is named only from those the server's offerings sell. */
+  offerings?: MachineOffering[];
   types?: PhysicalRecord[];
 }
 
@@ -704,15 +710,16 @@ export function rowHardware(row: CapacityTableRow, device: Device | undefined, p
   const type = namedType(device?.metadata.namespace ?? row.slot?.claim.metadata.namespace ?? row.namespace, typeName, records.types ?? []);
   const expectedName = row.expectedProfile;
   const expected = expectedName ? { name: expectedName, spec: records.profiles?.find((profile) => profile.name === expectedName)?.spec } : undefined;
-  // With no profile expected, the one profile the reported hardware fits, as the allocator would match it.
-  const fitting = !expected && row.hardware ? (records.profiles ?? []).filter((profile) => profile.spec && fitsProfile(profile.spec, row.hardware)) : [];
+  // With no profile expected, the one profile the reported hardware fits among those its offerings sell; with no offering, none is guessed.
+  const sold = new Set(row.saleRecord === false || expected ? [] : offeringsFor(row, records.offerings ?? []).flatMap((offering) => offering.allowedProfiles));
+  const fitting = sold.size && row.hardware ? capacityProfiles(row, records.profiles ?? []).filter((name) => sold.has(name)) : [];
   const model = placement.model ?? (typeName ? { name: typeName, label: (type && displayLabel(type)) || row.slot?.model || typeName } : undefined);
   return hardwareSummary({
     reported: row.hardware,
     adopted: row.adopted,
     device,
     expected,
-    ...(fitting.length === 1 && { matched: fitting[0].name }),
+    ...(fitting.length === 1 && { matched: fitting[0] }),
     type,
     model,
     height: placement.height ?? row.slot?.claim.spec.placement.height,
@@ -733,6 +740,6 @@ function withFacets(
   const placement = placementOf(device, { location: row.location, pool: row.pool });
   const hardware = rowHardware(row, device, placement, records);
   const customer = row.machineProject ?? row.reservedFor;
-  const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.line, hardware.title].filter(Boolean).join(' ');
+  const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search].filter(Boolean).join(' ');
   return { ...row, verdict, placement, hardwareView: hardware, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
 }

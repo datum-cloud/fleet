@@ -26,7 +26,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Search, Undo2 } from 'lucide-react';
+import { Search, TriangleAlert, Undo2 } from 'lucide-react';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
@@ -141,12 +141,12 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
     ? <Link className="fleet-link" to={deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, capacity.device)}>{text}</Link>
     : <Text weight="medium">{text}</Text>;
   return (
-    <div className="fleet-name-cell">
+    <div className="fleet-name-cell" data-pin="name">
       <span>
         <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
           <span data-testid="fleet-plugin-capacity-name">{name}</span>
         </Tooltip>
-        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot"> · {slotText(capacity.slot)}</span></Muted>}
+        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {slotText(capacity.slot)}</span></Muted>}
         {noLink && (
           <StatePopover
             label="No device record"
@@ -286,20 +286,34 @@ function WhereCell({ row }: { row: ShownRow }) {
 }
 
 // What hardware it is, in one line: the profile, what sets the price, its height, then the model's part number,
-// muted. A value nobody observed (expected from the profile, or declared for the model) is italic; the tooltip
-// and the accessible name say where each came from.
+// muted. A value nobody observed (expected from the profile, or declared for the model) is italic, and says
+// where it came from in visually hidden text; a profile the reported hardware does not fit carries a warning
+// mark. The cell takes keyboard focus, so its tooltip (every value, one line per source) opens without a mouse.
 function HardwareCell({ row }: { row: ShownRow }) {
   const hardware = row.hardwareView;
   if (!hardware || (!hardware.profile && !hardware.parts.length && !hardware.model)) return <Muted>—</Muted>;
+  const profile = hardware.profile;
   const parts = [
-    ...(hardware.profile ? [<span key="profile" className="fleet-hw-profile">{hardware.profile.name}</span>] : []),
-    ...hardware.parts.map((part, index) => (
-      <span key={`part-${index}`} className="fleet-hw-part" data-source={part.height ? undefined : part.source} data-observed={part.height || OBSERVED_SOURCES.includes(part.source) ? '' : undefined}>{part.text}</span>
-    )),
+    ...(profile ? [
+      <span key="profile" className="fleet-hw-profile" data-mismatch={profile.mismatch ? '' : undefined} data-testid="fleet-plugin-server-hardware-profile">
+        {profile.mismatch && <TriangleAlert size={12} aria-hidden="true" className="fleet-hw-mismatch" />}
+        {profile.name}
+        <span className="sr-only">{profile.mismatch ? ` (${profile.mismatch})` : profile.expected ? ' (expected profile)' : ' (matching profile)'}</span>
+      </span>,
+    ] : []),
+    ...hardware.parts.map((part, index) => {
+      const observed = part.height || OBSERVED_SOURCES.includes(part.source);
+      return (
+        <span key={`part-${index}`} className="fleet-hw-part" data-source={part.height ? undefined : part.source} data-observed={observed ? '' : undefined}>
+          {part.text}
+          {!observed && <span className="sr-only"> ({sourceWords(part.source, profile?.name).toLowerCase()})</span>}
+        </span>
+      );
+    }),
   ];
   return (
     <Tooltip message={<span className="fleet-hw-title">{hardware.title}</span>} hidden={!hardware.title}>
-      <span className="fleet-hw-cell" aria-label={hardware.title ? `${hardware.line}. ${hardware.title.replaceAll('\n', '. ')}` : hardware.line} data-testid="fleet-plugin-server-hardware">
+      <span className="fleet-hw-cell" tabIndex={hardware.title ? 0 : undefined} data-testid="fleet-plugin-server-hardware">
         {parts.flatMap((part, index) => (index ? [<span key={`sep-${index}`} aria-hidden="true" className="fleet-hw-sep"> · </span>, part] : [part]))}
         {hardware.model && <span className="fleet-hw-model">{parts.length ? ' · ' : ''}{hardware.model}</span>}
       </span>
@@ -307,14 +321,19 @@ function HardwareCell({ row }: { row: ShownRow }) {
   );
 }
 
-// The offering that sells it; with none, the profile it is expected to satisfy, and why there is no offering in the tooltip.
+// The offering that sells it; with none, the profile it is expected to satisfy or matches, and why there is no offering in the tooltip.
 function OfferingCell({ row }: { row: ShownRow }) {
   const offering = row.facets?.offering?.label ?? row.pool;
   if (offering) return <Muted>{offering}</Muted>;
   const why = row.saleRecord === false ? NOT_CAPACITY_LABEL : 'No offering sells it';
-  if (row.hardwareView?.profile) {
-    const reason = `${why}. ${row.hardwareView.profile.expected ? sourceWords('profile', row.hardwareView.profile.name) : `Matches profile ${row.hardwareView.profile.name}`}.`;
-    return <Tooltip message={reason}><span aria-label={`${row.hardwareView.profile.name}: ${reason}`} data-testid="fleet-plugin-server-offering-profile"><Muted>{row.hardwareView.profile.name}</Muted></span></Tooltip>;
+  const profile = row.hardwareView?.profile;
+  if (profile) {
+    const reason = `${why}. ${profile.expected ? sourceWords('profile', profile.name) : `Matches profile ${profile.name}`}.`;
+    return (
+      <Tooltip message={reason}>
+        <span tabIndex={0} data-testid="fleet-plugin-server-offering-profile"><Muted>{profile.name}</Muted><span className="sr-only">: {reason}</span></span>
+      </Tooltip>
+    );
   }
   return <Muted>{row.saleRecord === false ? NOT_CAPACITY_LABEL : '—'}</Muted>;
 }
@@ -383,7 +402,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   {
     id: 'name',
     accessorKey: 'label', size: 180,
-    header: SERVER_LIST_WORDS.server,
+    header: () => <span data-pin="name">{SERVER_LIST_WORDS.server}</span>,
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
   { id: 'stage', size: 96, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
@@ -394,7 +413,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'reservedFor', size: 180, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
   { id: 'offering', size: 150, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <OfferingCell row={row.original} /> },
   ...(location ? [LOCATION_COLUMN] : []),
-  { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} wrap={wrap} /> },
+  { id: 'next', size: 210, header: () => <span data-pin="next">{SERVER_LIST_WORDS.next}</span>, cell: ({ row }) => <span data-pin="next"><NextStepCell row={row.original} wrap={wrap} /></span> },
 ];
 
 /** Columns that collapse when no row the table shows has a value for them. */
@@ -522,7 +541,7 @@ function GroupedServers({ groups, columns, selection, empty }: {
   }, [groups, open]);
   return (
     // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
-    <div data-testid="fleet-plugin-capacity-table" data-grouped="true">
+    <div className="fleet-server-pins" data-testid="fleet-plugin-capacity-table" data-grouped="true">
       <GroupedTable
         cellClassName="whitespace-normal px-2 py-1"
         columns={columns}
@@ -569,6 +588,7 @@ export function CapacityTable({
   sale,
   selection,
   omitColumns,
+  columnRows,
 }: {
   capacities: CapacityTableRow[];
   /** Opens Mark as capacity for a planned slot. */
@@ -595,16 +615,19 @@ export function CapacityTable({
   selection?: TableSelection;
   /** Columns a page leaves out by id, such as a site's page leaving out Operation. Keep it a stable array. */
   omitColumns?: readonly string[];
+  /** Every server the page lists before search and filters: which columns collapse is read from these, so filtering never changes the columns. */
+  columnRows?: CapacityTableRow[];
 }) {
   const colliding = useMemo(() => collidingLabels(capacities.map((capacity) => capacity.label)), [capacities]);
   const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
   const rows = useMemo<ShownRow[]>(() => capacities.map(shownOf), [capacities, shownOf]);
-  const location = spansLocations(capacities);
+  // Like the collapsing columns, Location is read from every listed server, so filtering never changes the columns.
+  const location = spansLocations(columnRows ?? capacities);
   const saleStart = sale?.start;
   const saleBlocked = sale?.blocked;
   const operations = useContext(OperationsContext);
   // A string, so the columns are rebuilt only when which ones collapse changes.
-  const collapsed = emptyColumns(capacities, operations).join(' ');
+  const collapsed = emptyColumns(columnRows ?? capacities, operations).join(' ');
   const withActions = useMemo<CapacityColumn[]>(
     () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
     [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
@@ -652,7 +675,7 @@ export function CapacityTable({
         defaultSort={[{ id: 'name', desc: false }]}
         className="space-y-2">
         {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
-        <ScrollFrame className={`fleet-table fleet-phone-columns overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table" data-select={selection ? '' : undefined}>
+        <ScrollFrame className={`fleet-table fleet-phone-columns fleet-server-pins overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table" data-select={selection ? '' : undefined}>
           {/* datum-ui's compact density, one step tighter: a server per 32 px line, as the reference lists. */}
           <DataTable.Content emptyMessage={empty} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
         </ScrollFrame>

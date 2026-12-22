@@ -256,6 +256,12 @@ describe('a site page', () => {
     // No Operation or Next step column on a site's page; Hardware stays, as it says what each server is.
     for (const name of [/^Operation$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
     expect(within(cards[1]).getByRole('columnheader', { name: /^Hardware$/i })).toBeInTheDocument();
+    // With no checkbox column, the Server name is the pinned first column.
+    const siteTable = within(cards[1]).getByTestId('fleet-plugin-capacity-table');
+    expect(siteTable).toHaveClass('fleet-server-pins');
+    expect(siteTable.querySelector('[role="checkbox"]')).toBeNull();
+    expect(within(siteTable).getByRole('columnheader', { name: 'Server' }).querySelector('[data-pin="name"]')).not.toBeNull();
+    expect(siteTable.querySelectorAll('tbody td [data-pin="name"]').length).toBeGreaterThan(0);
     // Other equipment carries no hint sentence.
     expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
     expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();

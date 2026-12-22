@@ -3,20 +3,41 @@
 /* Clear filters beside the toolbar is a 44 px touch target on a coarse pointer, as every Servers control is
    (capacity.css); datum-ui's link-size Button has no size for that. */
 @media (pointer:coarse) { .fleet-filter-clear { min-height:44px; } }
-/* The bulk selection column is a fixed 40 px and the Server name after it stays pinned beside it at every width,
-   so the name never scrolls away (physical-inventory.css pins the first column; this extends it past the checkbox). */
-.fleet-table[data-select] th:first-child,.fleet-table[data-select] td:first-child { width:40px; min-width:40px; max-width:40px; }
-.fleet-table[data-select] th:nth-child(2),.fleet-table[data-select] td:nth-child(2) { position:sticky; left:40px; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); }
-.fleet-table[data-select] thead th.sticky:nth-child(2) { z-index:11; background:var(--table-header-background, var(--card)); }
+/* Pinning, in every Servers table mode (paged with or without the checkbox column, and grouped): the checkbox
+   and the Server name stay on the left, and at wide widths Next step stays on the right, so the middle columns
+   scroll and the name and the action never do. Cells are found by what they hold (data-pin, the checkbox), not by
+   position, as the checkbox column comes and goes and the grouped table builds its own. */
+.fleet-server-pins th:has([role="checkbox"]),.fleet-server-pins td:has([role="checkbox"]) { position:sticky; left:0; z-index:1; width:40px; min-width:40px; max-width:40px; background:var(--card); }
+.fleet-server-pins th:has([data-pin="name"]),.fleet-server-pins td:has([data-pin="name"]) { position:sticky; left:0; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); }
+/* A planned slot's place after its name is cut to fit, so the pinned name never squeezes out the middle; the
+   whole place is its tooltip. */
+@media (min-width:641px) { .fleet-server-pins [data-testid="fleet-plugin-capacity-slot"] { display:inline-block; max-width:14rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; } }
+/* The grouped table sizes its columns exactly (table-fixed): its frame scrolls sideways, so the pins hold, and a
+   cell clips what does not fit instead of spilling into the next one. */
+.fleet-server-pins[data-grouped] div.rounded-md.border { overflow-x:auto; }
+.fleet-server-pins[data-grouped] td { overflow:hidden; }
+/* Each group's body clips its open and close animation with overflow:hidden, which would make it the box the pinned
+   cells stick to; clip hides the same overflow without becoming a scroll container, so they pin to the frame. */
+.fleet-server-pins [data-slot="grouped-table-group-content"] { overflow:clip !important; }
+.fleet-server-pins:has(td [role="checkbox"]) th:has([data-pin="name"]),.fleet-server-pins:has(td [role="checkbox"]) td:has([data-pin="name"]) { left:40px; }
+.fleet-server-pins thead th:has([data-pin="name"]),.fleet-server-pins thead th:has([role="checkbox"]),.fleet-server-pins thead th:has([data-pin="next"]) { z-index:11; background:var(--table-header-background, var(--card)); }
+@media (min-width:481px) {
+  .fleet-server-pins th:has([data-pin="next"]),.fleet-server-pins td:has([data-pin="next"]) { position:sticky; right:0; z-index:1; background:var(--card); box-shadow:inset 1px 0 var(--border); }
+  /* Next step is pinned at the right edge, so the edge fade would cover it: the pinned column's border marks the edge. */
+  .fleet-server-pins[data-scroll-more]::after { display:none; }
+}
 /* Health: the badge, then the reason's word cut to the column; the full reason is the word's tooltip. */
 .fleet-health-cell { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-width:0; }
-.fleet-health-why { display:inline-block; min-width:0; max-width:8rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; margin:0; line-height:1.25; }
+.fleet-health-why { display:inline-block; min-width:0; max-width:min(8rem, 100%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; margin:0; line-height:1.25; }
 @media (max-width:480px) { .fleet-health-why { display:none; } }
 /* Hardware: one line. What nobody observed (expected from a profile, declared for the model) is italic; the
    model's part number is muted and gives way first when the column is narrow. */
-.fleet-hw-cell { display:inline-block; max-width:17rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; font-size:.875rem; }
+.fleet-hw-cell { display:inline-block; max-width:min(15rem, 100%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; font-size:.875rem; }
 .fleet-hw-profile { font-weight:500; }
+.fleet-hw-profile[data-mismatch] { color:var(--warning-foreground, var(--foreground)); }
+.fleet-hw-mismatch { display:inline; margin-right:2px; vertical-align:-1px; color:var(--warning); }
 .fleet-hw-part:not([data-observed]) { font-style:italic; color:var(--muted-foreground); }
 .fleet-hw-part[data-source="model"] { text-decoration:underline dotted; text-underline-offset:3px; }
 .fleet-hw-sep,.fleet-hw-model { color:var(--muted-foreground); }
 .fleet-hw-title { white-space:pre-line; }
+.fleet-server-pins[data-grouped] [data-testid="fleet-plugin-server-where"] { display:block; overflow:hidden; text-overflow:ellipsis; }

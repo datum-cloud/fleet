@@ -10,10 +10,11 @@
 //   3. declared: the hardware model's own summary (DeviceType spec.hardware).
 //
 // Height is physical shape, not a claim about the server, so it always comes
-// from the placement or the model. Pure functions, so every branch is tested.
+// from the placement or the model. Servers group by the hardware value alone,
+// never by which source gave it. Pure functions, so every branch is tested.
 
 import type { Device, Hardware, MachineProfile, PhysicalRecord } from '../../../shared/fleet-api';
-import { quantityValue } from './profile-fit';
+import { fitsProfile, quantityValue } from './profile-fit';
 
 /** A hardware model's declared summary, DeviceType `spec.hardware`. Read defensively: older records lack it. */
 export interface DeclaredHardware {
@@ -36,6 +37,8 @@ export interface HardwarePart {
   detail?: string;
   /** The height: physical shape, not a claim about what is inside, so it carries no source cue. */
   height?: true;
+  /** Left off the line to keep it short (a GPU server's cores and memory); in the tooltip and search. */
+  hidden?: true;
 }
 
 export interface HardwareInput {
@@ -47,7 +50,7 @@ export interface HardwareInput {
   device?: Pick<Device, 'spec' | 'status'>;
   /** The profile the server is expected to satisfy, with its spec once read. */
   expected?: { name: string; spec?: MachineProfile['spec'] };
-  /** A profile the reported hardware fits, when none is expected. */
+  /** The one profile, among those the server's offerings sell, that the reported hardware fits. Only when none is expected. */
   matched?: string;
   /** The hardware model (DeviceType), for its declared summary and height. */
   type?: Pick<PhysicalRecord, 'spec'>;
@@ -58,17 +61,21 @@ export interface HardwareInput {
 }
 
 export interface HardwareSummary {
-  /** The profile named first: expected, or the one the reported hardware matches. */
-  profile?: { name: string; expected: boolean };
-  /** What sets the price, then the height, each with its source. */
+  /** The profile named first: expected, or the one the reported hardware matches. `mismatch` says why the reported hardware does not fit the expected one. */
+  profile?: { name: string; expected: boolean; mismatch?: string };
+  /** What the line shows: what sets the price, then the height, each with its source. */
   parts: HardwarePart[];
-  /** The part number, shown second and muted. */
+  /** Every value, the line's and the hidden ones, for the tooltip. */
+  all: HardwarePart[];
+  /** The part number, shown last and muted. */
   model?: string;
   /** The whole line as text: profile, parts and model. */
   line: string;
-  /** The tooltip and accessible name: every value with where it came from. */
+  /** The tooltip and accessible name: every value with where it came from, one line per source. */
   title: string;
-  /** What the server groups and filters under: its price-setting parts and its model. Absent when nothing is known. */
+  /** The values alone, for search: never the tooltip's wording about sources. */
+  search: string;
+  /** What the server groups and filters under: the hardware value alone. Absent when nothing is known. */
   group?: { key: string; label: string };
 }
 
@@ -121,51 +128,71 @@ export function declaredHardware(type: Pick<PhysicalRecord, 'spec'> | undefined)
   return Object.keys(declared).length ? declared : undefined;
 }
 
-const countText = (count: { exact?: number; min?: number; max?: number }) =>
-  count.exact !== undefined ? `${count.exact}` : count.min !== undefined ? `${count.min}+` : count.max !== undefined ? `≤${count.max}` : undefined;
-
-function gpuPart(input: HardwareInput, declared: DeclaredHardware | undefined): HardwarePart | undefined {
-  const gpus = input.reported?.gpus;
-  if (gpus?.length) {
-    const models = [...new Set(gpus.map((gpu) => (gpu.model ?? gpu.name).trim()).filter(Boolean))];
-    const what = models.length === 1 ? shortGpu(models[0]) : 'GPU';
-    return { text: `${gpus.length}× ${what}`, source: input.adopted ? 'adopted' : 'reported', detail: models.join(', ') || undefined };
-  }
-  const wanted = input.expected?.spec?.gpus;
-  const wantedCount = wanted && countText(wanted.count);
-  if (wanted && wantedCount && wantedCount !== '0') {
-    const what = wanted.models?.length === 1 ? shortGpu(wanted.models[0]) : wanted.vendor ? `${wanted.vendor} GPU` : 'GPU';
-    return { text: `${wantedCount}× ${what}`, source: 'profile', detail: wanted.models?.join(' / ') };
-  }
-  if (declared?.gpus) return { text: `${declared.gpus.count}× ${declared.gpus.model ? shortGpu(declared.gpus.model) : 'GPU'}`, source: 'model', detail: declared.gpus.model };
+/** A GPU count as a number, and as the line reads it: a profile's range reads "8+" and keys as 8. */
+function countOf(count: { exact?: number; min?: number; max?: number }): { value: number; text: string } | undefined {
+  if (count.exact !== undefined) return { value: count.exact, text: `${count.exact}` };
+  if (count.min !== undefined) return { value: count.min, text: `${count.min}+` };
+  if (count.max !== undefined) return { value: count.max, text: `≤${count.max}` };
   return undefined;
 }
 
-/** CPU sockets (or cores when sockets are not known), and cores beside sockets for a server with no GPUs. */
-function cpuParts(input: HardwareInput, declared: DeclaredHardware | undefined, withCores: boolean): HardwarePart[] {
+interface GpuValue { part: HardwarePart; count: number; models: string[] }
+
+/** GPUs as one name: the model when they share one, the vendor's GPU, else "GPU". A slot name never names a GPU. */
+function gpuWhat(models: string[], vendor?: string): string {
+  return models.length === 1 ? models[0] : vendor?.trim() ? `${vendor.trim()} GPU` : 'GPU';
+}
+
+function gpuValue(input: HardwareInput, declared: DeclaredHardware | undefined): GpuValue | undefined {
+  const gpus = input.reported?.gpus;
+  if (gpus?.length) {
+    const named = gpus.every((gpu) => gpu.model?.trim());
+    const models = named ? [...new Set(gpus.map((gpu) => shortGpu(gpu.model!)))].sort() : [];
+    const vendors = [...new Set(gpus.map((gpu) => gpu.vendor?.trim()).filter(Boolean))];
+    const full = [...new Set(gpus.map((gpu) => gpu.model?.trim()).filter(Boolean))].sort();
+    return { count: gpus.length, models, part: { text: `${gpus.length}× ${gpuWhat(models, vendors.length === 1 ? vendors[0] : undefined)}`, source: input.adopted ? 'adopted' : 'reported', ...(full.length && { detail: full.join(', ') }) } };
+  }
+  const wanted = input.expected?.spec?.gpus;
+  const count = wanted && countOf(wanted.count);
+  if (wanted && count && count.value > 0) {
+    const models = [...new Set((wanted.models ?? []).map(shortGpu))].sort();
+    return { count: count.value, models, part: { text: `${count.text}× ${models.length > 1 ? models.join(' / ') : gpuWhat(models, wanted.vendor)}`, source: 'profile', ...(wanted.models?.length && { detail: wanted.models.join(' / ') }) } };
+  }
+  if (declared?.gpus) {
+    const models = declared.gpus.model ? [shortGpu(declared.gpus.model)] : [];
+    return { count: declared.gpus.count, models, part: { text: `${declared.gpus.count}× ${gpuWhat(models)}`, source: 'model', ...(declared.gpus.model && { detail: declared.gpus.model }) } };
+  }
+  return undefined;
+}
+
+interface CpuValue { parts: HardwarePart[]; sockets?: number }
+
+/** CPU sockets, and cores; a GPU server keeps its cores off the line. */
+function cpuValue(input: HardwareInput, declared: DeclaredHardware | undefined, gpu: boolean): CpuValue {
   const reported = input.reported?.cpu;
   const processors = input.device?.status?.discovery?.inventory?.systems?.find((system) => system.processors)?.processors;
   const observed: { sockets?: number; cores?: number; threads?: number; model?: string; architecture?: string; source: HardwareSource } | undefined =
     reported && (reported.sockets || reported.cores) ? { ...reported, source: input.adopted ? 'adopted' : 'reported' }
       : processors && (processors.sockets || processors.cores) ? { ...processors, source: 'discovered' }
         : undefined;
-  // The tooltip's detail repeats the cores only where the line does not show them.
-  const detail = (cpu: { model?: string; cores?: number; threads?: number; architecture?: string }, cores: boolean) =>
-    [cpu.model?.trim(), cores && cpu.cores && `${cpu.cores} cores`, cpu.threads && `${cpu.threads} threads`, cpu.architecture].filter(Boolean).join(', ') || undefined;
+  const detail = (cpu: { model?: string; threads?: number; architecture?: string }) =>
+    [cpu.model?.trim(), cpu.threads && `${cpu.threads} threads`, cpu.architecture].filter(Boolean).join(', ') || undefined;
   if (observed) {
     const parts: HardwarePart[] = [];
-    const coresShown = !!observed.cores && (withCores || !observed.sockets);
-    if (observed.sockets) parts.push({ text: `${observed.sockets}× CPU`, source: observed.source, detail: detail(observed, !coresShown) });
-    if (coresShown) parts.push({ text: `${observed.cores} cores`, source: observed.source, ...(!observed.sockets && { detail: detail(observed, false) }) });
-    return parts;
+    const extra = detail(observed);
+    if (observed.sockets) parts.push({ text: `${observed.sockets}× CPU`, source: observed.source, ...(extra && { detail: extra }) });
+    if (observed.cores) parts.push({ text: `${observed.cores} cores`, source: observed.source, ...(!observed.sockets && extra && { detail: extra }), ...(gpu && observed.sockets && { hidden: true as const }) });
+    return { parts, ...(observed.sockets && { sockets: observed.sockets }) };
   }
   const cores = input.expected?.spec?.cpu?.cores;
-  const expected = typeof cores === 'number' && cores > 0 ? { text: `${cores} cores`, source: 'profile' as const, detail: input.expected?.spec?.cpu.architecture } : undefined;
-  if (declared?.cpuSockets) return [{ text: `${declared.cpuSockets}× CPU`, source: 'model' }, ...(expected && withCores ? [expected] : [])];
-  return expected ? [expected] : [];
+  const architecture = input.expected?.spec?.cpu?.architecture;
+  const expected: HardwarePart | undefined = typeof cores === 'number' && cores > 0 ? { text: `${cores} cores`, source: 'profile', ...(architecture && { detail: architecture }) } : undefined;
+  if (declared?.cpuSockets) return { sockets: declared.cpuSockets, parts: [{ text: `${declared.cpuSockets}× CPU`, source: 'model' }, ...(expected ? [{ ...expected, ...(gpu && { hidden: true as const }) }] : [])] };
+  return { parts: expected ? [expected] : [] };
 }
 
-function memoryPart(input: HardwareInput): HardwarePart | undefined {
+/** Installed memory as text and bytes; a GPU server keeps it off the line. */
+function memoryValue(input: HardwareInput): HardwarePart | undefined {
   const reported = memoryText(input.reported?.memory?.capacity);
   if (reported) return { text: reported, source: input.adopted ? 'adopted' : 'reported' };
   const mib = input.device?.status?.discovery?.inventory?.systems?.find((system) => system.memoryMiB)?.memoryMiB;
@@ -181,43 +208,59 @@ function heightOf(input: HardwareInput): number | undefined {
   return height && height > 0 ? height : undefined;
 }
 
+const SOURCE_ORDER: HardwareSource[] = ['reported', 'adopted', 'discovered', 'profile', 'model'];
+
 /**
  * The server's hardware in one line, with where each value came from. A part
  * is taken from the best source that has it, so a server whose BMC reports
- * its CPUs but not its GPUs still shows the GPUs its profile or model says.
+ * its CPUs but not its GPUs still shows the GPUs its profile or model says,
+ * marked as expected or declared, never as reported.
  */
 export function hardwareSummary(input: HardwareInput): HardwareSummary {
   const declared = declaredHardware(input.type);
-  const gpu = gpuPart(input, declared);
-  const cpu = cpuParts(input, declared, !gpu);
-  const memory = gpu ? undefined : memoryPart(input);
-  const priced = [gpu, ...cpu, memory].filter((part): part is HardwarePart => !!part);
+  const gpu = gpuValue(input, declared);
+  const cpu = cpuValue(input, declared, !!gpu);
+  const memoryPart = memoryValue(input);
+  const memory = memoryPart && (gpu ? { ...memoryPart, hidden: true as const } : memoryPart);
+  const priced = [gpu?.part, ...cpu.parts, memory].filter((part): part is HardwarePart => !!part);
   // The family says what the model is only when nothing else does.
-  if (!priced.length && declared?.family) priced.push({ text: declared.family, source: 'model' });
+  const familyLeads = !priced.length && !!declared?.family;
+  if (familyLeads) priced.push({ text: declared!.family!, source: 'model' });
   const height = heightOf(input);
-  const parts = [...priced, ...(height ? [{ text: `${height}U`, source: 'model' as const, height: true as const }] : [])];
-  const profile = input.expected ? { name: input.expected.name, expected: true } : input.matched ? { name: input.matched, expected: false } : undefined;
+  const heightPart: HardwarePart | undefined = height ? { text: `${height}U`, source: 'model', height: true } : undefined;
+  const all = [...priced, ...(heightPart ? [heightPart] : [])];
+  const parts = all.filter((part) => !part.hidden);
+  // The reported hardware is what the allocator matches against the expected profile: say when it does not fit.
+  const mismatch = input.expected?.spec && input.reported && (input.reported.cpu || input.reported.memory) && !fitsProfile(input.expected.spec, input.reported)
+    ? `The ${input.adopted ? 'declared' : 'reported'} hardware does not fit profile ${input.expected.name}.` : undefined;
+  const profile = input.expected ? { name: input.expected.name, expected: true, ...(mismatch && { mismatch }) } : input.matched ? { name: input.matched, expected: false } : undefined;
   const model = input.model?.label || undefined;
   const line = [profile?.name, ...parts.map((part) => part.text), model].filter(Boolean).join(' · ');
-  // The tooltip: one line per source, best first, then the model.
+  // The tooltip: the profile, one line per source with every value it gave, best first, then the model.
   const bySource = new Map<HardwareSource, string[]>();
   for (const part of priced) bySource.set(part.source, [...(bySource.get(part.source) ?? []), part.detail ? `${part.text} (${part.detail})` : part.text]);
-  const order: HardwareSource[] = ['reported', 'adopted', 'discovered', 'profile', 'model'];
   const title = [
-    profile && !profile.expected && `Matches profile ${profile.name}`,
-    profile?.expected && !bySource.has('profile') && `Expected profile ${profile.name}`,
-    ...order.flatMap((source) => (bySource.has(source) ? [`${sourceWords(source, profile?.name)}: ${bySource.get(source)!.join(' · ')}`] : [])),
+    profile && (profile.expected ? `Expected profile ${profile.name}` : `Matches profile ${profile.name}`),
+    profile?.mismatch,
+    ...SOURCE_ORDER.flatMap((source) => (bySource.has(source) ? [`${sourceWords(source, profile?.name)}: ${bySource.get(source)!.join(' · ')}`] : [])),
     (model || height) && ['Model', model, height && `${height}U`].filter(Boolean).join(' '),
-    declared?.family && priced[0]?.text !== declared.family && `Family ${declared.family}`,
+    declared?.family && !familyLeads && `Family ${declared.family}`,
   ].filter(Boolean).join('\n');
-  const groupParts = gpu ? [gpu.text] : priced.map((part) => part.text);
-  const groupLabel = [...groupParts, model].filter(Boolean).join(' · ');
+  const search = [profile?.name, ...all.flatMap((part) => [part.text, part.detail]), model, declared?.family].filter(Boolean).join(' ');
+  // The group is the hardware value alone: GPU count, models and height for a GPU server; sockets, memory and height otherwise.
+  const groupParts = gpu
+    ? [`${gpu.count}× ${gpu.models.length ? gpu.models.join(' / ') : 'GPU'}`, heightPart?.text]
+    : [cpu.sockets && `${cpu.sockets}× CPU`, memory?.text, heightPart?.text];
+  const shown = groupParts.filter((part): part is string => !!part);
+  const keyed = gpu || cpu.sockets || memory;
   return {
     ...(profile && { profile }),
     parts,
+    all,
     ...(model && { model }),
     line,
     title,
-    ...(groupLabel && { group: { key: `${groupParts.join(' · ')}|${input.model?.name ?? ''}`, label: groupLabel } }),
+    search,
+    ...(keyed && { group: { key: gpu ? `gpu|${gpu.count}|${gpu.models.join(',').toLowerCase()}|${height ?? ''}` : `cpu|${cpu.sockets ?? ''}|${memory?.text ?? ''}|${height ?? ''}`, label: shown.join(' · ') } }),
   };
 }
