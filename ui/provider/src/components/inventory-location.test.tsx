@@ -158,6 +158,10 @@ it('names a reported Device known only by ID with its model, and a slot two Devi
   const front = screen.getByRole('list', { name: 'front recorded placements' });
   expect(within(front).getByRole('link', { name: /^Review old-host\.rack-01\.example · U12/ })).toBeInTheDocument();
   expect(within(front).queryByRole('link', { name: /k9n4r6t8wb/ })).not.toBeInTheDocument();
+  // The equipment table says why that row names no active Device: both Devices count, not only the one left on the slot.
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
+  const row = within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'k9n4r6t8wb' }).closest('tr')!;
+  expect(within(row).getByTitle('Multiple devices recorded; the active device is unknown')).toHaveTextContent('· 2 devices');
 });
 it('links a slot the elevation names by its Device to that Device when there is no rack-page selection', () => {
   const base = fixturePhysicalDevices[0];
