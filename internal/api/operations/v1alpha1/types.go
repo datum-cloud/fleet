@@ -373,6 +373,12 @@ type DeviceInstallationSpec struct {
 	// the requester, reads and seals it. An installation sets at most one of
 	// Bootstrap and BootstrapSecretRef.
 	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
+	// PublicUserData is cloud-init user-data for the installed OS, 1 to
+	// 8192 characters. It holds public data only, such as SSH public keys:
+	// anyone who can read the installation can read it. Only an allocation's
+	// HTTPS installation sets it, and never beside Bootstrap or
+	// BootstrapSecretRef.
+	PublicUserData string `json:"publicUserData,omitempty"`
 	// Hostname is the installed OS's default hostname, which bootstrap data
 	// can override. An allocation's installation carries its Machine's name,
 	// or none when that name is not a valid hostname. A staff installation

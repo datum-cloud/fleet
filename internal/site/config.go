@@ -74,6 +74,12 @@ func (r Report) ReleaseWipe(context.Context, string, *inventory.Device) (custody
 	return custody.WipeCapability{}, nil
 }
 
+// PublicUserData reports that installs carry no public user-data: whether they
+// do reaches the coordinator only through the cell's report handoff.
+func (r Report) PublicUserData(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
+
 func (r Report) Serving(device *inventory.Device) []string {
 	if _, ok := r.Targets[device.Namespace+"/"+device.Name]; ok {
 		return []string{r.Site}

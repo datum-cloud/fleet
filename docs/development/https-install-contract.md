@@ -51,7 +51,8 @@ Only that window can then accept the report. The confirmation can be replayed
 without repeating a power action. A legacy verified or closed journal without
 that phase cannot prove a customer installation.
 This path accepts plain UEFI network boot without a boot-network attachment
-or bootstrap payload. Generic provider installations without `httpsInstall`
+or bootstrap payload. It can carry
+[public user-data](#public-user-data) in the spec. Generic provider installations without `httpsInstall`
 retain their previous evidence contract and cannot run on this HTTPS worker.
 
 ## The request
@@ -149,7 +150,9 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
 | The Device is `Decommissioning` | `DeviceNotActive` |
-| `spec.httpsInstall` set; bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| `spec.httpsInstall` set; a sealed payload in `spec.bootstrap`; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| `spec.publicUserData` set, which only an allocation's install takes | `BootstrapUnsupported` |
+| The spec is over 16 KiB (16384 bytes) as JSON, the most a site takes | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 
@@ -226,9 +229,10 @@ the operation's `status`, which a status writer could change. Evidence of
 `{}` fails for lack of `firstBoot`, and evidence of `null` is refused for
 every kind that records evidence.
 
-The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 8 KiB in all, no unknown field. No CRD changes:
-the status `evidence` field already preserves unknown fields.
+The evidence also keeps its existing bounds: at most 10 steps, 8 KiB in all, no
+unknown field, and no `installerVerifiedBootstrap` unless the install carries
+bootstrap data. One that does succeeds only with the admitted data's digest
+there. No CRD changes: the status `evidence` field already preserves unknown fields.
 
 An install that overwrote stale LVM or md members also records them in the
 evidence as `overwrittenMembers`, each with `device`, `type`, `uuid`, an
@@ -501,7 +505,9 @@ What uses them so far:
   digest at window open. The installer checks it again before the
   download, decodes the payload's `userData`, writes it as the seed's
   `user-data`, reads it back from a read-only mount, and posts the digest
-  on `written`. No worker sends it yet.
+  on `written`. The worker sends it for a staff installation that names a
+  [bootstrap Secret](device-custody.md#naming-a-bootstrap-secret), and for a
+  customer installation with [public user-data](#public-user-data).
 
 Every installation's seed changed with `hostname`:
 
@@ -554,6 +560,46 @@ Two constraints bind the later steps:
   }
 }
 ```
+
+### Public user-data
+
+`spec.publicUserData` is cloud-init text, 1 to 8192 characters, that an
+allocation's HTTPS install writes to the installed OS's seed. It holds public
+data only, such as SSH public keys: it is plain text in the installation, in
+the site's assignment and in the site's handoff. Fleet does not check that it
+is public. Nothing sets it yet, and an `Installation` has no field for it.
+
+The coordinator and the site each derive the same three values from the
+admitted operation, with `sealed.PublicUserData`, so no Secret and no
+`SealedPayload` is involved:
+
+| Value | Derivation |
+|---|---|
+| `data` | `{"userData": <text>}` in the sealed store's encoding |
+| `salt` | The 32 raw bytes of SHA-256 of `fleet-public-user-data/` followed by the operation's name |
+| `digest` | `sha256:` and the hex of `sha256(salt \|\| data)`, as for every bootstrap payload |
+
+Custody also records the digest in the admission snapshot, as
+`bootstrapDigest`, with `bootstrapDigestKey` set to `00000000` because no key
+made it. The site refuses the install with `BootstrapUnsupported`,
+before it reads a BMC credential or touches the server, when:
+
+- the text is set and the snapshot does not have exactly that record;
+- the snapshot has a digest and the text is not set.
+
+The second rule is older than the field. A site build that predates public
+user-data does not see the text, but it sees the digest and refuses the job. So
+it never erases the disk and installs without the data.
+
+The worker sends the three values as the config's `bootstrap`. The endpoint and the
+installer treat them as any other bootstrap data. The worker boots the disk
+only when the installer's `written` status carries the digest; otherwise the
+install fails `BootstrapUnverified`. A resumed worker derives the same values
+again.
+
+The site reports `publicUserData: true` only while its HTTPS install worker is
+registered and its HTTPS boot settings let it run. Custody's checks are in
+[device custody](device-custody.md#public-user-data).
 
 A `failed` status for `target-disk-member`, `fs-uuid-collision` or
 `part-uuid-collision` may name the device behind it. For a filesystem the

@@ -97,6 +97,11 @@ type WipeReport struct {
 	ReleaseWipe *custody.WipeCapability `json:"releaseWipe,omitempty"`
 }
 
+// UserDataReport says whether the site's installs carry public user-data.
+type UserDataReport struct {
+	PublicUserData bool `json:"publicUserData"`
+}
+
 // Handler serves the site API behind a bearer token. methods is the site's
 // enrollment of delivery methods, in its order of preference, and relay is
 // the endpoint where a management session's client reaches the site's
@@ -119,6 +124,9 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 			}
 		}
 		write(w, report)
+	})
+	mux.HandleFunc("GET /v1/public-user-data", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, UserDataReport{PublicUserData: dispatcher != nil && dispatcher.Runner != nil && dispatcher.Runner.CarriesPublicUserData()})
 	})
 	mux.HandleFunc("PUT /v1/assignments", func(w http.ResponseWriter, r *http.Request) {
 		var delivery Delivery

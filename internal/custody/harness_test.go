@@ -84,6 +84,21 @@ type fakeSites struct {
 	unknown bool
 	// placing makes a Device that no site serves wait for one.
 	placing bool
+	// userData, keyed "<site>/<device>", replaces a site's answer about
+	// public user-data, which defaults to carrying it.
+	userData map[string]userDataAnswer
+}
+
+type userDataAnswer struct {
+	carries bool
+	err     error
+}
+
+// answerUserData sets what a site says about public user-data for a Device.
+func (s *fakeSites) answerUserData(site, device string, carries bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.userData[site+"/"+device] = userDataAnswer{carries: carries, err: err}
 }
 
 func (s *fakeSites) Unplaced(device *inventory.Device) bool {
@@ -112,7 +127,7 @@ func (s *fakeSites) CarriesPayloads(device *inventory.Device) bool {
 }
 
 func newFakeSites() *fakeSites {
-	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}, noPayloads: map[string]bool{}}
+	return &fakeSites{serving: map[string][]string{}, fences: map[string]int64{}, seen: map[string]int64{}, noPayloads: map[string]bool{}, userData: map[string]userDataAnswer{}}
 }
 
 func (s *fakeSites) Serving(device *inventory.Device) []string {
@@ -127,6 +142,17 @@ func (s *fakeSites) Serving(device *inventory.Device) []string {
 // ReleaseWipe reports a site that overwrites any drive.
 func (s *fakeSites) ReleaseWipe(context.Context, string, *inventory.Device) (WipeCapability, error) {
 	return testWipe, nil
+}
+
+// PublicUserData reports that the site's installs carry public user-data,
+// unless an answer was set for the site and Device.
+func (s *fakeSites) PublicUserData(_ context.Context, site string, device *inventory.Device) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if answer, set := s.userData[site+"/"+device.Name]; set {
+		return answer.carries, answer.err
+	}
+	return true, nil
 }
 
 // Fence reports the stored fence as seen, unless a seen fence was set for

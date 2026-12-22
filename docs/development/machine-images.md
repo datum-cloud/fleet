@@ -217,7 +217,10 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
   Where that webhook does not run, the manager fails it with
   `BootstrapUnsupported`. Neither reads the Secret, whatever
   `--bootstrap-payloads` is set to. That flag covers staff installations. The
-  sealed store above is reached only through the standalone smoke.
+  sealed store above is reached only through the standalone smoke. A
+  `DeviceInstallation` can also carry
+  [public user-data](device-custody.md#public-user-data), such as SSH public
+  keys, in plain text. No customer field sets it yet.
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.

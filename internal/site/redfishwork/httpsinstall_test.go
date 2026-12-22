@@ -834,7 +834,7 @@ func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvid
 			t.Fatal(err)
 		}
 		admitted, finished := metav1.NewTime(r.work.AdmittedAt.Truncate(time.Second)), metav1.Now()
-		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: r.work.Operation.Name}, Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
 		kind := custody.DeviceInstallationKind()
 		canonical, err := kind.Evidence(operation, result.Evidence)
 		if err != nil {

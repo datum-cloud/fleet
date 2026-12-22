@@ -659,7 +659,9 @@ allocator selects again. An `Active` allocation that lost custody is not repaire
 
 Installation admission creates a `DeviceInstallation` named from the allocation
 and the Installation UID. The Installation's predecessor must be the Machine's
-current installation, and bootstrap data goes through the sealed store. An
+current installation, and bootstrap data from a Secret goes through the sealed
+store. [Public user-data](device-custody.md#public-user-data) stays in the
+operation. An
 Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
 conditions, for a condition that clears by itself: its MachineImage does not exist
 yet or is being deleted (`ImageNotFound`), the image's publication record is not

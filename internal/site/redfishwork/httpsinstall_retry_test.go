@@ -2,6 +2,7 @@ package redfishwork
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/sealed"
 )
 
 // customer turns the run into an allocation's install, whose disk boot the
@@ -27,6 +29,10 @@ func (r *installRun) customer(t *testing.T) {
 	r.work.Operation.Name = custody.InstallationName(allocation, requestUID)
 	r.work.Deadline = r.work.AdmittedAt.Add(custody.ServiceInstallationDeadline)
 	r.work.Snapshot.Extra[custody.SnapshotInstallationUID] = requestUID
+	if spec.PublicUserData != "" {
+		// The digest custody records at admission.
+		maps.Copy(r.work.Snapshot.Extra, sealed.PublicUserDataSnapshot(r.work.Operation.Name, spec.PublicUserData))
+	}
 	r.bmc.lab.operation = r.work.Key()
 	r.bmc.key = httpsboot.WindowKey(r.work.Key())
 }

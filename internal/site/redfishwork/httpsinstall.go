@@ -432,9 +432,12 @@ type installPlan struct {
 	systemUUID    string
 	bootMAC       string
 	hostname      string
-	// bootstrap is the digest custody recorded for an installation that
-	// names a bootstrap Secret, and empty for one that names none.
-	bootstrap         string
+	// bootstrap is the digest the installer must verify on disk: the one
+	// custody recorded for an installation that names a bootstrap Secret or
+	// sets public user-data. It is empty for one with neither.
+	bootstrap string
+	// publicUserData is the installation's public user-data, or empty.
+	publicUserData    string
 	recordOverwritten bool
 	absentPartners    bool
 	// recordPartnerAbsent is whether the coordinator that admitted the
@@ -489,7 +492,7 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 	if allocation != nil && spec.OverwriteMembersWithAbsentPartners {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonServiceInstallInputs, Message: "only a staff installation overwrites members whose partners are absent"}
 	}
-	if spec.Bootstrap != nil || (allocation != nil && (spec.BootstrapSecretRef != nil || work.Bootstrap() != nil || sealed.RecordFromSnapshot(&work.Snapshot) != nil)) {
+	if spec.Bootstrap != nil || (allocation != nil && work.Bootstrap() != nil) {
 		return installPlan{}, &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "this HTTPS installation does not support the supplied bootstrap data"}
 	}
 	bootstrap, refusal := installBootstrap(work, spec)
@@ -515,15 +518,22 @@ func (k HTTPSInstall) plan(work *site.Work) (installPlan, *custody.Refusal) {
 		return installPlan{}, unsupported("the admission snapshot's boot MAC differs from the allocation pin")
 	}
 	return installPlan{pinnedBootMAC: allocation != nil, key: httpsboot.WindowKey(work.Key()), serial: serial, imageURL: imageURL, imageDigest: imageDigest,
-		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec), bootstrap: bootstrap,
+		systemUUID: strings.ToLower(work.Snapshot.SystemUUID), bootMAC: bootMAC, hostname: installHostname(spec), bootstrap: bootstrap, publicUserData: spec.PublicUserData,
 		recordOverwritten: work.Snapshot.Extra[custody.SnapshotInstallOverwritten] == custody.InstallOverwrittenAccepted, absentPartners: spec.OverwriteMembersWithAbsentPartners,
 		recordPartnerAbsent: work.Snapshot.Extra[custody.SnapshotInstallPartnerAbsent] == custody.InstallPartnerAbsentAccepted}, nil
 }
 
-// installBootstrap is the admitted bootstrap digest of an installation that
-// names a bootstrap Secret: the one custody recorded, which the payload the
-// site holds must match. It is empty for an installation that names none.
+// installBootstrap is the admitted bootstrap digest of an installation: the one
+// custody recorded. For an installation that names a bootstrap Secret, the
+// payload the site holds must match it. For one that sets public user-data, the
+// admitted inputs must. It is empty for an installation with neither.
 func installBootstrap(work *site.Work, spec ops.DeviceInstallationSpec) (string, *custody.Refusal) {
+	if spec.Authority.AllocationRef != nil {
+		return allocationBootstrap(work.Assignment, spec)
+	}
+	if spec.PublicUserData != "" {
+		return "", &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "only an allocation's HTTPS installation carries public user-data"}
+	}
 	if spec.BootstrapSecretRef == nil {
 		return "", nil
 	}
@@ -537,10 +547,40 @@ func installBootstrap(work *site.Work, spec ops.DeviceInstallationSpec) (string,
 	return record.Digest, nil
 }
 
-// bootstrapConfig is the bootstrap data the window open carries, read from
-// the payload the site holds for this run. It is never stored with the
-// window's record.
-func bootstrapConfig(work *site.Work) *httpsboot.BootstrapConfig {
+// allocationBootstrap is the admitted bootstrap digest of an allocation's
+// installation. Public user-data is the only bootstrap data it may carry, and
+// custody records that data's digest, and no Secret, in the snapshot. A record
+// without the data is refused, and so is the data without exactly its record.
+func allocationBootstrap(assignment site.Assignment, spec ops.DeviceInstallationSpec) (string, *custody.Refusal) {
+	refuse := func(message string) (string, *custody.Refusal) {
+		return "", &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: message}
+	}
+	record := sealed.RecordFromSnapshot(&assignment.Snapshot)
+	if spec.Bootstrap != nil || spec.BootstrapSecretRef != nil || (record != nil && spec.PublicUserData == "") {
+		return refuse("allocation-authorized HTTPS installation supports no bootstrap data but public user-data")
+	}
+	if spec.PublicUserData == "" {
+		return "", nil
+	}
+	_, _, digest := sealed.PublicUserData(assignment.Operation.Name, spec.PublicUserData)
+	switch {
+	case record == nil:
+		return refuse("the admission snapshot records no digest of the public user-data")
+	case *record != (ops.ResolvedBootstrap{Digest: digest, DigestKey: sealed.PublicUserDataDigestKey}):
+		return refuse("the admission snapshot's bootstrap record is not the public user-data's")
+	}
+	return digest, nil
+}
+
+// bootstrapConfig is the bootstrap data the window open carries: the plan's
+// public user-data, or the payload the site holds for this run. It is never
+// stored with the window's record. A resumed worker derives the same bytes, so
+// its open is the same request.
+func bootstrapConfig(work *site.Work, plan installPlan) *httpsboot.BootstrapConfig {
+	if plan.publicUserData != "" {
+		salt, data, digest := sealed.PublicUserData(work.Operation.Name, plan.publicUserData)
+		return &httpsboot.BootstrapConfig{Digest: digest, Salt: salt, Data: data}
+	}
 	payload := work.Bootstrap()
 	if payload == nil {
 		return nil
@@ -564,6 +604,13 @@ func installHostname(spec ops.DeviceInstallationSpec) string {
 	return name
 }
 
+var _ site.PublicUserDataCarrier = HTTPSInstall{}
+
+// CarriesPublicUserData reports whether the worker runs installs, with its
+// HTTPS boot settings complete and usable. Every install it runs carries the
+// installation's public user-data.
+func (k HTTPSInstall) CarriesPublicUserData() bool { return wipeBoots(&k) == nil }
+
 func (k HTTPSInstall) refusal() string {
 	if k.Refuse != "" && k.RefuseRootRemoval != "" {
 		return k.Refuse + "; " + k.RefuseRootRemoval
@@ -581,8 +628,9 @@ func (k HTTPSInstall) CheckInputs(assignment site.Assignment) *custody.Refusal {
 	if err := json.Unmarshal(assignment.Inputs, &spec); err != nil {
 		return &custody.Refusal{Reason: ReasonInputs, Message: "the admitted inputs are not a DeviceInstallation spec"}
 	}
-	if spec.Authority.AllocationRef != nil && (spec.Bootstrap != nil || spec.BootstrapSecretRef != nil || sealed.RecordFromSnapshot(&assignment.Snapshot) != nil) {
-		return &custody.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: "allocation-authorized HTTPS installation does not support bootstrap data"}
+	if spec.Authority.AllocationRef != nil {
+		_, refusal := allocationBootstrap(assignment, spec)
+		return refusal
 	}
 	return nil
 }
@@ -1467,7 +1515,7 @@ func (k HTTPSInstall) window(ctx context.Context, work *site.Work, plan installP
 		}
 		return ""
 	}
-	return k.openWindow(ctx, work, plan.key, record, request, refused, bootstrapConfig(work))
+	return k.openWindow(ctx, work, plan.key, record, request, refused, bootstrapConfig(work, plan))
 }
 
 // openWindow is window for the request a kind renders from the time, the
@@ -2184,7 +2232,7 @@ func bootFetched(status httpsboot.WindowStatus) bool {
 }
 
 // verifiedBootstrap gates the disk boot of an installation that names a
-// bootstrap Secret: the installer's written status must carry exactly the
+// bootstrap Secret or sets public user-data: the installer's written status must carry exactly the
 // admitted digest. It returns the written status it read. A resumed
 // worker that already intended the disk boot checked it before, and its
 // journaled disk boot holds the digest.

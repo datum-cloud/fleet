@@ -134,6 +134,12 @@ func (s simulatorOffer) ReleaseWipe(context.Context, string, *inventory.Device) 
 	return simwork.Wipe{}.WipeCapability(), nil
 }
 
+// PublicUserData reports that the simulator site carries none: its installer
+// ignores the field.
+func (s simulatorOffer) PublicUserData(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
+
 func (s simulatorOffer) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {
 	return custody.NetworkBootOnly, true, nil
 }

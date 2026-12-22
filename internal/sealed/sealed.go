@@ -119,6 +119,38 @@ func Digest(salt, data []byte) string {
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
+// publicUserDataSalt separates the salt of public user-data from every other
+// use of an operation's name.
+const publicUserDataSalt = "fleet-public-user-data/"
+
+// PublicUserData is the salt, data and digest of an operation's public
+// user-data, in the encoding the installer takes. The coordinator and the site
+// each derive them from the admitted operation, so neither delivers a payload.
+// The salt is derived from the operation's name and hides nothing: the text is
+// public.
+func PublicUserData(operation, text string) (salt, data []byte, digest string) {
+	sum := sha256.Sum256([]byte(publicUserDataSalt + operation))
+	// Encoding a struct of strings cannot fail.
+	data, _ = json.Marshal(Payload{UserData: text})
+	return sum[:], data, Digest(sum[:], data)
+}
+
+// PublicUserDataDigestKey is the digest key ID custody records for public
+// user-data. No key made this digest. An older manager copies the value to
+// status.resolvedBootstrap.digestKey, which the CRD requires to be 8 hex
+// characters. Without it that manager could write no status for the
+// installation, and so could not end it.
+const PublicUserDataDigestKey = "00000000"
+
+// PublicUserDataSnapshot returns the fields custody records for an operation's
+// public user-data. The digest is in the field of a bootstrap Secret's, on
+// purpose: a site build that predates public user-data ignores the text, but
+// it refuses an allocation's installation whose snapshot has that field.
+func PublicUserDataSnapshot(operation, text string) map[string]string {
+	_, _, digest := PublicUserData(operation, text)
+	return map[string]string{SnapshotDigest: digest, SnapshotDigestKey: PublicUserDataDigestKey}
+}
+
 // Name is the only name a payload may have: its operation and its digest.
 // A retry that reads changed data writes a new name, never new contents
 // under an old one.

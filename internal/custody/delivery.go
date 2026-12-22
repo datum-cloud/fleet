@@ -212,6 +212,26 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 	return ops.DeliveryInput{}, false
 }
 
+// PublicUserDataCarried reports whether every site serving the Device reports
+// that its installs carry public user-data. No Sites at all, or no site serving
+// the Device, reports false: nothing then says that the installer honours the
+// field, and one that does not would drop the data and still install.
+func PublicUserDataCarried(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	if sites == nil || device == nil {
+		return false, nil
+	}
+	serving := sites.Serving(device)
+	if len(serving) == 0 {
+		return false, nil
+	}
+	for _, site := range serving {
+		if carries, err := sites.PublicUserData(ctx, site, device); err != nil || !carries {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // Offered returns the methods every site serving the Device declares, in
 // the first site's order, and whether every serving site reported a current
 // declaration. A Device no site serves is offered nothing, unless a site can
