@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PhysicalInventory } from './physical-inventory';
+import { RackOverview } from './inventory-location';
 import { toInventory } from '../inventory';
 import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords } from '../lib/fixtures';
 
@@ -157,4 +158,11 @@ it('names a reported Device known only by ID with its model, and a slot two Devi
   const front = screen.getByRole('list', { name: 'front recorded placements' });
   expect(within(front).getByRole('link', { name: /^Review old-host\.rack-01\.example · U12/ })).toBeInTheDocument();
   expect(within(front).queryByRole('link', { name: /k9n4r6t8wb/ })).not.toBeInTheDocument();
+});
+it('links a slot the elevation names by its Device to that Device when there is no rack-page selection', () => {
+  const base = fixturePhysicalDevices[0];
+  const device = { ...base, metadata: { ...base.metadata, name: 'k7m2x9q4ab' }, spec: { ...base.spec, displayName: undefined, identity: { ...base.spec.identity, model: 'EX-1U-C' } } };
+  render(<MemoryRouter><RackOverview rack={rack} inventory={toInventory([fixturePhysicalClaims[0]], [device], [rack])} /></MemoryRouter>);
+  const link = within(screen.getByRole('list', { name: 'front recorded placements' })).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab/ });
+  expect(link).toHaveAttribute('href', expect.stringContaining('kind=Device&record=k7m2x9q4ab'));
 });

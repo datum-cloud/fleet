@@ -8,7 +8,7 @@ import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import { deviceConnections, portTiles, type LinkState } from '../lib/device-connections';
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
-import { equipmentGeometry, equipmentLabel, type EquipmentPlacement } from '../lib/device-placement';
+import { equipmentGeometry, equipmentLabel, placementDevice, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
@@ -75,7 +75,7 @@ export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment
   const devicesDenied = !!inventory.issues?.Device;
   const sorted = rack ? [...slots].sort((a, b) => rowOrder(b, rack, inventory) - rowOrder(a, rack, inventory)) : [...slots].sort((a, b) => equipmentLabel(a).localeCompare(equipmentLabel(b)));
   const rows = sorted.map(slot => {
-    const device = !devicesDenied && slot.devices.length === 1 ? slot.devices[0] : undefined;
+    const device = devicesDenied ? undefined : placementDevice(slot);
     const depth = equipmentDepth(slot, inventory);
     return {
       slot, device,
