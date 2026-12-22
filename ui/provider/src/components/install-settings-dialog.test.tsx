@@ -17,7 +17,7 @@ const allocation = (over: object = {}, phase = 'Active') => ({
 
 const REFUSAL = 'admission webhook "creator.example.test" denied the request: the server is not Active';
 
-interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean; others?: object[]; devicePatch?: number; error?: string }
+interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean; others?: object[]; devicePatch?: number; error?: string; allocationsStatus?: number }
 
 function stub(api: Api = {}) {
   let version = 7;
@@ -47,7 +47,7 @@ function stub(api: Api = {}) {
       ...api.device,
     });
     if (url.includes('/devicecustodies/')) return answer({ metadata: { name: 'srv-1', labels: { [LABEL_DEVICE_UID]: 'uid-1' } }, spec: { deviceRef: { name: 'srv-1' }, holder: { type: 'None' }, fence: 3, lastResult: { kind: 'DeviceWipe', name: 'w', phase: 'Succeeded', fence: 3, finishedAt: '' }, ...api.custody } }, api.custodyStatus);
-    if (url.includes('/machineallocations')) return answer({ items: api.allocations ?? [] });
+    if (url.includes('/machineallocations')) return answer({ items: api.allocations ?? [] }, api.allocationsStatus);
     return answer({ items: [] });
   });
   vi.stubGlobal('fetch', fetch);
@@ -150,6 +150,9 @@ describe('Install settings', () => {
     await choose();
     expect(save()).toBeDisabled();
     fireEvent.click(screen.getByTestId('fleet-plugin-install-confirm'));
+    // It also runs that machine's workload.
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-erase-confirm'));
     expect(save()).toBeEnabled();
   });
 
@@ -173,6 +176,7 @@ describe('Install settings', () => {
     await show({ custodyStatus: 403 });
     expect(screen.getByTestId('fleet-plugin-install-wipe')).toHaveTextContent(I.wipeUnread);
     await choose();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-erase-confirm'));
     expect(save()).toBeEnabled();
   });
 
@@ -217,6 +221,69 @@ describe('Install settings', () => {
     fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
     fireEvent.click(save());
     await waitFor(() => expect(patches()).toHaveLength(1));
+  });
+
+  describe('on a server that runs a workload', () => {
+    const accept = () => screen.getByTestId('fleet-plugin-install-erase-confirm');
+    it.each([
+      ['it was adopted', { adopted: true }, I.eraseDisk],
+      ['a machine has it', { allocations: [allocation()] }, I.eraseDiskNext],
+      ['an adopted server has a machine', { adopted: true, allocations: [allocation()] }, I.eraseDiskNext],
+      ['a machine is giving it back', { allocations: [allocation({}, 'Releasing')] }, I.eraseDiskNext],
+      ['a bare hardware machine has it', { allocations: [allocation({ allocationOnly: true })] }, I.eraseDiskBare],
+      ['it is being assigned', { allocations: [allocation({}, 'Pending')] }, I.eraseDiskPending],
+      ['an adopted server is being assigned', { adopted: true, allocations: [allocation({}, 'Pending')] }, I.eraseDisk],
+      ['its assignment is in an unknown phase', { allocations: [allocation({}, 'Odd')] }, I.eraseDiskUnread],
+      ['allocations cannot be read', { allocationsStatus: 403 }, I.eraseDiskUnread],
+      ['custody cannot be read', { custodyStatus: 403 }, I.eraseDiskUnread],
+    ] as [string, Api, (disk: string) => string][])('names the disk an install erases and needs a confirm when %s', async (_, api, words) => {
+      const { patches } = await show({ target: TARGET, ...api });
+      // The current disk is not a change.
+      expect(screen.queryByTestId('fleet-plugin-install-erase')).toBeNull();
+      await chooseValue(within(form()).getByRole('combobox', { name: I.disk }), 'SYNTH-D2');
+      expect(screen.getByTestId('fleet-plugin-install-erase')).toHaveTextContent(words('SYNTH-D2'));
+      expect(save()).toBeDisabled();
+      fireEvent.click(accept());
+      fireEvent.click(save());
+      await waitFor(() => expect(patches()).toHaveLength(1));
+      expect(patches()[0].body.spec.httpsInstall.targetDiskSerial).toBe('SYNTH-D2');
+    });
+    it('asks again when another disk is chosen', async () => {
+      await show({ adopted: true });
+      await choose('SYNTH-D1');
+      fireEvent.click(accept());
+      expect(save()).toBeEnabled();
+      await chooseValue(within(form()).getByRole('combobox', { name: I.disk }), 'SYNTH-D2');
+      expect(save()).toBeDisabled();
+    });
+    it('does not ask when only the port changes, or on a free server', async () => {
+      await show({ target: TARGET, adopted: true });
+      await chooseValue(within(form()).getByRole('combobox', { name: I.port }), 'eth1');
+      expect(screen.queryByTestId('fleet-plugin-install-erase')).toBeNull();
+      expect(save()).toBeEnabled();
+    });
+  });
+
+  describe('reads the server again before it saves', () => {
+    const spec = { identity: {}, interfaces: [{ name: 'eth0', macAddress: '00:00:5e:00:53:01' }] };
+    const inventory = (...serials: string[]) => ({ discovery: { inventory: { systems: [{ id: 's', storage: { drives: serials.map(drive) } }] } } });
+    it.each([
+      ['the disk is gone', { device: { status: inventory('SYNTH-D2') } }, I.choiceGone(I.diskNamed('SYNTH-D1'))],
+      ['the port is gone', { device: { spec } }, I.choiceGone(I.portNamed('eth1'))],
+      ['the server cannot be read', { device: null }, I.recheckFailed('Permission denied (403)')],
+      ['a machine took it', { allocations: [allocation()] }, I.nowRuns],
+      ['who has it can no longer be read', { allocationsStatus: 403 }, I.nowRuns],
+    ] as [string, Api, string][])('and writes nothing when %s', async (_, change, text) => {
+      const api: Api = {};
+      const { patches, onDone } = await show(api);
+      await choose('SYNTH-D1', 'eth1');
+      Object.assign(api, change);
+      fireEvent.click(save());
+      expect(await screen.findByText(text, { exact: false })).toBeInTheDocument();
+      expect(patches()).toHaveLength(0);
+      expect(onDone).not.toHaveBeenCalled();
+      await waitFor(() => expect(save()).toBeDisabled());
+    });
   });
 
   it('offers nothing for a planned server', async () => {

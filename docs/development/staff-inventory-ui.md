@@ -1191,6 +1191,18 @@ allocation-only. **Install settings** sets, changes or clears both
 - **What the UI cannot check.** Whether the cleaning policy has a method for
   each drive. Admission checks neither value against the hardware, so a setting
   that is wrong for another reason fails when the server is assigned.
+- **A server that runs a workload.** Fleet pins the disk when a machine binds
+  the server, and the customer's next install erases it. An adopted server
+  already runs its project's workload before that bind. So a new disk on an
+  adopted server, or on one a machine has, is named in a warning that needs a
+  confirm. Custody or allocations that cannot be read count as a workload. A
+  machine that has the server keeps its pinned disk, but Fleet can make a
+  pending assignment again with the new one.
+- **Before the write** the page reads the sale record, the Device, the
+  allocations and custody again. It saves nothing when the disk or port can no
+  longer be used, when the server cannot be read, or when a new disk
+  was chosen and a workload appeared that staff did not confirm. Clearing
+  skips these reads.
 - **The write** is one merge patch guarded by the `resourceVersion` read. A
   conflict reads the record again and waits for a new click. Settings can be
   cleared even when the Device cannot be read.
