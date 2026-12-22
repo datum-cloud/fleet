@@ -270,6 +270,10 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	// staff installation's bootstrap Secret.
 	const secretRead = "core.miloapis.com/secrets.get"
 	permissions[secretRead] = true
+	// Milo declares Namespaces too. The plan guard reads one by name, to let
+	// the contents of a namespace that is being deleted go.
+	const namespaceRead = "core.miloapis.com/namespaces.get"
+	permissions[namespaceRead] = true
 	roles := map[string]role{}
 	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
 		roles[r.Metadata.Name] = r
@@ -309,7 +313,8 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-capacity-projector": slices.Concat(p(group+"cleaningpolicies", "get"), p(group+"deviceclaims", "get"), p("metal.datumapis.com/machinecapacities", "get", "list", "watch", "updateStatus"), []string{"metal.datumapis.com/machinecapacities/status.update"}, p("metal.datumapis.com/machineallocations", read...), p(group+"devices", read...), p(group+"devicecustodies", read...), p(group+"devicereleaserecoveries", "list", "watch"),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
 			p(group+"devicetypes", read...), p(group+"serverstatuses", "get", "list", "watch", "create", "update", "delete")),
-		"fleet.datumapis.com-server-status-viewer": p(group+"serverstatuses", read...),
+		"fleet.datumapis.com-commissioning-plan-guard": {group + "devices.list", group + "devicecommissioningplans.list", group + "devicecommissionings.list", "metal.datumapis.com/machineallocations.list", namespaceRead},
+		"fleet.datumapis.com-server-status-viewer":     p(group+"serverstatuses", read...),
 		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicebmcresets", "create"), p(group+"devicecustodies", read...),
 			p(group+"devicereleaserecoveries", "get", "list", "watch", "update", "updateStatus"), []string{group + "devicereleaserecoveries/status.update"}),
 		"fleet.datumapis.com-device-release-recovery-operator": p(group+"devicereleaserecoveries", "create"),

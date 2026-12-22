@@ -13,16 +13,19 @@ import (
 	"testing"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // TestPlanGuardAgainstAPIServer runs the guard behind the packaged webhook
-// and the production transport.
+// and the production transport. The guard's own identity holds only its
+// shipped Role, so any other read it makes is refused.
 func TestPlanGuardAgainstAPIServer(t *testing.T) {
 	api := startAPI(t)
 	ctx := context.Background()
@@ -46,8 +49,24 @@ func TestPlanGuardAgainstAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	name := metav1.ObjectMeta{Name: "plan-guard"}
+	for _, object := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: name, Rules: planGuardRules(t)},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: name, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name.Name}, Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: name.Name}}},
+	} {
+		if err := api.admin.Create(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := api.actor(name.Name)
+	api.eventually("the guard's grant", func() bool {
+		return service.List(ctx, &ops.DeviceCommissioningPlanList{}, client.InNamespace("default")) == nil
+	})
+	if err := service.List(ctx, &metal.MachineCapacityList{}, client.InNamespace("default")); !apierrors.IsForbidden(err) {
+		t.Fatalf("the guard's identity reads what its Role does not grant: %v", err)
+	}
 	handler := &Handler{Projects: []string{"datum-cloud"}, Resolve: func(context.Context, string) (Project, error) {
-		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-1"}, Client: api.admin}, nil
+		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-1"}, Client: service}, nil
 	}}
 	var mu sync.Mutex
 	created := map[string]metav1.ObjectMeta{}
