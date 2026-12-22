@@ -1166,20 +1166,23 @@ allocation-only. **Install settings** sets, changes or clears both
   - **The name** is the BMC's. The allocator and the HTTPS install accept any
     name that install settings also use. Only a qualification plan without a
     burn-in method needs a port named `primary`.
-  - **When it is refused.** The BMC is not confirmed as this server's, the
-    record is full or managed by GitOps, the name is taken, or another port or
-    Device has the MAC address. Admission compares ports within one Device
+  - **When it is refused.** The BMC is not confirmed as this server's or was
+    not read lately, the record is full or managed by GitOps, the name is taken
+    or too long, the MAC address cannot name one port, or another port or
+    Device has it, a retired one included. Admission compares ports within one Device
     only, so the page reads every Device before the confirm and again before
     the write. Two people adding one MAC address to two Devices at the same
-    moment can still both succeed. A retired Device does not count.
+    moment can still both succeed.
   - **The write** is one JSON patch that tests the UID and `resourceVersion`
-    read. It needs `patch` on Devices, which the inventory editor and manager
+    the confirm step read. That step reads the Device again when it opens,
+    because discovery updates the Device soon after a port is added. It needs `patch` on Devices, which the inventory editor and manager
     roles have.
   - **The NetBox importer** writes the same list, only for ports whose MAC
     address NetBox records. It applies without force and the list merges by
     name, so it keeps this entry. If NetBox later records the MAC address under
     another name, or the name with another MAC address, the importer's updates
-    to that Device are refused until one entry is removed.
+    to that Device are refused until one entry is removed. The portal has no
+    control for that: remove it with a client that can patch the Device.
 - **What the UI cannot check.** Whether the cleaning policy has a method for
   each drive. Admission checks neither value against the hardware, so a setting
   that is wrong for another reason fails when the server is assigned.

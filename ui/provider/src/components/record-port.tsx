@@ -1,6 +1,6 @@
 // The confirm step of Add to record, inside Install settings: what will be
-// written to the Device record, after checking that no other Device has the MAC
-// address. The checks and the write are in lib/record-port.ts.
+// written to the Device record, after reading it again and checking that no
+// other Device has the MAC address. The checks and the write are in lib/record-port.ts.
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
@@ -10,7 +10,7 @@ import type { Device } from '../../../shared/fleet-api';
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
-import { PortCheckError, checkMacFree, imported, recordPort, type UnrecordedPort } from '../lib/record-port';
+import { PortCheckError, imported, openRecordPort, recordPort, type UnrecordedPort } from '../lib/record-port';
 import { FactRows } from './fleet-ui';
 
 const A = I.addPort;
@@ -38,7 +38,7 @@ export function RecordPort({ label, device, port, busy, setBusy, onBack, onAdded
   const scope = useRef(new InventoryOperationScope());
   const sending = useRef(false);
   const [failure, setFailure] = useState<string>();
-  const free = useQuery({ queryKey: [PLUGIN_ID, 'record-port-mac', device.metadata.uid, port.mac], queryFn: () => checkMacFree(device, port.mac), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  const opened = useQuery({ queryKey: [PLUGIN_ID, 'record-port', device.metadata.uid, port.mac], queryFn: () => openRecordPort(device, port), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
   useEffect(() => () => scope.current.invalidate(), []);
   useLayoutEffect(() => { scope.current.invalidate(); }, [session, generation]);
   useLayoutEffect(() => {
@@ -47,15 +47,15 @@ export function RecordPort({ label, device, port, busy, setBusy, onBack, onAdded
     return () => window.removeEventListener('pagehide', invalidate);
   }, []);
 
-  const problem = failure ?? (free.error ? failureOf(free.error, false) : undefined);
+  const problem = failure ?? (opened.error ? failureOf(opened.error, false) : undefined);
   const send = async () => {
-    if (!free.data || failure || !ready || sending.current) return;
+    if (!opened.data || failure || !ready || sending.current) return;
     sending.current = true;
     scope.current = new InventoryOperationScope();
     const operation = scope.current.begin(session);
     setBusy(true);
     try {
-      onAdded(await recordPort(device, port, operation));
+      onAdded(await recordPort(opened.data, port, operation));
     } catch (error) {
       setFailure(failureOf(error, operation.sent));
     } finally {
@@ -71,7 +71,7 @@ export function RecordPort({ label, device, port, busy, setBusy, onBack, onAdded
   return <>
     <Dialog.Header title={A.title(label)} description={A.effect} className="border-b" />
     <Dialog.Body className="space-y-0">
-      <div className="space-y-4 px-5" data-testid="fleet-plugin-record-port" aria-busy={busy || free.isPending}>
+      <div className="space-y-4 px-5" data-testid="fleet-plugin-record-port" aria-busy={busy || opened.isPending}>
         {problem && <Alert variant="destructive" data-testid="fleet-plugin-record-port-problem"><AlertDescription>{problem}</AlertDescription></Alert>}
         <FactRows rows={[
           { label: I.port, value: <span className="break-all">{port.name}</span> },
@@ -82,7 +82,7 @@ export function RecordPort({ label, device, port, busy, setBusy, onBack, onAdded
     </Dialog.Body>
     <Dialog.Footer className="border-t">
       <Button type="quaternary" theme="outline" htmlType="button" onClick={onBack} disabled={busy}>{I.back}</Button>
-      <Button type="primary" htmlType="button" onClick={() => void send()} disabled={!free.data || !!failure || !ready || busy} loading={busy} data-testid="fleet-plugin-record-port-send">{busy ? A.sending : free.isPending ? A.checking : A.action}</Button>
+      <Button type="primary" htmlType="button" onClick={() => void send()} disabled={!opened.data || !!failure || !ready || busy} loading={busy} data-testid="fleet-plugin-record-port-send">{busy ? A.sending : opened.isPending ? A.checking : A.action}</Button>
     </Dialog.Footer>
   </>;
 }

@@ -1018,6 +1018,7 @@ export const INSTALL_SETTINGS_WORDS = {
     permissionUnknown: 'Whether you may change device records could not be checked.',
     notEditable: 'This record can’t be changed here: it is being deleted, or GitOps manages it.',
     identity: 'Fleet has not confirmed that this BMC belongs to this server.',
+    old: 'Fleet has not read this BMC recently enough to trust its ports.',
     full: 'The device record already has 32 ports, the most it can hold.',
     badMac: 'This MAC address can’t name one port.',
     sharedMac: 'The BMC reports this MAC address on two ports.',

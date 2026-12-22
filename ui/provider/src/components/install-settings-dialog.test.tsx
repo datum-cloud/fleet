@@ -28,9 +28,14 @@ function stub(api: Api = {}) {
     });
     if (url.includes('selfsubjectaccessreviews')) return answer({ status: { allowed: true } });
     if (url.includes('/devices/') && init.method === 'PATCH') {
-      const record = api.device as { metadata: object; spec: object };
-      const [, , { value }] = JSON.parse(String(init.body));
-      return answer({ ...record, metadata: { ...record.metadata, resourceVersion: '4' }, spec: { ...record.spec, interfaces: value } }, api.devicePatch);
+      if (api.devicePatch) return answer({}, api.devicePatch);
+      const record = api.device as { metadata: { resourceVersion: string }; spec: { interfaces?: object[] } };
+      const [, { value: guard }, { value }] = JSON.parse(String(init.body));
+      if (guard !== record.metadata.resourceVersion) return answer({}, 422);
+      const saved = { ...record, metadata: { ...record.metadata, resourceVersion: `${guard}1` }, spec: { ...record.spec, interfaces: [...(record.spec.interfaces ?? []), ...[value].flat()] } };
+      // Discovery then writes the Device's status, which changes the version again.
+      api.device = { ...saved, metadata: { ...saved.metadata, resourceVersion: `${guard}2` } };
+      return answer(saved);
     }
     if (/\/devices(\?|$)/.test(url)) return answer({ items: api.others ?? [] });
     if (url.includes('/devices/')) return api.device === null ? answer({}, 403) : answer({
@@ -189,16 +194,16 @@ describe('Install settings', () => {
 
   describe('Add to record, on a server whose record has no ports', () => {
     const MAC = '00:00:5e:00:53:07';
-    const bare = (labels = {}) => ({
+    const bare = (labels = {}, nics = [{ id: 'NIC.1', macAddress: MAC }]) => ({
       metadata: { name: 'srv-1', namespace: 'default', uid: 'uid-1', resourceVersion: '3', labels },
       spec: { identity: {}, bmc: { endpoint: 'https://192.0.2.30:443' } },
       status: {
         conditions: [{ type: 'IdentityMatched', status: 'True' }],
-        discovery: { inventory: { endpoint: 'https://192.0.2.30:443', systems: [{ id: 's', storage: { drives: [drive('SYNTH-D1')] }, networkInterfaces: [{ id: 'NIC.1', macAddress: MAC }] }] } },
+        discovery: { inventory: { endpoint: 'https://192.0.2.30:443', observedAt: new Date().toISOString(), systems: [{ id: 's', storage: { drives: [drive('SYNTH-D1')] }, networkInterfaces: nics }] } },
       },
     });
-    const add = async () => {
-      const button = await screen.findByRole('button', { name: I.addPort.actionFor('NIC.1') });
+    const add = async (port = 'NIC.1') => {
+      const button = await screen.findByRole('button', { name: I.addPort.actionFor(port) });
       await waitFor(() => expect(button).toBeEnabled());
       fireEvent.click(button);
       await waitFor(() => expect(screen.getByTestId('fleet-plugin-record-port')).toHaveAttribute('aria-busy', 'false'));
@@ -223,6 +228,16 @@ describe('Install settings', () => {
       fireEvent.click(save());
       await waitFor(() => expect(patches()).toHaveLength(2));
       expect(patches()[1].body.spec).toEqual({ httpsInstall: { bootInterface: 'NIC.1', targetDiskSerial: 'SYNTH-D1' } });
+    });
+
+    it('adds a second port after discovery has changed the record', async () => {
+      const { patches } = await show({ device: bare({}, [{ id: 'NIC.1', macAddress: MAC }, { id: 'NIC.2', macAddress: '00:00:5e:00:53:08' }]) });
+      for (const port of ['NIC.1', 'NIC.2']) {
+        await add(port);
+        fireEvent.click(confirm());
+        await waitFor(() => expect(screen.getByTestId('fleet-plugin-install-port-added')).toHaveTextContent(I.addPort.added(port)));
+      }
+      expect(patches().map((patch) => patch.body[1].value)).toEqual(['3', '32']);
     });
 
     it('warns about NetBox only on an imported server', async () => {

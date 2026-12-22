@@ -11,10 +11,11 @@ import { LABEL_IMPORT_SOURCE } from './commissioning-plan';
 import type { Device } from '../../../shared/fleet-api';
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
-import { comparedSystem, staleReason } from './device-discovery';
+import { DISCOVERY_MAX_AGE_MS, comparedSystem, staleReason } from './device-discovery';
 import { canCorrectPlacement } from './device-placement-edit';
 import { displayLabel } from './display-names';
 import { readFailure } from './failure';
+import { fetchInstallDevice } from './install-settings';
 import { canonicalMac, unusableMac } from './mac-address';
 import { INVENTORY_FIELD_MANAGER, inventoryPermission } from './inventory-management';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -50,6 +51,8 @@ function recordProblem(device: Device): string | undefined {
   const inventory = device.status?.discovery?.inventory;
   const matched = device.status?.conditions?.find((condition) => condition.type === 'IdentityMatched');
   if (!inventory || !comparedSystem(device) || staleReason(inventory, device) || matched?.status !== 'True') return A.identity;
+  // By Fleet's own rule for a current read; NaN, for no time, is not current.
+  if (!(Date.now() - Date.parse(inventory.observedAt) <= DISCOVERY_MAX_AGE_MS)) return A.old;
   if ((device.spec.interfaces ?? []).length >= MAX_PORTS) return A.full;
   return undefined;
 }
@@ -74,13 +77,15 @@ export function unrecordedPorts(device: Device): UnrecordedPort[] {
   });
 }
 
+const canAdd = (device: Device, port: UnrecordedPort) => unrecordedPorts(device).some((item) => !item.problem && item.name === port.name && item.mac === port.mac);
+
 /** Whether the NetBox importer writes this Device, so it may later record the port itself. */
 export const imported = (device: Device) => !!device.metadata.labels?.[LABEL_IMPORT_SOURCE];
 
-/** The other Devices that have the MAC address, on their record or by their BMC. A retired one no longer uses its parts. */
+/** The other Devices that have the MAC address, on their record or by their BMC. */
 export function devicesWithMac(devices: Device[], device: Device, mac: string): Device[] {
   return devices.filter((other) => {
-    if (other.metadata.name === device.metadata.name || other.spec.lifecycle === 'Retired') return false;
+    if (other.metadata.name === device.metadata.name) return false;
     const { systems = [], managers = [] } = other.status?.discovery?.inventory ?? {};
     return [
       ...(other.spec.interfaces ?? []).map((port) => port.macAddress),
@@ -99,6 +104,20 @@ export async function checkMacFree(device: Device, mac: string): Promise<true> {
   const taken = devicesWithMac(devices, device, mac);
   if (taken.length) throw new PortCheckError(A.taken(taken.map(displayLabel).join(', ')));
   return true;
+}
+
+/**
+ * What the confirm step opens with: the record as it is now, after every
+ * check. Discovery writes the Device's status soon after a port is added,
+ * which changes its version, so the read the list was made from is too old
+ * to guard the next port's write with.
+ */
+export async function openRecordPort(device: Device, port: UnrecordedPort): Promise<Device> {
+  const { name, namespace, uid } = device.metadata;
+  const current = await fetchInstallDevice({ namespace, device: name });
+  if (current.metadata.uid !== uid || !canAdd(current, port)) throw new PortCheckError(A.outcome.changed);
+  await checkMacFree(current, port.mac);
+  return current;
 }
 
 /** Whether this staff user may change Device records. */
@@ -123,7 +142,7 @@ export async function recordPort(original: Device, port: UnrecordedPort, operati
   operation.assertCurrent();
   const current = USE_FIXTURES ? original : await readInventoryReference<Device>('Device', namespace, name, operation);
   if (current.metadata.uid !== original.metadata.uid || current.metadata.resourceVersion !== original.metadata.resourceVersion) throw changed();
-  if (!unrecordedPorts(current).some((item) => !item.problem && item.name === port.name && item.mac === port.mac)) throw changed();
+  if (!canAdd(current, port)) throw changed();
   await checkMacFree(current, port.mac);
   await operation.settle();
   operation.dispatch();
