@@ -1377,7 +1377,7 @@ operation. Admission refuses:
 | Kind | Deadline |
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
-| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held |
+| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held. A hardware site's installer erases the drives at once, so this is more than the drives need together; it is kept as the sum so that every drive still gets its own planned time |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation of the outcome, and a minute of margin. A graceful restart gets 15 minutes, because the site observes it for ten |
 | `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
@@ -1567,10 +1567,13 @@ lab's targets each have one emulated NVMe drive.
   `Failed` with that reason. The `Cleaning` gate stays open, so the server is
   not reused. Staff replace or remove the drive, and release continues when
   discovery reports a drive the plan covers.
-- **Sites.** Every site cleans only by overwriting each planned drive and
-  reading it back, and refuses any other plan before sending anything. A
-  hardware site matches each planned drive on the server by its serial number
-  and size; see [the release wipe worker](#the-release-wipe-worker). VM and
+- **Sites.** The simulator, VM and virtual media sites clean only by
+  overwriting each planned drive and reading it back, and refuse any other
+  plan before sending anything. A hardware site also runs an NVMe block
+  erase, read back in full or, when the drive's rule names `Canary`
+  verification, checked by Canary samples. It matches each planned drive on
+  the server by its serial number and size; see
+  [the release wipe worker](#the-release-wipe-worker). VM and
   virtual media sites match planned drives to their enrolled disks by name,
   and fixture drives' serial numbers sort in enrollment order so the names
   agree.
@@ -1580,16 +1583,24 @@ lab's targets each have one emulated NVMe drive.
   release starts the next step. The clean handoff makes the same check. A
   list of names only repeats the plan, so a physical server needs more: its
   evidence lists each planned drive in `drives` by name, serial number and
-  size, the method that erased it, and as many bytes erased and read back as
-  the drive holds. The method is `Overwrite` or `BlockErase`, one the drive's
-  plan lists, with `Full` verification. The coordinator refuses a success
-  whose `drives` do not match the plan exactly.
+  size, the method that erased it, the verification, and as many bytes erased
+  as the drive holds. The method is `Overwrite` or `BlockErase`, one the
+  drive's plan lists, and the verification is the one the drive's rule
+  names. For `Full` verification the evidence shows as many bytes read back
+  as the drive holds. `Canary` verification counts only for `BlockErase`: the
+  evidence names the rule's `samples` and shows as many bytes read back as
+  those samples hold, which is `samples - 1` ranges of 1 MiB and the drive's
+  last range. Full evidence for a drive planned with `Canary`, Canary evidence
+  for a drive planned with `Full`, a Canary `Overwrite`, and other samples
+  than planned are all refused. The coordinator refuses a success whose
+  `drives` do not match the plan exactly.
   The release reads the evidence of a physical server's wipe again and keeps
   the server held without it, and so do the bind and the check before an
   installation.
 
-Not implemented yet: drive inventory from commissioning, and the in-band
-methods other than overwrite and block erase, and their evidence.
+Not implemented yet: drive inventory from commissioning, the in-band methods
+other than overwrite and block erase, their evidence, and Canary verification
+of any method but a block erase.
 
 ### Cutover decisions
 
@@ -2682,12 +2693,17 @@ nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
 each wipe with `UnsupportedKind`, as a site with no worker does.
 The site reports what its release wipe erases with each Device's report, and
 in the site API: the drive protocols, the cleaning methods it runs with a
-`Full` read-back, the most drives one wipe takes, and whether it hands the
+`Full` read-back, the methods it runs with a `Canary` check
+(`canaryMethods`), the most drives one wipe takes, and whether it hands the
 drives to the HTTPS installer. It reports this only with a worker that is on
 and has HTTPS boot settings it can use; otherwise it reports nothing, which
-erases nothing. A hardware site reports NVMe, `Overwrite` and `BlockErase`,
-16 drives, and the installer. The simulator, local VM and virtual media sites
-report every protocol, `Overwrite` and 16 drives, and no installer.
+erases nothing. A hardware site reports NVMe, `Overwrite` and `BlockErase`
+with a full read-back, `BlockErase` alone with a Canary check, 16 drives, and
+the installer. The simulator, local VM and virtual media sites report every
+protocol, `Overwrite` and 16 drives, no Canary method and no installer. A
+site from before Canary checks reports no `canaryMethods`, so a drive whose
+rule names `Canary` verification is not erasable there: the bind refuses the
+server with `DrivesNotErasable`, and no Canary plan is ever sent to it.
 
 **The bind and the wipe make one check.** One function decides whether a
 wipe with a reported capability erases a set of planned drives. The manager's
@@ -2695,9 +2711,11 @@ bind runs it on the drives a release would plan, against each serving site's
 report, counting only the methods whose evidence this manager takes. Each
 site worker runs it on the admitted plan before anything is sent. It refuses
 a plan with no drive or more than the site takes, a drive of a protocol the
-site does not erase, a drive with no planned method the site runs with a
-`Full` read-back, a drive with no serial number or no size, and two drives
-that share a serial number. Only for a site that hands its drives to the
+site does not erase, a drive with no planned method the site runs with the
+check its rule names (a `Full` read-back, or a `Canary` check for which only
+`BlockErase` counts), a Canary check of fewer than 16 or more than 1024
+samples or of a drive with fewer 1 MiB ranges than samples, a drive with no
+serial number or no size, and two drives that share a serial number. Only for a site that hands its drives to the
 installer does it also refuse a serial number the installer cannot name, such
 as one with a space or over 56 characters. So the manager gives out no server
 the site would refuse at release; see `NoReleaseWipe` and `DrivesNotErasable`
@@ -2716,10 +2734,17 @@ The worker boots the installer once in an
 shares with the install worker under `devicewipe-` names. It refuses a plan
 before it sends anything when the shared check refuses it. Each drive is
 erased by the first method its plan lists, in the rule's order, that the
-worker runs: `BlockErase` or `Overwrite`, both with a `Full` read back. It
-counts `BlockErase` only when the coordinator that admitted the wipe takes its
-evidence, and refuses a drive whose plan lists neither. The window serves only
-the boot MAC the snapshot records.
+worker runs with the check the drive's rule names: `BlockErase` or
+`Overwrite` with a `Full` read back, or `BlockErase` with a `Canary` check.
+It counts `BlockErase` only when the coordinator that admitted the wipe takes
+its evidence (`wipeEvidenceBlockErase: accepted` in the admitted snapshot),
+and a Canary check only when it takes Canary evidence too
+(`wipeEvidenceCanary: accepted`). It refuses a drive whose plan lists no
+method it may run. The erase config names each disk's method, and for a
+Canary disk `"verify": "Canary"` and its `samples`. Before it authorizes the
+erase, and on each read after, it requires the installer to report each
+disk's check and samples exactly as planned. The window serves only the boot
+MAC the snapshot records.
 
 **The installer writes nothing until it is let.** It finds each planned disk
 by serial number, refuses a server with a missing, extra, duplicated or
@@ -2732,8 +2757,9 @@ or any attached namespace other than the planned one, and a drive whose answer
 it cannot read. A drive without namespace management has only the namespaces
 it shipped with, and is refused only for a second one. A namespace that
 native NVMe multipath reaches through several controllers is checked through
-each of them. It asks again each time it checks the disks, before each disk
-is erased. The worker then checks,
+each of them. It asks again each time it checks the disks: once more after
+the site authorizes the erase, before any disk is written, and once after
+every disk's erase ended. The worker then checks,
 in this order, that:
 
 - the operation's fence is still the Device's highest, and it clears its own
@@ -2749,24 +2775,67 @@ Only then does it authorize the erase. The authorization names the operation,
 the fence, the boot secret's digest and the run, and the endpoint takes it for
 no other. A report from another run, or from an earlier window, is refused.
 
-**The erase.** The installer overwrites one disk at a time with random data,
-flushes it, reads all of it back and compares. A disk whose plan names a
-block erase is not written by the installer. Before it posts `ready`, the
-installer requires that the drive's controller supports a Sanitize block
-erase and that the namespace says its erased blocks read as zeros or as
-`0xFF`. When the disk's turn comes, it waits out any sanitize the drive still
-runs, starts its own block erase, polls the drive's sanitize status, and then
-reads every byte back as the erased value. A block erase that fails leaves the
-drive refusing reads and writes until another sanitize succeeds. A sanitize carries on through a power loss,
-so a later try waits for it before it starts another. It checks the server's whole
-disk set again before each disk. Any difference or mismatch ends the erase.
-It posts its progress every minute, and starts no write later than five minutes
-after the last post the endpoint took. Data it wrote before that may still go
-from the server's memory to the drive, because it flushes a disk only once it
-wrote all of it. After the five minutes it pauses, and after 30 minutes without
-an accepted post it gives up. It also gives up 10 minutes before the operation's
-deadline, however long the server took to boot: the endpoint tells it the time
-left when it serves the config.
+**The erase.** Once authorized, the installer checks the server's whole disk
+set again and then erases every planned disk at once, one goroutine for each,
+overwrites and block erases alike. The first disk whose erase fails stops the
+others, and its code is the erase's; the others' progress stays as far as it
+came, and the erase is not complete. Once every disk's erase ended, the
+installer checks the disk set a last time, and a change fails the erase with
+`wipe-disk-changed` or the code of what changed, even though every disk was
+erased. The disks share one record of progress and one lease, so progress
+posts never overlap and each disk goes on only within the lease of the last
+post the endpoint took.
+
+An overwrite writes random data over the disk, flushes it, reads all of it
+back and compares. A disk whose plan names a block erase is written by the
+installer only for its Canary markers. Before it posts `ready`, the installer
+requires that the drive's controller supports a Sanitize block erase and that
+the namespace says its erased blocks read as zeros or as `0xFF`, and it
+checks that again once authorized. The block erase opens the disk
+exclusively before it sends the drive anything, waits out any sanitize the
+drive still runs, starts its own block erase, polls the drive's sanitize
+status, and then checks the disk:
+
+- **Full** reads every byte back as the erased value.
+- **Canary** writes a random marker to `samples` ranges of 1 MiB before the
+  sanitize and reads exactly those ranges back after it. The disk is cut into
+  ranges of 1 MiB from its first byte, the last one shorter when the size is
+  not a multiple of 1 MiB. The first and the last range are always sampled,
+  and the rest are drawn without repeats from `crypto/rand`. Each marker is
+  the AES-256 counter-mode key stream under a fresh key from `crypto/rand`,
+  so the installer can tell a surviving marker from other data without
+  holding the markers in memory. It flushes the markers to the drive and
+  reads each back before it sends the sanitize, and a marker that does not
+  read back fails the erase with `erase-readback-mismatch` before the drive
+  is sent anything. After the sanitize every byte of every sampled range must
+  be the erased value: a surviving marker, or any other byte, fails the erase
+  with `erase-readback-mismatch`. The markers are written after any earlier
+  sanitize ended, so only this erase's own sanitize can remove them. 1 MiB is
+  a multiple of every logical block size, and the largest check, 1024
+  samples, writes and reads 1 GiB of each disk. A Canary disk counts as done
+  once the sanitize covered it and every sampled byte read back; it does not
+  claim that the rest of the disk was read.
+
+A block erase that fails leaves the drive refusing reads and writes until
+another sanitize succeeds. A sanitize carries on through a power loss, so a
+later try waits for it before it starts another. Any mismatch ends the erase.
+It posts its progress every minute, and starts no write later than five
+minutes after the last post the endpoint took. Data it wrote before that may
+still go from the server's memory to the drive, because it flushes a disk only
+once it wrote all of it. After the five minutes it pauses, and after 30
+minutes without an accepted post it gives up. It also gives up 10 minutes
+before the operation's deadline, however long the server took to boot: the
+endpoint tells it the time left when it serves the config. The deadline is
+still planned as if the drives were erased one after the other, so a parallel
+erase has more time than it needs.
+
+What is verified, and what is not: the parallel erase, the Canary check and
+the refusals around them are verified by unit tests against fake NVMe
+controllers and disks in memory, under the race detector, and the erase
+window's Canary fields by tests against a real API server with the
+`BootWindow` CRD. No Canary check and no parallel erase has run on hardware.
+How long a 10-drive server takes is therefore not measured, and neither is
+whether a drive's block erase leaves any marker in place.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the
 BMC not at all, because some BMCs stop answering after about 780 reads of the
