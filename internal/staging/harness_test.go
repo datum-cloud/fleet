@@ -75,6 +75,8 @@ type stack struct {
 	projector *capacity.Projector
 	kinds     map[string]site.Kind
 	plan      *ops.DeviceCommissioningPlan
+	// runner is the one site's worker, whose settings the site API reports.
+	runner *site.Runner
 }
 
 func stackScheme(t *testing.T) *runtime.Scheme {
@@ -166,6 +168,7 @@ func startStack(t *testing.T) *stack {
 	s.create(approval)
 	s.servers = enrollment
 	s.kinds = runner.Kinds
+	s.runner = runner
 	s.sites = sites
 	s.offering = exampleOffering()
 	s.create(s.offering)

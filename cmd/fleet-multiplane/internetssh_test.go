@@ -17,6 +17,13 @@ func TestAHardwareSiteReportsInternetSSHOnlyWhenItsSettingSaysTested(t *testing.
 		"Tested ":  {refuse: true},
 		"true":     {refuse: true},
 		"Disabled": {refuse: true},
+		"Enabled":  {refuse: true},
+		"TESTED":   {refuse: true},
+		" Tested":  {refuse: true},
+		"Tested\n": {refuse: true},
+		" ":        {refuse: true},
+		"1":        {refuse: true},
+		"false":    {refuse: true},
 	} {
 		t.Setenv(internetSSHEnv, value)
 		runner, _, err := siteRunner(nil, siteOptions{cell: "cell-example", credentialDir: t.TempDir()}, site.NewStore(nil))
