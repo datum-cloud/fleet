@@ -7,21 +7,18 @@
 //      declared when adopting it (toMachineCapacity chooses), else the
 //      Device's BMC discovery inventory;
 //   2. expected: the MachineProfile the server is expected to satisfy;
-//   3. declared: the hardware model's own summary (DeviceType spec.hardware).
+//   3. declared: the hardware model's own summary (DeviceType spec.hardware,
+//      read through model-hardware.ts; the CRD admits no blank family or GPU
+//      model). The Servers line keeps its own shape: short GPU models, and
+//      the family only when nothing else is known.
 //
 // Height is physical shape, not a claim about the server, so it always comes
 // from the placement or the model. Servers group by the hardware value alone,
 // never by which source gave it. Pure functions, so every branch is tested.
 
 import type { Device, Hardware, MachineProfile, PhysicalRecord } from '../../../shared/fleet-api';
+import { modelHardware, type ModelHardware } from './model-hardware';
 import { fitsProfile, quantityValue } from './profile-fit';
-
-/** A hardware model's declared summary, DeviceType `spec.hardware`. Read defensively: older records lack it. */
-export interface DeclaredHardware {
-  family?: string;
-  cpuSockets?: number;
-  gpus?: { count: number; model?: string };
-}
 
 /** Where a value came from. `adopted` is reported hardware staff declared at adoption. */
 export type HardwareSource = 'reported' | 'adopted' | 'discovered' | 'profile' | 'model';
@@ -53,7 +50,7 @@ export interface HardwareInput {
   /** The one profile, among those the server's offerings sell, that the reported hardware fits. Only when none is expected. */
   matched?: string;
   /** The hardware model (DeviceType), for its declared summary and height. */
-  type?: Pick<PhysicalRecord, 'spec'>;
+  type?: PhysicalRecord;
   /** The model's name as staff read it: the part number. */
   model?: { name: string; label: string };
   /** Units the placement says the server spans. */
@@ -113,21 +110,6 @@ export function memoryText(capacity: string | undefined): string | undefined {
   return bytesText(quantityValue(capacity)) ?? capacity.trim();
 }
 
-/** The declared summary on a DeviceType, or undefined when it has none or it is malformed. */
-export function declaredHardware(type: Pick<PhysicalRecord, 'spec'> | undefined): DeclaredHardware | undefined {
-  const raw = (type?.spec as { hardware?: unknown } | undefined)?.hardware;
-  if (!raw || typeof raw !== 'object') return undefined;
-  const value = raw as Record<string, unknown>;
-  const gpus = value.gpus && typeof value.gpus === 'object' ? value.gpus as Record<string, unknown> : undefined;
-  const count = typeof gpus?.count === 'number' && gpus.count > 0 ? gpus.count : undefined;
-  const declared: DeclaredHardware = {
-    ...(typeof value.family === 'string' && value.family.trim() && { family: value.family.trim() }),
-    ...(typeof value.cpuSockets === 'number' && value.cpuSockets > 0 && { cpuSockets: value.cpuSockets }),
-    ...(count && { gpus: { count, ...(typeof gpus?.model === 'string' && gpus.model.trim() && { model: gpus.model.trim() }) } }),
-  };
-  return Object.keys(declared).length ? declared : undefined;
-}
-
 /** A GPU count as a number, and as the line reads it: a profile's range reads "8+" and keys as 8. */
 function countOf(count: { exact?: number; min?: number; max?: number }): { value: number; text: string } | undefined {
   if (count.exact !== undefined) return { value: count.exact, text: `${count.exact}` };
@@ -143,7 +125,7 @@ function gpuWhat(models: string[], vendor?: string): string {
   return models.length === 1 ? models[0] : vendor?.trim() ? `${vendor.trim()} GPU` : 'GPU';
 }
 
-function gpuValue(input: HardwareInput, declared: DeclaredHardware | undefined): GpuValue | undefined {
+function gpuValue(input: HardwareInput, declared: ModelHardware | undefined): GpuValue | undefined {
   const gpus = input.reported?.gpus;
   if (gpus?.length) {
     const named = gpus.every((gpu) => gpu.model?.trim());
@@ -169,7 +151,7 @@ function gpuValue(input: HardwareInput, declared: DeclaredHardware | undefined):
 interface CpuValue { parts: HardwarePart[]; sockets?: number; cores?: number }
 
 /** CPU sockets, and cores; a GPU server keeps its cores off the line. */
-function cpuValue(input: HardwareInput, declared: DeclaredHardware | undefined, gpu: boolean): CpuValue {
+function cpuValue(input: HardwareInput, declared: ModelHardware | undefined, gpu: boolean): CpuValue {
   const reported = input.reported?.cpu;
   const processors = input.device?.status?.discovery?.inventory?.systems?.find((system) => system.processors)?.processors;
   const observed: { sockets?: number; cores?: number; threads?: number; model?: string; architecture?: string; source: HardwareSource } | undefined =
@@ -219,7 +201,7 @@ const SOURCE_ORDER: HardwareSource[] = ['reported', 'adopted', 'discovered', 'pr
  * marked as expected or declared, never as reported.
  */
 export function hardwareSummary(input: HardwareInput): HardwareSummary {
-  const declared = declaredHardware(input.type);
+  const declared = modelHardware(input.type);
   const gpu = gpuValue(input, declared);
   const cpu = cpuValue(input, declared, !!gpu);
   const memoryPart = memoryValue(input);

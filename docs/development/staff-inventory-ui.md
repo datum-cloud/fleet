@@ -1868,7 +1868,7 @@ muted. Each part comes from the best source that has it: the sale record's
 reported hardware (the declared hardware for an adopted server), else the
 Device's BMC discovery inventory; then the expected profile's requirements;
 then the hardware model's declared summary (DeviceType `spec.hardware`, read
-defensively, so models without it show less). A reported GPU without a model
+through `lib/model-hardware.ts`; a model that declares nothing adds nothing). A reported GPU without a model
 reads as its vendor and "GPU", never as its slot name. Height is the
 placement's, else the Device's or the model's shape. Reported values are plain
 text; expected and declared values are italic and muted, with the source as

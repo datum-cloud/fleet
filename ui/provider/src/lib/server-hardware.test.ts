@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
-import { bytesText, declaredHardware, hardwareSummary, memoryText, shortGpu, sourceWords } from './server-hardware';
+import { bytesText, hardwareSummary, memoryText, shortGpu, sourceWords } from './server-hardware';
 
 // Synthetic records only: invented models, sizes and names.
-const type = (spec: Record<string, unknown>): Pick<PhysicalRecord, 'spec'> => ({ spec: { displayName: 'Example GPU chassis', ...spec } as PhysicalRecord['spec'] });
+const type = (spec: Record<string, unknown>): PhysicalRecord => ({ apiVersion: 'fleet.datumapis.com/v1alpha1', kind: 'DeviceType', metadata: { name: 'example-gpu-8u' }, spec: { displayName: 'Example GPU chassis', ...spec } } as PhysicalRecord);
 const model = { name: 'example-gpu-8u', label: 'EX-8000-GPU' };
 const discovered = (processors?: { model?: string; sockets?: number; cores?: number; threads?: number }, memoryMiB?: number): Pick<Device, 'spec' | 'status'> => ({
   spec: { claimRef: { name: 'slot-a' }, identity: { model: 'EX-8000-GPU' } },
@@ -36,12 +36,11 @@ describe('hardware formatting', () => {
     expect(sourceWords('model')).toBe('Declared for this model');
   });
 
-  it('reads a model\'s declared summary defensively', () => {
-    expect(declaredHardware(undefined)).toBeUndefined();
-    expect(declaredHardware(type({}))).toBeUndefined();
-    expect(declaredHardware(type({ hardware: 'nonsense' }))).toBeUndefined();
-    expect(declaredHardware(type({ hardware: { gpus: { count: 0 }, cpuSockets: -1, family: ' ' } }))).toBeUndefined();
-    expect(declaredHardware(type({ hardware: { family: 'Example HGX', cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } } }))).toEqual({ family: 'Example HGX', cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } });
+  it('reads the model\'s declared summary through the DeviceType reader', () => {
+    expect(hardwareSummary({ type: type({}) }).parts).toEqual([]);
+    const summary = hardwareSummary({ type: type({ hardware: { family: 'Example HGX', cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } } }) });
+    expect(shown(summary)).toEqual([['8× B200', 'model'], ['2× CPU', 'model']]);
+    expect(summary.title).toContain('Family Example HGX');
   });
 });
 
