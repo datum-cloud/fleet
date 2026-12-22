@@ -24,7 +24,7 @@ import {
 import { countedDisks, planOffer, usePlanDenied, type PlanOffer } from '../lib/commissioning-plan';
 import { POWER_QUERY_KEY, powerSystem, useCaller } from '../lib/device-power';
 import { displayLabel, labelWithModel } from '../lib/display-names';
-import { readFailure } from '../lib/failure';
+import { fleetRefusal, readFailure } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
 import { OPERATIONS_QUERY_KEY, useDeviceOperation } from '../lib/operations';
@@ -50,6 +50,8 @@ interface Failure { text: string; uncertain?: boolean }
 function failureOf(error: unknown, sent: boolean): Failure {
   if (error instanceof InventoryOperationInvalidated) return error.dispatched ? { text: Q.outcome.unknown, uncertain: true } : { text: Q.outcome.sessionChanged };
   if (!sent) return { text: error instanceof ApiError && [401, 403].includes(error.status) ? Q.outcome.denied : Q.outcome.notSent };
+  const refusal = fleetRefusal(error);
+  if (refusal) return { text: Q.outcome.refusedBecause(refusal) };
   if (error instanceof ApiError && [401, 403].includes(error.status)) return { text: Q.outcome.denied };
   if (error instanceof ApiError && [400, 422].includes(error.status)) return { text: Q.outcome.refused };
   return { text: Q.outcome.unknown, uncertain: true };

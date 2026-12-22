@@ -17,6 +17,7 @@ import { ApiError } from '../lib/api';
 import { checkQualify, type QualifyFacts } from '../lib/commissioning';
 import { createPlan, newPlanName, planForm, planOffer, planProblems, planRequest, type PlanForm, type PlanOffer } from '../lib/commissioning-plan';
 import type { Caller } from '../lib/device-power';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { FieldSelect } from './field-select';
 import { FactRows } from './fleet-ui';
@@ -26,6 +27,8 @@ const NUMBERS: (keyof PlanForm)[] = ['cores', 'memory', 'disks', 'minDisk', 'int
 
 function failureOf(error: unknown, sent: boolean): string {
   if (error instanceof InventoryOperationInvalidated) return error.dispatched ? P.outcome.unknown : P.outcome.sessionChanged;
+  const refusal = fleetRefusal(error);
+  if (refusal) return P.outcome.refusedBecause(refusal);
   if (error instanceof ApiError && [401, 403].includes(error.status)) return P.outcome.denied;
   if (error instanceof ApiError && [400, 422].includes(error.status)) return P.outcome.refused;
   return sent ? P.outcome.unknown : P.outcome.notSent;

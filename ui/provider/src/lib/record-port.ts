@@ -14,7 +14,7 @@ import { ApiError, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { DISCOVERY_MAX_AGE_MS, comparedSystem, staleReason } from './device-discovery';
 import { canCorrectPlacement } from './device-placement-edit';
 import { labelWithModel } from './display-names';
-import { readFailure } from './failure';
+import { fleetRefusal, readFailure } from './failure';
 import { fetchInstallDevice } from './install-settings';
 import { canonicalMac, unusableMac } from './mac-address';
 import { INVENTORY_FIELD_MANAGER, inventoryPermission } from './inventory-management';
@@ -158,7 +158,7 @@ export async function recordPort(original: Device, port: UnrecordedPort, operati
   }).catch((error) => {
     operation.assertCurrent();
     // A failed `test` in a JSON patch answers 422, as a refused value does.
-    if (error instanceof ApiError && error.status === 422) throw changed();
+    if (error instanceof ApiError && error.status === 422 && !fleetRefusal(error)) throw changed();
     throw error;
   });
   operation.assertCurrent();

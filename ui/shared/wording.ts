@@ -1030,6 +1030,7 @@ export const INSTALL_SETTINGS_WORDS = {
       changed: 'The record changed, or Fleet refused the port. Nothing was written. Go back and look again.',
       denied: 'Your access no longer allows changing device records. Nothing was written.',
       refused: 'Fleet refused the change. Nothing was written.',
+      refusedBecause: (refusal: string) => `${refusal}. Nothing was written.`,
       sessionChanged: 'The session changed. Nothing was written.',
       notSent: 'Nothing was written. Go back and try again.',
       unknown: 'Fleet’s answer never came, so the port may be on the record. Go back to check.',
@@ -1362,6 +1363,7 @@ export const QUALIFY_WORDS = {
   outcome: {
     requested: (server: string) => `${server}: qualification requested.`,
     refused: 'Fleet refused the request. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
     denied: 'Your access no longer allows qualifying servers. Nothing was created.',
     notSent: 'Nothing was sent. Try again.',
     sessionChanged: 'The session changed. Nothing was sent.',
@@ -1415,6 +1417,7 @@ export const PLAN_WORDS = {
   },
   outcome: {
     refused: 'Fleet refused the plan. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
     denied: 'Your access no longer allows creating plans. Nothing was created.',
     notSent: 'Nothing was sent. Try again.',
     sessionChanged: 'The session changed. Nothing was sent.',

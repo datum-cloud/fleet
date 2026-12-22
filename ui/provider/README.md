@@ -726,7 +726,8 @@ DeviceClaims in `default`; without the capacity list it is blocked, and
 without the others servers show no site. Fixture builds cannot register capacity. Errors show inside each dialog and
 successes in one line on the page, because staff-portal does not share its
 toast module with plugins. Every list is read page by page to the end, and
-server error text is never shown; the status says what failed.
+server error text is not shown; the status says what failed. The one exception is
+a write that Fleet's admission refuses: the dialog says "Fleet refused it" and why.
 
 This started as the MVP from [#17](https://github.com/datum-cloud/fleet/issues/17).
 It is deployed by `config/components/provider-ui-plugin` and registered through

@@ -1,6 +1,6 @@
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import type { RawMachineCapacity as MachineCapacity } from '../types';
-import { writeFailure } from './failure';
+import { fleetRefusal, writeFailure } from './failure';
 import { ApiError, PROVIDER_PROJECT, fetchInventoryCollection, listAllProvider, proxyFetch } from './api';
 import { displayLabel } from './display-names';
 import { effectiveFunction } from './hardware-catalog';
@@ -250,7 +250,8 @@ export async function registerCapacity(selected: Device, operationID: string, op
     if (!result.metadata.uid || result.metadata.name !== name || result.metadata.namespace !== 'default' || result.metadata.annotations?.[REGISTRATION_OPERATION] !== operationID || result.metadata.annotations?.[REGISTRATION_DEVICE_UID] !== selected.metadata.uid || result.metadata.annotations?.[REGISTRATION_DEVICE_VERSION] !== selected.metadata.resourceVersion || result.spec.deviceClaimRef?.name !== name || result.spec.deviceRef?.name !== selected.metadata.name || result.spec.allocationPolicy !== 'Disabled' || result.spec.reclaimPolicy !== 'Retain' || result.spec.cleaningPolicyRef.name !== '' || result.spec.locationRef?.name !== location || (pool !== undefined && result.metadata.labels?.[CAPACITY_POOL_LABEL] !== pool)) throw new Error('The returned record does not match the exact requested binding.');
     return result;
   } catch (error) {
-    throw new RegistrationUnknown(name, operationID, error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');
+    const refusal = fleetRefusal(error);
+    throw new RegistrationUnknown(name, operationID, refusal ? `${refusal}.` : error instanceof ApiError ? `The API answered ${writeFailure(error).reason}.` : error instanceof Error ? error.message : 'The API did not return a confirmed result.');
   }
 }
 
