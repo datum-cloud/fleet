@@ -41,11 +41,9 @@ func (handler *Handler) guardClaimDeletion(ctx context.Context, request admissio
 	// The one teardown exemption Device deletion protection grants: a
 	// namespace being deleted takes its claims with it, so namespace
 	// deletion finishes. Garbage collection gets no exemption of its own.
-	var namespace corev1.Namespace
-	if err := project.Client.Get(ctx, client.ObjectKey{Name: request.Namespace}, &namespace); err != nil {
+	if ending, err := namespaceEnding(ctx, project, request.Namespace); err != nil {
 		return admission.Denied("the DeviceClaim's namespace is unavailable")
-	}
-	if !namespace.DeletionTimestamp.IsZero() {
+	} else if ending {
 		return admission.Allowed("the DeviceClaim's namespace is being deleted")
 	}
 	var capacities metal.MachineCapacityList
@@ -58,4 +56,10 @@ func (handler *Handler) guardClaimDeletion(ctx context.Context, request admissio
 		}
 	}
 	return admission.Allowed("no capacity names the DeviceClaim")
+}
+
+func namespaceEnding(ctx context.Context, project Project, name string) (bool, error) {
+	var namespace corev1.Namespace
+	err := project.Client.Get(ctx, client.ObjectKey{Name: name}, &namespace)
+	return !namespace.DeletionTimestamp.IsZero(), err
 }

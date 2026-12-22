@@ -130,6 +130,42 @@ spec:
   Device's current plan when its selector matches the Device's labels and no
   other matching plan supersedes it.
 
+### Qualifying again on a newer image
+
+A new plan for servers that are already qualified takes them off sale until
+each passes under it. Where the
+[plan guard](../development/device-custody.md#commissioning) is registered,
+Fleet refuses such a plan and names the servers. To go ahead, name the plan
+it replaces with `--supersedes` and the servers with `--take-off-sale`:
+
+```sh
+go run ./hack/commissioning-request burnin-plan \
+  --name r760-burnin-v2 --namespace fleet-provider --username "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')" \
+  --select fleet.datumapis.com/hardware-model=r760 \
+  --supersedes r760-burnin-v1 --take-off-sale server-example-031,server-example-032 \
+  --site-image ghcr.io/datum-cloud/fleet-site-runtime:<bundle tag> --duration 10m \
+  --cores 64 --memory 512Gi --disks 2 --min-disk 400Gi --interfaces 2 | kubectl create -f -
+```
+
+`--supersedes` takes one plan; repeat it for more, up to 16. Also name
+every plan the old one supersedes, directly or through another, or it applies
+again once the old one is deleted. Without `--supersedes` the
+old and the new plan both apply, and no server can be qualified under either.
+`--take-off-sale` takes a comma-separated list and can be repeated. The tool
+contacts no API server, so leave the flag out to see the servers in the
+refusal `kubectl` prints. A server a customer holds is named too. It keeps
+running, and cannot be qualified again until the customer releases it.
+
+Once the new plan is stored, the old one can go. Where the plan guard is
+registered, Fleet refuses the delete while a server's qualification still
+rests on the plan:
+
+```sh
+kubectl -n fleet-provider delete devicecommissioningplan r760-burnin-v1
+```
+
+Then [request a run](#requesting-a-run) under the new plan for each server.
+
 ## Requesting a run
 
 Each run is one `DeviceCommissioning` with a service request, printed from

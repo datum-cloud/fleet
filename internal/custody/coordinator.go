@@ -1098,14 +1098,21 @@ func DiscoveryCurrent(device *inventory.Device, now time.Time, maxAge time.Durat
 	return identityRefusal(device, now, maxAge) == nil
 }
 
+// IdentityMismatched reports that discovery found the BMC reporting another
+// identity than the Device records at its current generation.
+func IdentityMismatched(device *inventory.Device) bool {
+	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation
+}
+
 func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Duration) *Refusal {
 	if device.Spec.BMC == nil || device.Spec.Identity.SystemUUID == "" {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation {
+	if IdentityMismatched(device) {
 		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
 	}
+	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
 		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}

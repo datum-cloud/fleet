@@ -142,6 +142,11 @@ const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
 // after that Installation is deleted.
 const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 
+// AnnotationTakesOffSale, on a new DeviceCommissioningPlan, names the Devices
+// its author means to take off sale, comma-separated. Admission refuses a
+// plan that takes any other qualified Device off sale.
+const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
+
 // AnnotationLoginUser records, on a DeviceInstallation that carries a
 // customer's SSH keys, the login user of the image it installs. The
 // Installation reports it on success, even if the image is withdrawn or

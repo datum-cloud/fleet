@@ -673,6 +673,10 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonPlanAmbiguous
 		case "ReasonNoCurrentPlan":
 			reason = custody.ReasonNoCurrentPlan
+		case "ReasonPlanChanged":
+			reason = custody.ReasonPlanChanged
+		case "ReasonIdentityChanged":
+			reason = custody.ReasonIdentityChanged
 		case "ReasonAdopted":
 			reason = custody.ReasonAdopted
 		case "ReasonAllocationsUnreadable":

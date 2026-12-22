@@ -38,6 +38,7 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	serve("/validate-registration", handler)
 	serve(ClaimDeletionPath, admission.HandlerFunc(handler.guardClaimDeletion))
 	serve(ClaimModelPath, admission.HandlerFunc(handler.checkClaimModel))
+	serve(CommissioningPlanPath, admission.HandlerFunc(handler.guardCommissioningPlan))
 	serve(creatorwebhook.Path, creator)
 	serve(powerwebhook.Path, power)
 	serve(machineadmission.ProtectPath, protection)
