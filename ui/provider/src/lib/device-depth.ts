@@ -84,6 +84,11 @@ export function zeroUInRack(entry: EquipmentPlacement, inventory: Inventory): bo
   if (!placement.rackRef) return false;
   const height = deviceHeight(entry.record as Device, inventory);
   if (placement.scope === 'ZeroU') return notTaller(height);
-  if (placement.position !== undefined || placement.face || (placement.height !== undefined && placement.height !== 0)) return false;
+  // A report with unit geometry is not zero-U, whatever the model says.
+  if (placement.position !== undefined || (placement.height !== undefined && placement.height !== 0)) return false;
+  // A report naming the rack, and perhaps a face, but no side or units: zero-U
+  // when the Device is known zero-U, or when it fills a ZeroU plan and nothing
+  // records a height above zero, as that plan alone would be.
+  if (entry.claim?.spec.placement.scope === 'ZeroU') return notTaller(height);
   return height === 0;
 }

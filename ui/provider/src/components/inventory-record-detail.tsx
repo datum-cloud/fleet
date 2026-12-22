@@ -141,7 +141,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const where = projected?.placement;
   const placementFact = projected?.basis === 'Reported placement' && where ? [
     'Reported',
-    ...(where.side ? [zeroUText(where)] : [
+    ...(projected && zeroUInRack(projected, inventory) ? [zeroUText(where)] : [
       where.position === undefined ? 'Position not recorded' : `U${where.position}`,
       where.height === undefined ? 'Height unknown' : `${where.height}U`,
       where.face ?? 'Face unknown',

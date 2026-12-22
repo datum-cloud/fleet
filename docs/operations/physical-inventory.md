@@ -376,11 +376,17 @@ which way the chassis points, so it gives no component a rack face.
 The elevation draws zero-U equipment as a thin full-height strip on its side
 of its face. Equipment with no recorded side or face waits in a
 "zero-U, side not recorded" tray under the rack; no side is ever assumed.
-Equipment counts as zero-U when it has a `ZeroU` claim or a reported side and
-nothing records a height above zero for it, or when it is placed in a rack
-with no position, face or height and its model and every registered Device
-record a height of 0. Anything else with no position is flagged as missing
-one.
+Equipment counts as zero-U in three cases:
+
+- It has a `ZeroU` claim or a reported side, and nothing records a height
+  above zero for it.
+- Its report names the rack, and perhaps a face, with no side or units, and
+  either the Device records a height of 0, or it fills a `ZeroU` claim and
+  nothing records a height above zero.
+- It is placed in a rack with no position or height, and its model and every
+  registered Device record a height of 0.
+
+Anything else with no position is flagged as missing one.
 
 **Depth.** Depth uses the existing optional `modelShape.fullDepth` boolean on
 both Device and DeviceType. It has no default on either kind: unset means
