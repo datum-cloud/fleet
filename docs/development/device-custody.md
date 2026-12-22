@@ -2562,11 +2562,12 @@ nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
 each wipe with `UnsupportedKind`, as a site with no worker does.
 The site reports what its release wipe erases with each Device's report, and
 in the site API: the drive protocols, the cleaning methods it runs with a
-`Full` read-back, and the most drives one wipe takes. It reports this only
-with a worker that is on and has HTTPS boot settings it can use; otherwise it
-reports nothing, which erases nothing. A hardware site reports NVMe,
-`Overwrite` and `BlockErase`, and 16 drives. The simulator, local VM and
-virtual media sites report every protocol and `Overwrite`.
+`Full` read-back, the most drives one wipe takes, and whether it hands the
+drives to the HTTPS installer. It reports this only with a worker that is on
+and has HTTPS boot settings it can use; otherwise it reports nothing, which
+erases nothing. A hardware site reports NVMe, `Overwrite` and `BlockErase`,
+16 drives, and the installer. The simulator, local VM and virtual media sites
+report every protocol, `Overwrite` and 16 drives, and no installer.
 
 **The bind and the wipe make one check.** One function decides whether a
 wipe with a reported capability erases a set of planned drives. The manager's
@@ -2575,24 +2576,29 @@ report, counting only the methods whose evidence this manager takes. Each
 site worker runs it on the admitted plan before anything is sent. It refuses
 a plan with no drive or more than the site takes, a drive of a protocol the
 site does not erase, a drive with no planned method the site runs with a
-`Full` read-back, two drives that share a serial number, and a drive the
-installer cannot name by its serial number and size. So the manager gives out
-no server the site would refuse at release; see `NoReleaseWipe` and
-`DrivesNotErasable` under [capacity status](#capacity-status). The bind does
-not check the boot NIC MAC and system UUID that the wipe's admission snapshot
-needs: admission copies them from discovery when the release admits the wipe,
-after the bind, and a server without them is refused before any drive is
-written.
+`Full` read-back, a drive with no serial number or no size, and two drives
+that share a serial number. Only for a site that hands its drives to the
+installer does it also refuse a serial number the installer cannot name, such
+as one with a space or over 56 characters. So the manager gives out no server
+the site would refuse at release; see `NoReleaseWipe` and `DrivesNotErasable`
+under [capacity status](#capacity-status). The check sees only the drives and
+the site's report at the bind. A drive discovered after the bind, or firmware
+that changes the methods a drive offers, can still make the release refuse
+its wipe. Such a server strands, and staff recover it with a
+`DeviceReleaseRecovery`. The bind does not check the boot NIC MAC and system
+UUID that the wipe's admission snapshot needs: admission copies them from
+discovery when the release admits the wipe, after the bind, and a server
+without them is refused before any drive is written.
 
 The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it
 shares with the install worker under `devicewipe-` names. It refuses a plan
-before it sends anything when the shared check refuses it. Each drive is erased by the first
-method its plan lists, in the rule's order, that the worker runs: `BlockErase`
-or `Overwrite`, both with a `Full` read back. It counts `BlockErase` only
-when the coordinator that admitted the wipe takes its evidence, and refuses a
-drive whose plan lists neither. The window serves only the boot MAC the
-snapshot records.
+before it sends anything when the shared check refuses it. Each drive is
+erased by the first method its plan lists, in the rule's order, that the
+worker runs: `BlockErase` or `Overwrite`, both with a `Full` read back. It
+counts `BlockErase` only when the coordinator that admitted the wipe takes its
+evidence, and refuses a drive whose plan lists neither. The window serves only
+the boot MAC the snapshot records.
 
 **The installer writes nothing until it is let.** It finds each planned disk
 by serial number, refuses a server with a missing, extra, duplicated or

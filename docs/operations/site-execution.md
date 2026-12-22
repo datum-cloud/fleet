@@ -789,18 +789,20 @@ its Machine.
 manager plans each server's drives as its release would, and checks them
 against what the site reports, by the same check the site's wipe makes. A
 server with a SATA or SAS drive, a drive whose cleaning policy plans no
-method the site runs with a full read-back, more than 16 drives, or two drives
-that share a serial number reads `Available=False` with `DrivesNotErasable`.
+method the site runs with a full read-back, a drive with no serial number or
+size, more than 16 drives, two drives that share a serial number, or a serial
+number the installer cannot take, such as one with a space, reads
+`Available=False` with `DrivesNotErasable`.
 The message names the drive and why. Replace the drive, or change the cleaning
 policy, and the server is given out again.
 
-**Roll out the sites before the manager.** A site of an earlier build reports
-only whether it wipes, not what it erases. The manager of this build takes
-that as a site that erases nothing, so it withholds every server of that site
-that a release would wipe, with `NoReleaseWipe`, until the site is updated. A
-manager of an earlier build reads nothing from a site of this build either,
-and withholds the same servers, so roll the sites out first and the manager
-right after.
+**Roll out the sites and the manager together.** A site of an earlier build
+reports only whether it wipes, not what it erases, and the manager of this
+build reads that as a site that erases nothing. A manager of an earlier build
+asks a site of this build the old question and gets no answer. Whichever side
+goes first, every server whose release would wipe it is withheld, with
+`NoReleaseWipe`, until both run this build. Nothing is given out that should
+not be, so roll the sites and the manager out in one change.
 
 **Before you turn it on:**
 
@@ -811,7 +813,7 @@ right after.
    is written once and read once. A wipe that runs out of time fails, and its
    next step starts from the beginning.
 3. Check which drives your servers have. Only NVMe drives can be wiped.
-4. Roll out every site serving the servers before the manager of this build,
+4. Roll out every site serving the servers with the manager of this build,
    and turn the setting on, or the manager stops giving out those servers.
 5. List the held releases and read what they wait for:
 
