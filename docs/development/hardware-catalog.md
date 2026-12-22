@@ -40,6 +40,17 @@ shape pinning, physical qualification, reservations, or component reconciliation
   spec provenance, imported source identities, or synthetic timestamp advances.
   A catalog edit changes no Device, claim, installed component, recorded hardware
   observation, or reported placement.
+- DeviceType has an optional, mutable `hardware` summary that staff declare:
+  `family` (a short name such as "GPU 8-way", at most 32 characters),
+  `cpuSockets` (1 to 8) and `gpus {count, model}` (count 1 to 64, required
+  when `gpus` is set). It lets a server read as a kind of hardware before
+  discovery reports anything. It is declared, never observed, and for display
+  only: allocation, matching and capacity never read it, and it never stands
+  in for what discovery or a sale record reports. Height stays
+  `modelShape.heightUnits`. Staff are its one writer. The importer role can
+  create catalog records but not update or patch them, so an import never
+  overwrites a declaration; an importer leaves `hardware` unset. The staff UI
+  edits only `spec.hardware`, and refuses when another field manager owns it.
 - Device gains an optional `deviceTypeRef: {name}` outside immutable `identity`.
   Once attached, the reference cannot be removed or rebound. Existing inline
   manufacturer/model, serial, system UUID and claimRef remain unchanged and
@@ -260,7 +271,8 @@ Selection never copies labels, components or shape into recorded observations;
 inline observed model data remains required. These reads are not an atomic
 cross-object lock: a later recreation follows the documented name semantics.
 Catalog create/edit forms and attachment/correction forms for **existing** Devices
-are not implemented. Creating catalog records does not attach
+are not implemented, except the declared `hardware` summary, which staff set
+from the DeviceType page. Creating catalog records does not attach
 existing or new Devices; shape/template import, legacy-source migration,
 assignment correction/rebinding and accepted-plan revision pinning need follow-up.
 

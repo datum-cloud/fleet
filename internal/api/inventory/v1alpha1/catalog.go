@@ -95,6 +95,34 @@ type DeviceTypeSpec struct {
 	// what every such box does: read a Device's effective function with
 	// FunctionOf, never the class directly. It is a field selector.
 	Class DeviceFunction `json:"class,omitempty"`
+	// Hardware is what staff declare this model to be, so a server of this
+	// model reads as a kind of hardware before discovery reports anything.
+	// It is optional and mutable; it is declared, never observed, and never
+	// stands in for what discovery or a sale record reports. It is for
+	// display only: allocation and matching never read it. Height is
+	// modelShape.heightUnits and is not repeated here.
+	Hardware *ModelHardware `json:"hardware,omitempty"`
+}
+
+// ModelHardware is a staff-declared summary of a hardware model. Every field
+// is optional; unset means nobody has said.
+type ModelHardware struct {
+	// Family is the short name staff use for this kind of server, such as
+	// "GPU 8-way" or "Compute 1U".
+	Family string `json:"family,omitempty"`
+	// CPUSockets is the number of CPU sockets the model has, from 1 to 8.
+	CPUSockets int32 `json:"cpuSockets,omitempty"`
+	// GPUs is the model's GPU complement. Unset means none was declared,
+	// not that the model has no GPUs.
+	GPUs *ModelGPUs `json:"gpus,omitempty"`
+}
+
+// ModelGPUs is a declared GPU complement.
+type ModelGPUs struct {
+	// Count is the number of GPUs, from 1 to 64.
+	Count int32 `json:"count"`
+	// Model is the GPU model, such as "B200".
+	Model string `json:"model,omitempty"`
 }
 
 // ClaimFitsModel reports why a DeviceClaim's placement does not fit the
