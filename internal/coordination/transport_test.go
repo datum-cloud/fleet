@@ -971,6 +971,28 @@ func TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases(t *testing.T) {
 	}
 }
 
+// TestAHoldBeforeTheFirstReportSaysWhichBurnInImageTheSiteServes writes a
+// hold on a report handoff the site has not observed yet. That first
+// observation still carries the burn-in digest the site last read.
+func TestAHoldBeforeTheFirstReportSaysWhichBurnInImageTheSiteServes(t *testing.T) {
+	f := newFixture(t)
+	// The hub's first read asks for the report handoff.
+	if _, err := f.hub.BurnInDigest(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	digest := "sha256:" + strings.Repeat("a", 64)
+	f.cell.BurnInDigest = func(context.Context) (string, error) { return digest, nil }
+	f.cell.burnIn = &digest
+	if err := f.cell.Hold(f.ctx, device, site.Hold{Name: "example"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if got, err := f.hub.BurnInDigest(f.ctx, device); err != nil || got != digest {
+		t.Fatalf("after a hold = %q, %v, want %q", got, err, digest)
+	}
+}
+
 // TestTheHubReadsWhatTheSiteErases reads, from the report handoff, what the
 // site's release wipe erases, follows a change, and counts a report that
 // does not say, or says it erases nothing, as one that does not wipe.
