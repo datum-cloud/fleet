@@ -5,7 +5,8 @@ import { MachinesEmptyState } from '../components/machines-empty-state';
 import { MachinesPage } from '../components/machines-page';
 import { ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
-import { ApiError, useCatalog, useMachines } from '../lib/api';
+import { hasRunningJob } from '../installs';
+import { ApiError, useCatalog, useInstalls, useMachines } from '../lib/api';
 import type { Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
@@ -26,6 +27,9 @@ export default function MachineList() {
   const options = deployOptions(offerings);
   const isEmpty = !isLoading && (machines ? machines.length === 0 : !error);
   const [releasing, setReleasing] = useState<string>();
+  // Read only while the Release dialog is open, which says when an install is running.
+  const { data: installs } = useInstalls(projectId, releasing);
+  const releasingMachine = machines?.find((machine) => machine.name === releasing);
   const [deploy, setDeploy] = useState<DeployState>();
   const startRelease = useCallback((machine: Machine) => setReleasing(machine.name), []);
   const startDeploy = (option?: DeployOption) => setDeploy({ preset: option && optionKey(option) });
@@ -79,7 +83,11 @@ export default function MachineList() {
         preset={deploy?.preset}
         onOpenChange={(open) => !open && setDeploy(undefined)}
       />
-      <ReleaseDialog name={releasing} onOpenChange={(open) => !open && setReleasing(undefined)} />
+      <ReleaseDialog
+        name={releasing}
+        installRunning={!!releasingMachine && !!installs && hasRunningJob(releasingMachine, installs)}
+        onOpenChange={(open) => !open && setReleasing(undefined)}
+      />
     </MachinesPage>
   );
 }

@@ -58,7 +58,7 @@ describe('toMachine', () => {
       'Pending',
       'Releasing',
       'Bound',
-      'Bound',
+      'Ready',
     ]);
   });
 
@@ -270,33 +270,10 @@ describe('machineSteps', () => {
     expect(machineSteps({ conditions: [] }).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
   });
 
-  it('adds Installing OS before Ready for a machine that installs an OS', () => {
-    const bound = [
-      { type: 'Accepted', status: 'True' as const },
-      { type: 'Bound', status: 'True' as const, reason: 'ExclusiveBinding' },
-      { type: 'NetworkReady', status: 'True' as const, reason: 'NoAttachmentsRequired' },
-    ];
-    const installing = machineSteps({
-      installation: 'ubuntu-24-04',
-      conditions: [...bound, { type: 'Ready', status: 'Unknown', reason: 'Installing', lastTransitionTime: '2026-12-08T09:14:00Z' }],
-    });
-    expect(installing.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Installing OS', 'Ready']);
-    expect(installing.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'upcoming']);
-    // The reason word repeats the label, so the step shows no second line.
-    expect(installing[3]).toMatchObject({ detail: undefined, at: '2026-12-08T09:14:00Z' });
-
-    const ready = machineSteps({ installation: 'ubuntu-24-04', conditions: [...bound, { type: 'Ready', status: 'True', reason: 'SyntheticHandoffReady' }] });
-    expect(ready.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
-  });
-
-  it('shows the Installing OS step from the Ready reason alone', () => {
-    const steps = machineSteps({ conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Installing' }] });
-    expect(steps.map((s) => s.type)).toContain('Installed');
-  });
-
-  it('leaves the install step out for an allocation-only machine', () => {
-    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[0]));
-    expect(steps.map((s) => s.type)).not.toContain('Installed');
+  it('has the same four steps for a machine that installs an operating system', () => {
+    const conditions = [{ type: 'Ready', status: 'Unknown' as const, reason: 'Installing' }];
+    const raw = { ...FIXTURE_MACHINES[0], spec: { ...FIXTURE_MACHINES[0].spec, initialInstallationRef: { name: 'a' } }, status: { conditions, currentInstallationRef: { name: 'a' } } };
+    expect(machineSteps(toMachineDetail(raw)).map((s) => s.type)).toEqual(['Accepted', 'Bound', 'NetworkReady', 'Ready']);
   });
 });
 

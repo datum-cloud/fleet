@@ -1,10 +1,14 @@
 import { Fact, Facts } from '../components/fact';
+import { InstallDialog, type InstallRequest } from '../components/install-dialog';
 import { Dot, MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
+import { OperatingSystemCard } from '../components/operating-system-card';
 import { PowerButtons, PowerDialog, PowerRequestNote, RestartButton, RestartDialog } from '../components/power-dialog';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
-import { ApiError, useCatalog, useMachine } from '../lib/api';
+import { canInstall, hasRunningJob, osView } from '../installs';
+import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
+import { useNow } from '../lib/use-now';
 import {
   elapsedMs,
   formatElapsed,
@@ -33,7 +37,7 @@ import {
   XIcon,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams } from 'react-router';
 
 function When({ date }: { date?: string }) {
@@ -212,16 +216,6 @@ const STEP_ICON: Record<MachineStep['state'], LucideIcon | undefined> = {
   upcoming: undefined,
 };
 
-// The current time, a minute at a time, for the elapsed line.
-function useNow(intervalMs = 30_000) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}
-
 function Progress({ machine }: { machine: MachineDetailModel }) {
   const steps = machineSteps(machine);
   const now = useNow();
@@ -295,6 +289,8 @@ export default function MachineDetail() {
   const base = usePluginBase();
   const { data, isLoading, error, refetch } = useMachine(projectId, machineName);
   const { data: offerings } = useCatalog(projectId);
+  const installsRead = useInstalls(projectId, machineName);
+  const { data: images } = useImages(projectId);
   const [releasing, setReleasing] = useState(false);
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
@@ -303,6 +299,21 @@ export default function MachineDetail() {
   const restricted = error instanceof ApiError && error.status === 403;
   // A failed refresh keeps the last read. A 403 or 404 is an answer, not a failed read.
   const machine = notFound || restricted ? undefined : data;
+  // A 403 is an answer: what was read before it no longer counts.
+  const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
+  const installs = installsRefused ? undefined : installsRead.data;
+  const installing = !!machine && !!installs && osView(machine, installs).state.kind === 'installing';
+  const installRunning = !!machine && !!installs && hasRunningJob(machine, installs);
+
+  // The request stays while the dialog closes. It is dropped when the page
+  // would no longer offer it, such as once the machine is being released.
+  const [request, setRequest] = useState<InstallRequest>();
+  const [requestOpen, setRequestOpen] = useState(false);
+  const requestStands = !!machine && canInstall(machine) && request?.machineName === machine.name && request.machineUID === machine.uid;
+  // Closed for good, so none comes back by itself when the machine changes again.
+  if (requestOpen && !requestStands) setRequestOpen(false);
+  if (installing && restarting) setRestarting(false);
+  if (installing && powering) setPowering(undefined);
 
   return (
     <MachinesPage
@@ -325,18 +336,17 @@ export default function MachineDetail() {
           </span>
         )
       }
-      // Reinstall waits for the Installation successor API and Console for
-      // the brokered session API (docs/enhancements/metal-cli); neither is
-      // offered before then.
+      // Console waits for the brokered session API (docs/enhancements/metal-cli).
+      // Install and Reinstall are on the Operating system card.
       actions={
         machine &&
         !machine.deletingSince && (
           <div className="flex items-center gap-2">
             {canPower(machine, offerings) && (
-              <PowerButtons machine={machine} onPower={setPowering} />
+              <PowerButtons machine={machine} installing={installing} onPower={setPowering} />
             )}
             {canPower(machine, offerings) && machine.powerObserved === 'On' && (
-              <RestartButton onClick={() => setRestarting(true)} />
+              <RestartButton installing={installing} onClick={() => setRestarting(true)} />
             )}
             <Button
               type="danger"
@@ -375,11 +385,27 @@ export default function MachineDetail() {
         <>
           {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
           <Overview machine={machine} />
+          <OperatingSystemCard
+            machine={machine}
+            installs={installs}
+            images={images}
+            failed={!!installsRead.error}
+            onRetry={() => void installsRead.refetch()}
+            onInstall={(next) => {
+              setRequest((last) => ({ ...next, id: (last?.id ?? 0) + 1 }));
+              setRequestOpen(true);
+            }}
+          />
           <Progress machine={machine} />
         </>
       )}
 
-      <ReleaseDialog name={releasing ? machine?.name : undefined} onOpenChange={setReleasing} />
+      <InstallDialog request={request} open={requestOpen} onOpenChange={setRequestOpen} />
+      <ReleaseDialog
+        name={releasing ? machine?.name : undefined}
+        installRunning={installRunning}
+        onOpenChange={setReleasing}
+      />
       <RestartDialog name={restarting ? machine?.name : undefined} onOpenChange={setRestarting} />
       <PowerDialog
         name={powering ? machine?.name : undefined}

@@ -1,0 +1,534 @@
+// The Operating system card and install dialog on the machine's page, against
+// a stubbed project control plane.
+
+import MachineDetail from './machine-detail';
+import MachineList from './machine-list';
+import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
+import { FIXTURE_IMAGES, FIXTURE_KEY, fixtureInstall, STATUS } from '../lib/install-fixtures';
+import type { RawMachine } from '../types';
+import type { Installation, MachineImage } from '../../../shared/installation-api';
+import { INSTALL_WORDS } from '../../../shared/wording';
+import { toast } from '@datum-cloud/datum-ui/toast';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@datum-cloud/datum-ui/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+const BASE = '/api/proxy/apis/resourcemanager.miloapis.com/v1alpha1/projects/p1/control-plane/apis/metal.datumapis.com/v1alpha1';
+const INSTALLS = `${BASE}/namespaces/default/installations`;
+const NOW = Date.parse('2026-12-21T12:00:00Z');
+const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+const LOGIN = { user: 'debian', address: '203.0.113.7' };
+const SECRET = 'Operator text about device-example that no customer may read.';
+
+const server = {
+  machine: {} as RawMachine,
+  installs: [] as Installation[],
+  images: [] as MachineImage[],
+  /** An answer for the installs or images read, in place of the list. */
+  installsAnswer: undefined as (() => Response) | undefined,
+  imagesAnswer: undefined as (() => Response) | undefined,
+  write: () => Response.json({}),
+  writes: [] as { method: string; url: string; body: unknown }[],
+  reads: 0,
+};
+
+function machine(status: Partial<NonNullable<RawMachine['status']>> = {}, metadata: Partial<RawMachine['metadata']> = {}): RawMachine {
+  return {
+    metadata: { name: 'm', namespace: 'default', uid: 'uid-m', creationTimestamp: ago(9_000), ...metadata },
+    spec: FIXTURE_MACHINES[0].spec,
+    status: { ...FIXTURE_MACHINES[0].status, power: { state: 'On' }, ...status },
+  };
+}
+const running = (name: string) => machine({ currentInstallationRef: { name } });
+const withReasons = (bound: string, ready = bound) =>
+  machine({
+    conditions: [
+      { type: 'Accepted', status: 'True' },
+      { type: 'Bound', status: bound ? 'False' : 'True', reason: bound || 'ExclusiveBinding' },
+      { type: 'Ready', status: 'False', reason: ready },
+    ],
+  });
+const install = (name: string, created: number, status: NonNullable<Installation['status']>, spec: Partial<Installation['spec']> = {}) =>
+  fixtureInstall('m', name, ago(created), status, spec);
+const replaces = (name: string) => ({ expectedPredecessor: { type: 'Installation' as const, name } });
+const A = install('a', 200, STATUS.installed(ago(180), LOGIN));
+
+beforeEach(() => {
+  Object.assign(server, {
+    machine: machine(), installs: [], images: FIXTURE_IMAGES, installsAnswer: undefined, imagesAnswer: undefined,
+    write: () => Response.json({}), writes: [], reads: 0,
+  });
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (init.method !== 'GET') {
+      server.writes.push({ method: init.method ?? '', url, body: JSON.parse(init.body as string) });
+      return server.write();
+    }
+    const path = url.replace(BASE, '').split('?')[0];
+    if (path.endsWith('/installations')) {
+      server.reads++;
+      return server.installsAnswer?.() ?? Response.json({ items: server.installs });
+    }
+    if (path.endsWith('/machineimages')) return server.imagesAnswer?.() ?? Response.json({ items: server.images });
+    if (path === '/machineclasses') return Response.json({ items: FIXTURE_CLASSES });
+    if (path === '/machineprofiles') return Response.json({ items: FIXTURE_PROFILES });
+    if (path.endsWith('/machines')) return Response.json({ items: [server.machine] });
+    return Response.json(server.machine);
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function open(page: 'detail' | 'list' = 'detail') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/project/p1/services/metal${page === 'detail' ? '/m' : ''}`]}>
+        <Routes>
+          <Route path="/project/:projectId/services/:serviceSlug" element={<MachineList />} />
+          <Route path="/project/:projectId/services/:serviceSlug/:machineName" element={<MachineDetail />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  return client;
+}
+
+/** The card once the installs and image names are read. */
+async function card() {
+  const client = await open();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  return screen.getByTestId('fleet-plugin-os-card');
+}
+const buttons = (element: HTMLElement) =>
+  within(element).queryAllByRole('button').map((b) => b.textContent).filter(Boolean);
+
+async function openDialog(button = 'Install') {
+  fireEvent.click(within(await card()).getByRole('button', { name: button }));
+  return screen.findByRole('dialog');
+}
+const field = (dialog: HTMLElement, name: RegExp) => within(dialog).getByRole('textbox', { name });
+const type = (element: HTMLElement, value: string) => {
+  fireEvent.focus(element);
+  fireEvent.change(element, { target: { value } });
+};
+const submitButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Install' });
+async function submit(dialog: HTMLElement) {
+  type(field(dialog, /to confirm/), 'm');
+  await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
+  fireEvent.click(submitButton(dialog));
+}
+const onlyImage = () => (server.images = FIXTURE_IMAGES.slice(0, 1));
+
+describe('the Operating system card', () => {
+  it('says not installed and offers Install', async () => {
+    const os = await card();
+    expect(os).toHaveTextContent('Not installed');
+    expect(buttons(os)).toEqual(['Install']);
+  });
+
+  it('shows a waiting install with a short reason, the time so far and Cancel', async () => {
+    server.installs = [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))];
+    const os = await card();
+    expect(os).toHaveTextContent('Waiting');
+    expect(os).toHaveTextContent('For a network address');
+    expect(os).toHaveTextContent('5 min so far');
+    expect(buttons(os)).toEqual(['Cancel']);
+  });
+
+  it('shows a queued server job as waiting, without Cancel', async () => {
+    server.installs = [install('a', 5, STATUS.queued(ago(4)))];
+    const os = await card();
+    expect(os).toHaveAttribute('data-state', 'waiting');
+    expect(os).toHaveTextContent('For the server to be free');
+    expect(buttons(os)).toEqual([]);
+  });
+
+  it('shows a running install with its image and time, no button, and Power and Restart off', async () => {
+    server.installs = [install('a', 30, STATUS.installing(ago(12)))];
+    const os = await card();
+    expect(os).toHaveTextContent('Installing Debian 12');
+    expect(os).toHaveTextContent('12 min so far');
+    expect(buttons(os)).toEqual([]);
+    expect(await screen.findByTestId('fleet-plugin-power-button')).toBeDisabled();
+    expect(screen.getByTestId('fleet-plugin-restart-button')).toBeDisabled();
+  });
+
+  it('leaves Power and Restart on otherwise', async () => {
+    await card();
+    expect(await screen.findByTestId('fleet-plugin-power-button')).toBeEnabled();
+    expect(screen.getByTestId('fleet-plugin-restart-button')).toBeEnabled();
+  });
+
+  it('shows the installed image, its date and the ssh command to copy', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    server.machine = running('a');
+    server.installs = [A];
+    const os = await card();
+    expect(os).toHaveTextContent('Debian 12');
+    expect(os).toHaveTextContent(/Installed 21 Dec, \d\d:\d\d/);
+    expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
+    expect(os).toHaveTextContent('Address at first boot');
+    expect(os).not.toHaveTextContent('ssh-keygen');
+    expect(buttons(os)).toEqual(['Reinstall']);
+    await act(async () => void fireEvent.click(within(os).getByRole('button', { name: 'Copy ssh debian@203.0.113.7' })));
+    expect(writeText).toHaveBeenCalledWith('ssh debian@203.0.113.7');
+  });
+
+  it.each([undefined, { user: 'debian', address: 'evil.example.com' }])('says no login was reported for %o', async (login) => {
+    server.machine = running('a');
+    server.installs = [install('a', 200, STATUS.installed(ago(180), login))];
+    const os = await card();
+    expect(os).toHaveTextContent('No login reported');
+    expect(os).not.toHaveTextContent('ssh');
+    expect(os.outerHTML).not.toContain('evil');
+    expect(buttons(os)).toEqual(['Reinstall']);
+  });
+
+  it('adds the ssh-keygen line after a reinstall', async () => {
+    server.machine = running('b');
+    server.installs = [A, install('b', 60, STATUS.installed(ago(40), LOGIN), replaces('a'))];
+    const os = await card();
+    expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
+    expect(within(os).getByText('ssh-keygen -R 203.0.113.7')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['may have been changed', STATUS.failed('StepFailed', ago(40)), 'The disk may have been changed.'],
+    ["wasn't changed", STATUS.failed('DeviceUnplaced', ago(40), 'Unchanged'), "The disk wasn't changed."],
+    ["wasn't changed by a refusal", STATUS.refused('ImageWithdrawn', ago(40)), "The disk wasn't changed."],
+  ])('shows a failed install whose disk %s', async (_, status, sentence) => {
+    server.installs = [install('a', 60, status)];
+    const os = await card();
+    expect(os).toHaveTextContent('Install failed');
+    expect(os).toHaveTextContent(sentence);
+    expect(os).not.toHaveTextContent('previous system');
+    expect(buttons(os)).toEqual(['Try again']);
+  });
+
+  it('keeps the old login after a failed reinstall that left the disk alone', async () => {
+    server.machine = running('a');
+    server.installs = [A, install('b', 60, STATUS.failed('DeviceUnplaced', ago(50), 'Unchanged'), replaces('a'))];
+    const os = await card();
+    expect(os).toHaveTextContent('Reinstall failed');
+    expect(os).toHaveTextContent('The previous system is still installed.');
+    expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
+    expect(buttons(os)).toEqual(['Try again']);
+  });
+
+  it('says the previous system may be gone when an earlier attempt may have written', async () => {
+    server.machine = running('a');
+    server.installs = [
+      A,
+      install('b', 60, STATUS.failed('StepFailed', ago(50)), replaces('a')),
+      install('c', 30, STATUS.refused('ImageWithdrawn', ago(29)), replaces('a')),
+    ];
+    const os = await card();
+    expect(os).toHaveTextContent('Reinstall failed');
+    expect(os).toHaveTextContent('The previous system may be gone.');
+    expect(os).not.toHaveTextContent('ssh debian');
+  });
+
+  it('shows the second of two at once as a note, never as failed', async () => {
+    server.machine = running('a');
+    server.installs = [A, install('b', 200, STATUS.refused('PredecessorMismatch', ago(180)))];
+    const os = await card();
+    expect(os).toHaveTextContent('Debian 12');
+    expect(screen.getByTestId('fleet-plugin-os-second')).toHaveTextContent("It didn't run");
+    expect(os).not.toHaveTextContent('failed');
+  });
+
+  it('hides the button when the server was assigned without an install disk', async () => {
+    server.machine = withReasons('', 'AllocationOnly');
+    const os = await card();
+    expect(os).toHaveTextContent('Not available on this server');
+    expect(buttons(os)).toEqual([]);
+  });
+
+  it.each([
+    ['an installed system', () => [A]],
+    ['a failed install', () => [install('a', 60, STATUS.failed('StepFailed', ago(40)))]],
+    ['a waiting install', () => [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))]],
+    ['a running install', () => [install('a', 5, STATUS.installing(ago(5)))]],
+  ])('keeps showing %s while the machine is being released, without a button', async (_, installs) => {
+    server.machine = machine({ currentInstallationRef: { name: 'a' } }, { deletionTimestamp: ago(1) });
+    server.installs = installs();
+    const os = await card();
+    expect(os).not.toHaveTextContent('Not installed');
+    expect(buttons(os)).toEqual([]);
+  });
+
+  // A taken-back or rejected machine never gets a server, so a request would wait for ever.
+  it.each([
+    ['taken back', () => withReasons('ReclaimedByProvider')],
+    ['rejected', () => machine({ conditions: [{ type: 'Accepted', status: 'False', reason: 'QuotaDenied' }] })],
+  ])('offers nothing on a machine %s, with or without earlier installs', async (_, gone) => {
+    server.machine = gone();
+    for (const installs of [[], [A], [install('a', 60, STATUS.failed('StepFailed', ago(40)))]]) {
+      server.installs = installs;
+      const os = await card();
+      expect(buttons(os)).toEqual([]);
+      expect(os).not.toHaveTextContent('ssh');
+      cleanup();
+    }
+  });
+
+  it('keeps Install while the machine waits for its server, then says what the install waits for', async () => {
+    server.machine = withReasons('AwaitingDelivery');
+    expect(buttons(await card())).toEqual(['Install']);
+    cleanup();
+    server.installs = [install('a', 5, { ...STATUS.waiting('MachineNotBound', ago(5)), machineUID: undefined })];
+    const os = await card();
+    expect(os).toHaveTextContent('Waiting');
+    expect(os).toHaveTextContent('For a server to be assigned');
+    expect(buttons(os)).toEqual(['Cancel']);
+  });
+
+  it.each([403, 500])("says it couldn't load on a %i, never not installed, and offers no install", async (status) => {
+    server.installsAnswer = () => Response.json({ message: SECRET }, { status });
+    const os = await card();
+    expect(os).toHaveTextContent("Couldn't load the operating system");
+    expect(os).not.toHaveTextContent('Not installed');
+    expect(buttons(os)).toEqual(['Retry']);
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+  });
+
+  it('offers nothing on a state that could not be refreshed', async () => {
+    const client = await open();
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent('Not installed'));
+    server.installsAnswer = () => Response.json({}, { status: 500 });
+    await act(() => client.refetchQueries());
+    const os = screen.getByTestId('fleet-plugin-os-card');
+    await waitFor(() => expect(os).toHaveTextContent("Couldn't refresh the operating system"));
+    expect(buttons(os)).toEqual(['Retry']);
+  });
+
+  it("never shows Fleet's messages or names", async () => {
+    server.machine = running('a');
+    for (const last of [
+      install('b', 5, STATUS.waiting('SomeNewReason', ago(5))),
+      install('b', 5, STATUS.installing(ago(5))),
+      install('b', 5, STATUS.failed('SomeNewReason', ago(4))),
+      install('b', 5, STATUS.refused('PredecessorMismatch', ago(4))),
+    ]) {
+      server.installs = [A, last];
+      await card();
+      const html = document.documentElement.outerHTML;
+      expect(last.status?.conditions?.[0].message).toBe(SECRET);
+      expect(html).not.toContain(SECRET);
+      expect(html).not.toContain('SomeNewReason');
+      expect(document.body.textContent).not.toContain('Installation');
+      cleanup();
+    }
+  });
+});
+
+describe('cancelling', () => {
+  it('deletes exactly the version the card shows', async () => {
+    server.installs = [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))];
+    fireEvent.click(within(await card()).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(INSTALL_WORDS.cancel.done));
+    expect(server.writes).toEqual([
+      {
+        method: 'DELETE',
+        url: `${INSTALLS}/a`,
+        body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: 'uid-a', resourceVersion: '1' } },
+      },
+    ]);
+  });
+
+  it('says it already started or changed on a conflict, and reads again', async () => {
+    server.installs = [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))];
+    server.write = () => {
+      server.installs = [install('a', 5, STATUS.installing(ago(0)))];
+      return Response.json({ message: SECRET }, { status: 409 });
+    };
+    const os = await card();
+    fireEvent.click(within(os).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(INSTALL_WORDS.cancel.changed));
+    await waitFor(() => expect(os).toHaveTextContent('Installing Debian 12'));
+  });
+});
+
+describe('the install dialog', () => {
+  it('posts exactly the request, strictly, once the name is typed', async () => {
+    onlyImage();
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent('Everything on this disk is erased.');
+    expect(submitButton(dialog)).toBeDisabled();
+    type(field(dialog, /SSH public keys/), `${FIXTURE_KEY}\n`);
+    type(field(dialog, /to confirm/), 'M');
+    expect(submitButton(dialog)).toBeDisabled();
+    await submit(dialog);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.writes).toEqual([
+      {
+        method: 'POST',
+        url: `${INSTALLS}?fieldValidation=Strict`,
+        body: {
+          apiVersion: 'metal.datumapis.com/v1alpha1',
+          kind: 'Installation',
+          metadata: { generateName: 'm-', namespace: 'default' },
+          spec: {
+            machineRef: { name: 'm' },
+            imageRef: { name: 'debian-12' },
+            sshAuthorizedKeys: [FIXTURE_KEY],
+            expectedPredecessor: { type: 'None' },
+          },
+        },
+      },
+    ]);
+    expect(toast.success).toHaveBeenCalledWith('Requested Debian 12 on m');
+  });
+
+  it.each([
+    ['no images', []],
+    ['only images that are withdrawn or take no keys', FIXTURE_IMAGES.slice(2)],
+  ])('says so and keeps Install off with %s', async (_, images) => {
+    server.images = images;
+    const dialog = await openDialog();
+    expect(within(dialog).getByText('No images are available to this project yet')).toBeInTheDocument();
+    type(field(dialog, /to confirm/), 'm');
+    await act(async () => {});
+    expect(submitButton(dialog)).toBeDisabled();
+  });
+
+  it("says images couldn't be loaded, which is not the same as none", async () => {
+    server.imagesAnswer = () => Response.json({ message: SECRET }, { status: 500 });
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent("Couldn't load images");
+    expect(dialog).not.toHaveTextContent('No images');
+    expect(submitButton(dialog)).toBeDisabled();
+  });
+
+  it.each([
+    ['Reinstall', () => ((server.machine = running('a')), [A]), { type: 'Installation', name: 'a' }],
+    ['Try again', () => [install('a', 60, STATUS.failed('StepFailed', ago(40)))], { type: 'None' }],
+  ])('%s starts from the last image and keys, and names what it replaces', async (button, installs, predecessor) => {
+    server.installs = installs();
+    const dialog = await openDialog(button);
+    expect(within(dialog).getByRole('combobox')).toHaveTextContent('Debian 12');
+    expect(field(dialog, /SSH public keys/)).toHaveValue(FIXTURE_KEY);
+    expect(field(dialog, /to confirm/)).toHaveValue('');
+    await submit(dialog);
+    await waitFor(() => expect(server.writes).toHaveLength(1));
+    expect(server.writes[0].body).toMatchObject({ spec: { imageRef: { name: 'debian-12' }, expectedPredecessor: predecessor } });
+  });
+
+  it('does not fill in an image that is no longer offered', async () => {
+    server.machine = running('a');
+    server.installs = [install('a', 200, STATUS.installed(ago(180), LOGIN), { imageRef: { name: 'debian-11' } })];
+    const dialog = await openDialog('Reinstall');
+    expect(within(dialog).getByRole('combobox')).toHaveTextContent('Choose an image');
+    await submit(dialog);
+    expect((await within(dialog).findAllByText('Choose an image')).length).toBeGreaterThan(1);
+    expect(server.writes).toEqual([]);
+  });
+
+  // A value read at submit would name the install that finished meanwhile, and Fleet would erase it.
+  it('replaces what was installed when the dialog opened, not at submit', async () => {
+    onlyImage();
+    const client = await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('combobox');
+    server.machine = running('a');
+    server.installs = [A];
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-os-card')).toHaveAttribute('data-state', 'installed'));
+    type(field(dialog, /SSH public keys/), FIXTURE_KEY);
+    await submit(dialog);
+    await waitFor(() => expect(server.writes).toHaveLength(1));
+    expect(server.writes[0].body).toMatchObject({ spec: { expectedPredecessor: { type: 'None' } } });
+  });
+
+  it('closes when the machine starts to be released', async () => {
+    const client = await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    await screen.findByRole('dialog');
+    server.machine = machine({}, { deletionTimestamp: ago(0) });
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('says a private key was pasted, and sends and repeats nothing', async () => {
+    onlyImage();
+    const dialog = await openDialog();
+    const secret = '-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0';
+    type(field(dialog, /SSH public keys/), secret);
+    await submit(dialog);
+    expect(await within(dialog).findByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+    expect(server.writes).toEqual([]);
+    expect(dialog.innerHTML.split('c2VjcmV0').length - 1).toBeLessThanOrEqual(1);
+  });
+
+  it.each([
+    ['an API that does not know the key field', () => Response.json({ message: `strict decoding error: unknown field "spec.sshAuthorizedKeys" ${SECRET}` }, { status: 400 }), INSTALL_WORDS.errors.keysUnsupported],
+    ['another refusal', () => Response.json({ message: SECRET }, { status: 422 }), INSTALL_WORDS.errors.refused],
+    ['no permission', () => Response.json({ message: SECRET }, { status: 403 }), INSTALL_WORDS.errors.forbidden],
+    ['a gateway error, whose outcome is unknown', () => Response.json({ message: SECRET }, { status: 502 }), INSTALL_WORDS.errors.unconfirmed],
+    ['no answer', () => { throw new TypeError(SECRET); }, INSTALL_WORDS.errors.unconfirmed],
+  ])('stays open and explains %s in its own words', async (_, answer, words) => {
+    onlyImage();
+    server.write = answer;
+    const dialog = await openDialog();
+    type(field(dialog, /SSH public keys/), FIXTURE_KEY);
+    await submit(dialog);
+    expect(await screen.findByTestId('fleet-plugin-install-error')).toHaveTextContent(words);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+    expect(document.body.textContent).not.toContain('unknown field');
+  });
+});
+
+describe('releasing during an install', () => {
+  const NOTE = INSTALL_WORDS.releaseNote;
+
+  it.each([
+    ['running', STATUS.installing(ago(5)), true],
+    ['queued', STATUS.queued(ago(5)), true],
+    ['waiting without a job', STATUS.waiting('AddressUnavailable', ago(5)), false],
+    ['finished', STATUS.installed(ago(5), LOGIN), false],
+  ])('stays offered, and says the release waits only when one is %s', async (_, status, shown) => {
+    server.installs = [install('a', 10, status)];
+    await card();
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    const dialog = await screen.findByRole('dialog');
+    if (shown) expect(dialog).toHaveTextContent(NOTE);
+    else expect(dialog).not.toHaveTextContent(NOTE);
+  });
+
+  it('says so from the machines list too', async () => {
+    server.installs = [install('a', 10, STATUS.installing(ago(5)))];
+    await open('list');
+    fireEvent.click(await screen.findByRole('button', { name: 'Release m' }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(NOTE));
+  });
+});
+
+describe('polling', () => {
+  it.each([
+    ['fast while an install waits', () => [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))], 3_000],
+    ['fast while one runs', () => [install('a', 5, STATUS.installing(ago(5)))], 3_000],
+    ['normally otherwise', () => [], 10_000],
+    ["normally while only another machine's runs", () => [fixtureInstall('n', 'x', ago(5), STATUS.installing(ago(5)))], 10_000],
+  ])('reads installs again %s', async (_, installs, interval) => {
+    vi.useFakeTimers({ now: NOW });
+    server.installs = installs();
+    await open();
+    await act(() => vi.advanceTimersByTimeAsync(5));
+    const once = server.reads;
+    await act(() => vi.advanceTimersByTimeAsync(interval - 100));
+    expect(server.reads).toBe(once);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(server.reads).toBe(once + 1);
+  });
+});

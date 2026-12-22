@@ -1,5 +1,6 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
 import { ApiError, useReleaseMachine } from '../lib/api';
+import { INSTALL_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
@@ -27,12 +28,18 @@ export function ReleaseButton({ name, onClick }: { name: string; onClick: () => 
 // Releasing deletes the machine after the user types its name. The machine stays,
 // listed as Releasing, until Fleet finishes. Errors go to a toast, without the
 // API's text, and the dialog stays open to retry.
+//
+// Releasing during an install is safe: the install runs to its end, then Fleet
+// wipes the server and frees it. The dialog says the release takes that long.
 export function ReleaseDialog({
   name,
+  installRunning = false,
   onOpenChange,
 }: {
   /** The machine to release; the dialog is closed when absent. */
   name: string | undefined;
+  /** A server job is installing on it, or about to. */
+  installRunning?: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -58,7 +65,7 @@ export function ReleaseDialog({
       open={!!name}
       onOpenChange={onOpenChange}
       title={`Release ${name ?? ''}?`}
-      description="You lose the server and the data on it. This can't be undone."
+      description={`You lose the server and the data on it. This can't be undone.${installRunning ? ` ${INSTALL_WORDS.releaseNote}` : ''}`}
       confirmLabel="Release"
       confirmValue={name ?? ''}
       onConfirm={release}

@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
-  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn(), useRestartMachine: vi.fn() };
+  return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn(), useRestartMachine: vi.fn(), useInstalls: vi.fn(), useImages: vi.fn() };
 });
 
 const powerMock = vi.fn<(input: { name: string; state: 'On' | 'Off' }) => Promise<void>>();
@@ -61,6 +61,8 @@ beforeEach(() => {
   restartMock.mockReset();
   useRestartMock.mockReturnValue({ mutateAsync: restartMock } as never);
   useCatalogMock.mockReturnValue({ data: CATALOG } as never);
+  vi.mocked(api.useInstalls).mockReturnValue({ data: [], error: null } as never);
+  vi.mocked(api.useImages).mockReturnValue({ data: [], error: null } as never);
 });
 
 async function typeAndConfirm(button: string, name: string) {
@@ -192,31 +194,14 @@ describe('MachineDetail power', () => {
     }
   });
 
-  it('offers neither Reinstall nor Console until their APIs exist', () => {
+  it('offers no Console until its API exists', () => {
     mockResult({ data: toMachineDetail(example) });
     renderPage();
-    expect(screen.queryByRole('button', { name: /Reinstall|Console/ })).toBeNull();
-    expect(screen.queryByText(/Reinstall|Console/)).toBeNull();
+    expect(screen.queryByText(/Console/)).toBeNull();
   });
 });
 
-describe('MachineDetail install steps', () => {
-  it('shows Installing OS as the current step while the install runs, with elapsed time', () => {
-    vi.useFakeTimers({ now: new Date('2026-12-08T09:09:00Z'), toFake: ['Date'] });
-    try {
-      const installing = FIXTURE_MACHINES.find((m) => m.metadata.name === 'train-03') as RawMachine;
-      mockResult({ data: toMachineDetail(installing) });
-      renderPage('train-03');
-      const step = screen.getByTestId('fleet-plugin-step-Installed');
-      expect(step).toHaveAttribute('data-state', 'current');
-      expect(within(step).getByText('Installing OS')).toBeInTheDocument();
-      expect(screen.getByTestId('fleet-plugin-step-Ready')).toHaveAttribute('data-state', 'upcoming');
-      expect(screen.getByTestId('fleet-plugin-machine-elapsed')).toHaveTextContent('9 min elapsed');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
+describe('MachineDetail progress', () => {
   it('says what to do when a request is refused, never the message', () => {
     mockResult({ data: toMachineDetail(fixtureMachine('rejected')) });
     renderPage('m-rejected');

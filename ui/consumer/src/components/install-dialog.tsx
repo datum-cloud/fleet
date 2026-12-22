@@ -1,0 +1,207 @@
+import type { OsImage } from '../installs';
+import { ApiError, useCreateInstall, useImages } from '../lib/api';
+import { parseSshKeys, reusableKeys } from '../lib/ssh-keys';
+import type { ExpectedPredecessor } from '../../../shared/installation-api';
+import { INSTALL_WORDS } from '../../../shared/wording';
+import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
+import { Button } from '@datum-cloud/datum-ui/button';
+import { Dialog } from '@datum-cloud/datum-ui/dialog';
+import { Form } from '@datum-cloud/datum-ui/form';
+import { ConformAdapter } from '@datum-cloud/datum-ui/form/adapters/conform';
+import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
+import { toast } from '@datum-cloud/datum-ui/toast';
+import { Text } from '@datum-cloud/datum-ui/typography';
+import { TriangleAlertIcon } from 'lucide-react';
+import { useState } from 'react';
+import { useParams } from 'react-router';
+import { z } from 'zod';
+
+const WORDS = INSTALL_WORDS.dialog;
+const ERRORS = INSTALL_WORDS.errors;
+
+/** What the dialog was opened for. It keeps these values however the page changes under it. */
+export interface InstallRequest {
+  /** New each time the dialog opens, so the form starts afresh. */
+  id: number;
+  machineName: string;
+  machineUID?: string;
+  predecessor: ExpectedPredecessor;
+  /** The last install's image and keys. */
+  image?: string;
+  keys: string[];
+}
+
+const formSchema = (machineName: string) =>
+  z.object({
+    image: z.string({ error: WORDS.chooseImage }).min(1, WORDS.chooseImage),
+    keys: z.string({ error: INSTALL_WORDS.keys.none }).superRefine((text, context) => {
+      const { error } = parseSshKeys(text);
+      if (error) context.addIssue({ code: 'custom', message: error });
+    }),
+    confirm: z.string({ error: WORDS.confirmMismatch }).refine((name) => name === machineName, WORDS.confirmMismatch),
+  });
+
+// The API's text names resources, fields and paths, so none of it is shown.
+function errorText(error: unknown): string {
+  const status = error instanceof ApiError ? error.status : undefined;
+  if (status === 403) return ERRORS.forbidden;
+  if (status === 400 && /unknown field/i.test((error as ApiError).message)) return ERRORS.keysUnsupported;
+  // Without an answer from the API the request may have been carried out.
+  return status !== undefined && status < 500 ? ERRORS.refused : ERRORS.unconfirmed;
+}
+
+function SubmitButton({ machineName, ready }: { machineName: string; ready: boolean }) {
+  const typed = Form.useWatch<string>('confirm');
+  return (
+    <Form.Submit type="danger" disabled={!ready || typed !== machineName} loadingText={WORDS.submitting}>
+      {WORDS.submit}
+    </Form.Submit>
+  );
+}
+
+function InstallForm({
+  request,
+  images,
+  imagesFailed,
+  onRetryImages,
+  onClose,
+}: {
+  request: InstallRequest;
+  /** The images that can be installed. */
+  images: OsImage[];
+  imagesFailed: boolean;
+  onRetryImages: () => void;
+  onClose: () => void;
+}) {
+  const { projectId } = useParams<{ projectId: string }>();
+  const { machineName } = request;
+  const mutation = useCreateInstall(projectId);
+  const [error, setError] = useState<string>();
+  const [schema] = useState(() => formSchema(machineName));
+  const [defaultValues] = useState(() => ({
+    image: images.find(({ name }) => name === request.image)?.name ?? (images.length === 1 ? images[0].name : undefined),
+    keys: reusableKeys(request.keys).join('\n'),
+    confirm: '',
+  }));
+  const label = ({ name, label: text }: OsImage) =>
+    images.filter((image) => image.label === text).length > 1 ? `${text} (${name})` : text;
+
+  const submit = async ({ image: name, keys: text }: z.infer<typeof schema>) => {
+    const { keys } = parseSshKeys(text);
+    const image = images.find((i) => i.name === name);
+    if (!keys) return;
+    // Withdrawn while the dialog was open.
+    if (!image) return setError(WORDS.chooseImage);
+    setError(undefined);
+    try {
+      await mutation.mutateAsync({ machineName, image: name, keys, predecessor: request.predecessor });
+      toast.success(WORDS.requested(image.label, machineName));
+      onClose();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
+  return (
+    <Form.Root
+      schema={schema}
+      defaultValues={defaultValues}
+      onSubmit={submit}
+      mode="onBlur"
+      className="flex min-h-0 flex-col space-y-0">
+      <Dialog.Header title={WORDS.title} onClose={onClose} className="border-b" />
+      <Dialog.Body>
+        <div className="space-y-5 px-5" data-testid="fleet-plugin-install-form">
+          <Form.Field name="image" label={WORDS.image} required>
+            {images.length > 0 ? (
+              <Form.Select placeholder={WORDS.chooseImage}>
+                {images.map((image) => (
+                  <Form.SelectItem key={image.name} value={image.name}>
+                    {label(image)}
+                  </Form.SelectItem>
+                ))}
+              </Form.Select>
+            ) : imagesFailed ? (
+              <span className="flex flex-wrap items-center gap-3">
+                <Text as="span" textColor="muted">{WORDS.imagesFailed}</Text>
+                <Button type="secondary" theme="outline" size="xs" htmlType="button" onClick={onRetryImages}>
+                  {INSTALL_WORDS.retry}
+                </Button>
+              </span>
+            ) : (
+              <Text as="p" textColor="muted">{WORDS.noImages}</Text>
+            )}
+          </Form.Field>
+          <Form.Field name="keys" label={WORDS.keys} description={WORDS.keysHint} required>
+            <Form.Textarea rows={3} placeholder={WORDS.keysPlaceholder} className="font-mono text-xs break-all" />
+          </Form.Field>
+          <div className="flex flex-col gap-2">
+            <span className="text-foreground/80 text-xs font-semibold">{WORDS.disk}</span>
+            <span className="text-sm">{WORDS.diskValue}</span>
+          </div>
+          <Alert variant="warning">
+            <TriangleAlertIcon className="size-4" aria-hidden />
+            <AlertDescription className="text-inherit">{WORDS.erased}</AlertDescription>
+          </Alert>
+          <Form.Field name="confirm" label={WORDS.confirm(machineName)} required>
+            <Form.Input placeholder={machineName} autoComplete="off" />
+          </Form.Field>
+          {error && (
+            <Alert variant="destructive" data-testid="fleet-plugin-install-error">
+              <AlertDescription className="text-inherit">{error}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+      </Dialog.Body>
+      <Dialog.Footer className="border-t">
+        <Form.Button type="quaternary" theme="outline" onClick={onClose}>
+          {WORDS.cancel}
+        </Form.Button>
+        <SubmitButton machineName={machineName} ready={images.length > 0} />
+      </Dialog.Footer>
+    </Form.Root>
+  );
+}
+
+// The same dialog installs, reinstalls and tries again; each creates a new
+// Installation. It is built from Dialog and Form.Root because Form.Dialog
+// cannot turn its submit button off, which the typed name and a project
+// without images need.
+export function InstallDialog({
+  request,
+  open,
+  onOpenChange,
+}: {
+  request?: InstallRequest;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { projectId } = useParams<{ projectId: string }>();
+  const { data, isLoading, error, refetch } = useImages(projectId);
+  const close = () => onOpenChange(false);
+  return (
+    <Dialog open={open && !!request} onOpenChange={onOpenChange}>
+      <Dialog.Content className="w-full focus:ring-0 focus:outline-none sm:max-w-xl">
+        {isLoading || !request ? (
+          <>
+            <Dialog.Header title={WORDS.title} onClose={close} className="border-b" />
+            <Dialog.Body className="px-5">
+              <Skeleton className="h-9 w-full" aria-label={WORDS.imagesLoading} />
+            </Dialog.Body>
+          </>
+        ) : (
+          <ConformAdapter>
+            <InstallForm
+              key={request.id}
+              request={request}
+              images={(data ?? []).filter((image) => image.offered)}
+              imagesFailed={!!error && !data}
+              onRetryImages={() => void refetch()}
+              onClose={close}
+            />
+          </ConformAdapter>
+        )}
+      </Dialog.Content>
+    </Dialog>
+  );
+}

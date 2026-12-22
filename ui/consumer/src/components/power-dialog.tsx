@@ -1,13 +1,15 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
-import { POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
+import { INSTALL_WORDS, POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
 import type { PowerState } from '../../../shared/fleet-api';
 import { ApiError, useRestartMachine, useSetMachinePower } from '../lib/api';
 import { powerRequest, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
@@ -32,13 +34,28 @@ const DESCRIPTION: Record<PowerState, string> = {
   On: 'The server turns on and stays on until you turn it off.',
 };
 
-function PowerButton({ state, onClick }: { state: PowerState; onClick: () => void }) {
+// Power and Restart are off while an operating system is installing: either
+// would stop the installer. A disabled button gets no hover or focus, so its
+// wrapper carries the reason.
+function OffWhileInstalling({ installing, children }: { installing?: boolean; children: ReactNode }) {
+  if (!installing) return <>{children}</>;
+  return (
+    <Tooltip message={INSTALL_WORDS.powerOff}>
+      <span className="inline-flex" tabIndex={0}>
+        {children}
+      </span>
+    </Tooltip>
+  );
+}
+
+function PowerButton({ state, disabled, onClick }: { state: PowerState; disabled?: boolean; onClick: () => void }) {
   return (
     <Button
       type="quaternary"
       theme="outline"
       size="xs"
       htmlType="button"
+      disabled={disabled}
       data-testid="fleet-plugin-power-button"
       icon={<Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={12} />}
       onClick={onClick}>
@@ -52,12 +69,22 @@ function PowerButton({ state, onClick }: { state: PowerState; onClick: () => voi
  * both when Fleet reports the last request failed, so the customer chooses
  * the state to ask for again.
  */
-export function PowerButtons({ machine, onPower }: { machine: PowerInput; onPower: (state: PowerState) => void }) {
+export function PowerButtons({
+  machine,
+  installing,
+  onPower,
+}: {
+  machine: PowerInput;
+  installing?: boolean;
+  onPower: (state: PowerState) => void;
+}) {
   const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
   return (
     <>
       {states.map((state) => (
-        <PowerButton key={state} state={state} onClick={() => onPower(state)} />
+        <OffWhileInstalling key={state} installing={installing}>
+          <PowerButton state={state} disabled={installing} onClick={() => onPower(state)} />
+        </OffWhileInstalling>
       ))}
     </>
   );
@@ -130,18 +157,21 @@ export function PowerDialog({
 }
 
 /** The header button that opens a RestartDialog, for a server that is on. */
-export function RestartButton({ onClick }: { onClick: () => void }) {
+export function RestartButton({ installing, onClick }: { installing?: boolean; onClick: () => void }) {
   return (
-    <Button
-      type="quaternary"
-      theme="outline"
-      size="xs"
-      htmlType="button"
-      data-testid="fleet-plugin-restart-button"
-      icon={<Icon icon={RotateCwIcon} size={12} />}
-      onClick={onClick}>
-      Restart
-    </Button>
+    <OffWhileInstalling installing={installing}>
+      <Button
+        type="quaternary"
+        theme="outline"
+        size="xs"
+        htmlType="button"
+        disabled={installing}
+        data-testid="fleet-plugin-restart-button"
+        icon={<Icon icon={RotateCwIcon} size={12} />}
+        onClick={onClick}>
+        Restart
+      </Button>
+    </OffWhileInstalling>
   );
 }
 

@@ -21,6 +21,7 @@ vi.mock('../lib/api', async () => {
     useCatalog: vi.fn(),
     useCreateMachine: vi.fn(),
     useReleaseMachine: vi.fn(),
+    useInstalls: vi.fn(),
   };
 });
 
@@ -60,6 +61,7 @@ beforeEach(() => {
   vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES) } as never);
   vi.mocked(api.useCreateMachine).mockReturnValue({ mutate: createMock, isPending: false } as never);
   createMock.mockReset();
+  vi.mocked(api.useInstalls).mockReturnValue({ data: undefined } as never);
 });
 
 describe('MachineList', () => {
@@ -118,7 +120,7 @@ describe('MachineList', () => {
       ['build-runner', 'Waiting for capacity'],
       ['old-worker', 'Releasing'],
       ['web-1', 'Preparing'],
-      ['train-03', 'Preparing'],
+      ['train-03', 'Ready'],
     ]) {
       const row = within(table).getByText(name).closest('tr');
       expect(row).not.toBeNull();
@@ -278,7 +280,7 @@ describe('MachineList', () => {
     const machines = FIXTURE_MACHINES.map(toMachine);
     const found = (q: string) => machines.filter((m) => matchesSearch(m, q)).map((m) => m.name);
     expect(found('waiting')).toEqual(['build-runner']);
-    expect(found('Preparing')).toEqual(['web-1', 'train-03']);
+    expect(found('Preparing')).toEqual(['web-1']);
     expect(found('bound')).toEqual([]);
     expect(found('192.0.2')).toEqual(['web-1']);
   });

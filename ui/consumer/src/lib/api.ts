@@ -1,5 +1,9 @@
-import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from './fixtures';
+import { ApiError } from './api-error';
+import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureInstalls, fixtureMachines } from './fixtures';
+import { fixtureImages } from './install-fixtures';
+import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
+import type { ExpectedPredecessor, Installation, MachineImage, NewInstallation } from '../../../shared/installation-api';
 import { PAGE_LIMIT, readAllPages } from '../../../shared/paging';
 import {
   isSettling,
@@ -21,6 +25,8 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from '@tanstack/react-query';
+
+export { ApiError };
 
 export const PLUGIN_ID = 'metal.datumapis.com';
 
@@ -54,9 +60,14 @@ function refreshMachines(queryClient: QueryClient, projectId: string | undefined
   void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machines', projectId] });
 }
 
+const machineKey = (projectId: string | undefined, name: string | undefined) => [PLUGIN_ID, 'machines', projectId, name];
+const installsKey = (projectId: string | undefined) => [PLUGIN_ID, 'installs', projectId];
+
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 const MACHINE_NAMESPACE = 'default';
 const MACHINES_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/machines`;
+const INSTALLATIONS_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/installations`;
+const IMAGES_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/machineimages`;
 
 /** The only location offered for now. */
 export const DEFAULT_LOCATION = 'us-central-1';
@@ -66,16 +77,6 @@ export const DEFAULT_LOCATION = 'us-central-1';
  * publishes its locations yet, so every class offers the one default.
  */
 export const DEPLOY_LOCATIONS: readonly string[] = [DEFAULT_LOCATION];
-
-export class ApiError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-  }
-}
 
 function getProjectScopedBase(projectId: string): string {
   return `/api/proxy/apis/resourcemanager.miloapis.com/v1alpha1/projects/${encodeURIComponent(projectId)}/control-plane`;
@@ -177,13 +178,16 @@ export function useMachine(
   projectId: string | undefined,
   name: string | undefined
 ): UseQueryResult<MachineDetail, ApiError> {
+  const queryClient = useQueryClient();
   return useQuery({
-    queryKey: [PLUGIN_ID, 'machines', projectId, name],
+    queryKey: machineKey(projectId, name),
     enabled: !!projectId && !!name,
     queryFn: () => fetchMachine(projectId as string, name as string),
-    refetchInterval: (query) => {
-      const machine = query.state.data;
-      return machine && settling([machine]) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS;
+    // An install changes the Machine too: it names the finished one.
+    refetchInterval: ({ state: { data: machine } }) => {
+      const installs = queryClient.getQueryData<Install[]>(installsKey(projectId)) ?? [];
+      const changing = machine && (settling([machine]) || installsChanging(machine, installs));
+      return changing ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS;
     },
     ...MACHINE_QUERY,
   });
@@ -198,7 +202,7 @@ export interface CreateMachineInput {
 
 // Deploying allocates a machine and leaves its power unmanaged, so Fleet never
 // forces a freshly installed server off; installing an OS is a separate
-// Installation, which this plugin does not offer yet.
+// Installation, asked for on the machine's page.
 export function toRawMachine(input: CreateMachineInput): RawMachine {
   return {
     metadata: { name: input.name, namespace: MACHINE_NAMESPACE },
@@ -295,5 +299,121 @@ export function useSetMachinePower(
   return useMutation({
     mutationFn: ({ name, state }) => setMachinePower(projectId as string, name, state),
     onSuccess: () => refreshMachines(queryClient, projectId),
+  });
+}
+
+// ---- Installing an operating system ----
+
+export async function fetchInstalls(projectId: string, signal?: AbortSignal): Promise<Install[]> {
+  if (USE_FIXTURES) return fixtureInstalls.list().map(toInstall);
+  return (await listAll<Installation>(projectId, INSTALLATIONS_PATH, signal)).map(toInstall);
+}
+
+/**
+ * Every Installation in the project. They carry no label for their Machine, so
+ * the page picks out its own. Read faster while one of `machineName`'s changes.
+ */
+export function useInstalls(
+  projectId: string | undefined,
+  machineName: string | undefined
+): UseQueryResult<Install[], ApiError> {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: installsKey(projectId),
+    enabled: !!projectId && !!machineName,
+    queryFn: ({ signal }) => fetchInstalls(projectId as string, signal),
+    refetchInterval: ({ state: { data } }) => {
+      const machine = queryClient.getQueryData<MachineDetail>(machineKey(projectId, machineName));
+      const changing = !!machine && !!data && installsChanging(machine, data);
+      return pollInterval(changing ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data));
+    },
+    ...MACHINE_QUERY,
+  });
+}
+
+export async function fetchImages(projectId: string, signal?: AbortSignal): Promise<OsImage[]> {
+  if (USE_FIXTURES) return fixtureImages(projectId).map(toImage);
+  return (await listAll<MachineImage>(projectId, IMAGES_PATH, signal)).map(toImage);
+}
+
+export function useImages(projectId: string | undefined): UseQueryResult<OsImage[], ApiError> {
+  return useQuery({
+    queryKey: [PLUGIN_ID, 'images', projectId],
+    enabled: !!projectId,
+    queryFn: ({ signal }) => fetchImages(projectId as string, signal),
+    refetchInterval: ({ state: { data } }) => pollInterval(REFETCH_INTERVAL_MS, pagesOf(data)),
+    retry: false,
+  });
+}
+
+export interface CreateInstallInput {
+  machineName: string;
+  image: string;
+  keys: string[];
+  /** As the page showed it when the dialog opened, never read again at submit. */
+  predecessor: ExpectedPredecessor;
+}
+
+export function toRawInstallation(input: CreateInstallInput): NewInstallation {
+  return {
+    apiVersion: 'metal.datumapis.com/v1alpha1',
+    kind: 'Installation',
+    metadata: { generateName: `${input.machineName}-`, namespace: MACHINE_NAMESPACE },
+    spec: {
+      machineRef: { name: input.machineName },
+      imageRef: { name: input.image },
+      sshAuthorizedKeys: input.keys,
+      expectedPredecessor: input.predecessor,
+    },
+  };
+}
+
+// Strict, so an API that does not know the key field refuses the request. By
+// default it would drop the keys, and Fleet would erase the disk and install a
+// system no one can sign in to.
+export async function createInstall(projectId: string, input: CreateInstallInput): Promise<void> {
+  const installation = toRawInstallation(input);
+  if (USE_FIXTURES) return fixtureInstalls.create(installation);
+  await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, {
+    method: 'POST',
+    body: installation,
+  });
+}
+
+function refreshInstalls(queryClient: QueryClient, projectId: string | undefined): void {
+  void queryClient.invalidateQueries({ queryKey: installsKey(projectId) });
+  refreshMachines(queryClient, projectId);
+}
+
+// Both writes read again whatever the answer was: a request that failed on the
+// way back may have been carried out.
+export function useCreateInstall(projectId: string | undefined): UseMutationResult<void, ApiError, CreateInstallInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => createInstall(projectId as string, input),
+    onSettled: () => refreshInstalls(queryClient, projectId),
+  });
+}
+
+/** The Installation as the page last read it: Cancel applies to exactly that version. */
+export type CancelInstallInput = Pick<Install, 'name' | 'uid' | 'resourceVersion'>;
+
+// Cancel deletes the Installation, which stops nothing once Fleet has created
+// the server job. The preconditions refuse the delete (409) when the
+// Installation changed since it was read. Fleet creates the job just before it
+// writes status, so a small gap remains in which a cancel comes too late.
+export async function cancelInstall(projectId: string, { name, uid, resourceVersion }: CancelInstallInput): Promise<void> {
+  if (USE_FIXTURES) return fixtureInstalls.cancel(name, resourceVersion);
+  await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+    body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } },
+  });
+}
+
+export function useCancelInstall(projectId: string | undefined): UseMutationResult<void, ApiError, CancelInstallInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => cancelInstall(projectId as string, input),
+    onSettled: () => refreshInstalls(queryClient, projectId),
   });
 }

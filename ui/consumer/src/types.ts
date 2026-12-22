@@ -52,8 +52,8 @@ export interface Machine {
   /** Every interface address Fleet reports, in interface order. */
   addresses: string[];
   createdAt?: string;
-  /** The Installation the Machine runs or asked for; absent for an allocation-only Machine. */
-  installation?: string;
+  /** Tells this Machine from an earlier one of the same name. */
+  uid?: string;
 }
 
 // Ready is 'ok', drawn in a neutral colour: green is kept for verified
@@ -156,7 +156,7 @@ export function toMachine(raw: RawMachine): Machine {
     memory: requested?.memory?.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
     createdAt: raw.metadata.creationTimestamp,
-    installation: raw.status?.currentInstallationRef?.name ?? raw.spec.initialInstallationRef?.name,
+    uid: raw.metadata.uid,
     word,
   };
 }
@@ -251,6 +251,8 @@ export interface MachineDetail extends Machine {
   hardware?: { label: string; value: string }[];
   hardwareObservedAt?: string;
   interfaces: MachineInterface[];
+  /** The name of the Installation the server runs. Fleet sets it on success only. */
+  currentInstallation?: string;
   /** The four lifecycle conditions, in order; others are not shown. */
   conditions: MachineCondition[];
 }
@@ -299,6 +301,7 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
       addresses: interfaceAddresses(i),
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,
     })),
+    currentInstallation: status.currentInstallationRef?.name,
     // An absent condition is Unknown. The message is dropped here so no
     // component can render it.
     conditions: MACHINE_CONDITIONS.map((type) => {
@@ -324,35 +327,13 @@ export interface MachineStep {
   at?: string;
 }
 
-// The reason Fleet writes on Ready while an Installation runs.
-const INSTALLING_REASON = 'Installing';
-
-/** True when the page shows the Installing OS step for this Machine. */
-export function installs(machine: Pick<MachineDetail, 'installation' | 'conditions'>): boolean {
-  return !!machine.installation || machine.conditions.some((c) => c.type === 'Ready' && c.reason === INSTALLING_REASON);
-}
-
-// A Machine that installs an OS has an Installing OS step before Ready. No
-// condition of its own backs it: Fleet says Installing on Ready while the
-// install runs, and Ready True once it is verified.
-function installStep(ready: MachineCondition | undefined): MachineCondition {
-  if (ready?.status === 'True') return { type: 'Installed', status: 'True', lastTransitionTime: ready.lastTransitionTime };
-  if (ready?.reason === INSTALLING_REASON) return { type: 'Installed', status: 'Unknown', reason: INSTALLING_REASON, lastTransitionTime: ready.lastTransitionTime };
-  return { type: 'Installed', status: 'Unknown' };
-}
-
 // A condition Fleet hasn't written yet is a step still to come, not "Unknown".
 // The first step that isn't True is the current one; a False Accepted means
 // the request was rejected. Messages are never shown (see reasonText).
-export function machineSteps(machine: Pick<MachineDetail, 'installation' | 'conditions'>): MachineStep[] {
-  const { conditions } = machine;
-  const ready = conditions.find((c) => c.type === 'Ready');
-  const types: MachineStepKey[] = installs(machine)
-    ? ['Accepted', 'Bound', 'NetworkReady', 'Installed', 'Ready']
-    : ['Accepted', 'Bound', 'NetworkReady', 'Ready'];
+export function machineSteps({ conditions }: Pick<MachineDetail, 'conditions'>): MachineStep[] {
   let reachedCurrent = false;
-  return types.map((type) => {
-    const c = type === 'Installed' ? installStep(ready) : conditions.find((x) => x.type === type);
+  return MACHINE_CONDITIONS.map((type) => {
+    const c = conditions.find((x) => x.type === type);
     const label = MACHINE_STEP_WORDS[type].customer;
     if (reachedCurrent) return { type, label, state: 'upcoming' };
     const state: StepState =

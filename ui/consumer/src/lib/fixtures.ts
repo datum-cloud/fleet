@@ -1,4 +1,5 @@
-import { ApiError } from './api';
+import { ApiError } from './api-error';
+import { installMachines, installStore } from './install-fixtures';
 import { MACHINE_FINALIZER } from '../../../shared/fleet-api';
 import type { PowerState } from '../../../shared/fleet-api';
 import type { RawMachine, RawMachineClass, RawMachineProfile } from '../types';
@@ -13,8 +14,8 @@ const FIXTURE_POWER_DELAY_MS = 4_000;
 // waiting for capacity, and a deleted machine still held by the release
 // finalizer. A fourth machine is still connecting a second network interface,
 // so the list's Address column and the detail page's network have data. A
-// fifth is installing its OS, as the standalone runner's install phase
-// leaves it, so the detail page's Installing OS step has data.
+// fifth is on and has an install running. install-fixtures.ts adds a Machine
+// for every other state of the Operating system card.
 // Addresses are documentation ranges (RFC 5737, RFC 3849).
 
 const SPEC = {
@@ -39,7 +40,7 @@ const REQUESTED: NonNullable<RawMachine['status']>['requestedHardware'] = {
 };
 const REQUEST_RESOLVED = { type: 'RequestResolved', status: 'True', reason: 'Resolved' } as const;
 
-const BOUND_STATUS: RawMachine['status'] = {
+const BOUND_STATUS: NonNullable<RawMachine['status']> = {
   phase: 'Ready',
   placement: PLACEMENT,
   acceptedProfileRef: { name: 'general-purpose-24c-128g' },
@@ -66,6 +67,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'example',
       namespace: 'default',
+      uid: 'uid-example',
       creationTimestamp: '2026-11-05T11:58:00Z',
       finalizers: [MACHINE_FINALIZER],
     },
@@ -76,6 +78,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'build-runner',
       namespace: 'default',
+      uid: 'uid-build-runner',
       creationTimestamp: '2026-11-06T09:15:00Z',
       finalizers: [MACHINE_FINALIZER],
     },
@@ -101,6 +104,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'old-worker',
       namespace: 'default',
+      uid: 'uid-old-worker',
       creationTimestamp: '2026-10-20T08:00:00Z',
       deletionTimestamp: '2026-11-05T12:30:00Z',
       finalizers: [MACHINE_FINALIZER],
@@ -112,6 +116,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'web-1',
       namespace: 'default',
+      uid: 'uid-web-1',
       creationTimestamp: '2026-11-04T16:40:00Z',
       finalizers: [MACHINE_FINALIZER],
     },
@@ -150,29 +155,19 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     metadata: {
       name: 'train-03',
       namespace: 'default',
+      uid: 'uid-train-03',
       creationTimestamp: '2026-12-08T09:00:00Z',
       finalizers: [MACHINE_FINALIZER],
     },
-    spec: { ...SPEC, initialInstallationRef: { name: 'ubuntu-24-04' }, powerState: 'On' },
-    status: {
-      ...BOUND_STATUS,
-      phase: 'Pending',
-      power: { state: 'On' },
-      conditions: [
-        { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted', lastTransitionTime: '2026-12-08T09:00:05Z' },
-        { type: 'Bound', status: 'True', reason: 'ExclusiveBinding', lastTransitionTime: '2026-12-08T09:01:00Z' },
-        { type: 'NetworkReady', status: 'True', reason: 'NoAttachmentsRequired', lastTransitionTime: '2026-12-08T09:01:00Z' },
-        { type: 'Ready', status: 'Unknown', reason: 'Installing', message: 'The installation has not returned a result yet.', lastTransitionTime: '2026-12-08T09:03:00Z' },
-        REQUEST_RESOLVED,
-      ],
-    },
+    spec: { ...SPEC, powerState: 'On' },
+    status: { ...BOUND_STATUS, power: { state: 'On' } },
   },
 ];
 
 // Machines created in fixture mode are kept in memory until the page reloads.
 // A new machine has no status, so it lists as Pending, as it would before
 // Fleet admits it.
-const machines = [...FIXTURE_MACHINES];
+const machines = [...FIXTURE_MACHINES, ...installMachines(SPEC, BOUND_STATUS)];
 
 export const fixtureMachines = {
   list: (): RawMachine[] => [...machines],
@@ -182,7 +177,7 @@ export const fixtureMachines = {
     }
     const created = {
       ...machine,
-      metadata: { ...machine.metadata, creationTimestamp: new Date().toISOString() },
+      metadata: { ...machine.metadata, uid: `uid-${machine.metadata.name}`, creationTimestamp: new Date().toISOString() },
     };
     machines.push(created);
     return created;
@@ -218,6 +213,21 @@ export const fixtureMachines = {
     };
   },
 };
+
+// Installs requested in fixture mode are kept in memory too, and run by
+// themselves to Ready. A machine then names its finished install, as Fleet does.
+// One for a machine without a server waits until the page reloads.
+export const fixtureInstalls = installStore({
+  hasServer: (name) => !!machines.find((c) => c.metadata.name === name)?.status?.allocatedHardware,
+  onInstalled: (name, installation) => {
+    const index = machines.findIndex((c) => c.metadata.name === name);
+    if (index === -1) return;
+    machines[index] = {
+      ...machines[index],
+      status: { ...machines[index].status, currentInstallationRef: { name: installation } },
+    };
+  },
+});
 
 // A consumer project's catalog: standard-metal published from the provider
 // project with two profiles, and a second class whose publication has not

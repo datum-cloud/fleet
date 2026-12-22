@@ -1,0 +1,196 @@
+import { canCancel, canInstall, hasRunningJob, osView, toImage, toInstall, type OsState } from './installs';
+import { FIXTURE_MACHINES } from './lib/fixtures';
+import { FIXTURE_IMAGES, fixtureInstall, STATUS } from './lib/install-fixtures';
+import { toMachineDetail, type RawMachine } from './types';
+import type { Installation } from '../../shared/installation-api';
+import { INSTALL_FAILURE_WORDS, INSTALL_WAIT_WORDS } from '../../shared/wording';
+import { describe, expect, it } from 'vitest';
+
+const T = (minute: number) => new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString();
+const LOGIN = { user: 'debian', address: '203.0.113.7' };
+
+const machine = (current?: string, extra: Partial<NonNullable<RawMachine['status']>> = {}) =>
+  toMachineDetail({
+    ...FIXTURE_MACHINES[0],
+    metadata: { name: 'm', uid: 'uid-m', creationTimestamp: T(0) },
+    status: { ...FIXTURE_MACHINES[0].status, currentInstallationRef: current ? { name: current } : undefined, ...extra },
+  });
+const install = (name: string, created: number, status: NonNullable<Installation['status']>, replaces?: string) =>
+  fixtureInstall('m', name, T(created), status, replaces ? { expectedPredecessor: { type: 'Installation', name: replaces } } : {});
+const view = (m: ReturnType<typeof machine>, ...raw: Installation[]) => osView(m, raw.map(toInstall));
+
+/** The state in one line: its kind and the install it shows. */
+const brief = (state: OsState) => [state.kind, 'install' in state ? state.install?.name : undefined];
+const failed = (state: OsState) => state as Extract<OsState, { kind: 'failed' }>;
+
+const A = install('a', 1, STATUS.installed(T(5), LOGIN));
+
+describe('which install the card shows', () => {
+  it('shows nothing installed without installs', () => {
+    expect(view(machine()).state).toEqual({ kind: 'none' });
+  });
+
+  it('puts a running install before newer and older ended ones', () => {
+    const running = install('b', 10, STATUS.installing(T(11)), 'a');
+    const later = install('c', 12, STATUS.refused('ImageWithdrawn', T(13)));
+    expect(brief(view(machine('a'), later, A, running).state)).toEqual(['installing', 'b']);
+  });
+
+  it('puts the running install before one that waits, whichever was asked for first', () => {
+    const waits = install('b', 1, STATUS.waiting('InstallationInProgress', T(1)));
+    const runs = install('c', 2, STATUS.installing(T(2)));
+    const { state, second } = view(machine(), waits, runs);
+    expect(brief(state)).toEqual(['installing', 'c']);
+    expect(second).toBe('waiting');
+  });
+
+  it.each(['PredecessorMismatch', 'PredecessorUnknown'])('notes the second of two at once (%s), never as failed', (reason) => {
+    for (const status of [STATUS.refused(reason, T(5)), STATUS.failed(reason, T(5))]) {
+      const { state, second } = view(machine('a'), A, install('b', 1, status));
+      expect(brief(state)).toEqual(['installed', 'a']);
+      expect(second).toBe('refused');
+    }
+  });
+
+  it('shows the first as failed when it failed, with the second as a note', () => {
+    const { state, second } = view(
+      machine(),
+      install('a', 1, STATUS.failed('StepFailed', T(5))),
+      install('b', 2, STATUS.refused('PredecessorUnknown', T(5)))
+    );
+    expect(brief(state)).toEqual(['failed', 'a']);
+    expect(second).toBe('refused');
+  });
+
+  it('drops the note once a later install ends', () => {
+    const second = install('b', 1, STATUS.refused('PredecessorMismatch', T(5)));
+    const later = install('c', 10, STATUS.installed(T(20), LOGIN), 'a');
+    expect(view(machine('c'), A, second, later).second).toBeUndefined();
+  });
+
+  it("ignores another machine's installs and those of an older machine of the same name", () => {
+    const other = { ...A, status: { ...A.status, machineUID: 'uid-other' } };
+    const older = { ...A, metadata: { ...A.metadata, creationTimestamp: '2026-11-01T00:00:00Z' }, status: { ...A.status, machineUID: '' } };
+    const elsewhere = { ...A, spec: { ...A.spec, machineRef: { name: 'n' } }, status: { ...A.status, machineUID: undefined } };
+    expect(view(machine(), other, older, elsewhere).state).toEqual({ kind: 'none' });
+    // Even when the machine names it: something is installed, but not what this record says.
+    for (const raw of [other, older, elsewhere]) expect(view(machine('a'), raw).state).toEqual({ kind: 'installed', install: undefined });
+  });
+
+  it('takes an install without a machine UID by name when it is not older than the machine', () => {
+    const waiting = install('a', 0, { ...STATUS.waiting('MachineNotBound', T(0)), machineUID: undefined });
+    expect(brief(view(machine(), waiting).state)).toEqual(['waiting', 'a']);
+  });
+
+  it('shows a finished install the machine does not name yet, and says it is not settled', () => {
+    expect(view(machine(), A)).toMatchObject({ state: { kind: 'installed' }, settling: true });
+    expect(view(machine('a'), A).settling).toBe(false);
+  });
+});
+
+describe('after a failed reinstall', () => {
+  const clean = (name: string, created: number) => install(name, created, STATUS.failed('DeviceUnplaced', T(created + 1), 'Unchanged'), 'a');
+
+  it('keeps the old system when nothing since touched the disk', () => {
+    const state = failed(view(machine('a'), A, clean('b', 10), install('c', 20, STATUS.refused('ImageWithdrawn', T(21)), 'a')).state);
+    expect(state).toMatchObject({ kind: 'failed', reinstall: true, touched: false });
+    expect(state.install.name).toBe('c');
+    expect(state.previous?.login).toEqual(LOGIN);
+  });
+
+  it.each(['MayHaveChanged', 'Installed', 'SomethingNew', undefined])('hides it when any install since did, not only the newest (disk %s)', (disk) => {
+    const wrote = install('b', 10, STATUS.failed('StepFailed', T(15), disk), 'a');
+    const refused = install('c', 20, STATUS.refused('ImageWithdrawn', T(21)), 'a');
+    const state = failed(view(machine('a'), A, wrote, refused).state);
+    expect(state.install.name).toBe('c');
+    expect(state).toMatchObject({ touched: true, previous: undefined });
+  });
+
+  it('hides it when Fleet names a run whose record was deleted', () => {
+    const refused = install('c', 20, { ...STATUS.refused('ImageWithdrawn', T(21)), lastRunUID: 'uid-deleted' }, 'a');
+    expect(failed(view(machine('a'), A, refused).state)).toMatchObject({ touched: true, previous: undefined });
+    const second = install('d', 20, { ...STATUS.refused('PredecessorUnknown', T(21)), lastRunUID: 'uid-deleted' }, 'a');
+    expect(view(machine('a'), A, second).state).toMatchObject({ kind: 'installed', install: { login: undefined } });
+  });
+
+  it('forgets failures from before the current system', () => {
+    const before = install('z', 0, STATUS.failed('StepFailed', T(1)));
+    expect(brief(view(machine('a'), before, A).state)).toEqual(['installed', 'a']);
+  });
+});
+
+describe('the login', () => {
+  const login = (value: unknown) => toInstall(install('a', 1, STATUS.installed(T(5), value as never))).login;
+
+  it.each([LOGIN, { user: '_svc-1', address: '2001:db8::7' }])('accepts %o', (value) => expect(login(value)).toEqual(value));
+
+  it.each([
+    { user: 'debian; rm -rf /', address: '203.0.113.7' },
+    { user: '-oProxyCommand=x', address: '203.0.113.7' },
+    { user: 'Debian', address: '203.0.113.7' },
+    { user: 'debian\n', address: '203.0.113.7' },
+    { user: 'debian', address: '203.0.113.7\n' },
+    { user: 'debian', address: 'host.example.com' },
+    { user: 'debian', address: '203.0.113.256' },
+    { user: 'debian', address: '203.0.113' },
+    { user: 'debian', address: '203.0.113.7 -oProxyCommand=x' },
+    { user: 'debian', address: '2001:db8::7::1' },
+    { user: 'debian', address: ':' },
+    { user: 'debian' },
+    { user: 1, address: 2 },
+    undefined,
+  ])('treats %o as not reported', (value) => expect(login(value)).toBeUndefined());
+});
+
+describe('what the page offers', () => {
+  it('offers Cancel only while no server job shows', () => {
+    const can = (status: NonNullable<Installation['status']> | undefined) => canCancel(toInstall({ ...install('a', 1, {}), status }));
+    expect(can(undefined)).toBe(true);
+    expect(can(STATUS.waiting('AddressUnavailable', T(1)))).toBe(true);
+    expect(can({ ...STATUS.waiting('MachineNotBound', T(1)), resolvedImage: { name: 'x', digest: 'y' } })).toBe(false);
+    expect(can(STATUS.queued(T(1)))).toBe(false);
+    expect(can(STATUS.installing(T(1)))).toBe(false);
+    expect(can({ phase: 'SomethingNew' })).toBe(false);
+  });
+
+  it('counts a queued or running job, not a request without one, as an install the release waits for', () => {
+    const running = (status: NonNullable<Installation['status']>) => hasRunningJob(machine(), [toInstall(install('a', 1, status))]);
+    expect(running(STATUS.installing(T(1)))).toBe(true);
+    expect(running(STATUS.queued(T(1)))).toBe(true);
+    expect(running(STATUS.waiting('AddressUnavailable', T(1)))).toBe(false);
+    expect(running(STATUS.installed(T(1)))).toBe(false);
+  });
+
+  const conditions = (...list: [string, 'True' | 'False', string][]) =>
+    machine('a', { conditions: list.map(([type, status, reason]) => ({ type, status, reason })) });
+
+  it('offers no install on a machine taken back or rejected, and shows no login there', () => {
+    for (const gone of [
+      conditions(['Accepted', 'True', ''], ['Bound', 'False', 'ReclaimedByProvider']),
+      conditions(['Accepted', 'True', ''], ['Ready', 'False', 'ReclaimedByProvider']),
+      conditions(['Accepted', 'False', 'QuotaDenied']),
+    ]) {
+      expect(canInstall(gone)).toBe(false);
+      expect(view(gone, A).state).toEqual({ kind: 'none' });
+    }
+    expect(canInstall(conditions(['Accepted', 'True', ''], ['Bound', 'False', 'AwaitingDelivery']))).toBe(true);
+  });
+});
+
+describe('images', () => {
+  it('offers only images that are published now and take SSH keys', () => {
+    expect(FIXTURE_IMAGES.map(toImage)).toEqual([
+      { name: 'debian-12', label: 'Debian 12', offered: true },
+      { name: 'ubuntu-24-04', label: 'Ubuntu 24.04', offered: true },
+      { name: 'debian-11', label: 'Debian 11', offered: false },
+      { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false },
+    ]);
+    expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false });
+  });
+});
+
+it('has no API names in the words for waits and failures', () => {
+  for (const word of [...Object.values(INSTALL_WAIT_WORDS), ...Object.values(INSTALL_FAILURE_WORDS)]) {
+    expect(word).not.toMatch(/Installation\b|spec\.|status\.|expectedPredecessor|BMC/);
+  }
+});

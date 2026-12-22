@@ -6,8 +6,8 @@
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml
 // as of api/machine-allocation-model (#44), which renames MachineClaim to
 // Machine and Machine to MachineCapacity. Fields
-// keep the Go JSON names; `omitempty` fields are optional. Installation is left
-// out until a page reads it.
+// keep the Go JSON names; `omitempty` fields are optional. Installation and
+// MachineImage are in installation-api.ts.
 
 import type { Condition } from './conditions';
 
