@@ -68,6 +68,88 @@ func TestInventoryRefusesForeignOrPartialStorage(t *testing.T) {
 	}
 }
 
+// withEnclosureStorage places Storage/1's drives under a Chassis it names as
+// its enclosure, as Supermicro BMCs do.
+func withEnclosureStorage(b *bmcStub) {
+	a := "/redfish/v1/Systems/A"
+	e := "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane"
+	b.docs[a+"/Storage/1"] = map[string]any{
+		"Drives":  []any{map[string]string{"@odata.id": e + "/Drives/Disk.Bay.0"}, map[string]string{"@odata.id": a + "/Storage/1/Drives/1"}},
+		"Volumes": map[string]string{"@odata.id": a + "/Storage/1/Volumes"},
+		"Links":   map[string]any{"Enclosures": []any{map[string]string{"@odata.id": e}}},
+	}
+	b.docs[a+"/Storage/2"] = map[string]any{"Drives": []any{map[string]string{"@odata.id": e + "/Drives/Disk.Bay.0"}},
+		"Links": map[string]any{"Enclosures": []any{map[string]string{"@odata.id": e}}}}
+	b.docs[e] = map[string]any{"ChassisType": "StorageEnclosure", "Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": a}}}}
+	b.docs["/redfish/v1/Chassis/Other"] = map[string]any{"ChassisType": "StorageEnclosure", "Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}}}
+	b.docs[e+"/Drives/Disk.Bay.0"] = map[string]any{"Id": "Disk.Bay.0", "SerialNumber": "EXAMPLE-SN-0004", "Protocol": "NVMe", "MediaType": "SSD", "CapacityBytes": 7681501126656}
+	b.docs[a+"/Storage/1/Volumes/1"] = map[string]any{"RAIDType": "RAID1", "Links": map[string]any{"Drives": []any{map[string]string{"@odata.id": e + "/Drives/Disk.Bay.0"}}}}
+}
+
+func TestInventoryReadsStorageDrivesUnderTheirEnclosure(t *testing.T) {
+	b := newStub()
+	withStorage(b)
+	withEnclosureStorage(b)
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drives := inv.Systems[0].Drives
+	if len(drives) != 2 {
+		t.Fatalf("a drive two Storage resources link is read once: %+v", drives)
+	}
+	if drives[0].ID != "Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0" || drives[0].SerialNumber != "EXAMPLE-SN-0004" {
+		t.Fatalf("an enclosure drive is keyed by its path under the service root: %+v", drives[0])
+	}
+	if drives[1].ID != "Storage/1/Drives/1" {
+		t.Fatalf("a drive under the System keeps its path under the System: %+v", drives[1])
+	}
+	if !drives[0].InVolume || drives[1].InVolume {
+		t.Fatalf("a volume that links an enclosure drive must mark it: %+v", drives)
+	}
+}
+
+func TestInventoryRefusesAStorageDriveOutsideItsEnclosures(t *testing.T) {
+	a := "/redfish/v1/Systems/A"
+	for name, mutate := range map[string]func(b *bmcStub){
+		"no enclosure named": func(b *bmcStub) {
+			delete(b.docs[a+"/Storage/1"].(map[string]any), "Links")
+		},
+		"another chassis": func(b *bmcStub) {
+			b.docs[a+"/Storage/1"].(map[string]any)["Links"] = map[string]any{"Enclosures": []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/Other"}}}
+		},
+		"a prefix of the enclosure name": func(b *bmcStub) {
+			b.docs["/redfish/v1/Chassis/NVMeSSD.0"] = map[string]any{"Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": a}}}}
+			b.docs[a+"/Storage/1"].(map[string]any)["Links"] = map[string]any{"Enclosures": []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/NVMeSSD.0"}}}
+		},
+		"an enclosure that holds another system": func(b *bmcStub) {
+			e := "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane"
+			b.docs[e] = map[string]any{"Links": map[string]any{"ComputerSystems": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}}}
+		},
+		"an enclosure that names no system": func(b *bmcStub) {
+			e := "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane"
+			b.docs[e] = map[string]any{"ChassisType": "StorageEnclosure"}
+		},
+		"the chassis collection as enclosure": func(b *bmcStub) {
+			b.docs[a+"/Storage/1"].(map[string]any)["Links"] = map[string]any{"Enclosures": []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/"}}}
+		},
+		"an enclosure outside the chassis": func(b *bmcStub) {
+			b.docs[a+"/Storage/1"].(map[string]any)["Links"] = map[string]any{"Enclosures": []any{map[string]string{"@odata.id": "/redfish/v1/Systems/B"}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withStorage(b)
+			withEnclosureStorage(b)
+			// Storage/2 names its enclosure, so only Storage/1 decides.
+			mutate(b)
+			if _, err := stubClient(t, b, 5*time.Second).Inventory(context.Background()); err == nil {
+				t.Fatal("a drive outside the System and its Storage's enclosures must fail the inventory")
+			}
+		})
+	}
+}
+
 func TestInventoryMarksVolumesAcrossStorageAndKeysDrivesByPath(t *testing.T) {
 	b := newStub()
 	withStorage(b)
