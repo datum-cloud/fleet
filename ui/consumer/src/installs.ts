@@ -217,8 +217,8 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   }
 
   // The server is gone, and may be someone else's now: its login must not show.
-  // A Machine being released keeps its last state, unless its server was taken back.
-  if (hasNoFuture(machine) || ((!isBound(machine) || serverGone(machine)) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
+  // A Machine being released keeps its last state, unless its server was lost or taken back.
+  if (serverGone(machine) || (!isBound(machine) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
 
   // Oldest first. The refused second ends after the one that ran, so it comes last on a tie.
   const ended = mine
@@ -269,7 +269,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
       settling,
     };
   }
-  return { state: { kind: touched ? 'disk-changed' : isBound(machine) && !serverGone(machine) ? 'none' : 'no-server' }, second, settling };
+  return { state: { kind: touched ? 'disk-changed' : isBound(machine) ? 'none' : 'no-server' }, second, settling };
 }
 
 /** The one install the page offers now, if any. */

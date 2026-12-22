@@ -25,8 +25,9 @@ export function machineHistory(machine: MachineDetail, installs: Install[] = [],
     const image = imageLabel(install.image, images);
     const id = install.uid ?? install.name;
     events.push({ id: `${id}-requested`, text: WORDS.requested(image), time: install.createdAt });
-    // One that only waits for the server has a job, and has not started.
-    if (install.phase !== 'waiting') events.push({ id: `${id}-started`, text: WORDS.started(image), time: install.startedAt });
+    // Fleet records when it took the install on, and not when that began on the
+    // server. One it took on can still end without having run.
+    events.push({ id: `${id}-accepted`, text: WORDS.installAccepted(image), time: install.startedAt });
     if (install.phase === 'installed') events.push({ id: `${id}-ended`, text: WORDS.installed(image), time: install.endedAt });
     if (install.phase === 'failed') {
       events.push({ id: `${id}-ended`, text: isSecond(install) ? WORDS.notRun(image) : WORDS.failed(image), time: install.endedAt });

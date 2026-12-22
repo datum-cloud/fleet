@@ -58,7 +58,9 @@ From the top:
    ready. The processor and ports are only in the server card. Power is the observed power (the requested power follows in
    amber when it differs). History lists only recorded times: the Machine's
    creation, its Accepted and Bound conditions while True, its own installs and
-   its release. A condition's time is only its last change. Nothing records who
+   its release. A condition's time is only its last change. An install is listed
+   as accepted, not started, because one can end before it begins on the server
+   and nothing records when it began. Nothing records who
    asked, so it doesn't say. When the installs can't be read it says it may be
    incomplete.
 

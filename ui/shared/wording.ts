@@ -389,7 +389,8 @@ export const MACHINE_PAGE_WORDS = {
     accepted: 'Request accepted',
     assigned: 'Server assigned',
     requested: (image: string) => `${image} requested`,
-    started: (image: string) => `${image} install started`,
+    /** Fleet took the install on. It may not have begun on the server. */
+    installAccepted: (image: string) => `${image} install accepted`,
     installed: (image: string) => `${image} installed`,
     failed: (image: string) => `${image} install failed`,
     /** The second of two installs asked for at about the same time. */

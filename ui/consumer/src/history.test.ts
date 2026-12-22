@@ -29,10 +29,10 @@ describe('the history', () => {
     expect(texts(machine('True', t(60)), installs, images)).toEqual([
       'Release requested',
       'Debian 12 install failed',
-      'Debian 12 install started',
+      'Debian 12 install accepted',
       'Debian 12 requested',
       'Debian 12 installed',
-      'Debian 12 install started',
+      'Debian 12 install accepted',
       'Debian 12 requested',
       'Server assigned',
       'Request accepted',
@@ -50,10 +50,13 @@ describe('the history', () => {
     expect(texts(machine(), [other, earlier])).toEqual(texts(machine()));
   });
 
-  it('does not say a waiting or refused install started, nor that a second one failed', () => {
+  it('never says that an install started, nor that a second one failed', () => {
     const list = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine(), [toInstall(fixtureInstall('m', 'a', t(5), status))], images).slice(0, -3);
     expect(list(STATUS.waiting('AddressUnavailable', t(6)))).toEqual(['Debian 12 requested']);
-    expect(list(STATUS.queued(t(6)))).toEqual(['Debian 12 requested']);
+    expect(list(STATUS.queued(t(6)))).toEqual(['Debian 12 install accepted', 'Debian 12 requested']);
+    // Fleet took it on, and it ended before it began on the server.
+    const expired = { ...STATUS.failed('Expired', t(9)), conditions: STATUS.failed('Expired', t(6)).conditions };
+    expect(list(expired)).toEqual(['Debian 12 install failed', 'Debian 12 install accepted', 'Debian 12 requested']);
     expect(list(STATUS.refused('ImageWithdrawn', t(6)))).toEqual(['Debian 12 install failed', 'Debian 12 requested']);
     expect(list(STATUS.refused('PredecessorMismatch', t(6)))).toEqual(["Debian 12 install didn't run", 'Debian 12 requested']);
   });

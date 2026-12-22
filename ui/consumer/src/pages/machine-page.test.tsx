@@ -105,6 +105,17 @@ describe('a machine that lost its server', () => {
     expect(document.body).not.toHaveTextContent(/not installed|dedicated to you|disk/i);
   });
 
+  it('shows no login of an earlier install, also while it is released', () => {
+    const [install] = fixtureInstallList().filter(({ metadata }) => metadata.name.startsWith('os-installed')).map(toInstall);
+    vi.mocked(api.useInstalls).mockReturnValue({ data: [{ ...install, machineUID: 'uid-lost' }], error: null } as never);
+    for (const name of ['custody-lost', 'custody-lost-releasing']) {
+      const { unmount } = open(name, { uid: 'uid-lost' });
+      expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent('Debian 12 installed');
+      expect(document.body).not.toHaveTextContent(/ssh /);
+      unmount();
+    }
+  });
+
   it('shows the slot again when the installs could not be read', () => {
     vi.mocked(api.useInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
     open('custody-lost');

@@ -257,9 +257,11 @@ describe('what the page offers', () => {
       expect(view(unbound, ...installs).state).toEqual({ kind: 'no-server' });
     }
     expect(brief(view(unbound, install('b', 10, STATUS.waiting('MachineNotBound', T(10)))).state)).toEqual(['waiting', 'b']);
-    // Being released, it keeps its last state.
+    // Being released, it keeps its last state, unless it lost the server: then the login may lead to someone else's.
     expect(view({ ...machine(undefined, { conditions: unbound.conditions }), deletingSince: T(30) }).state).toEqual({ kind: 'no-server' });
-    expect(brief(view({ ...unbound, deletingSince: T(30) }, A).state)).toEqual(['installed', 'a']);
+    const released = view({ ...unbound, deletingSince: T(30) }, A).state;
+    if (reason === 'CustodyLost') expect(released).toEqual({ kind: 'no-server' });
+    else expect(brief(released)).toEqual(['installed', 'a']);
   });
 
   it.each(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('offers no install on a server that ran a workload before (%s)', (reason) => {
