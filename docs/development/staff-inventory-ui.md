@@ -1175,7 +1175,9 @@ allocation-only. **Install settings** sets, changes or clears both
     both succeed. A retired Device counts too, and the page names the record to
     delete: its release wipe may still boot by that address, and registration
     refuses a second Device with the same serial number until the first is
-    deleted.
+    deleted. Delete it only once no allocation holds it and its release wipe
+    has finished, because custody starts no operation for a deleted Device. The
+    portal cannot delete a Device: use a client that can.
   - **The write** is one JSON patch that tests the UID and `resourceVersion`
     the confirm step read. That step reads the Device again when it opens,
     because discovery updates the Device soon after a port is added. It needs
