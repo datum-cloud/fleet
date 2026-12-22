@@ -26,7 +26,7 @@ const NAME = device.metadata.name;
 const FREE = stateOf({ stage: 'Qualified', health: 'NeedsAction', reasons: [{ reason: 'NotCommissioned' }] });
 
 const json = (data: unknown, status = 200) => Response.json(status < 400 ? { data } : { error: 'internal detail' }, { status });
-interface Api { allowed?: boolean | 'error' | 'pending'; caller?: number; plans?: () => unknown[]; post?: () => Response | Promise<Response>; device?: Device; plansStatus?: number; digest?: string; postPlan?: (body: { metadata: object }) => Response | Promise<Response> }
+interface Api { allowed?: boolean | 'error' | 'pending'; caller?: number; plans?: () => unknown[]; post?: () => Response | Promise<Response>; device?: Device; plansStatus?: number; custody?: object; capacities?: () => Response; digest?: string; postPlan?: (body: { metadata: object }) => Response | Promise<Response> }
 
 function stub(api: Api = {}) {
   const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -39,7 +39,8 @@ function stub(api: Api = {}) {
     if (url.includes('/serverstatuses/')) return api.digest !== undefined ? json({ metadata: { name: NAME }, status: { deviceRef: { name: NAME, uid: device.metadata.uid }, computedAt: new Date().toISOString(), ...(api.digest && { burnInImageDigest: api.digest }) } }) : json(null, 404);
     if (api.device && url.includes('/devices?')) return json({ items: [api.device] });
     if (url.includes(`/devices/${NAME}`)) return json(api.device ?? device);
-    if (url.includes('/devicecustodies/')) return json(null, 404);
+    if (url.includes('/devicecustodies/')) return api.custody ? json(api.custody) : json(null, 404);
+    if (api.capacities && url.includes('/machinecapacities')) return api.capacities();
     return json({ items: [] });
   });
   vi.stubGlobal('fetch', fetch);
@@ -116,6 +117,55 @@ describe('the dialog', () => {
     expect(await screen.findByTestId('fleet-plugin-qualify-waits')).toHaveTextContent(Q.waits.identity);
     await fill();
     await waitFor(() => expect(send()).toBeEnabled());
+  });
+
+  describe('on a server whose latest operation is a verified wipe', () => {
+    const wipe = { kind: 'DeviceWipe', name: 'wipe-1', fence: 4, phase: 'Succeeded', finishedAt: '2026-01-01T00:00:00Z' };
+    const custody = (over: object = {}) => ({ metadata: { name: NAME, namespace: 'default', labels: device.metadata.uid && { 'fleet.datumapis.com/device-uid': device.metadata.uid } }, spec: { deviceRef: { name: NAME }, holder: { type: 'None' }, fence: 4, held: { allocation: 'earlier' }, lastResult: wipe, ...over } });
+    const capacity = (httpsInstall?: object) => json({ items: [{ metadata: { name: 'capacity-1', namespace: 'default' }, spec: { deviceRef: { name: NAME }, ...(httpsInstall && { httpsInstall }) } }] });
+    const target = { bootInterface: 'primary', targetDiskSerial: 'SYNTH-DISK-1' };
+
+    it('says install settings make Fleet stop assigning it, and needs a confirm', async () => {
+      const fetch = stub({ custody: custody(), capacities: () => capacity(target) });
+      await open(); await fill();
+      expect(screen.getByTestId('fleet-plugin-qualify-wipe')).toHaveTextContent(Q.endsWipe);
+      await waitFor(() => expect(send()).toHaveTextContent(Q.send));
+      expect(send()).toBeDisabled();
+      fireEvent.click(screen.getByTestId('fleet-plugin-qualify-wipe-confirm'));
+      await sendWhenReady();
+      await waitFor(() => expect(posts(fetch)).toHaveLength(1));
+    });
+    it.each([
+      ['it has no install settings', custody(), undefined],
+      ['another operation ran since', custody({ fence: 5 }), target],
+      ['the wipe failed', custody({ lastResult: { ...wipe, phase: 'Failed' } }), target],
+    ])('asks nothing more when %s', async (_, state, settings) => {
+      stub({ custody: state, capacities: () => capacity(settings) });
+      await open(); await fill();
+      await waitFor(() => expect(send()).toBeEnabled());
+      expect(screen.queryByTestId('fleet-plugin-qualify-wipe')).toBeNull();
+    });
+    it('sends nothing when the settings were added after the check', async () => {
+      let reads = 0;
+      const fetch = stub({ custody: custody(), capacities: () => capacity(reads++ ? target : undefined) });
+      await open(); await fill(); await sendWhenReady();
+      expect(await screen.findByTestId('fleet-plugin-qualify-failure')).toHaveTextContent(Q.outcome.changed);
+      expect(screen.getByTestId('fleet-plugin-qualify-wipe')).toBeInTheDocument();
+      expect(send()).toBeDisabled();
+      expect(posts(fetch)).toEqual([]);
+    });
+    it('sends nothing when the sale record can no longer be read', async () => {
+      let reads = 0;
+      const fetch = stub({ custody: custody(), capacities: () => (reads++ ? json(null, 503) : capacity()) });
+      await open(); await fill(); await sendWhenReady();
+      expect(await screen.findByTestId('fleet-plugin-qualify-failure')).toHaveTextContent(Q.outcome.changed);
+      expect(posts(fetch)).toEqual([]);
+    });
+    it('says so when the sale record cannot be read', async () => {
+      stub({ custody: custody(), capacities: () => json(null, 503) });
+      await open();
+      expect(await screen.findByTestId('fleet-plugin-qualify-unread')).toHaveTextContent(Q.unread.installSettings);
+    });
   });
 
   it('cannot send without the caller\'s name', async () => {

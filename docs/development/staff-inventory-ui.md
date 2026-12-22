@@ -1290,6 +1290,15 @@ words.
   sent. A server with no custody record is not blocked: the coordinator writes
   one. A server with no serial number is blocked too: admission takes it, but
   the site refuses it. The plan is chosen by `CurrentPlan`'s rule.
+- **A server with install settings and a verified wipe.** Admitting a
+  qualification raises custody's fence, so the wipe is no longer the current
+  result, whether the run passes, fails or is stopped. The allocator then
+  refuses the server for installs, also under
+  `--physical-unverified-handoff`, because a wiped server was held before
+  (`TestCommissioningEndsTheHandoffAWipeProved`). The dialog says so and needs
+  a confirm. When the sale record cannot be read, it says that instead. A staff
+  power action ends the wipe the same way, and Power does not warn yet. See
+  [Install settings](#install-settings).
 - **Left to Fleet.** How old discovery may be, and whether the site serves the
   Device, holds the plan's image and offers network boot. The browser cannot
   read these.

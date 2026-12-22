@@ -7,6 +7,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from '@datum-cloud/datum-ui/alert';
 import { Button } from '@datum-cloud/datum-ui/button';
+import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
@@ -14,11 +15,11 @@ import { Textarea } from '@datum-cloud/datum-ui/textarea';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { PLAN_WORDS as P, QUALIFY_WORDS as Q } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS, PLAN_WORDS as P, QUALIFY_WORDS as Q } from '../../../shared/wording';
 import { ApiError } from '../lib/api';
 import {
   checkQualify, createCommissioning, fetchQualifyFacts, planDuration, QUALIFY_QUERY_KEY, qualifyUnavailable, reasonProblem, useQualifyPermission,
-  type Finding, type QualifyFacts,
+  type Finding, type QualifyCheck, type QualifyFacts,
 } from '../lib/commissioning';
 import { countedDisks, planOffer, usePlanDenied, type PlanOffer } from '../lib/commissioning-plan';
 import { POWER_QUERY_KEY, powerSystem, useCaller } from '../lib/device-power';
@@ -60,6 +61,9 @@ function Findings({ items, testId }: { items: Finding[]; testId: string }) {
 
 // datum-ui's warning alert stays pale in the dark theme, where its muted description would not be readable.
 const ON_WARNING = 'text-amber-700';
+
+/** The server is wiped, and whether it has install settings could not be read. */
+const wipeUnread = (check: QualifyCheck | undefined) => !!check?.unread.some(item => item.key === 'install-settings');
 
 const gib = (value: number) => `${Math.round(value)}Gi`;
 
@@ -105,12 +109,14 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const sending = useRef(false);
   const [reason, setReason] = useState('');
   const [typed, setTyped] = useState('');
+  // Staff accept that the server's verified wipe stops counting.
+  const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure>();
   // The offer the Create plan page opened with, while it is open.
   const [planning, setPlanning] = useState<PlanOffer>();
   const [planned, setPlanned] = useState(false);
-  const ids = { reason: useId(), confirm: useId() };
+  const ids = { reason: useId(), confirm: useId(), wipe: useId() };
   // Leaving the page or a new session ends a request in flight; the next Send starts its own scope.
   useEffect(() => () => scope.current.invalidate(), []);
   useLayoutEffect(() => { scope.current.invalidate(); }, [session, generation]);
@@ -140,9 +146,9 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const offerRefused = offer && (planDenied ?? offer.reason);
   const usable = !!check && !blocked && !uncertain;
   const tooLong = reason.trim() ? reasonProblem(reason) : undefined;
-  const canSend = usable && !!plan && !!device && !!caller.data && ready && !reading && !busy && !reasonProblem(reason) && typed.trim() === label;
+  const canSend = usable && !!plan && !!device && !!caller.data && ready && !reading && !busy && !reasonProblem(reason) && typed.trim() === label && (!check.endsWipe || accepted);
 
-  const reset = () => { setReason(''); setTyped(''); setFailure(undefined); setPlanning(undefined); setPlanned(false); };
+  const reset = () => { setReason(''); setTyped(''); setAccepted(false); setFailure(undefined); setPlanning(undefined); setPlanned(false); };
   const close = () => { if (busy) return; reset(); onClose(); };
 
   const send = async () => {
@@ -156,7 +162,7 @@ export function QualifyDialog({ target, onClose, onDone }: {
       const again = await facts.refetch();
       const now = again.data && !again.error ? checkQualify(target, again.data) : undefined;
       operation.assertCurrent();
-      const same = now?.plan && now.plan.metadata.uid === plan.metadata.uid && now.plan.metadata.generation === plan.metadata.generation;
+      const same = now?.plan && now.plan.metadata.uid === plan.metadata.uid && now.plan.metadata.generation === plan.metadata.generation && !!now.endsWipe === !!check?.endsWipe && wipeUnread(now) === wipeUnread(check);
       if (!now || now.blockers.length || !same || !again.data?.device.value) { setFailure({ text: now ? Q.outcome.changed : Q.outcome.notSent }); return; }
       await createCommissioning(again.data.device.value, now.plan!, reason, caller.data, operation);
       reset();
@@ -212,6 +218,13 @@ export function QualifyDialog({ target, onClose, onDone }: {
                 { label: Q.expects, value: Q.expectation({ architecture: expected.inspection.cpu.architecture, cores: expected.inspection.cpu.cores, memory: expected.inspection.memory.capacity, disks: expected.inspection.disks.count, minDisk: expected.inspection.disks.minCapacity, interfaces: expected.inspection.interfaces.count }) },
                 ...(expected.firmware?.length ? [{ label: Q.firmware, value: expected.firmware.map(item => `${item.component} ${item.version}`).join(' · ') }] : []),
               ]} />
+              {check.endsWipe && <>
+                <Alert variant="warning" data-testid="fleet-plugin-qualify-wipe"><AlertDescription className={ON_WARNING}>{Q.endsWipe}</AlertDescription></Alert>
+                <label htmlFor={ids.wipe} className="flex items-start gap-2 text-sm">
+                  <Checkbox id={ids.wipe} checked={accepted} onCheckedChange={(next) => setAccepted(next === true)} disabled={busy} data-testid="fleet-plugin-qualify-wipe-confirm" />
+                  <span>{INSTALL_SETTINGS_WORDS.wipeConfirm}</span>
+                </label>
+              </>}
               <div className="space-y-1">
                 <Label htmlFor={ids.reason}>{Q.reason}</Label>
                 <Textarea id={ids.reason} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={Q.reasonPlaceholder} rows={2} required disabled={busy} aria-invalid={!!tooLong} aria-describedby={`${ids.reason}-hint`} data-testid="fleet-plugin-qualify-reason" />

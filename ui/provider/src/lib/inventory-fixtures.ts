@@ -589,7 +589,7 @@ export const FIXTURE_SCENARIOS: Record<string, InventoryKind[]> = {
   // The Servers list's 2,000 synthetic servers (fleet-scale-fixture.ts). Inventory pages keep these records.
   'fleet-scale': [],
   // The Qualify dialog and its results (commissioning-fixtures.ts). Every record is readable.
-  ...Object.fromEntries(['ready', 'waiting', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'].map(name => [`qualify-${name}`, []])),
+  ...Object.fromEntries(['ready', 'waiting', 'wiped', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'].map(name => [`qualify-${name}`, []])),
 };
 
 export function fixtureInventory(scenario: string | null | undefined = 'default'): Inventory {

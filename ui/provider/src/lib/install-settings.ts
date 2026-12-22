@@ -124,7 +124,7 @@ export function targetProblem(target: HTTPSInstallTarget, device: Device): strin
 export const lacksInstall = (capacity: Pick<MachineCapacity, 'device' | 'planned' | 'installTarget'>) => !!capacity.device && !capacity.planned && !capacity.installTarget;
 
 /** custody.CurrentResult is a successful DeviceWipe (`wiped` in internal/custody/capacity.go, which also needs each drive proved by serial number). */
-function wiped({ spec }: DeviceCustody): boolean {
+export function wiped({ spec }: DeviceCustody): boolean {
   const { lastResult: last, lastBMCResult: bmc, fence } = spec;
   if (last?.kind !== 'DeviceWipe' || last.phase !== 'Succeeded') return false;
   return last.fence === fence || (!!bmc && bmc.fence > last.fence && (bmc.fence === fence || (bmc.phase === 'Failed' && bmc.fence + 1 === fence)));

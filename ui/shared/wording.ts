@@ -1260,6 +1260,8 @@ export const QUALIFY_WORDS = {
   reasonPlaceholder: 'For example: new delivery, ready to qualify',
   reasonRequired: 'A reason is required.',
   reasonTooLong: (length: number) => `The reason is ${length} characters; the limit is 512.`,
+  /** The sale record has install settings, and the server's latest operation is a verified wipe. */
+  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server. Nothing staff can run today counts as a new wipe. Clear the install settings to offer it as bare hardware, to a project it is reserved for.',
   confirm: (server: string) => `Type ${server} to confirm`,
   send: 'Qualify',
   sending: 'Sending…',
@@ -1305,6 +1307,7 @@ export const QUALIFY_WORDS = {
   unread: {
     adoption: 'Whether the server runs a workload Fleet did not install.',
     key: 'Whether another server records the same BMC key.',
+    installSettings: 'Whether the server has install settings. If it does, qualifying it replaces its verified wipe, and Fleet stops assigning it.',
   },
   facts: {
     title: 'This server',

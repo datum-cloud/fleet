@@ -18,6 +18,7 @@ import { readFailure } from './failure';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { InventoryOperation } from './inventory-operation';
+import { wiped } from './install-settings';
 import { durationWords, type RawOperation } from './operations';
 import { allocationRecords, capacityDevices, type AllocationRecord } from './reservation';
 import type { RawServerStatus, ServerStateView } from './server-status';
@@ -203,6 +204,13 @@ export interface QualifyCheck {
   waits: Finding[];
   /** What this session could not read, and Fleet decides after sending. */
   unread: Finding[];
+  /**
+   * The sale record has install settings and a verified wipe is the server's
+   * latest result. Admitting a qualification raises custody's fence, so the
+   * wipe stops being current whatever the run's result, and the allocator
+   * then refuses the server (cleanHandoff in internal/allocation/physical.go).
+   */
+  endsWipe?: boolean;
 }
 
 const ENDED = ['Succeeded', 'Failed', 'Cancelled'];
@@ -232,6 +240,10 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
     else if (holder.type === 'Retired') { if (!blockers.some(item => item.key === 'not-active')) block('retired', Q.blocked.retired); }
     else if (holder.type !== 'None' && !activeOperation) block('held-by-staff', Q.blocked.staff);
   }
+
+  const clean = !!facts.custody.value && wiped(facts.custody.value);
+  const endsWipe = clean && !!facts.capacities.value?.some(({ metadata, spec }) => (metadata.namespace ?? INVENTORY_NAMESPACE) === INVENTORY_NAMESPACE && !!spec.httpsInstall && spec.deviceRef?.name === device.metadata.name);
+  if (clean && facts.capacities.error !== undefined) unread.push({ key: 'install-settings', text: Q.unread.installSettings });
 
   if (facts.requests.error !== undefined) block('requests-unread', Q.blocked.unread(Q.reads.requests, facts.requests.error));
   else {
@@ -286,7 +298,7 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
   else if (seconds === undefined || (method && (seconds < 60 || seconds > 1800))) block('duration', Q.blocked.duration(plan.metadata.name, duration));
   else if (!method && !device.spec.interfaces?.some(item => item.name === BOOT_INTERFACE && item.macAddress)) block('boot-interface', Q.blocked.bootInterface);
   if (!canDigest()) block('insecure', Q.blocked.insecure);
-  return { plan, blockers, waits, unread };
+  return { plan, blockers, waits, unread, endsWipe };
 }
 
 /** "10 min": how long the plan's burn-in runs. */
