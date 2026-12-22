@@ -564,12 +564,19 @@ Two constraints bind the later steps:
 ### Public user-data
 
 `spec.publicUserData` is cloud-init text, 1 to 8192 characters, that an
-allocation's HTTPS install writes to the installed OS's seed. It holds public
-data only, such as SSH public keys: it is plain text in the installation, in
-the site's assignment and in the site's handoff. Fleet does not check that it
-is public. The manager sets it from an Installation's
-[SSH public keys](machine-images.md#ssh-public-keys), which customers cannot set
-yet: the `Installation` CRD does not have the field.
+allocation's HTTPS install writes to the installed OS's seed.
+
+- **What it accepts.** Any cloud-init user-data: a cloud-config with any key,
+  `runcmd` included, or a script. cloud-init runs it as root on the installed
+  OS. Fleet checks only the length, and neither parses the text nor warns about
+  what is in it.
+- **Who can read it.** Anyone who can read the installation. It is not sealed: it
+  is plain text in the installation, in the site's assignment and in the site's
+  handoff. **Put no secret in it**, such as a password, a token or a private key.
+- **What sets it.** Only the manager, from an Installation's
+  [SSH public keys](machine-images.md#ssh-public-keys). It writes a cloud-config
+  with `ssh_authorized_keys` and nothing else. Customers cannot set keys yet: the
+  `Installation` CRD does not have the field.
 
 The coordinator and the site each derive the same three values from the
 admitted operation, with `sealed.PublicUserData`, so no Secret and no
@@ -600,7 +607,16 @@ install fails `BootstrapUnverified`. A resumed worker derives the same values
 again.
 
 The site reports `publicUserData: true` only while its HTTPS install worker is
-registered and its HTTPS boot settings let it run. Custody's checks are in
+registered and its HTTPS boot settings let it run. The report does not look at
+the installer the site expects, and does not need to:
+
+- Every installer since the first one in this repository writes `bootstrap`,
+  reads it back from the disk and confirms its digest.
+- The installer refuses a config that has a field it does not know. So one that
+  did not know `bootstrap` would stop before it touched a disk.
+
+An installer must keep both. One that ignored the field would erase the disk
+before the install failed `BootstrapUnverified`. Custody's checks are in
 [device custody](device-custody.md#public-user-data).
 
 A `failed` status for `target-disk-member`, `fs-uuid-collision` or

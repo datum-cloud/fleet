@@ -545,8 +545,10 @@ spec:
                 - name
               publicUserData:
                 description: >-
-                  Cloud-init user-data for the installed OS. Public data only:
-                  anyone who can read the installation can read it.
+                  Cloud-init user-data for the installed OS. Any cloud-init text
+                  is accepted, commands that run as root included. It is not
+                  sealed: anyone who can read the installation can read it, so
+                  put no secret in it.
                 type: string
                 minLength: 1
                 maxLength: 8192
