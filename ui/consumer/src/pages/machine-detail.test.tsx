@@ -3,7 +3,7 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { toCatalog, toMachineDetail, type RawMachine } from '../types';
-import { MACHINE_WORDS, POWER_REQUEST_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_REQUEST_WORDS, REASON_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -65,8 +65,19 @@ beforeEach(() => {
   vi.mocked(api.useImages).mockReturnValue({ data: [], error: null } as never);
 });
 
+type Menu = 'power' | 'more';
+/** Opens one of the header's menus and returns the names of its items. */
+function openMenu(menu: Menu) {
+  fireEvent.keyDown(screen.getByTestId(`fleet-plugin-${menu}-menu`), { key: 'Enter' });
+  return screen.getAllByRole('menuitem').map((item) => item.textContent);
+}
+function choose(menu: Menu, name: string) {
+  openMenu(menu);
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+}
+
 async function typeAndConfirm(button: string, name: string) {
-  fireEvent.click(screen.getByRole('button', { name: button }));
+  choose('power', button);
   const dialog = await screen.findByRole('dialog');
   const confirm = within(dialog).getByRole('button', { name: button });
   expect(confirm).toBeDisabled();
@@ -99,7 +110,8 @@ describe('MachineDetail power', () => {
     // Fleet reports the server on: the page now offers Off.
     mockResult({ data: toMachineDetail(withPower('On', 'On')) });
     renderPage();
-    expect(screen.queryByRole('button', { name: 'Power on' })).toBeNull();
+    expect(openMenu('power')).toEqual(['Power off', 'Restart']);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     await typeAndConfirm('Power off', 'example');
     expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'Off' });
   });
@@ -107,8 +119,8 @@ describe('MachineDetail power', () => {
   it('offers Off while a requested power on is still on its way', () => {
     mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
     renderPage();
-    expect(screen.getByRole('button', { name: 'Power off' })).toBeInTheDocument();
-    expect(screen.getByTestId('fleet-plugin-power')).toHaveAttribute('aria-label', 'off, requested on');
+    expect(openMenu('power')).toEqual(['Power off']);
+    expect(screen.getByTestId('fleet-plugin-power')).toHaveAttribute('aria-label', 'Off, requested On');
   });
 
   // Requested On, reported Off is the normal wait while a server starts.
@@ -118,8 +130,7 @@ describe('MachineDetail power', () => {
     const note = screen.getByTestId('fleet-plugin-power-request');
     expect(note).toHaveAttribute('data-state', 'pending');
     expect(note).toHaveTextContent(`${POWER_REQUEST_WORDS.pending.customer}. ${POWER_REQUEST_WORDS.pending.sentence}`);
-    expect(screen.getAllByTestId('fleet-plugin-power-button')).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
+    choose('power', 'Power off');
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.pending.sentence);
     expect(dialog).not.toHaveTextContent(/failed|ask again|unknown/i);
@@ -129,7 +140,7 @@ describe('MachineDetail power', () => {
     mockResult({ data: toMachineDetail(withPower('On', 'Unknown')) });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-power-request')).toHaveAttribute('data-state', 'unknown');
-    fireEvent.click(screen.getByRole('button', { name: 'Power off' }));
+    choose('power', 'Power off');
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.unknown.sentence);
     expect(dialog).not.toHaveTextContent(/power the machine unknown|ask again/i);
@@ -140,7 +151,8 @@ describe('MachineDetail power', () => {
     mockResult({ data: { ...toMachineDetail(withPower('On', 'Off')), powerFailed: true } });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-power-request')).toHaveTextContent(POWER_REQUEST_WORDS.failed.sentence);
-    expect(screen.getAllByTestId('fleet-plugin-power-button').map((b) => b.textContent)).toEqual(['Power on', 'Power off']);
+    expect(openMenu('power')).toEqual(['Power on', 'Power off']);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     await typeAndConfirm('Power on', 'example');
     expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'On' });
   });
@@ -149,7 +161,7 @@ describe('MachineDetail power', () => {
     powerMock.mockRejectedValue(new ApiError(403, 'machines "example" is forbidden'));
     mockResult({ data: toMachineDetail(withPower(undefined, 'Off')) });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Power on' }));
+    choose('power', 'Power on');
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'example' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Power on' }));
@@ -169,7 +181,8 @@ describe('MachineDetail power', () => {
       useCatalogMock.mockReturnValue({ data: catalog } as never);
       mockResult({ data: toMachineDetail(raw) });
       const { unmount } = renderPage(name);
-      expect(screen.queryByTestId('fleet-plugin-power-button')).toBeNull();
+      expect(screen.getByTestId('fleet-plugin-machine-server')).toBeInTheDocument();
+      expect(screen.queryByTestId('fleet-plugin-power-menu')).toBeNull();
       unmount();
     }
   });
@@ -189,7 +202,7 @@ describe('MachineDetail power', () => {
     for (const observed of ['Off', 'Unknown'] as const) {
       mockResult({ data: toMachineDetail(withPower(undefined, observed)) });
       const { unmount } = renderPage();
-      expect(screen.queryByTestId('fleet-plugin-restart-button')).toBeNull();
+      expect(openMenu('power')).not.toContain('Restart');
       unmount();
     }
   });
@@ -201,12 +214,42 @@ describe('MachineDetail power', () => {
   });
 });
 
-describe('MachineDetail progress', () => {
-  it('says what to do when a request is refused, never the message', () => {
+describe('MachineDetail without a server', () => {
+  const hold = () => screen.getByTestId('fleet-plugin-machine-hold');
+  const withBound = (reason: string): RawMachine => {
+    const raw = fixtureMachine('waiting');
+    const conditions = [{ type: 'Accepted', status: 'True' as const }, { type: 'Bound', status: 'False' as const, reason, message: 'secret text' }];
+    // As a server that was taken back still reads.
+    return { ...raw, status: { ...raw.status, conditions, requestedHardware: FIXTURE_MACHINES[0].status?.requestedHardware, allocatedHardware: { hardware: { cpu: { cores: 7 } } } } };
+  };
+
+  it.each(['pending', 'waiting', 'awaiting-delivery'] as const)('says a server is on its way while %s', (key) => {
+    mockResult({ data: toMachineDetail(fixtureMachine(key)) });
+    renderPage(`m-${key}`);
+    expect(hold()).toHaveTextContent(PAGE.server.onItsWay);
+    expect(screen.queryByTestId('fleet-plugin-machine-failed-hint')).toBeNull();
+  });
+
+  it('says why a request was refused and what to do, never the message', () => {
     mockResult({ data: toMachineDetail(fixtureMachine('rejected')) });
     renderPage('m-rejected');
-    expect(screen.getByTestId('fleet-plugin-step-Accepted')).toHaveAttribute('data-state', 'failed');
-    expect(screen.getByTestId('fleet-plugin-machine-failed-hint')).toHaveTextContent('contact support');
+    expect(hold()).toHaveTextContent(REASON_WORDS.QuotaDenied.customer ?? 'missing');
+    expect(screen.getByTestId('fleet-plugin-machine-failed-hint')).toHaveTextContent('Release this machine, or contact support with its name, m-rejected.');
+    expect(document.body).not.toHaveTextContent(PAGE.server.onItsWay);
+  });
+
+  it.each([['ReclaimedByProvider', 'Taken back'], ['CustodyLost', 'No server assigned']])('never says one is coming after %s', (reason, chip) => {
+    mockResult({ data: toMachineDetail(withBound(reason)) });
+    renderPage('m-waiting');
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(chip);
+    if (reason === 'CustodyLost') expect(hold()).toHaveTextContent(PAGE.hold.custodyLost);
+    expect(hold()).toHaveTextContent(PAGE.server.none);
+    expect(screen.getByTestId('fleet-plugin-machine-failed-hint')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/on its way|Waiting for capacity/);
+    // The lost server's own hardware is not shown as this machine's.
+    expect(document.body).not.toHaveTextContent('7 cores');
+    expect(screen.queryByTestId('fleet-plugin-server-front')).toBeNull();
+    expect(document.body).not.toHaveTextContent(PAGE.dedicatedSince);
   });
 });
 
@@ -216,8 +259,9 @@ describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s o
   it('shows the customer word from the shared table', () => {
     mockResult({ data: toMachineDetail(fixtureMachine(key)) });
     renderPage(`m-${key}`);
-    const chip = within(screen.getByTestId('fleet-plugin-machine-overview')).getByTestId('fleet-plugin-machine-status');
-    expect(chip.textContent?.startsWith(MACHINE_WORDS[key].customer)).toBe(true);
+    // A machine ready for its first install says so in place of Ready.
+    const word = key === 'ready' ? PAGE.readyForSystem : MACHINE_WORDS[key].customer;
+    expect(screen.getByTestId('fleet-plugin-machine-status').textContent).toBe(word);
   });
 });
 
@@ -228,23 +272,25 @@ describe('MachineDetail', () => {
     renderPage('web-1');
     const primary = screen.getByTestId('fleet-plugin-interface-primary');
     expect(primary).toHaveTextContent('No address');
-    expect(primary.querySelectorAll('dd > *')).toHaveLength(1);
+    expect(primary).not.toHaveTextContent('·');
     expect(screen.getByTestId('fleet-plugin-interface-1')).toHaveTextContent('Unnamed interface');
-    expect(screen.getByTestId('fleet-plugin-machine-hardware')).toHaveTextContent('Pending');
+    expect(screen.getByTestId('fleet-plugin-hardware-pending')).toBeInTheDocument();
   });
 
   it('says the hardware is not reported yet, and still offers power, once a server is assigned', () => {
     const raw = { ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, allocatedHardware: { hardware: {} } } };
     mockResult({ data: toMachineDetail(raw) });
     renderPage();
-    expect(within(screen.getByTestId('fleet-plugin-machine-hardware')).getByLabelText("Pending: The server's hardware isn't reported yet.")).toBeInTheDocument();
-    expect(screen.getByTestId('fleet-plugin-power-button')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-hardware-pending')).toHaveTextContent("The server's hardware isn't reported yet");
+    expect(screen.getByTestId('fleet-plugin-figure-processor')).toHaveTextContent('24 coresamd64 · Requested');
+    expect(screen.getByTestId('fleet-plugin-figure-memory')).toHaveTextContent('Requested');
+    expect(openMenu('power')).toContain('Power on');
   });
 
   it('keeps the machine when a refresh fails, and says so', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(500, 'x') });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-machine-overview')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-machine-server')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
     expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
   });
@@ -256,8 +302,8 @@ describe('MachineDetail', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(status, 'x') });
     renderPage();
     expect(screen.getByTestId(shown)).toBeInTheDocument();
-    expect(screen.queryByTestId('fleet-plugin-machine-overview')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Release' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-machine-server')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-more-menu')).toBeNull();
   });
 
   it('links back to the machines list', () => {
@@ -282,51 +328,64 @@ describe('MachineDetail', () => {
     expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
   });
 
-  it('shows the request, the hardware and every step done for a ready machine', () => {
+  it('shows the server, and the request in the details, for a ready machine', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    const request = screen.getByTestId('fleet-plugin-machine-request');
-    expect(within(request).getByText('standard-metal')).toBeInTheDocument();
-    const hardware = screen.getByTestId('fleet-plugin-machine-hardware');
-    expect(within(hardware).getByText('2 sockets / 24 cores / 48 threads · amd64')).toBeInTheDocument();
-    expect(within(screen.getByTestId('fleet-plugin-machine-network')).getByText('None requested')).toBeInTheDocument();
-    expect(within(screen.getByTestId('fleet-plugin-machine-overview')).getByTestId('fleet-plugin-machine-status')).toHaveTextContent(
-      'Ready · powered off'
-    );
-    for (const type of ['Accepted', 'Bound', 'NetworkReady', 'Ready']) {
-      expect(screen.getByTestId(`fleet-plugin-step-${type}`)).toHaveAttribute('data-state', 'done');
-    }
-    expect(within(screen.getByTestId('fleet-plugin-step-Ready')).getByText('Handed over')).toBeInTheDocument();
-    expect(within(screen.getByTestId('fleet-plugin-step-Bound')).getByText('Server assigned')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-figure-processor')).toHaveTextContent('Processor24 cores');
+    expect(screen.getByTestId('fleet-plugin-figure-memory')).toHaveTextContent('Memory128 GiBDedicated to this machine');
+    expect(screen.getByTestId('fleet-plugin-figure-storage')).toHaveTextContent('Not reported');
+    const details = screen.getByTestId('fleet-plugin-machine-details');
+    expect(details).toHaveTextContent('Classstandard-metal');
+    expect(details).toHaveTextContent('2 sockets · 24 cores · 48 threads · amd64');
+    expect(details).toHaveTextContent('Locationus-central-1');
+    expect(screen.queryByTestId('fleet-plugin-machine-hold')).toBeNull();
   });
 
-  it('states power once, in the status chip', () => {
+  it('says since when the server is dedicated only while Bound is True', () => {
+    const at = (status: 'True' | 'False'): RawMachine => ({
+      ...FIXTURE_MACHINES[0],
+      status: { ...FIXTURE_MACHINES[0].status, conditions: [{ type: 'Bound', status, lastTransitionTime: '2025-11-05T12:00:00Z' }] },
+    });
+    mockResult({ data: toMachineDetail(at('True')) });
+    const { unmount } = renderPage();
+    expect(screen.getByText(/^us-central-1 · Dedicated to you since/)).toHaveTextContent('5 November 2025');
+    unmount();
+    mockResult({ data: toMachineDetail(at('False')) });
+    renderPage();
+    expect(screen.queryByText(/Dedicated to you since/)).toBeNull();
+  });
+
+  it('states power in the details, with when it was reported', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    expect(screen.getAllByText(/powered|^Power$|^Off$/)).toHaveLength(1);
-    expect(screen.queryByText(/reported/)).toBeNull();
-    expect(screen.queryByTestId('fleet-plugin-power')).not.toHaveAttribute('aria-label');
+    const power = screen.getByTestId('fleet-plugin-power');
+    expect(power).toHaveTextContent('Off');
+    expect(power).not.toHaveAttribute('aria-label');
+    expect(screen.getByTestId('fleet-plugin-machine-details')).toHaveTextContent('Power reported');
   });
 
   it('shows requested power in amber only when it differs from what was reported', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[3]) });
     renderPage('web-1');
     const power = screen.getByTestId('fleet-plugin-power');
-    expect(power).toHaveAttribute('aria-label', 'off, requested on');
-    expect(within(power).getByText('→ on')).toHaveClass('fleet-warn');
+    expect(power).toHaveAttribute('aria-label', 'Off, requested On');
+    expect(within(power).getByText('→ On')).toHaveClass('fleet-warn');
   });
 
-  it('puts addresses first in the network card and marks an interface that is not ready', () => {
+  it('lists interfaces with their addresses, and marks one that is not ready', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[3]) });
     renderPage('web-1');
     const primary = screen.getByTestId('fleet-plugin-interface-primary');
     expect(within(primary).getByText('192.0.2.10')).toBeInTheDocument();
-    expect(within(primary).getByText('production')).toBeInTheDocument();
-    expect(within(primary).queryByRole('img', { name: 'Not ready' })).toBeNull();
+    expect(within(primary).getByText('primary · production')).toBeInTheDocument();
+    expect(within(primary).queryByText('Not ready')).toBeNull();
     const storage = screen.getByTestId('fleet-plugin-interface-storage');
-    expect(within(storage).getByRole('img', { name: 'Not ready' })).toBeInTheDocument();
+    expect(within(storage).getByText('Not ready')).toHaveClass('fleet-warn');
     expect(within(storage).getByText('No address')).toBeInTheDocument();
     expect(screen.queryByText(/default\//)).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-figure-network')).toHaveTextContent('192.0.2.10');
+    // Why it is not ready yet, which the removed progress steps used to say.
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(/^Network: /);
   });
 
   it('marks an accepted profile that differs from the request', () => {
@@ -335,24 +394,20 @@ describe('MachineDetail', () => {
       data: toMachineDetail({ ...raw, status: { ...raw.status, acceptedProfileRef: { name: 'other-profile' } } }),
     });
     renderPage();
-    const hardware = screen.getByTestId('fleet-plugin-machine-hardware');
-    expect(within(hardware).getByText('other-profile')).toHaveClass('fleet-warn');
-    expect(within(hardware).queryByText(/Accepted/)).toBeNull();
+    const details = screen.getByTestId('fleet-plugin-machine-details');
+    expect(details).toHaveTextContent('Machine typeother-profile');
+    expect(within(details).getByText(`Differs from the requested ${raw.spec.machineProfileRef.name}`)).toHaveClass('fleet-warn');
   });
 
-  it('says waiting once in the hardware card and shows later steps as upcoming', () => {
+  it('says why a machine waits, with what was requested', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[1]) });
     renderPage('build-runner');
-    expect(within(screen.getByTestId('fleet-plugin-machine-overview')).getByText('Waiting for capacity')).toBeInTheDocument();
-    expect(within(screen.getByTestId('fleet-plugin-machine-hardware')).getByText('Waiting')).toBeInTheDocument();
-    const bound = screen.getByTestId('fleet-plugin-step-Bound');
-    expect(bound).toHaveAttribute('data-state', 'current');
-    expect(within(bound).getByText('Waiting for capacity')).toBeInTheDocument();
-    for (const type of ['NetworkReady', 'Ready']) {
-      const step = screen.getByTestId(`fleet-plugin-step-${type}`);
-      expect(step).toHaveAttribute('data-state', 'upcoming');
-      expect(step.textContent).toBe(step.querySelector('.text-sm')?.textContent);
-    }
+    const hold = screen.getByTestId('fleet-plugin-machine-hold');
+    expect(within(hold).getByText('Waiting for capacity')).toBeInTheDocument();
+    expect(hold).toHaveTextContent(PAGE.hold.waiting);
+    expect(within(hold).getByTestId('fleet-plugin-machine-elapsed')).toHaveTextContent('so far');
+    expect(screen.getByTestId('fleet-plugin-figure-memory')).toHaveTextContent('128 GiBRequested');
+    expect(screen.getByTestId('fleet-plugin-server-front')).toHaveAccessibleName(/lights off$/);
     expect(screen.queryByText('Unknown')).toBeNull();
   });
 
@@ -375,33 +430,34 @@ describe('MachineDetail', () => {
   it('shows the creation time', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    expect(screen.getByText(/^Created/)).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-machine-details')).toHaveTextContent(/Created5 November, \d\d:\d\d/);
   });
 
   it('uses the same Release icon as the list row', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    expect(screen.getByRole('button', { name: 'Release' }).querySelector('svg')).toHaveClass('lucide-trash-2');
+    openMenu('more');
+    expect(screen.getByRole('menuitem', { name: 'Release' }).querySelector('svg')).toHaveClass('lucide-trash-2');
   });
 
   it('shows when a releasing machine was deleted', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[2]) });
     renderPage('old-worker');
-    expect(screen.getByText(/^Releasing since/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Created/)).toBeNull();
+    expect(screen.getByText(/Releasing since/)).toBeInTheDocument();
+    expect(screen.queryByText(/Dedicated to you since/)).toBeNull();
   });
 
   it('hides Release once the machine is already releasing', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[2]) });
     renderPage('old-worker');
-    expect(screen.queryByRole('button', { name: 'Release' })).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-more-menu')).toBeNull();
   });
 
   it('releases only after the machine name is typed', async () => {
     releaseMock.mockResolvedValue();
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    choose('more', 'Release');
 
     const dialog = await screen.findByRole('dialog');
     const confirm = within(dialog).getByRole('button', { name: 'Release' });
@@ -420,7 +476,7 @@ describe('MachineDetail', () => {
     releaseMock.mockRejectedValue(new ApiError(403, 'machines "example" is forbidden'));
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    choose('more', 'Release');
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'example' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
@@ -490,17 +546,18 @@ describe('MachineDetail condition text', () => {
       renderPage(name);
       expectNoMessages();
       const opened = await withEveryTooltip();
-      expect(opened.length).toBeGreaterThan(3);
+      expect(opened.length).toBeGreaterThan(0);
       opened.forEach((html) => expectNoMessages(html));
     });
   }
 
   it('offers an unmapped token reason only as a tooltip', async () => {
-    mockResult({ data: toMachineDetail(leaky) });
+    // The first condition that is not True is the one the page explains.
+    const conditions = leaky.status?.conditions?.map((c) => (c.type === 'Accepted' ? { ...c, status: 'Unknown' as const } : c));
+    mockResult({ data: toMachineDetail({ ...leaky, status: { ...leaky.status, conditions } }) });
     renderPage('web-1');
-    const accepted = screen.getByTestId('fleet-plugin-step-Accepted');
-    expect(within(accepted).getByText('Done')).toBeInTheDocument();
-    expect(accepted.textContent).not.toContain('UnmappedAdmission');
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent('In progress');
+    expect(document.body.textContent).not.toContain('UnmappedAdmission');
     const opened = await withEveryTooltip();
     expect(opened.some((html) => html.includes('UnmappedAdmission'))).toBe(true);
   });

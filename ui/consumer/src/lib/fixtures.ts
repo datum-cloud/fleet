@@ -15,7 +15,7 @@ const FIXTURE_POWER_DELAY_MS = 4_000;
 // finalizer. A fourth machine is still connecting a second network interface,
 // so the list's Address column and the detail page's network have data. A
 // fifth is on and has an install running. install-fixtures.ts adds a Machine
-// for every other state of the Operating system card.
+// for every other state of the Operating system slot, and more servers and machines without one.
 // Addresses are documentation ranges (RFC 5737, RFC 3849).
 
 const SPEC = {

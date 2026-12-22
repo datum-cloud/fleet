@@ -1,6 +1,6 @@
 import { ApiError } from './api-error';
 import type { Condition } from '../../../shared/conditions';
-import { MACHINE_FINALIZER } from '../../../shared/fleet-api';
+import { MACHINE_FINALIZER, type Hardware } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK,
@@ -11,7 +11,7 @@ import {
 import type { RawMachine } from '../types';
 
 // One synthetic Machine and its Installations for each state of the Operating
-// system card. The statuses are what internal/staging/installation.go writes,
+// system slot. The statuses are what internal/staging/installation.go writes,
 // plus the login and disk fields that are not in the live API yet. Addresses
 // are documentation ranges (RFC 5737, RFC 3849).
 
@@ -116,6 +116,17 @@ const LOGIN = loginFor('debian-12');
 const DAY = 24 * 60;
 const replaces = (name: string): Partial<Installation['spec']> => ({ expectedPredecessor: { type: 'Installation', name } });
 
+// Fleet accepts an install about a minute after the request, long before it ends.
+function acceptedEarlier(install: Installation): Installation {
+  const { completedAt, conditions } = install.status ?? {};
+  if (!completedAt) return install;
+  const lastTransitionTime = new Date(Date.parse(install.metadata.creationTimestamp ?? '') + MINUTE).toISOString();
+  return {
+    ...install,
+    status: { ...install.status, conditions: conditions?.map((c) => (c.type === 'Accepted' ? { ...c, lastTransitionTime } : c)) },
+  };
+}
+
 /** Installs of the machines below, and of train-03, whose install is running. */
 export function fixtureInstallList(): Installation[] {
   return [
@@ -152,7 +163,7 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('PredecessorMismatch', ago(70))),
     fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), STATUS.refused('PredecessorUnknown', ago(59))),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(10), STATUS.installing(ago(9))),
-  ];
+  ].map(acceptedEarlier);
 }
 
 const CURRENT: Record<string, string> = {
@@ -164,20 +175,43 @@ const CURRENT: Record<string, string> = {
   'os-two-at-once': 'os-two-at-once-a1',
 };
 
-/** A bound Machine for each state of the card. */
+// The parts as a server's controller reports them: names padded or generic, no
+// media or interface for a drive, and no speed for a port.
+const DRIVES = { small: '937692504Ki', large: '3750738264Ki' };
+const drives = (...sizes: (keyof typeof DRIVES)[]) =>
+  sizes.map((size, index) => ({ name: `NVMe_Device${index}_NSID1`, capacity: DRIVES[size] }));
+const many = (count: number, size: keyof typeof DRIVES) => Array.from({ length: count }, () => size);
+const serverHardware = (disks = drives('small', 'small', ...many(4, 'large'))): Hardware => ({
+  cpu: { architecture: 'amd64', model: 'AMD EPYC 9745 128-Core Processor                ', cores: 128 },
+  memory: { capacity: '1152Gi' },
+  disks,
+  interfaces: ['port-1', 'port-2', 'port-3', 'port-4'].map((name) => ({ name })),
+});
+
+/** A bound Machine for each state of the slot, then servers with other drives and machines without a server. */
 export function installMachines(spec: RawMachine['spec'], bound: NonNullable<RawMachine['status']>): RawMachine[] {
   const machine = (name: string, extra: Partial<RawMachine['metadata']> = {}, status: Partial<typeof bound> = {}): RawMachine => ({
     metadata: { name, namespace: 'default', uid: `uid-${name}`, creationTimestamp: ago(6 * DAY), finalizers: [MACHINE_FINALIZER], ...extra },
     spec: { ...spec, powerState: 'On' },
     status: {
       ...bound,
+      conditions: (bound.conditions ?? []).map((c) => ({ ...c, lastTransitionTime: ago(6 * DAY - 1) })),
+      allocatedHardware: { observedAt: ago(4), hardware: serverHardware() },
       power: { state: 'On' },
       ...(CURRENT[name] && { currentInstallationRef: { name: CURRENT[name] } }),
       ...status,
     },
   });
   const withConditions = (...changed: Condition[]) => ({
-    conditions: (bound.conditions ?? []).map((c) => changed.find(({ type }) => type === c.type) ?? c),
+    conditions: (bound.conditions ?? []).map((c) => ({ lastTransitionTime: ago(6 * DAY - 1), ...(changed.find(({ type }) => type === c.type) ?? c) })),
+  });
+  const withDrives = (...sizes: (keyof typeof DRIVES)[]) => ({
+    allocatedHardware: { observedAt: ago(4), hardware: serverHardware(drives(...sizes)) },
+  });
+  const withoutServer = (reason: string) => ({
+    ...withConditions({ type: 'Bound', status: 'False', reason }, { type: 'Ready', status: 'False', reason }),
+    allocatedHardware: undefined,
+    power: undefined,
   });
   return [
     machine('os-none'),
@@ -191,7 +225,11 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-reinstall-failed'),
     machine('os-reinstall-lost'),
     machine('os-two-at-once'),
-    machine('os-allocation-only', {}, withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' })),
+    {
+      // Handed over as it is, off, with no power state asked for.
+      ...machine('os-allocation-only', {}, { ...withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' }), power: { state: 'Off' } }),
+      spec,
+    },
     machine('os-existing-system', {}, withConditions({ type: 'Ready', status: 'True', reason: 'Adopted' })),
     machine('os-disk-changed'),
     machine('os-taken-back', {}, withConditions(
@@ -199,6 +237,17 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       { type: 'Ready', status: 'False', reason: 'ReclaimedByProvider' }
     )),
     machine('os-releasing', { deletionTimestamp: ago(3) }),
+    machine('drives-0', {}, withDrives()),
+    machine('drives-1', {}, withDrives('large')),
+    machine('drives-12', {}, withDrives(...many(12, 'large'))),
+    machine('drives-24', {}, withDrives(...many(24, 'large'))),
+    machine('custody-lost', {}, withoutServer('CustodyLost')),
+    machine('awaiting-delivery', {}, withoutServer('AwaitingDelivery')),
+    machine('rejected', {}, {
+      allocatedHardware: undefined,
+      power: undefined,
+      conditions: [{ type: 'Accepted', status: 'False', reason: 'QuotaDenied', lastTransitionTime: ago(6 * DAY - 1) }],
+    }),
   ];
 }
 

@@ -1,13 +1,14 @@
 import { POWER_WORDS } from '../../../shared/wording';
+import type { MachineChip } from '../machine-chip';
 import { isSettling, machineStatus, reasonText, type Machine, type StatusTone } from '../types';
+import { Badge } from '@datum-cloud/datum-ui/badge';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
-import type { ReactNode } from 'react';
 
 type StatusInput = Pick<Machine, 'word' | 'phaseReason'>;
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved'>;
 
-export function Dot({ tone }: { tone: StatusTone }) {
+export function Dot({ tone }: { tone: MachineChip['tone'] }) {
   return <span aria-hidden className="fleet-dot" data-tone={tone} />;
 }
 
@@ -62,39 +63,29 @@ export function Power({ machine, lower }: { machine: PowerInput; lower?: boolean
   );
 }
 
-/** The same status as a chip, for the detail page's band, with observed power. */
-export function MachineStatusChip({
-  machine,
-  power,
-  tooltip,
-}: {
-  machine: StatusInput & PowerInput;
-  /** Show the observed power after the label. */
-  power?: boolean;
-  /** Extra hover detail, such as when power was reported. */
-  tooltip?: ReactNode;
-}) {
-  const { tone, label } = machineStatus(machine);
-  const reason = statusReason(machine, label);
-  const message =
-    reason || tooltip ? (
-      <span className="flex flex-col gap-0.5">
-        {reason && <span>{reason}</span>}
-        {tooltip}
-      </span>
-    ) : undefined;
+const CHIP_TYPE: Record<MachineChip['tone'], 'success' | 'primary' | 'muted' | 'warning' | 'danger'> = {
+  running: 'success',
+  next: 'primary',
+  ok: 'muted',
+  muted: 'muted',
+  warning: 'warning',
+  danger: 'danger',
+};
+
+/** The one status beside a machine's title. The reason shows on hover and is read out. */
+export function MachineStatusChip({ chip }: { chip: MachineChip }) {
+  const { label, tone, moving, reason } = chip;
   return (
-    <Tooltip message={message} hidden={!message}>
-      <span className="fleet-chip shrink-0 cursor-default" data-testid="fleet-plugin-machine-status">
-        <Mark machine={machine} tone={tone} />
+    <Tooltip message={reason} hidden={!reason}>
+      <Badge
+        type={CHIP_TYPE[tone]}
+        theme="light"
+        className="shrink-0 cursor-default gap-1.5 rounded-full whitespace-nowrap"
+        data-testid="fleet-plugin-machine-status"
+        aria-label={reason ? `${label}: ${reason}` : undefined}>
+        {moving ? <SpinnerIcon size="xs" aria-hidden /> : <Dot tone={tone} />}
         {label}
-        {power && machine.powerObserved && (
-          <>
-            {' · powered '}
-            <Power machine={machine} lower />
-          </>
-        )}
-      </span>
+      </Badge>
     </Tooltip>
   );
 }

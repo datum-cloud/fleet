@@ -1,286 +1,83 @@
-import { Fact, Facts } from '../components/fact';
 import { InstallDialog, type InstallRequest } from '../components/install-dialog';
-import { Dot, MachineStatusChip } from '../components/machine-status';
+import { dayFormat, Details, History } from '../components/machine-facts';
+import { MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
-import { OperatingSystemCard } from '../components/operating-system-card';
-import { PowerButtons, PowerDialog, PowerRequestNote, RestartButton, RestartDialog } from '../components/power-dialog';
+import { OperatingSystemSlot } from '../components/operating-system-card';
+import { PowerDialog, PowerMenu, PowerRequestNote, RestartDialog } from '../components/power-dialog';
+import { Readings } from '../components/readings';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
+import { ServerCard } from '../components/server-card';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
-import { canInstall, hasRunningJob, osView } from '../installs';
+import { machineHistory } from '../history';
+import { canInstall, hasRunningJob, installAction, loginOf, osView } from '../installs';
 import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
-import { useNow } from '../lib/use-now';
-import {
-  elapsedMs,
-  formatElapsed,
-  machineSteps,
-  type CatalogOffering,
-  type MachineDetail as MachineDetailModel,
-  type MachineStep,
-} from '../types';
+import { machineChip } from '../machine-chip';
+import { serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
+import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import { DateTime } from '@datum-cloud/datum-ui/date-time';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@datum-cloud/datum-ui/dropdown';
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { Icon } from '@datum-cloud/datum-ui/icons';
-import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
-import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
-import { Text } from '@datum-cloud/datum-ui/typography';
-import {
-  ActivityIcon,
-  ArrowRightIcon,
-  CheckIcon,
-  CpuIcon,
-  FileTextIcon,
-  HourglassIcon,
-  NetworkIcon,
-  XIcon,
-  type LucideIcon,
-} from 'lucide-react';
+import { EllipsisIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useParams } from 'react-router';
 
-function When({ date }: { date?: string }) {
-  if (!date) return <>—</>;
-  return <DateTime date={date} variant="relative" addSuffix />;
-}
+const WORDS = MACHINE_PAGE_WORDS;
 
-function FlowCard({
-  icon,
-  title,
-  testId,
-  children,
-}: {
-  icon: LucideIcon;
-  title: string;
-  testId: string;
-  children: React.ReactNode;
-}) {
+// Where it is, and since when it is the customer's. The Bound condition's time
+// is only its last change, so it counts only while Bound is True.
+function Subline({ machine }: { machine: MachineDetailModel }) {
+  const bound = machine.conditions.find((c) => c.type === 'Bound');
+  const since = bound?.status === 'True' ? bound.lastTransitionTime : undefined;
+  const date = machine.deletingSince ?? since;
   return (
-    <Card size="sm" className="h-full w-full" data-testid={testId}>
-      <CardContent className="flex flex-col gap-4">
-        <span className="text-muted-foreground flex items-center gap-2 text-xs font-medium">
-          <Icon icon={icon} size={14} />
-          {title}
-        </span>
-        {children}
-      </CardContent>
-    </Card>
-  );
-}
-
-function FlowArrow() {
-  return (
-    <div className="fleet-arrow" aria-hidden>
-      <Icon icon={ArrowRightIcon} size={18} className="text-muted-foreground" />
-    </div>
-  );
-}
-
-// A short muted word, with the explanation in its tooltip and accessible name.
-function Word({ word, reason, tone }: { word: string; reason?: string; tone?: 'warning' }) {
-  return (
-    <Tooltip message={reason} hidden={!reason}>
-      <span
-        className={tone === 'warning' ? 'fleet-warn cursor-default' : 'text-muted-foreground cursor-default'}
-        aria-label={reason ? `${word}: ${reason}` : undefined}>
-        {word}
-      </span>
-    </Tooltip>
-  );
-}
-
-function RequestCard({ machine }: { machine: MachineDetailModel }) {
-  return (
-    <FlowCard icon={FileTextIcon} title="You asked for" testId="fleet-plugin-machine-request">
-      <Facts>
-        <Fact label="Class" mono>{machine.machineClass}</Fact>
-        <Fact label="Hardware profile" mono>{machine.machineProfile}</Fact>
-        <Fact label="Location">{machine.location}</Fact>
-      </Facts>
-    </FlowCard>
-  );
-}
-
-function hardwareMissing(machine: MachineDetailModel): { word: string; reason: string } {
-  if (machine.phase === 'Rejected') return { word: 'None', reason: "The request wasn't accepted." };
-  if (machine.assigned) return { word: 'Pending', reason: "The server's hardware isn't reported yet." };
-  if (machine.word === 'waiting') {
-    return { word: 'Waiting', reason: 'No free server matches this profile yet. One is assigned as soon as capacity frees up.' };
-  }
-  return { word: 'Pending', reason: 'A server is assigned when one matching the profile is free.' };
-}
-
-// Until a server's hardware is reported there's none to show: skeleton lines and
-// one word, never zeros.
-function HardwareCard({ machine }: { machine: MachineDetailModel }) {
-  if (!machine.hardware) {
-    const { word, reason } = hardwareMissing(machine);
-    return (
-      <FlowCard icon={CpuIcon} title="Hardware" testId="fleet-plugin-machine-hardware">
-        <div className="flex flex-col gap-2.5" aria-hidden>
-          <Skeleton className="h-2.5 w-44 rounded" />
-          <Skeleton className="h-2.5 w-60 rounded" />
-          <Skeleton className="h-2.5 w-36 rounded" />
-        </div>
-        <span className="text-sm">
-          <Word word={word} reason={reason} />
-        </span>
-      </FlowCard>
-    );
-  }
-  const profile = machine.acceptedProfile;
-  return (
-    <FlowCard icon={CpuIcon} title="Hardware" testId="fleet-plugin-machine-hardware">
-      <Facts>
-        {profile && profile !== machine.machineProfile && (
-          <Fact label="Hardware profile" mono>
-            <Word word={profile} reason={`Differs from the requested ${machine.machineProfile}`} tone="warning" />
-          </Fact>
-        )}
-        {machine.hardware.map(({ label, value }, index) => (
-          <Fact key={index} label={label} mono>{value}</Fact>
-        ))}
-      </Facts>
-    </FlowCard>
-  );
-}
-
-// The address is the main fact; the network's name follows it.
-function NetworkCard({ machine }: { machine: MachineDetailModel }) {
-  return (
-    <FlowCard icon={NetworkIcon} title="Network" testId="fleet-plugin-machine-network">
-      <Facts>
-        {machine.interfaces.length === 0 ? (
-          <Fact label="Interfaces">None requested</Fact>
-        ) : (
-          machine.interfaces.map((i, index) => (
-            <div key={index} className="flex min-w-0 flex-col gap-0.5" data-testid={`fleet-plugin-interface-${i.name ?? index}`}>
-              <dt className="fleet-fact-label text-muted-foreground flex items-center gap-1.5">
-                {i.ready !== 'True' && (
-                  <Tooltip message="Not ready">
-                    <span className="inline-flex cursor-default" role="img" aria-label="Not ready">
-                      <Dot tone="warning" />
-                    </span>
-                  </Tooltip>
-                )}
-                {i.name ?? 'Unnamed interface'}
-              </dt>
-              <dd className="flex min-w-0 flex-col gap-0.5 text-sm">
-                {i.addresses.length > 0 ? (
-                  i.addresses.map((a) => (
-                    <span key={a} className="font-mono text-xs break-all select-all">{a}</span>
-                  ))
-                ) : (
-                  <span className="text-muted-foreground text-xs">No address</span>
-                )}
-                {i.network && <span className="text-muted-foreground text-xs wrap-break-word">{i.network}</span>}
-              </dd>
-            </div>
-          ))
-        )}
-      </Facts>
-    </FlowCard>
-  );
-}
-
-function Overview({ machine }: { machine: MachineDetailModel }) {
-  const reported = machine.powerObserved && machine.hardwareObservedAt && (
-    <span>
-      Power reported <When date={machine.hardwareObservedAt} />
+    <span className="text-muted-foreground text-sm">
+      {machine.placement ?? machine.location}
+      {date && (
+        <>
+          {` · ${machine.deletingSince ? WORDS.releasingSince : WORDS.dedicatedSince} `}
+          <DateTime date={date} variant="absolute" format={dayFormat(date, 'MMMM')} />
+        </>
+      )}
     </span>
   );
-  return (
-    <section
-      className="fleet-band flex flex-col gap-4 rounded-xl px-5 pt-5 pb-6 md:px-7"
-      data-testid="fleet-plugin-machine-overview">
-      <div className="flex flex-col items-end gap-1.5">
-        <MachineStatusChip machine={machine} power tooltip={reported || undefined} />
-        <PowerRequestNote machine={machine} />
-      </div>
-      <div className="fleet-flow">
-        <RequestCard machine={machine} />
-        <FlowArrow />
-        <HardwareCard machine={machine} />
-        <FlowArrow />
-        <NetworkCard machine={machine} />
-      </div>
-    </section>
-  );
 }
 
-const STEP_ICON: Record<MachineStep['state'], LucideIcon | undefined> = {
-  done: CheckIcon,
-  current: HourglassIcon,
-  failed: XIcon,
-  upcoming: undefined,
-};
-
-function Progress({ machine }: { machine: MachineDetailModel }) {
-  const steps = machineSteps(machine);
-  const now = useNow();
-  const elapsed = machine.deletingSince ? undefined : elapsedMs(machine, now);
-  const failed = steps.some((s) => s.state === 'failed');
+function MoreMenu({ onRelease }: { onRelease: () => void }) {
   return (
-    <Card size="sm" data-testid="fleet-plugin-machine-progress">
-      <CardContent className="flex flex-col gap-5">
-        <span className="flex flex-wrap items-center gap-2">
-          <Icon icon={ActivityIcon} size={14} className="text-muted-foreground" />
-          <span className="text-sm font-semibold">Progress</span>
-          {elapsed !== undefined && (
-            <span className="text-muted-foreground ml-auto text-xs" data-testid="fleet-plugin-machine-elapsed">
-              {`${formatElapsed(elapsed)} elapsed`}
-            </span>
-          )}
-        </span>
-        <ol className="fleet-steps" data-count={steps.length}>
-          {steps.map((step, i) => {
-            const icon = STEP_ICON[step.state];
-            return (
-              <li
-                key={step.type}
-                className="flex min-w-0 flex-col gap-2"
-                data-testid={`fleet-plugin-step-${step.type}`}
-                data-state={step.state}>
-                <span className="flex items-center gap-2">
-                  <span className="fleet-step-mark" data-state={step.state}>
-                    {icon && <Icon icon={icon} size={12} />}
-                  </span>
-                  {i < steps.length - 1 && (
-                    <span className="fleet-step-line" data-state={step.state === 'done' ? 'done' : undefined} />
-                  )}
-                </span>
-                <span className="text-sm font-medium wrap-break-word">{step.label}</span>
-                {step.detail && (
-                  <Tooltip message={step.detailTooltip} hidden={!step.detailTooltip}>
-                    <span className="text-muted-foreground min-w-0 cursor-default text-xs wrap-break-word">
-                      {step.detail}
-                    </span>
-                  </Tooltip>
-                )}
-                {step.at && (
-                  <span className="text-muted-foreground font-mono text-xs">
-                    <When date={step.at} />
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-        {failed && (
-          <Text as="p" textColor="muted" className="text-sm" data-testid="fleet-plugin-machine-failed-hint">
-            Release this machine, or contact support with its name, {machine.name}.
-          </Text>
-        )}
-      </CardContent>
-    </Card>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="quaternary"
+          theme="outline"
+          size="small"
+          htmlType="button"
+          data-testid="fleet-plugin-more-menu"
+          icon={<Icon icon={EllipsisIcon} size={14} />}>
+          {WORDS.menus.more}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem variant="destructive" onSelect={onRelease}>
+          <Icon icon={RELEASE_ICON} size={14} />
+          {WORDS.menus.release}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 // Power shows only for a machine Fleet has given a server, in a class that
 // allows power control, and not while it is being released.
 function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | undefined): boolean {
-  if (machine.deletingSince || !machine.assigned) return false;
+  if (machine.deletingSince || !machine.assigned || serverGone(machine)) return false;
   return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
@@ -302,8 +99,17 @@ export default function MachineDetail() {
   // A 403 is an answer: what was read before it no longer counts.
   const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
   const installs = installsRefused ? undefined : installsRead.data;
-  const installing = !!machine && !!installs && osView(machine, installs).state.kind === 'installing';
+  const view = machine && installs && osView(machine, installs);
+  const installing = view?.state.kind === 'installing';
   const installRunning = !!machine && !!installs && hasRunningJob(machine, installs);
+
+  // Only an install sets the address. Without one on offer or on its way, none is to come.
+  const addressComing =
+    !!machine &&
+    !!view &&
+    !installsRead.error &&
+    (installAction(machine, view) === 'install' ||
+      (canInstall(machine) && (view.state.kind === 'waiting' || view.state.kind === 'installing')));
 
   // The request stays while the dialog closes. It is dropped when the page
   // would no longer offer it, such as once the machine is being released.
@@ -320,43 +126,30 @@ export default function MachineDetail() {
       testId="fleet-plugin-machine-detail"
       title={machineName ?? 'Machine'}
       crumbs={[{ label: 'Machines', href: base }, { label: machineName ?? '' }]}
+      status={machine && <MachineStatusChip chip={machineChip(machine, view, !installsRead.error)} />}
       description={
-        machine &&
-        (machine.deletingSince || machine.createdAt) && (
-          <span className="text-muted-foreground text-sm">
-            {machine.deletingSince ? (
-              <>
-                Releasing since <When date={machine.deletingSince} />
-              </>
-            ) : (
-              <>
-                Created <When date={machine.createdAt} />
-              </>
-            )}
-          </span>
+        machine && (
+          <>
+            <Subline machine={machine} />
+            {!serverGone(machine) && <PowerRequestNote machine={machine} />}
+          </>
         )
       }
       // Console waits for the brokered session API (docs/enhancements/metal-cli).
-      // Install and Reinstall are on the Operating system card.
+      // Install and Reinstall are in the operating system slot.
       actions={
         machine &&
         !machine.deletingSince && (
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {canPower(machine, offerings) && (
-              <PowerButtons machine={machine} installing={installing} onPower={setPowering} />
+              <PowerMenu
+                machine={machine}
+                installing={installing}
+                onPower={setPowering}
+                onRestart={() => setRestarting(true)}
+              />
             )}
-            {canPower(machine, offerings) && machine.powerObserved === 'On' && (
-              <RestartButton installing={installing} onClick={() => setRestarting(true)} />
-            )}
-            <Button
-              type="danger"
-              theme="outline"
-              size="xs"
-              htmlType="button"
-              icon={<Icon icon={RELEASE_ICON} size={12} />}
-              onClick={() => setReleasing(true)}>
-              Release
-            </Button>
+            <MoreMenu onRelease={() => setReleasing(true)} />
           </div>
         )
       }>
@@ -384,8 +177,8 @@ export default function MachineDetail() {
       {machine && (
         <>
           {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
-          <Overview machine={machine} />
-          <OperatingSystemCard
+          <ServerCard machine={machine} login={view && loginOf(view)?.address} addressComing={addressComing} />
+          <OperatingSystemSlot
             machine={machine}
             installs={installs}
             images={images}
@@ -396,7 +189,14 @@ export default function MachineDetail() {
               setRequestOpen(true);
             }}
           />
-          <Progress machine={machine} />
+          <Readings machine={machine} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Details machine={machine} />
+            <History
+              events={machineHistory(machine, installs, images)}
+              installs={installsRead.error ? 'failed' : installs ? 'read' : 'loading'}
+            />
+          </div>
         </>
       )}
 

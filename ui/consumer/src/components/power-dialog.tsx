@@ -1,16 +1,24 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
-import { INSTALL_WORDS, POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS, POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
 import type { PowerState } from '../../../shared/fleet-api';
 import { ApiError, useRestartMachine, useSetMachinePower } from '../lib/api';
 import { powerRequest, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@datum-cloud/datum-ui/dropdown';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
-import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { ChevronDownIcon, PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
+import { useId } from 'react';
 import { useParams } from 'react-router';
+
+const MENUS = MACHINE_PAGE_WORDS.menus;
 
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
 
@@ -34,59 +42,64 @@ const DESCRIPTION: Record<PowerState, string> = {
   On: 'The server turns on and stays on until you turn it off.',
 };
 
-// Power and Restart are off while an operating system is installing: either
-// would stop the installer. A disabled button gets no hover or focus, so its
-// wrapper carries the reason.
-function OffWhileInstalling({ installing, children }: { installing?: boolean; children: ReactNode }) {
-  if (!installing) return <>{children}</>;
-  return (
-    <Tooltip message={INSTALL_WORDS.powerOff}>
-      <span className="inline-flex" tabIndex={0}>
-        {children}
-      </span>
-    </Tooltip>
-  );
-}
-
-function PowerButton({ state, disabled, onClick }: { state: PowerState; disabled?: boolean; onClick: () => void }) {
-  return (
-    <Button
-      type="quaternary"
-      theme="outline"
-      size="xs"
-      htmlType="button"
-      disabled={disabled}
-      data-testid="fleet-plugin-power-button"
-      icon={<Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={12} />}
-      onClick={onClick}>
-      Power {POWER_WORDS[state].customer.toLowerCase()}
-    </Button>
-  );
-}
-
 /**
- * The header buttons that open a PowerDialog: the one next power state, or
- * both when Fleet reports the last request failed, so the customer chooses
- * the state to ask for again.
+ * The header's Power menu: the one next power state, or both when Fleet
+ * reports the last request failed, so the customer chooses the state to ask
+ * for again; and Restart for a server that is on. All are off while an
+ * operating system is installing, because each would stop the installer. The
+ * menu then says so, because a disabled item gets no hover or focus.
  */
-export function PowerButtons({
+export function PowerMenu({
   machine,
   installing,
   onPower,
+  onRestart,
 }: {
   machine: PowerInput;
   installing?: boolean;
   onPower: (state: PowerState) => void;
+  onRestart: () => void;
 }) {
+  const noteId = useId();
   const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
   return (
-    <>
-      {states.map((state) => (
-        <OffWhileInstalling key={state} installing={installing}>
-          <PowerButton state={state} disabled={installing} onClick={() => onPower(state)} />
-        </OffWhileInstalling>
-      ))}
-    </>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="quaternary"
+          theme="outline"
+          size="small"
+          htmlType="button"
+          data-testid="fleet-plugin-power-menu"
+          icon={<Icon icon={ChevronDownIcon} size={14} />}
+          iconPosition="right">
+          {MENUS.power}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : undefined}>
+        {installing && (
+          <DropdownMenuLabel id={noteId} className="text-muted-foreground text-xs font-normal">
+            {INSTALL_WORDS.powerOff}
+          </DropdownMenuLabel>
+        )}
+        {states.map((state) => (
+          <DropdownMenuItem
+            key={state}
+            disabled={installing}
+            data-testid="fleet-plugin-power-button"
+            onSelect={() => onPower(state)}>
+            <Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={14} />
+            {MENUS.turn[state]}
+          </DropdownMenuItem>
+        ))}
+        {machine.powerObserved === 'On' && (
+          <DropdownMenuItem disabled={installing} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
+            <Icon icon={RotateCwIcon} size={14} />
+            {MENUS.restart}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -99,7 +112,7 @@ export function PowerRequestNote({ machine }: { machine: PowerInput }) {
     <Text
       as="p"
       textColor="muted"
-      className="text-right text-xs"
+      className="text-xs"
       data-testid="fleet-plugin-power-request"
       data-state={key}>
       {customer}. {sentence}
@@ -153,25 +166,6 @@ export function PowerDialog({
       confirmType={state === 'Off' ? 'danger' : 'primary'}
       onConfirm={confirm}
     />
-  );
-}
-
-/** The header button that opens a RestartDialog, for a server that is on. */
-export function RestartButton({ installing, onClick }: { installing?: boolean; onClick: () => void }) {
-  return (
-    <OffWhileInstalling installing={installing}>
-      <Button
-        type="quaternary"
-        theme="outline"
-        size="xs"
-        htmlType="button"
-        disabled={installing}
-        data-testid="fleet-plugin-restart-button"
-        icon={<Icon icon={RotateCwIcon} size={12} />}
-        onClick={onClick}>
-        Restart
-      </Button>
-    </OffWhileInstalling>
   );
 }
 

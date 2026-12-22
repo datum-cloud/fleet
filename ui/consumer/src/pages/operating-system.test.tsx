@@ -1,4 +1,4 @@
-// The Operating system card and install dialog on the machine's page, against
+// The Operating system slot and install dialog on the machine's page, against
 // a stubbed project control plane.
 
 import MachineDetail from './machine-detail';
@@ -112,7 +112,13 @@ async function card() {
 const buttons = (element: HTMLElement) =>
   within(element).queryAllByRole('button').map((b) => b.textContent).filter(Boolean);
 
-async function openDialog(button = 'Install') {
+/** Opens one of the header's menus and returns its item. */
+async function menuItem(menu: 'power' | 'more', name: string | RegExp) {
+  fireEvent.keyDown(await screen.findByTestId(`fleet-plugin-${menu}-menu`), { key: 'Enter' });
+  return screen.findByRole('menuitem', { name });
+}
+
+async function openDialog(button = 'Install operating system') {
   fireEvent.click(within(await card()).getByRole('button', { name: button }));
   return screen.findByRole('dialog');
 }
@@ -129,18 +135,19 @@ async function submit(dialog: HTMLElement) {
 }
 const onlyImage = () => (server.images = FIXTURE_IMAGES.slice(0, 1));
 
-describe('the Operating system card', () => {
-  it('says not installed and offers Install', async () => {
+describe('the Operating system slot', () => {
+  it('asks for an operating system and offers Install', async () => {
     const os = await card();
-    expect(os).toHaveTextContent('Not installed');
-    expect(buttons(os)).toEqual(['Install']);
+    expect(os).toHaveTextContent(INSTALL_WORDS.start);
+    expect(os).toHaveTextContent(INSTALL_WORDS.startNote);
+    expect(buttons(os)).toEqual(['Install operating system']);
   });
 
-  it('sits under the overview, above the progress', async () => {
+  it('sits under the server, above the readings', async () => {
     const os = await card();
     const follows = (a: HTMLElement, b: HTMLElement) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(follows(screen.getByTestId('fleet-plugin-machine-overview'), os)).toBe(true);
-    expect(follows(os, screen.getByTestId('fleet-plugin-machine-progress'))).toBe(true);
+    expect(follows(screen.getByTestId('fleet-plugin-machine-server'), os)).toBe(true);
+    expect(follows(os, screen.getByTestId('fleet-plugin-readings'))).toBe(true);
   });
 
   it('shows a waiting install with a short reason, the time so far and Cancel', async () => {
@@ -166,16 +173,18 @@ describe('the Operating system card', () => {
     expect(os).toHaveTextContent('Installing Debian 12');
     expect(os).toHaveTextContent('12 min so far');
     expect(buttons(os)).toEqual([]);
-    expect(await screen.findByTestId('fleet-plugin-power-button')).toBeDisabled();
-    expect(screen.getByTestId('fleet-plugin-restart-button')).toBeDisabled();
-    // A disabled button takes no focus, so what is around it says why.
-    fireEvent.focus(screen.getByTestId('fleet-plugin-power-button').parentElement as HTMLElement);
-    expect((await screen.findAllByText(INSTALL_WORDS.powerOff)).length).toBeGreaterThan(0);
+    expect(await menuItem('power', 'Power off')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('fleet-plugin-restart-button')).toHaveAttribute('aria-disabled', 'true');
+    // A disabled item takes no focus, so the menu itself says why.
+    expect(screen.getByRole('menu')).toHaveAccessibleDescription(INSTALL_WORDS.powerOff);
+    fireEvent.click(screen.getByTestId('fleet-plugin-restart-button'));
+    fireEvent.click(screen.getByTestId('fleet-plugin-power-button'));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it.each(['power', 'restart'])('closes an open %s dialog when an install starts to run', async (action) => {
+  it.each(['Power off', 'Restart'])('closes an open %s dialog when an install starts to run', async (action) => {
     const client = await open();
-    fireEvent.click(await screen.findByTestId(`fleet-plugin-${action}-button`));
+    fireEvent.click(await menuItem('power', action));
     await screen.findByRole('dialog');
     server.installs = [install('a', 1, STATUS.installing(ago(0)))];
     await act(() => client.refetchQueries());
@@ -184,8 +193,8 @@ describe('the Operating system card', () => {
 
   it('leaves Power and Restart on otherwise', async () => {
     await card();
-    expect(await screen.findByTestId('fleet-plugin-power-button')).toBeEnabled();
-    expect(screen.getByTestId('fleet-plugin-restart-button')).toBeEnabled();
+    expect(await menuItem('power', 'Power off')).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByTestId('fleet-plugin-restart-button')).not.toHaveAttribute('aria-disabled');
   });
 
   it('shows the installed image, its date and the ssh command to copy', async () => {
@@ -195,11 +204,11 @@ describe('the Operating system card', () => {
     server.installs = [A];
     const os = await card();
     expect(os).toHaveTextContent('Debian 12');
-    expect(os).toHaveTextContent(/Installed 21 Dec, \d\d:\d\d/);
+    expect(os).toHaveTextContent(/Installed 21 December, \d\d:\d\d/);
     expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
     expect(os).toHaveTextContent('Address at first boot');
     expect(os).not.toHaveTextContent('ssh-keygen');
-    expect(buttons(os)).toEqual(['Reinstall']);
+    expect(buttons(os)).toEqual(['Copy', 'Reinstall']);
     await act(async () => void fireEvent.click(within(os).getByRole('button', { name: 'Copy ssh debian@203.0.113.7' })));
     expect(writeText).toHaveBeenCalledWith('ssh debian@203.0.113.7');
   });
@@ -233,14 +242,13 @@ describe('the Operating system card', () => {
     server.installs = [A];
     const os = await card();
     expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
-    expect(buttons(os)).toEqual([]);
+    expect(buttons(os)).toEqual(['Copy']);
   });
 
   it.each([
     ['may have been changed', STATUS.failed('StepFailed', ago(40)), 'The disk may have been changed.'],
     ["wasn't changed", STATUS.failed('DeviceUnplaced', ago(40), 'Unchanged'), "The disk wasn't changed."],
     ["wasn't changed by a bad key", STATUS.refused('SSHKeyInvalid', ago(40)), "The disk wasn't changed."],
-    ["wasn't changed where SSH is untested", STATUS.refused('SSHLoginUnavailable', ago(40)), "The disk wasn't changed."],
     ["wasn't changed by a refusal", STATUS.refused('ImageWithdrawn', ago(40)), "The disk wasn't changed."],
   ])('shows a failed install whose disk %s', async (_, status, sentence) => {
     server.installs = [install('a', 60, status)];
@@ -253,6 +261,35 @@ describe('the Operating system card', () => {
     expect(buttons(os)).toEqual(['Try again']);
   });
 
+  // This reason's own words say that nothing was installed. The disk line neither repeats nor contradicts them.
+  it('says once that nothing was installed where SSH login is not available', async () => {
+    expect(INSTALL_FAILURE_WORDS.SSHLoginUnavailable).toBe("SSH login isn't available at this location yet. Nothing was installed.");
+    const refused = install('b', 30, STATUS.refused('SSHLoginUnavailable', ago(29)));
+    server.installs = [refused];
+    const os = await card();
+    expect(os).toHaveTextContent(INSTALL_FAILURE_WORDS.SSHLoginUnavailable);
+    expect(os).not.toHaveTextContent(/disk/i);
+    expect(buttons(os)).toEqual(['Try again']);
+
+    cleanup();
+    server.installs = [install('a', 60, STATUS.failed('StepFailed', ago(40))), refused];
+    const after = await card();
+    expect(after).toHaveTextContent(`Nothing was installed.${INSTALL_WORDS.diskChangedEarlier}`);
+    expect(after).not.toHaveTextContent(INSTALL_WORDS.diskChanged);
+
+    cleanup();
+    server.machine = running('a');
+    server.installs = [A, install('b', 30, STATUS.refused('SSHLoginUnavailable', ago(29)), replaces('a'))];
+    expect(await card()).toHaveTextContent(`Nothing was installed.${INSTALL_WORDS.previousKept}`);
+
+    // A run that may have written can't claim it.
+    cleanup();
+    server.installs = [A, install('b', 30, STATUS.failed('SSHLoginUnavailable', ago(20)), replaces('a'))];
+    const touched = await card();
+    expect(touched).not.toHaveTextContent('Nothing was installed');
+    expect(touched).toHaveTextContent(INSTALL_WORDS.diskChanged);
+  });
+
   it('keeps the old login after a failed reinstall that left the disk alone', async () => {
     server.machine = running('a');
     server.installs = [A, install('b', 60, STATUS.failed('DeviceUnplaced', ago(50), 'Unchanged'), replaces('a'))];
@@ -260,7 +297,7 @@ describe('the Operating system card', () => {
     expect(os).toHaveTextContent('Reinstall failed');
     expect(os).toHaveTextContent('The previous system is still installed.');
     expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
-    expect(buttons(os)).toEqual(['Try again']);
+    expect(buttons(os)).toEqual(['Copy', 'Try again']);
   });
 
   it('says the previous system may be gone when an earlier attempt may have written', async () => {
@@ -288,7 +325,9 @@ describe('the Operating system card', () => {
   it('hides the button when the server was assigned without an install disk', async () => {
     server.machine = withReasons('', 'AllocationOnly');
     const os = await card();
-    expect(os).toHaveTextContent('Not available on this server');
+    expect(os).toHaveTextContent("Fleet doesn't install operating systems on this server.");
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Ready');
+    expect(document.body).not.toHaveTextContent(/ready for an operating system|first boot/i);
     expect(buttons(os)).toEqual([]);
   });
 
@@ -302,7 +341,7 @@ describe('the Operating system card', () => {
     server.installs = installs();
     const os = await card();
     expect(os).not.toHaveTextContent('Not installed');
-    expect(buttons(os)).toEqual([]);
+    expect(buttons(os).filter((name) => name !== 'Copy')).toEqual([]);
   });
 
   it('offers no Install on an empty machine that is being released', async () => {
@@ -352,7 +391,7 @@ describe('the Operating system card', () => {
       const os = await card();
       if (installs.length === 0) expect(os).toHaveTextContent('Existing system');
       expect(os).not.toHaveTextContent('Not installed');
-      expect(buttons(os)).toEqual([]);
+      expect(buttons(os).filter((name) => name !== 'Copy')).toEqual([]);
       cleanup();
     }
   });
@@ -363,7 +402,7 @@ describe('the Operating system card', () => {
     expect(os).toHaveTextContent('The disk may have been changed.');
     expect(os).not.toHaveTextContent('Not installed');
     expect(screen.getByTestId('fleet-plugin-os-second')).toBeInTheDocument();
-    expect(buttons(os)).toEqual(['Install']);
+    expect(buttons(os)).toEqual(['Install operating system']);
     cleanup();
     server.machine = withReasons('', 'Adopted');
     expect(buttons(await card())).toEqual([]);
@@ -401,12 +440,16 @@ describe('the Operating system card', () => {
 
   it('offers nothing on a state that could not be refreshed', async () => {
     const client = await open();
-    await waitFor(() => expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent('Not installed'));
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.start));
     server.installsAnswer = () => Response.json({}, { status: 500 });
     await act(() => client.refetchQueries());
     const os = screen.getByTestId('fleet-plugin-os-card');
     await waitFor(() => expect(os).toHaveTextContent("Couldn't refresh the operating system"));
     expect(buttons(os)).toEqual(['Retry']);
+    // Nor does the page still call for an install it does not offer.
+    expect(document.body).not.toHaveTextContent(INSTALL_WORDS.start);
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Ready');
+    expect(screen.getByTestId('fleet-plugin-machine-status')).not.toHaveTextContent('operating system');
   });
 
   it("never shows Fleet's messages or names", async () => {
@@ -578,7 +621,7 @@ describe('the install dialog', () => {
   it('replaces what was installed when the dialog opened, not at submit', async () => {
     onlyImage();
     const client = await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install operating system' }));
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByRole('combobox');
     server.machine = running('a');
@@ -593,7 +636,7 @@ describe('the install dialog', () => {
 
   it('closes when another machine has taken the name', async () => {
     const client = await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install operating system' }));
     await screen.findByRole('dialog');
     server.machine = machine({}, { uid: 'uid-new' });
     await act(() => client.refetchQueries());
@@ -605,7 +648,7 @@ describe('the install dialog', () => {
     ['loses its server', () => withReasons('CustodyLost')],
   ])('closes when the machine %s', async (_, changed) => {
     const client = await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install operating system' }));
     await screen.findByRole('dialog');
     server.machine = changed();
     await act(() => client.refetchQueries());
@@ -614,7 +657,7 @@ describe('the install dialog', () => {
 
   it('closes when the machine starts to be released', async () => {
     const client = await open();
-    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install operating system' }));
     await screen.findByRole('dialog');
     server.machine = machine({}, { deletionTimestamp: ago(0) });
     await act(() => client.refetchQueries());
@@ -662,7 +705,7 @@ describe('releasing during an install', () => {
   ])('stays offered, and says the release waits only when one is %s', async (_, status, shown) => {
     server.installs = [install('a', 10, status)];
     await card();
-    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    fireEvent.click(await menuItem('more', 'Release'));
     const dialog = await screen.findByRole('dialog');
     if (shown) expect(dialog).toHaveTextContent(NOTE);
     else expect(dialog).not.toHaveTextContent(NOTE);

@@ -113,6 +113,9 @@ export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 /** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
 export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
 
+/** The reason Fleet writes on Bound when it no longer holds the server a Machine was given. */
+export const CUSTODY_LOST_REASON = 'CustodyLost';
+
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
 
@@ -194,13 +197,9 @@ export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
   },
 };
 
-// ---- Machine progress: the customer's steps ----
+// ---- Getting a machine ready ----
 
-/**
- * The steps a customer's machine page shows, keyed by the Machine condition
- * behind each. Installing an operating system is not a step: a Machine is
- * Ready before one exists, and the Operating system card shows it.
- */
+/** The Machine conditions a customer waits for, in order. */
 export type MachineStepKey = 'Accepted' | 'Bound' | 'NetworkReady' | 'Ready';
 
 export const MACHINE_STEP_WORDS: Record<MachineStepKey, MachineWords> = {
@@ -210,9 +209,8 @@ export const MACHINE_STEP_WORDS: Record<MachineStepKey, MachineWords> = {
   Ready: { staff: 'Ready', customer: 'Ready' },
 };
 
-/** What a step says when its reason has no word of its own. */
-export const STEP_STATE_WORDS: Record<'done' | 'current' | 'failed', MachineWords> = {
-  done: { staff: 'Done', customer: 'Done' },
+/** What a Machine waits for, or was refused for, when the reason has no word of its own. */
+export const STEP_STATE_WORDS: Record<'current' | 'failed', MachineWords> = {
   current: { staff: 'In progress', customer: 'In progress' },
   failed: { staff: 'Not accepted', customer: 'Not accepted' },
 };
@@ -273,7 +271,7 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   },
   ExclusiveBinding: { customer: 'Dedicated to you' },
   MachineAllocationCommitted: { customer: 'Dedicated to you' },
-  CustodyLost: { staff: { label: 'Server custody lost', sentence: 'Fleet no longer holds the server this Machine was given.' } },
+  [CUSTODY_LOST_REASON]: { staff: { label: 'Server custody lost', sentence: 'Fleet no longer holds the server this Machine was given.' } },
   [RECLAIMED_REASON]: {
     staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
     customer: MACHINE_WORDS.reclaimed.customer,
@@ -302,10 +300,104 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   SyntheticHandoffReady: { customer: 'Handed over' },
 };
 
-// ---- Operating system card and install dialog (customer machine page) ----
+// ---- The customer's machine page ----
+
+/** Every word of the page outside the operating system slot. Status words are in MACHINE_WORDS. */
+export const MACHINE_PAGE_WORDS = {
+  dedicatedSince: 'Dedicated to you since',
+  releasingSince: 'Releasing since',
+  /** The server is observed on, and an operating system is installed. */
+  running: 'Running',
+  /** The page offers a first install. */
+  readyForSystem: 'Ready for an operating system',
+  menus: { power: 'Power', more: 'More', restart: 'Restart', release: 'Release', turn: { On: 'Power on', Off: 'Power off' } },
+  server: {
+    title: 'Server',
+    processor: 'Processor',
+    memory: 'Memory',
+    storage: 'Storage',
+    network: 'Network',
+    notReported: 'Not reported',
+    requested: 'Requested',
+    dedicated: 'Dedicated to this machine',
+    sizeNotReported: 'Size not reported',
+    addressAtFirstBoot: 'Address set at first boot',
+    cores: (count: number) => (count === 1 ? '1 core' : `${count} cores`),
+    ports: (count: number) => (count === 1 ? '1 port' : `${count} ports`),
+    drives: (count: number, nvme: boolean) => `${count}${nvme ? ' NVMe' : ''} ${count === 1 ? 'drive' : 'drives'}`,
+    /** A server is still to come. */
+    onItsWay: 'Your server is on its way',
+    /** There is no server and none is coming. */
+    none: 'No server assigned',
+    hardwarePending: "The server's hardware isn't reported yet",
+    front: (drives: string) => `Front of the server: ${drives}`,
+    noDrives: 'no drives reported',
+    lightsOn: 'power on',
+    lightsOff: 'lights off',
+  },
+  /** Why a machine has no server, where its status word does not say enough. */
+  hold: {
+    waiting: 'No free server matches this machine type yet. One is assigned as soon as capacity frees up.',
+    'awaiting-delivery': "The server reserved for you hasn't been delivered yet.",
+    custodyLost: 'This machine no longer holds its server.',
+    hint: (name: string) => `Release this machine, or contact support with its name, ${name}.`,
+  },
+  readings: {
+    title: 'Power and cooling',
+    /** Shown for as long as any reading is not measured. */
+    sample: 'Sample data',
+    range: 'Time range',
+    ranges: { '1h': '1 hour', '24h': '24 hours', '7d': '7 days' },
+    names: { power: 'Power draw', fan: 'Fan speed' },
+    average: 'Average',
+    peak: 'Peak',
+    now: 'Now',
+    chart: (name: string, range: string, sample: boolean, now: string, average: string, peak: string) =>
+      `${name}, last ${range}${sample ? ', sample data' : ''}. Now ${now}, average ${average}, peak ${peak}.`,
+    chartFailed: "Couldn't load the chart",
+    chartLoading: 'Loading the chart',
+  },
+  details: {
+    title: 'Details',
+    type: 'Machine type',
+    typeDiffers: (requested: string) => `Differs from the requested ${requested}`,
+    class: 'Class',
+    processor: 'Processor',
+    gpus: 'GPUs',
+    drives: 'Drives',
+    ports: 'Ports',
+    interfaces: 'Interfaces',
+    sockets: (count: number) => (count === 1 ? '1 socket' : `${count} sockets`),
+    threads: (count: number) => (count === 1 ? '1 thread' : `${count} threads`),
+    power: 'Power',
+    powerReported: 'Power reported',
+    location: 'Location',
+    created: 'Created',
+    noAddress: 'No address',
+    notReady: 'Not ready',
+    unnamedInterface: 'Unnamed interface',
+  },
+  history: {
+    title: 'History',
+    incomplete: "This may be incomplete. The machine's installs couldn't be read.",
+    loading: 'Loading installs',
+    created: 'Machine requested',
+    accepted: 'Request accepted',
+    assigned: 'Server assigned',
+    requested: (image: string) => `${image} requested`,
+    started: (image: string) => `${image} install started`,
+    installed: (image: string) => `${image} installed`,
+    failed: (image: string) => `${image} install failed`,
+    /** The second of two installs asked for at about the same time. */
+    notRun: (image: string) => `${image} install didn't run`,
+    released: 'Release requested',
+  },
+} as const;
+
+// ---- Operating system slot and install dialog (customer machine page) ----
 
 /**
- * Every word of the Operating system card, the install dialog and the lines
+ * Every word of the Operating system slot, the install dialog and the lines
  * other dialogs add while an install runs. Customer pages never show an
  * Installation's messages, only these.
  */
@@ -316,8 +408,11 @@ export const INSTALL_WORDS = {
   refreshWhat: 'the operating system',
   retry: 'Retry',
   none: 'Not installed',
+  /** With the button of a first install. */
+  start: 'Install an operating system to start using it',
+  startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
   /** Fleet does not install on this server (AllocationOnly). */
-  unavailable: 'Not available on this server',
+  unavailable: "Fleet doesn't install operating systems on this server.",
   /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
   existing: 'Existing system',
   /** The Machine holds no server, so nothing can be said of a disk. */
@@ -332,16 +427,19 @@ export const INSTALL_WORDS = {
   hostKeyNote: 'If SSH refuses to connect after the reinstall',
   copy: (command: string) => `Copy ${command}`,
   copied: 'Copied',
+  copyShort: 'Copy',
   failed: 'Install failed',
   reinstallFailed: 'Reinstall failed',
   diskUnchanged: "The disk wasn't changed.",
   diskChanged: 'The disk may have been changed.',
+  /** The failed install shown left the disk alone, and one before it may not have. */
+  diskChangedEarlier: 'An earlier install may have changed the disk.',
   previousGone: 'The previous system may be gone.',
   previousKept: 'The previous system is still installed.',
   /** The second of two installs asked for at about the same time. */
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
-  actions: { install: 'Install', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
+  actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
   powerOff: 'Not available while an operating system is installing',
   releaseNote: 'An install is running. The release waits until it ends.',
   dialog: {
@@ -478,7 +576,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   VirtualMediaTLSUnverified: FAILED.delivery,
   MediaWindowRefused: FAILED.delivery,
   SSHKeyInvalid: "Fleet couldn't use one of the SSH keys. Try again with another key.",
-  SSHLoginUnavailable: "SSH from the internet hasn't been tested at this location, so Fleet doesn't install here yet. Contact support.",
+  SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
   BootstrapUnsupported: "Fleet can't deliver SSH keys to this server yet.",
   BootstrapUnavailable: FAILED.keys,
   BootstrapUnverified: FAILED.keys,

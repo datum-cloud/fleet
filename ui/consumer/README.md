@@ -22,33 +22,63 @@ list; the layout follows network-services-operator's NLB pages.
   from `status.resolvedClass` and stays unusable until Fleet resolves it; the
   project's own class is read from its spec. A project with no Machines gets a
   hero line, the Deploy button and the profile cards instead.
-- Each name opens the Machine's page (`:machineName`): the status chip with the
-  observed power (the requested power follows in amber only when it differs;
-  when power was reported is in the tooltip), then what was requested, the
-  hardware and the network, then the **Operating system** card (see
-  [Installing an operating system](#installing-an-operating-system)), then the
-  steps **Accepted**, **Server assigned**, **Network** and **Ready**, from the
-  Accepted, Bound, NetworkReady and Ready conditions, with the time elapsed
-  since the Machine was created, shown until it is Ready. An install is not a
-  step: a Machine can be Ready before it has an operating system.
-  A condition Fleet hasn't written yet is a step still to come. A refused
-  request says what the customer can do: release the Machine or contact
-  support. The network card leads with each interface's addresses
-  and marks an interface that isn't ready in amber.
+- Each name opens the Machine's page (`:machineName`); see
+  [The Machine's page](#the-machines-page).
+
+### The Machine's page
+
+From the top:
+
+1. **Name, status and actions.** One status chip, then the location and, while
+   the Bound condition is True, "Dedicated to you since" with the time that
+   condition last changed. **Power** and **More** (Release) are menus.
+2. **Server.** A drawing of the server's front with one bay per reported drive
+   (up to 24), lit only while the server is observed on, then its processor,
+   memory, storage and network. Nothing is guessed: a part that is not reported
+   says so, "NVMe" needs the interface or every drive's name to say it, and no
+   port speed is shown unless one is reported. Before a server is assigned the
+   figures are what was requested. The card also says what a Machine waits for,
+   with the time since it was created, or why it was refused and what the customer can do:
+   release the Machine or contact support. Only a Machine that is pending,
+   waiting or awaiting delivery has a server "on its way"; one that was taken
+   back, rejected or lost its server (`CustodyLost`) does not.
+3. **Operating system**, one slot for the next step: see
+   [Installing an operating system](#installing-an-operating-system).
+4. **Power and cooling.** Power draw and fan speed over 1 hour, 24 hours or
+   7 days. **These are sample data**, and the heading says so. No customer
+   metric for either is live yet. `src/lib/readings.ts` makes them up from the
+   Machine's UID and the range, names the later sources, and is the only file
+   to change when they exist. Its types let a reading drop the sample mark only
+   with points from `measured()`. The charts load on demand. They use the plugin's own
+   recharts, so `datum-ui/chart` must not be added to `shared` in
+   `vite.config.ts`: the host does not share recharts.
+5. **Details** and **History.** Details has the interfaces with their
+   addresses, and marks one that isn't ready, an accepted profile that differs
+   from the request, and the observed power (the requested power follows in
+   amber when it differs). History lists only recorded times: the Machine's
+   creation, its Accepted and Bound conditions while True, its own installs and
+   its release. A condition's time is only its last change. Nothing records who
+   asked, so it doesn't say. When the installs can't be read it says it may be
+   incomplete.
+
+The chip says **Running** only when the server is observed on and an operating
+system that Fleet installed is on it, **Ready for an operating system** only
+when the page offers a first install, **Installing** while one runs, and
+otherwise the Machine's status word.
 
 Status words come from the shared staff and customer wording table in
 `ui/shared/wording.ts`, so a Machine reads the same here as the customer word
 on the staff Machines page: Pending, Waiting for capacity, Preparing, Ready,
 Releasing, Taken back or Rejected. A Machine Fleet bound without installing
-it (allocation-only) reads Ready, with its observed power beside it. Power
-words and step words come from the same table. The one shared test,
+it (allocation-only) reads Ready. Power words come from the same table. The one shared test,
 `ui/provider/src/wording.test.tsx`, renders this plugin's status for every
 fixture in `ui/shared/wording-fixtures.ts` next to the staff Machines page's
 word; it lives in `ui/provider`, whose vitest config dedupes React so it can
 render both plugins' components.
 
 Status colours: amber for "check this" and red for a rejected request or an
-unusable class. Ready is drawn in a neutral colour, never green.
+unusable class. Ready is drawn in a neutral colour. Only Running, which needs
+an observation that the server is on, and the drawing's lights are green.
 
 ### What a customer never sees
 
@@ -58,7 +88,7 @@ them, and conditions other than the four lifecycle ones are dropped too. Each
 known condition reason maps to a short customer word in the shared wording
 table (`ui/shared/wording.ts`, read by `reasonText` in `src/types.ts`), for
 example `InsufficientCapacity` → "Waiting for capacity".
-An unmapped reason shows a generic word ("Done", "In progress", "Not
+An unmapped reason shows a generic word ("In progress" or "Not
 accepted"), with the reason itself in a tooltip only when it is a single
 CamelCase token; anything else could be message text and is not shown at all.
 The tests open every tooltip on the page and check that no message reaches
@@ -99,16 +129,17 @@ machine quota. The line gives no count: the plugin has no quota read until
 the portal SDK's `useResourceQuota` reaches plugins. No availability word is
 shown (decision D17): it waits for the server summary to reach customers.
 
-**Power on** / **Power off**, at the top of a Machine's page, sets the
+**Power on** / **Power off**, in the Power menu of a Machine's page, sets the
 Machine's persistent `spec.powerState` with a JSON merge patch after the user
 types the Machine's name, as `datumctl metal machines power` does. It offers
 Off when the Machine is on or was asked to be, On otherwise, and shows only
 for a Machine with a server, in a class whose `access.powerControl` is true,
-that is not releasing. The page then shows the requested power in amber until
+that is not releasing and was not taken back. **Restart** is there too while the
+server is observed on. The page then shows the requested power in amber until
 Fleet reports it. In fixture mode the reported power follows a few seconds
 later.
 
-Under the status chip, and in the power dialog, the page says where a power
+Under the name, and in the power dialog, the page says where a power
 request stands, in words from `POWER_REQUEST_WORDS` in the shared wording
 table:
 
@@ -124,7 +155,7 @@ table:
 **Console** is not offered until the brokered session API exists
 (`docs/enhancements/metal-cli`).
 
-**Release**, at the top of a Machine's page or as a row action in the list,
+**Release**, in the More menu of a Machine's page or as a row action in the list,
 uses the same icon in both places and deletes the Machine after the user types
 its name. Fleet's finalizer keeps the Machine, listed as Releasing, until
 cleanup finishes; then it disappears and the page shows it as not found.
@@ -137,21 +168,22 @@ In fixture mode a released Machine stays Releasing until the page reloads.
 
 ### Installing an operating system
 
-The **Operating system** card shows where the Machine's installs stand. The
+The **Operating system** slot shows where the Machine's installs stand. The
 logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 
-| State | The card shows | Button |
+| State | The slot shows | Button |
 | --- | --- | --- |
 | No server | "No server assigned" | None |
-| Not installed | "Not installed" | Install |
+| Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
+| Allocation-only | "Fleet doesn't install operating systems on this server." | None |
 | Existing system | "Existing system" | None |
-| Disk changed | "The disk may have been changed." | Install |
+| Disk changed | "The disk may have been changed." | Install operating system |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
 | Installing | The image, and the time so far | None |
 | Installed | The image, the date and the `ssh` command | Reinstall |
 | Failed | What happened, and whether the disk may have changed | Try again |
 
-- **Install**, **Reinstall** and **Try again** open one dialog: an image, one to
+- **Install operating system**, **Reinstall** and **Try again** open one dialog: an image, one to
   five SSH public keys, and the Machine's name to confirm that the disk is
   erased. Reinstall and Try again fill in the last image and keys. Each creates
   a new Installation. `spec.expectedPredecessor` names the Machine's
@@ -171,19 +203,19 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   install, which an install would erase. Fleet says so with the Ready reasons
   `Adopted`, `AdoptedUnobserved` and `AdoptedNetworkNotAttached`, but only once
   the server is bound. That is why nothing is offered before.
-- **No server.** Without a binding the card shows no earlier install or login,
+- **No server.** Without a binding the slot shows no earlier install or login,
   only one that waits or runs. A Machine being released keeps its last state,
   unless its server was taken back.
 - **Disk changed.** Only a refused second install is left, and the run before it
-  may have changed the disk. The card never says "Not installed" then.
-- After a reinstall the card adds `ssh-keygen -R <address>`, because the
+  may have changed the disk. The slot never says "Not installed" then.
+- After a reinstall the slot adds `ssh-keygen -R <address>`, because the
   server's SSH identity changed. After a failed reinstall it shows the old login
   only when no attempt since may have touched the disk. A login that isn't a
   plain user name and an IP address is never shown.
 - **Matching.** Installations outlive their Machine and names are reused, so the
   card matches `status.machineUID` to the Machine's UID. While that is empty it
   matches by name, and ignores an Installation older than the Machine.
-- **Two at once.** The card shows the install that runs. The other appears as a
+- **Two at once.** The slot shows the install that runs. The other appears as a
   note under it, waiting or refused, never as "Install failed".
 - **Cancel** deletes the Installation, only if it hasn't changed since the page
   read it. Fleet creates the server job just before it writes status, so a
@@ -241,8 +273,9 @@ synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
 control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running
 (documentation-range addresses). `src/lib/install-fixtures.ts` adds one Machine
-for each other state of the Operating system card, named `os-` and the state. An
-install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
+for each other state of the Operating system slot, named `os-` and the state, servers with 0, 1, 12 and 24
+drives (`drives-<count>`), and Machines without a server (`awaiting-delivery`,
+`custody-lost`, `rejected`). An install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
 shows that state. Machines and installs made in fixture mode are kept in memory
 until the page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without

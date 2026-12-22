@@ -31,6 +31,7 @@ export interface Crumb {
 export function MachinesPage({
   testId,
   title,
+  status,
   description,
   actions,
   crumbs,
@@ -38,6 +39,8 @@ export function MachinesPage({
 }: {
   testId: string;
   title: string;
+  /** Beside the title. PageTitle takes only text there. */
+  status?: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
   /** Crumbs after the project home icon. */
@@ -75,12 +78,25 @@ export function MachinesPage({
         </BreadcrumbList>
       </Breadcrumb>
 
-      <PageTitle
-        title={title}
-        description={description}
-        descriptionClassName="max-w-none"
-        actions={actions}
-      />
+      {status ? (
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
+              <PageTitle title={title} titleClassName="wrap-anywhere" className="w-auto min-w-0" />
+              {status}
+            </div>
+            {description}
+          </div>
+          {actions}
+        </div>
+      ) : (
+        <PageTitle
+          title={title}
+          description={description}
+          descriptionClassName="max-w-none"
+          actions={actions}
+        />
+      )}
 
       {children}
     </div>

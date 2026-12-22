@@ -8,15 +8,16 @@ import type {
   MachineProfile as RawMachineProfile,
   NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
+import { toServerHardware, type ServerHardware } from './hardware';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
+  CUSTODY_LOST_REASON,
   MACHINE_STEP_WORDS,
   type PowerRequestKey,
   MACHINE_WORDS,
   REASON_WORDS,
   STEP_STATE_WORDS,
   machineWordKey,
-  type MachineStepKey,
   type MachineWordKey,
 } from '../../shared/wording';
 
@@ -247,41 +248,16 @@ export interface MachineDetail extends Machine {
   placement?: string;
   /** True once Fleet has given the Machine a server, even before its hardware is reported. */
   assigned: boolean;
-  /** Allocated hardware, one line per part; absent until there is a part to show. */
-  hardware?: { label: string; value: string }[];
+  /** The server's hardware; absent until there is a part to show. */
+  hardware?: ServerHardware;
+  /** What was asked for, shown until the server's own hardware is reported. */
+  requested?: ServerHardware;
   hardwareObservedAt?: string;
   interfaces: MachineInterface[];
   /** The name of the Installation the server runs. Fleet sets it on success only. */
   currentInstallation?: string;
   /** The four lifecycle conditions, in order; others are not shown. */
   conditions: MachineCondition[];
-}
-
-const partLabel = (kind: string, name?: string) => (name ? `${kind} ${name}` : kind);
-
-function hardwareLines(hw: NonNullable<NonNullable<RawMachine['status']>['allocatedHardware']>['hardware']) {
-  const lines: { label: string; value: string }[] = [];
-  const cpu = hw.cpu;
-  if (cpu) {
-    const counts = [
-      cpu.sockets != null && `${cpu.sockets} sockets`,
-      cpu.cores != null && `${cpu.cores} cores`,
-      cpu.threads != null && `${cpu.threads} threads`,
-    ].filter(Boolean);
-    const value = [cpu.model, counts.join(' / '), cpu.architecture].filter(Boolean).join(' · ');
-    if (value) lines.push({ label: 'CPU', value });
-  }
-  if (hw.memory?.capacity) lines.push({ label: 'Memory', value: hw.memory.capacity });
-  for (const gpu of hw.gpus ?? []) {
-    lines.push({ label: partLabel('GPU', gpu.name), value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
-  }
-  for (const disk of hw.disks ?? []) {
-    lines.push({ label: partLabel('Disk', disk.name), value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
-  }
-  for (const nic of hw.interfaces ?? []) {
-    lines.push({ label: partLabel('NIC', nic.name), value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
-  }
-  return lines.length > 0 ? lines : undefined;
 }
 
 export function toMachineDetail(raw: RawMachine): MachineDetail {
@@ -293,7 +269,8 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     acceptedProfile: status.acceptedProfileRef?.name,
     placement: status.placement?.locationRef?.name,
     assigned: !!status.allocatedHardware,
-    hardware: hardwareLines(status.allocatedHardware?.hardware ?? {}),
+    hardware: toServerHardware(status.allocatedHardware?.hardware),
+    requested: toServerHardware(status.requestedHardware),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({
       name: i.name || undefined,
@@ -312,38 +289,36 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
   };
 }
 
-// ---- Progress: the four lifecycle conditions as ordered steps ----
+// ---- Why a Machine is not ready ----
 
-export type StepState = 'done' | 'current' | 'upcoming' | 'failed';
-
-export interface MachineStep {
-  type: MachineStepKey;
-  label: string;
-  state: StepState;
-  /** A customer word for the condition's reason; blank on upcoming steps. */
-  detail?: string;
+export interface MachineHold {
+  /** A customer word for what it waits for, or why it was refused. */
+  word: string;
   /** The raw reason, when it has no customer word and is a plain token. */
-  detailTooltip?: string;
-  at?: string;
+  tooltip?: string;
 }
 
-// A condition Fleet hasn't written yet is a step still to come, not "Unknown".
-// The first step that isn't True is the current one; a False Accepted means
-// the request was rejected. Messages are never shown (see reasonText).
-export function machineSteps({ conditions }: Pick<MachineDetail, 'conditions'>): MachineStep[] {
-  let reachedCurrent = false;
-  return MACHINE_CONDITIONS.map((type) => {
-    const c = conditions.find((x) => x.type === type);
-    const label = MACHINE_STEP_WORDS[type].customer;
-    if (reachedCurrent) return { type, label, state: 'upcoming' };
-    const state: StepState =
-      c?.status === 'True' ? 'done' : type === 'Accepted' && c?.status === 'False' ? 'failed' : 'current';
-    if (state !== 'done') reachedCurrent = true;
-    const { word, tooltip } = reasonText(c?.reason, STEP_STATE_WORDS[state].customer);
-    // A reason word that repeats the step's label adds nothing.
-    return { type, label, state, detail: word === label ? undefined : word, detailTooltip: tooltip, at: c?.lastTransitionTime };
-  });
+/**
+ * What a Machine waits for: the first lifecycle condition that is not True.
+ * Absent once it is ready, handed over or being released. Messages are never
+ * shown (see reasonText).
+ */
+export function machineHold({ word: status, conditions }: Pick<MachineDetail, 'word' | 'conditions'>): MachineHold | undefined {
+  if (!['pending', 'waiting', 'awaiting-delivery', 'preparing', 'reclaimed', 'rejected'].includes(status)) return undefined;
+  const type = MACHINE_CONDITIONS.find((t) => conditions.find((c) => c.type === t)?.status !== 'True');
+  if (!type) return undefined;
+  const state = status === 'rejected' ? 'failed' : 'current';
+  const { word, tooltip } = reasonText(conditions.find((c) => c.type === type)?.reason, STEP_STATE_WORDS[state].customer);
+  return { word: type === 'NetworkReady' ? `${MACHINE_STEP_WORDS[type].customer}: ${word}` : word, tooltip };
 }
+
+/** Whether a server is still to come. One taken back, refused or lost is not replaced. */
+export const serverComing = ({ word, conditions }: Pick<MachineDetail, 'word' | 'conditions'>) =>
+  ['pending', 'waiting', 'awaiting-delivery'].includes(word) && findCondition(conditions, 'Bound')?.reason !== CUSTODY_LOST_REASON;
+
+/** Whether the Machine was refused, or lost its server. What was reported of that server is no longer its own. */
+export const serverGone = (machine: Pick<MachineDetail, 'word' | 'conditions'>) =>
+  machine.word === 'reclaimed' || machine.word === 'rejected' || (machine.word === 'waiting' && !serverComing(machine));
 
 /**
  * How long the Machine has been getting ready: from its creation to `now`.

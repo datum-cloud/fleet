@@ -1,0 +1,204 @@
+// The parts of the machine's page that read the fixtures as a whole: the
+// status chip, the server drawing, the readings and the history.
+
+import MachineDetail from './machine-detail';
+import { Readings } from '../components/readings';
+import { scaleOf } from '../components/reading-chart';
+import * as api from '../lib/api';
+import { ApiError } from '../lib/api';
+import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from '../lib/fixtures';
+import { FIXTURE_IMAGES, fixtureInstallList } from '../lib/install-fixtures';
+import * as readings from '../lib/readings';
+import { toImage, toInstall } from '../installs';
+import { toCatalog, toMachineDetail } from '../types';
+import { MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../lib/api', async () => ({
+  ...(await vi.importActual<typeof api>('../lib/api')),
+  useMachine: vi.fn(),
+  useCatalog: vi.fn(),
+  useInstalls: vi.fn(),
+  useImages: vi.fn(),
+}));
+
+const machineOf = (name: string) => {
+  const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === name);
+  if (!raw) throw new Error(`no fixture ${name}`);
+  return toMachineDetail(raw);
+};
+
+function open(name: string, change: Partial<ReturnType<typeof machineOf>> = {}) {
+  vi.mocked(api.useMachine).mockReturnValue({ data: { ...machineOf(name), ...change }, isLoading: false, error: null, refetch: vi.fn() } as never);
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[`/project/p1/services/metal/${name}`]}>
+        <Routes>
+          <Route path="/project/:projectId/services/:serviceSlug/:machineName" element={<MachineDetail />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+const chip = () => screen.getByTestId('fleet-plugin-machine-status').textContent;
+const figure = (name: string) => screen.getByTestId(`fleet-plugin-figure-${name}`);
+
+beforeEach(() => {
+  vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES) } as never);
+  vi.mocked(api.useInstalls).mockReturnValue({ data: fixtureInstallList().map(toInstall), error: null } as never);
+  vi.mocked(api.useImages).mockReturnValue({ data: FIXTURE_IMAGES.map(toImage), error: null } as never);
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('the status chip', () => {
+  it.each([
+    ['os-none', PAGE.readyForSystem],
+    ['os-disk-changed', PAGE.readyForSystem],
+    ['os-installed', PAGE.running],
+    ['os-reinstall-failed', PAGE.running],
+    ['os-waiting', 'Ready'],
+    ['os-failed', 'Ready'],
+    ['os-reinstall-lost', 'Ready'],
+    ['os-allocation-only', 'Ready'],
+    ['os-existing-system', 'Ready'],
+    ['os-taken-back', 'Taken back'],
+    ['os-releasing', 'Releasing'],
+    ['custody-lost', 'No server assigned'],
+    ['rejected', 'Rejected'],
+  ])('on %s says %s', (name, words) => {
+    open(name);
+    expect(chip()).toBe(words);
+  });
+
+  it.each(['Off', 'Unknown', undefined] as const)('does not say Running with power observed %s', (powerObserved) => {
+    open('os-installed', { powerObserved });
+    expect(chip()).toBe('Ready');
+  });
+
+  it('calls for no install while the installs are not known', () => {
+    for (const answer of [{ data: undefined, error: null }, { data: [], error: new ApiError(500, 'x') }]) {
+      vi.mocked(api.useInstalls).mockReturnValue(answer as never);
+      const { unmount } = open('os-none');
+      expect(chip()).toBe('Ready');
+      unmount();
+    }
+  });
+});
+
+describe('the server', () => {
+  it.each([
+    ['drives-0', 0, 'no drives reported', 'Not reported'],
+    ['drives-1', 1, '1 × 3.84 TB', '3.84 TB1 NVMe drive'],
+    ['os-none', 6, '2 × 960 GB, 4 × 3.84 TB', '17.3 TB6 NVMe drives'],
+    ['drives-12', 12, '12 × 3.84 TB', '46.1 TB12 NVMe drives'],
+    ['drives-24', 24, '24 × 3.84 TB', '92.2 TB24 NVMe drives'],
+  ])('draws %s with its %i drives', (name, count, label, storage) => {
+    open(name);
+    expect(screen.queryAllByTestId('fleet-plugin-server-bay')).toHaveLength(count);
+    expect(screen.getByRole('img', { name: `Front of the server: ${label}, power on` })).toBeInTheDocument();
+    expect(figure('storage')).toHaveTextContent(storage);
+  });
+
+  it('shows the figures of a real server without its padding or an invented speed', () => {
+    open('os-allocation-only');
+    expect(figure('processor')).toHaveTextContent('Processor128 coresAMD EPYC 9745');
+    expect(figure('memory')).toHaveTextContent('Memory1,152 GiBDedicated to this machine');
+    expect(figure('network').textContent).toBe('Network4 ports');
+    expect(screen.getByRole('img', { name: /lights off$/ })).not.toHaveAttribute('data-lit');
+  });
+
+  it('gives the login address, or says when one comes, only when true', () => {
+    for (const [name, text] of [
+      ['os-installed', 'Network4 ports203.0.113.7'],
+      ['os-none', 'Network4 portsAddress set at first boot'],
+      ['os-reinstall-lost', 'Network4 ports'],
+      ['os-existing-system', 'Network4 ports'],
+      ['rejected', 'NetworkNot reported'],
+    ]) {
+      const { unmount } = open(name);
+      expect(figure('network').textContent, name).toBe(text);
+      unmount();
+    }
+  });
+
+  it.each([
+    ['Unknown', true],
+    [undefined, true],
+    ['On', false],
+  ] as const)('lights the lights only when observed on (%s)', (powerObserved, dark) => {
+    open('os-none', { powerObserved });
+    expect(screen.getByTestId('fleet-plugin-server-front').hasAttribute('data-lit')).toBe(!dark);
+  });
+});
+
+describe('the power menu', () => {
+  it('is not offered for a server that was taken back, nor is a pending change', () => {
+    open('os-taken-back', { powerObserved: 'Off' });
+    expect(screen.getByTestId('fleet-plugin-more-menu')).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-power-menu')).toBeNull();
+    expect(screen.queryByTestId('fleet-plugin-power-request')).toBeNull();
+  });
+});
+
+describe('the readings', () => {
+  it('start at 24 hours, carry the sample mark, and follow the range switch', async () => {
+    open('os-installed');
+    const section = screen.getByTestId('fleet-plugin-readings');
+    expect(within(section).getByTestId('fleet-plugin-sample-data')).toHaveTextContent('Sample data');
+    expect(within(section).getByRole('tablist', { name: 'Time range' })).toBeInTheDocument();
+    expect(within(section).getByRole('tab', { selected: true })).toHaveTextContent('24 hours');
+    expect(await within(section).findByRole('img', { name: /^Power draw, last 24 hours, sample data\. Now \d+ W, average \d+, peak \d+\.$/ })).toBeInTheDocument();
+    fireEvent.mouseDown(within(section).getByRole('tab', { name: '7 days' }));
+    expect(await within(section).findByRole('img', { name: /^Fan speed, last 7 days, sample data\. Now [\d,]+ RPM/ })).toBeInTheDocument();
+  });
+
+  it.each(['os-allocation-only', 'build-runner', 'rejected'])('show on %s too', (name) => {
+    open(name);
+    expect(screen.getByTestId('fleet-plugin-reading-power')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-reading-fan')).toBeInTheDocument();
+  });
+
+  it('take the sample mark from the readings, so it goes only when none is a sample', () => {
+    const points = [{ time: 0, value: 1 }, { time: 1, value: 2 }];
+    const real = (key: 'power' | 'fan') => ({ key, unit: 'W' as const, sample: false as const, points: readings.measured(points) });
+    const hook = vi.spyOn(readings, 'useMachineReadings');
+    hook.mockReturnValue([{ key: 'power', unit: 'W', sample: true, points }, real('fan')]);
+    const { unmount } = render(<Readings machine={machineOf('os-none')} />);
+    expect(screen.getByTestId('fleet-plugin-sample-data')).toBeInTheDocument();
+    unmount();
+    hook.mockReturnValue([real('power'), real('fan')]);
+    render(<Readings machine={machineOf('os-none')} />);
+    expect(screen.queryByTestId('fleet-plugin-sample-data')).toBeNull();
+  });
+
+  it('scale to three round lines that hold every value', () => {
+    for (const values of [[300, 490], [6_500, 9_800], [0, 0], [438, 438], [1, 2], [399, 401]]) {
+      const [low, middle, high] = scaleOf(values);
+      expect(low).toBeLessThanOrEqual(Math.min(...values));
+      expect(high).toBeGreaterThanOrEqual(Math.max(...values));
+      expect(low).toBeGreaterThanOrEqual(0);
+      expect(high - middle).toBeCloseTo(middle - low);
+      expect(high).toBeGreaterThan(low);
+    }
+  });
+});
+
+describe('the history card', () => {
+  it('says it may be incomplete when the installs could not be read', () => {
+    vi.mocked(api.useInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
+    open('os-installed');
+    const history = screen.getByTestId('fleet-plugin-machine-history');
+    expect(within(history).getByRole('status')).toHaveTextContent('This may be incomplete.');
+    expect(history).toHaveTextContent('Machine requested');
+  });
+
+  it('lists the installs with their image, and no note once they are read', () => {
+    open('os-installed');
+    const history = screen.getByTestId('fleet-plugin-machine-history');
+    expect(within(history).queryByRole('status')).toBeNull();
+    expect(within(history).getAllByRole('listitem')[0]).toHaveTextContent(/^Debian 12 installed/);
+  });
+});

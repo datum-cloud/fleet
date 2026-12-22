@@ -1,4 +1,4 @@
-// What a Machine's Operating system card shows, worked out from the project's
+// What a Machine's Operating system slot shows, worked out from the project's
 // Installations. Installations outlive their Machine and names get reused, so
 // everything here starts from the ones that belong to this Machine.
 
@@ -119,9 +119,9 @@ export function toInstall(raw: Installation): Install {
   };
 }
 
-const at = (time: string | undefined) => (time ? Date.parse(time) || 0 : 0);
+export const at = (time: string | undefined) => (time ? Date.parse(time) || 0 : 0);
 const isActive = (install: Install) => install.phase === 'waiting' || install.phase === 'installing';
-const isSecond = (install: Install) => install.phase === 'failed' && SECOND_REASONS.has(install.reason ?? '');
+export const isSecond = (install: Install) => install.phase === 'failed' && SECOND_REASONS.has(install.reason ?? '');
 
 /** Whether an install is for this Machine, not another or an earlier one of its name. */
 export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, install: Install): boolean {
@@ -142,7 +142,12 @@ export type OsState =
   | { kind: 'disk-changed' }
   | { kind: 'waiting' | 'installing'; install: Install }
   /** `install` is absent when its record is gone or is another Machine's. */
-  | { kind: 'installed'; install?: Install }
+  | {
+      kind: 'installed';
+      install?: Install;
+      /** Something since may have changed the disk, so this system may be gone. */
+      touched?: boolean;
+    }
   | {
       kind: 'failed';
       install: Install;
@@ -175,7 +180,7 @@ export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
 export const isExistingSystem = (machine: Pick<MachineDetail, 'conditions'>) =>
   ADOPTED_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
 
-const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
+export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
 
 /**
  * Whether the page offers Install, Reinstall or Try again on this Machine.
@@ -250,10 +255,38 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
     };
   }
   if (current || named) {
-    return { state: { kind: 'installed', install: current && { ...current, login: touched ? undefined : current.login } }, second, settling };
+    return {
+      state: { kind: 'installed', install: current && { ...current, login: touched ? undefined : current.login }, touched: touched || undefined },
+      second,
+      settling,
+    };
   }
   return { state: { kind: touched ? 'disk-changed' : isBound(machine) ? 'none' : 'no-server' }, second, settling };
 }
+
+/** The one install the page offers now, if any. */
+export function installAction(machine: MachineDetail, { state, settling }: OsView): 'install' | 'reinstall' | 'retry' | undefined {
+  if (settling || !canInstall(machine)) return undefined;
+  switch (state.kind) {
+    case 'none':
+    case 'disk-changed':
+      return 'install';
+    case 'installed':
+      return 'reinstall';
+    case 'failed':
+      return 'retry';
+    default:
+      return undefined;
+  }
+}
+
+/** An operating system Fleet installed is on the disk, as far as the records say. */
+export const hasSystem = ({ state }: OsView) =>
+  (state.kind === 'installed' && !state.touched) || (state.kind === 'failed' && state.reinstall && !state.touched);
+
+/** The login the page may show. */
+export const loginOf = ({ state }: OsView): Login | undefined =>
+  state.kind === 'installed' ? state.install?.login : state.kind === 'failed' ? state.previous?.login : undefined;
 
 /** Whether the page should read again soon: an install waits, runs or just finished. */
 export function installsChanging(machine: OsMachine, installs: Install[]): boolean {
@@ -274,7 +307,13 @@ export const canCancel = (install: Install) =>
   install.phase === 'waiting' && !install.hasJob && !install.deleting && !!install.uid && !!install.resourceVersion;
 
 export const waitReason = (install: Install) => INSTALL_WAIT_WORDS[install.reason ?? ''] ?? INSTALL_WAIT_DEFAULT;
-export const failureReason = (install: Install) => INSTALL_FAILURE_WORDS[install.reason ?? ''] ?? INSTALL_FAILURE_DEFAULT;
+
+// This reason's words say that nothing was installed, which can't be said of an
+// install that may have changed the disk.
+const NOTHING_INSTALLED_REASON = 'SSHLoginUnavailable';
+export const saysNothingInstalled = ({ reason, touchedDisk }: Install) => reason === NOTHING_INSTALLED_REASON && !touchedDisk;
+export const failureReason = ({ reason = '', touchedDisk }: Install) =>
+  (reason === NOTHING_INSTALLED_REASON && touchedDisk ? undefined : INSTALL_FAILURE_WORDS[reason]) ?? INSTALL_FAILURE_DEFAULT;
 
 /** What a new install replaces, as the page shows it now. Fleet refuses it if that changed. */
 export const predecessorOf = (machine: Pick<MachineDetail, 'currentInstallation'>): ExpectedPredecessor =>
