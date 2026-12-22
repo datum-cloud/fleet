@@ -93,12 +93,13 @@ describe('what setting it does to a used server', () => {
     expect(wipeRisk(server, custody({ held, lastResult: { ...wipe, phase: 'Failed' } }))).toBe('now');
     expect(wipeRisk(server, custody({ held, lastResult: { ...wipe, fence: 4 } }))).toBe('now');
   });
-  it('clearing warns whenever a customer had it, also after a wipe, which a bare hardware holder would leave standing', () => {
+  it('clearing warns whenever a customer had it, also after a wipe or during a release', () => {
     expect(clearRisk(server, custody({ held }))).toBe('held');
     expect(clearRisk(server, custody({ held, lastResult: wipe }))).toBe('held');
     expect(clearRisk({ ...server, bindingUnknown: true }, custody({ held }))).toBe('held');
     expect(clearRisk({ ...server, machine: 'm', machinePhase: 'Active', machineAllocationOnly: true }, custody({ held }))).toBe('held');
     expect(clearRisk({ ...server, machine: 'm', machinePhase: 'Pending' }, custody({ held }))).toBe('held');
+    expect(clearRisk({ ...server, machine: 'm', machinePhase: 'Releasing' }, custody({ held }))).toBe('held');
   });
   it('clearing says when nobody can tell, and nothing where no data can pass on', () => {
     expect(clearRisk(server, undefined)).toBe('unread');
