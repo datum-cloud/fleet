@@ -8,7 +8,7 @@ import { slotKey, type Inventory, type InventorySlot } from '../inventory';
 import type { Device, PhysicalRecord, RackFace as RackFaceName } from '../../../shared/fleet-api';
 import { depthLabel, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
-import { devicePlacement, equipmentGeometry, equipmentLabel, equipmentPlacements, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
+import { devicePlacement, equipmentGeometry, equipmentLabel, equipmentPlacements, placementDevice, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { RackSlotDevice } from './rack-slot-device';
 import { EquipmentTable } from './equipment-table';
@@ -76,6 +76,8 @@ function RackFace({ occupants, height, side, selection, inventory, unit, marks }
         const overlap = plan.conflicts.length > 0;
         const record = plan.entry.record;
         const recordName = equipmentLabel(plan.entry);
+        // The link goes where the name points: the Device, when one is named.
+        const device = placementDevice(plan.entry);
         // The far face of a full-depth (or unknown-depth) device shows its
         // chassis rear, whichever rack face it is mounted on.
         const name = plan.far ? `Rear of ${recordName}` : recordName;
@@ -87,7 +89,7 @@ function RackFace({ occupants, height, side, selection, inventory, unit, marks }
         const planned = plan.entry.kind === 'DeviceClaim' && !plan.entry.devices.length && !inventory.issues?.Device;
         const mark = planned ? undefined : marks?.(plan.entry);
         return <li key={plan.entry.key} className={`inventory-rack-plan${plan.far ? ' inventory-rack-plan-far' : ''}`} data-far={plan.far ? '' : undefined} data-planned={planned ? '' : undefined} data-stage-tone={mark?.tone} data-health={mark?.health} data-depth={plan.depth.source === 'unknown' ? 'unknown' : plan.depth.full ? 'full' : 'half'} data-selected={selected ? '' : undefined} style={{ gridRow: `${height - top + 1} / span ${plan.height}`, gridColumn: plan.lane + 2 }}>
-          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={selection ? selection.href(plan.entry) : inventoryHref(plan.entry.kind, record.metadata.namespace, record.metadata.name)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
+          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={selection ? selection.href(plan.entry) : device ? inventoryHref('Device', device.metadata.namespace, device.metadata.name) : inventoryHref(plan.entry.kind, record.metadata.namespace, record.metadata.name)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
         </li>;
   }
 

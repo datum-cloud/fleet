@@ -30,7 +30,8 @@ export function devicePlacement(device: Device, inventory: Inventory): Equipment
 /** The Device a placement draws: the Device itself, or a planned slot's one registered Device. */
 export function placementDevice(entry: EquipmentPlacement): Device | undefined {
   if (entry.kind === 'Device') return entry.record as Device;
-  return entry.devices.length === 1 ? entry.devices[0] : undefined;
+  // A slot more than one Device names has no known active Device, even when the others report their own placement.
+  return entry.devices.length === 1 && !entry.multipleRegistrations ? entry.devices[0] : undefined;
 }
 
 /**

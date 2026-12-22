@@ -144,3 +144,17 @@ it('names a slot by its Device known only by ID, never by the planned slot it fi
   expect(within(front).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab/ })).toBeInTheDocument();
   expect(screen.queryByText(/old-host/)).not.toBeInTheDocument();
 });
+it('names a reported Device known only by ID with its model, and a slot two Devices claim by the slot', () => {
+  const base = fixturePhysicalDevices[0];
+  const bare = (name: string, extra = {}) => ({ ...base, metadata: { ...base.metadata, name, uid: `uid-${name}` }, spec: { ...base.spec, displayName: undefined, identity: { ...base.spec.identity, model: 'EX-1U-C' }, ...extra } });
+  const claim = { ...fixturePhysicalClaims[0], spec: { ...fixturePhysicalClaims[0].spec, displayName: 'old-host.rack-01.example' } };
+  const reported = bare('k7m2x9q4ab', { reportedPlacement: { revision: 1, observedAt: '2026-11-21T00:00:00Z', reason: 'Synthetic survey', reference: 'ticket/synthetic', rackRef: { name: rack.metadata.name }, position: 20, height: 1, face: 'front' as const } });
+  const view = render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([claim], [reported], [rack])} /></MemoryRouter></QueryClientProvider>);
+  expect(within(screen.getByRole('list', { name: 'front recorded placements' })).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab · U20/ })).toBeInTheDocument();
+  view.unmount();
+  // Two Devices on one slot, one reporting its own placement: the slot's fallback names no Device.
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([claim], [reported, bare('k9n4r6t8wb')], [rack])} /></MemoryRouter></QueryClientProvider>);
+  const front = screen.getByRole('list', { name: 'front recorded placements' });
+  expect(within(front).getByRole('link', { name: /^Review old-host\.rack-01\.example · U12/ })).toBeInTheDocument();
+  expect(within(front).queryByRole('link', { name: /k9n4r6t8wb/ })).not.toBeInTheDocument();
+});
