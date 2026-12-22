@@ -184,12 +184,18 @@ func (h InstallationHandler) dropLostLogin(ctx context.Context, installation *fl
 	return h.setLogin(ctx, installation, nil)
 }
 
+// removeLogin leaves the given part of a finished Installation's login, and the
+// Ready message that goes with it.
+func removeLogin(installation *fleetv1.Installation, left *fleetv1.InstallationLogin) {
+	installation.Status.Login = left
+	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
+		ready.Message = readyMessage(left)
+	}
+}
+
 func (h InstallationHandler) setLogin(ctx context.Context, installation *fleetv1.Installation, login *fleetv1.InstallationLogin) manager.Outcome {
 	updated := installation.DeepCopyObject().(*fleetv1.Installation)
-	updated.Status.Login = login
-	if ready := apiMeta.FindStatusCondition(updated.Status.Conditions, "Ready"); ready != nil {
-		ready.Message = readyMessage(login)
-	}
+	removeLogin(updated, login)
 	if err := h.Public.Status().Update(ctx, updated); client.IgnoreNotFound(err) != nil {
 		return manager.Outcome{RetryError: err}
 	}
@@ -234,10 +240,11 @@ func readyMessage(login *fleetv1.InstallationLogin) string {
 	return firstBootVerified
 }
 
-// clearLogins removes the login from every Installation of the Machine. It
-// comes before the Machine's server is released, because the next customer's
-// server may have the same address. It reads past the cache, so that a login
-// written a moment ago is not missed.
+// clearLogins removes the login from every Installation of the Machine, and
+// what the Ready message says of it. It comes before the Machine's server is
+// released, and when the provider takes the server back, because the next
+// customer's server may have the same address. It reads past the cache, so
+// that a login written a moment ago is not missed.
 func (h Handler) clearLogins(ctx context.Context, namespace string, machine types.UID) error {
 	var reader client.Reader = h.Public
 	if h.Live != nil {
@@ -255,7 +262,7 @@ func (h Handler) clearLogins(ctx context.Context, namespace string, machine type
 		if installation.Status.Login == nil || installation.Status.MachineUID != string(machine) {
 			continue
 		}
-		installation.Status.Login = nil
+		removeLogin(installation, nil)
 		if err := h.Public.Status().Update(ctx, installation); client.IgnoreNotFound(err) != nil {
 			return err
 		}

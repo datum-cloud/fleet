@@ -602,7 +602,8 @@ const (
 
 // reclaimed reports a Machine whose allocation the provider reclaimed, or
 // staff recovered: it is no longer bound and holds no hardware. The Machine
-// itself is left in place for its owner to delete.
+// itself is left in place for its owner to delete. Its login goes first, so a
+// Machine that already says this shows none and is not checked again.
 func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) manager.Outcome {
 	reason, message := allocation.ReasonReclaimedByProvider, reclaimedMessage
 	if record.Status.Phase != fleetv1.AllocationReleased {
@@ -624,6 +625,9 @@ func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
 		return manager.Outcome{}
+	}
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: err}
 	}
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}

@@ -169,8 +169,10 @@ address, so the login must not outlive the Machine's hold on the server:
 - **Release.** Fleet removes the login from every Installation of the Machine
   before it starts to release the server. If a write fails, the release waits and
   is tried again.
-- **A server taken back by the provider.** Fleet removes the login when it next
-  handles the Installation. Nothing makes the server's next use wait for that.
+- **A server taken back by the provider.** Fleet removes the login when it handles
+  the Machine for the take-back, before the Machine says that its server is gone.
+  If a write fails, that is tried again. Unlike a release, the server's own
+  release does not wait for it.
 - **A site that is no longer `Tested`.** Fleet removes the address and keeps the
   user. The change of the setting does not itself wake the manager. It happens at
   the next change to a server record, such as a new BMC reading, that comes five

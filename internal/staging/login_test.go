@@ -116,17 +116,26 @@ func (i *installer) wantLogin(installation *fleetv1.Installation, want *fleetv1.
 	if login := got.Status.Login; (login == nil) != (want == nil) || (login != nil && *login != *want) {
 		i.t.Fatalf("login = %+v, want %+v", login, want)
 	}
-	if ready := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready"); want != nil && (ready == nil || ready.Status != metav1.ConditionTrue || ready.Message != readyMessage(want)) {
+	if ready := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready"); ready == nil || ready.Status != metav1.ConditionTrue || ready.Message != readyMessage(want) {
 		i.t.Fatalf("Ready = %+v", ready)
 	}
 }
 
 func TestAnAddressThatIsNotPublicIsNotShown(t *testing.T) {
-	_, i, _, worker := sshStack(t)
+	s, i, _, worker := sshStack(t)
 	worker.from = "192.0.2.22"
 	i.publishSSHImage(imageName, nil)
 	_, pasted := sshKey(t)
-	i.wantLogin(i.run(i.askWithKeys(i.bound("private"), imageName, pasted)), &fleetv1.InstallationLogin{User: "debian"})
+	machine := i.bound("private")
+	ready := i.run(i.askWithKeys(machine, imageName, pasted))
+	i.wantLogin(ready, &fleetv1.InstallationLogin{User: "debian"})
+
+	// The message told the customer to ask for the address. That goes too.
+	i.markTaken(machine, allocation.ConditionReclaimed, fleetv1.AllocationReleasing)
+	if out := s.handlerFor(i.public, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); out.RetryError != nil {
+		t.Fatal(out.RetryError)
+	}
+	i.wantLogin(ready, nil)
 }
 
 func installationRequest(installation *fleetv1.Installation) manager.ProjectRequest {
@@ -236,6 +245,19 @@ func TestAReleaseDuringTheResultLeavesNoLogin(t *testing.T) {
 	i.wantLogin(installation, nil)
 }
 
+var errWriteRefused = errors.New("the status write is refused")
+
+// refusingInstallations is the project with every Installation status write
+// refused.
+func refusingInstallations(public client.Client) client.Client {
+	return interceptor.NewClient(public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+		if _, ok := object.(*fleetv1.Installation); ok {
+			return errWriteRefused
+		}
+		return c.SubResource(name).Update(ctx, object, opts...)
+	}})
+}
+
 // TestAReleaseRemovesTheLoginFirst deletes the Machine. While the login
 // cannot be removed, the allocation keeps the server.
 func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
@@ -256,13 +278,6 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refused := errors.New("the status write is refused")
-	failing := interceptor.NewClient(i.public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-		if _, ok := object.(*fleetv1.Installation); ok {
-			return refused
-		}
-		return c.SubResource(name).Update(ctx, object, opts...)
-	}})
 	phase := func() string {
 		held, err := i.allocator.Get(i.ctx, machineIdentity(i.project, machine))
 		if err != nil || held == nil {
@@ -270,7 +285,7 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 		}
 		return held.Status.Phase
 	}
-	if out := s.handlerFor(failing, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, refused) {
+	if out := s.handlerFor(refusingInstallations(i.public), i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, errWriteRefused) {
 		t.Fatalf("release = %v", out.RetryError)
 	}
 	if got := phase(); got != fleetv1.AllocationActive {
@@ -288,17 +303,46 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 	}
 }
 
+// TestTheInstallationRemovesALoginItsMachineLeft handles only the Installation,
+// as after an upgrade from a manager whose Machine handler removed none.
+func TestTheInstallationRemovesALoginItsMachineLeft(t *testing.T) {
+	_, i, _, _ := sshStack(t)
+	machine, ready := i.loggedIn("left")
+	i.markTaken(machine, allocation.ConditionReclaimed, fleetv1.AllocationReleasing)
+	i.reconcile(ready)
+	i.wantLogin(ready, nil)
+}
+
 func TestTheLoginGoesWhenTheServerIsTakenBack(t *testing.T) {
 	for _, test := range []struct{ condition, phase string }{
 		{allocation.ConditionReclaimed, fleetv1.AllocationReleasing},
 		{allocation.ConditionRecovered, fleetv1.AllocationActive},
 	} {
 		t.Run(test.condition, func(t *testing.T) {
-			_, i, _, _ := sshStack(t)
+			s, i, _, _ := sshStack(t)
 			machine, ready := i.loggedIn("taken-back")
 			i.markTaken(machine, test.condition, test.phase)
-			i.reconcile(ready)
+			bound := func() string {
+				return apiMeta.FindStatusCondition(i.getIn(i.public, machine).Status.Conditions, "Bound").Reason
+			}
+
+			// Only the Machine is handled. While the login cannot be removed,
+			// the Machine does not say that its server was taken back.
+			before := bound()
+			if out := s.handlerFor(refusingInstallations(i.public), i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, errWriteRefused) {
+				t.Fatalf("take-back = %v", out.RetryError)
+			}
+			i.wantLogin(ready, ready.Status.Login)
+			if got := bound(); got != before {
+				t.Fatalf("Bound = %s with the login still shown", got)
+			}
+			if out := s.handlerFor(i.public, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); out.RetryError != nil {
+				t.Fatal(out.RetryError)
+			}
 			i.wantLogin(ready, nil)
+			if got := bound(); got == before {
+				t.Fatalf("Bound = %s after the server was taken back", got)
+			}
 			i.reconcile(ready)
 			i.wantLogin(ready, nil)
 		})
