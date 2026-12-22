@@ -36,9 +36,10 @@ func (e *UnreadableError) Unwrap() error { return e.Err }
 
 // Disqualifies returns the namespace's Devices, sorted by name, whose
 // qualification counts now and would not once change is applied to the stored
-// plans. It decides as the projector does. A server whose current discovery
-// shows another identity or BMC key than commissioning recorded does not
-// count. Old discovery is temporary, so a server with it does.
+// plans. It decides as the projector does. A server does not count when
+// discovery found another identity than the Device records, or when current
+// discovery shows another BMC key than commissioning recorded. Old discovery
+// is temporary, so a server with it counts.
 //
 // Every list is read once, first, and one that cannot be read is an
 // *UnreadableError: the projector reads forbidden allocations as not
@@ -67,7 +68,7 @@ func Disqualifies(ctx context.Context, reader client.Reader, namespace string, c
 	var out []Disqualified
 	for index := range devices.Items {
 		device := &devices.Items[index]
-		if inventory.LifecycleOf(device) == inventory.DeviceRetired || !device.DeletionTimestamp.IsZero() || inventory.CapacityBackingError(device) != nil {
+		if inventory.LifecycleOf(device) == inventory.DeviceRetired || !device.DeletionTimestamp.IsZero() || inventory.CapacityBackingError(device) != nil || custody.IdentityMismatched(device) {
 			continue
 		}
 		prepared, healthy, err := qualified(ctx, before, device)

@@ -111,14 +111,15 @@ func TestOnlyAQualificationThatCountsIsLost(t *testing.T) {
 		"stale discovery": {func(w *world) {
 			w.device.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(start.Add(-1000 * time.Hour))
 		}, true},
-		"decommissioning":       {func(w *world) { w.device.Spec.Lifecycle = inventory.DeviceDecommissioning }, true},
-		"never commissioned":    {func(w *world) { w.passed.Status = ops.OperationStatus{} }, false},
-		"adopted since":         {func(w *world) { w.others = append(w.others, allocation(w, true, time.Minute)) }, false},
-		"another incarnation":   {func(w *world) { w.device.UID = "recreated" }, false},
-		"the plan changed":      {func(w *world) { w.plan.UID = "recreated" }, false},
-		"the plan is ambiguous": {func(w *world) { w.others = append(w.others, guardPlan("another", labels)) }, false},
-		"the BMC key changed":   {func(w *world) { w.device.Status.Discovery.TLS.PublicKeySHA256 = "another" }, false},
-		"the serial changed":    {func(w *world) { w.device.Spec.Identity.Serial = "another" }, false},
+		"decommissioning":                {func(w *world) { w.device.Spec.Lifecycle = inventory.DeviceDecommissioning }, true},
+		"never commissioned":             {func(w *world) { w.passed.Status = ops.OperationStatus{} }, false},
+		"adopted since":                  {func(w *world) { w.others = append(w.others, allocation(w, true, time.Minute)) }, false},
+		"another incarnation":            {func(w *world) { w.device.UID = "recreated" }, false},
+		"the plan changed":               {func(w *world) { w.plan.UID = "recreated" }, false},
+		"the plan is ambiguous":          {func(w *world) { w.others = append(w.others, guardPlan("another", labels)) }, false},
+		"the BMC key changed":            {func(w *world) { w.device.Status.Discovery.TLS.PublicKeySHA256 = "another" }, false},
+		"the BMC reports another server": {func(w *world) { w.device.Status.Conditions[0].Status = metav1.ConditionFalse }, false},
+		"the serial changed":             {func(w *world) { w.device.Spec.Identity.Serial = "another" }, false},
 		"a later run failed": {func(w *world) {
 			failed := w.passed.DeepCopyObject().(*ops.DeviceCommissioning)
 			at := metav1.NewTime(start.Add(time.Minute))

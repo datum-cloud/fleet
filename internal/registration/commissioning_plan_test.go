@@ -243,6 +243,22 @@ func TestPlanDeleteGuard(t *testing.T) {
 		handler, _ = planHandler(t, interceptor.Funcs{}, a, old, x, passedCommissioning(t, a, old))
 		checkPlanAnswer(t, remove(handler, x))
 	})
+	t.Run("the middle of three plans", func(t *testing.T) {
+		a := planDevice("server-a", modelX)
+		one, two, three := storedPlan(testPlan(t, "plan-1", modelX)), storedPlan(testPlan(t, "plan-2", modelX, "plan-1")), storedPlan(testPlan(t, "plan-3", modelX, "plan-2"))
+		handler, api := planHandler(t, interceptor.Funcs{}, a, one, two, three, passedCommissioning(t, a, three))
+		answer := remove(handler, two)
+		checkPlanAnswer(t, answer, "deleting plan plan-2 would take server-a off sale", "first delete the plans in its spec.supersedes")
+		if strings.Contains(answer.Result.Message, "create a plan") {
+			t.Fatalf("the refusal suggests a replacement: %s", answer.Result.Message)
+		}
+		// The advice works.
+		checkPlanAnswer(t, remove(handler, one))
+		if err := api.Delete(ctx, one); err != nil {
+			t.Fatal(err)
+		}
+		checkPlanAnswer(t, remove(handler, two))
+	})
 	t.Run("a namespace being deleted", func(t *testing.T) {
 		ending := false
 		funcs := interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {

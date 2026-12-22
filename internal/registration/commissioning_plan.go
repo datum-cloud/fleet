@@ -113,8 +113,15 @@ func guardPlanDeletion(ctx context.Context, project Project, request admission.R
 		return admission.Allowed("no server's qualification rests on the plan")
 	}
 	var devices []string
+	revives := false
 	for _, device := range affected {
 		devices = append(devices, device.Device)
+		revives = revives || device.Reason == custody.ReasonPlanAmbiguous
+	}
+	if revives {
+		// Its replacement would not supersede the plan the server passed
+		// under, so replacing it is the wrong advice here.
+		return admission.Denied(fmt.Sprintf("deleting plan %s would take %s off sale until each is qualified again, because a plan it supersedes would apply again beside a newer one; first delete the plans in its spec.supersedes, then delete this one", name, strings.Join(devices, ", ")))
 	}
 	return admission.Denied(fmt.Sprintf("deleting plan %s would take %s off sale until each is qualified again; first create a plan that replaces it, with %s in spec.supersedes and the annotation %s: %q, then delete this one", name, strings.Join(devices, ", "), name, ops.AnnotationTakesOffSale, strings.Join(devices, ",")))
 }

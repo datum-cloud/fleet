@@ -354,10 +354,10 @@ identity, which needs these in every provider project:
 | `machineallocations.metal.datumapis.com` | `list` |
 | `namespaces` | `get` |
 
-While one is missing, every plan create is refused, and every delete outside a
-namespace that is being deleted. The refusal and the service's log both name
-the missing permission. A missing `namespaces` `get` refuses only deletes. The
-webhook fails closed, so an unreachable service refuses every plan create and
+While a `list` is missing, every plan create is refused, and every delete
+outside a namespace that is being deleted. A missing `namespaces` `get`
+refuses only deletes. The refusal and the service's log both name the missing
+permission. The webhook fails closed, so an unreachable service refuses every plan create and
 delete.
 
 ## Physical identity and duplicates
