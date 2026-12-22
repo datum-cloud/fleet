@@ -152,7 +152,7 @@ it('keeps facility and rack consistent and shows its own geometry message', asyn
   expect(selectedValue(screen.getByLabelText('Facility'))).toBe('site-b');
   change('Facility', 'site-a');
   expect(selectedValue(screen.getByLabelText('Rack'))).toBe('');
-  change('Facility', ''); change('Mount (non-U)', 'shelf');
+  change('Facility', ''); change('Face', 'rear');
   change('Correction reason', 'Synthetic correction'); change('Evidence reference', 'ticket/synthetic');
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Geometry requires a rack.'));

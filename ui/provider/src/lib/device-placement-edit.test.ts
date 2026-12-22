@@ -39,7 +39,11 @@ describe('direct placement correction', () => {
     expect(canCorrectPlacement(original)).toBe(true);
     expect(canCorrectPlacement({ ...original, metadata: { ...original.metadata, managedFields: [{ manager: 'kustomize-controller' }] } })).toBe(false);
   });
-  it.each([{ position: '-1', rack: 'rack' }, { height: '0', rack: 'rack' }, { height: 'NaN', rack: 'rack' }, { position: '100', height: '2', rack: 'rack' }, { position: '1' }, { rack: 'rack', mount: 'side', face: 'front' }, { face: 'side', rack: 'rack' }, { reason: ' ' }, { reference: '' }, { observedAt: 'invalid' }, { fullDepth: 'unknown', rack: 'rack' }])('rejects malformed fields %j', invalid => {
+  it('reports a zero-U side with its face and no unit geometry', () => {
+    expect(placementPayload(original, { ...fields, rack: 'rack', face: 'rear', side: 'left' })).toMatchObject({ rackRef: { name: 'rack' }, face: 'rear', side: 'left' });
+    expect(placementPayload(original, { ...fields, rack: 'rack', face: 'rear', side: 'left' })).not.toHaveProperty('position');
+  });
+  it.each([{ position: '-1', rack: 'rack' }, { height: '0', rack: 'rack' }, { height: 'NaN', rack: 'rack' }, { position: '100', height: '2', rack: 'rack' }, { position: '1' }, { rack: 'rack', side: 'left' }, { side: 'left', face: 'front' }, { rack: 'rack', side: 'top', face: 'front' }, { rack: 'rack', side: 'left', face: 'front', position: '1' }, { rack: 'rack', side: 'left', face: 'front', height: '1' }, { rack: 'rack', side: 'left', face: 'front', fullDepth: 'true' }, { face: 'side', rack: 'rack' }, { reason: ' ' }, { reference: '' }, { observedAt: 'invalid' }, { fullDepth: 'unknown', rack: 'rack' }])('rejects malformed fields %j', invalid => {
     expect(() => placementPayload(original, { ...fields, ...invalid })).toThrow();
   });
   it.each(['uid', 'resourceVersion'])('rejects changed %s before mutation', async field => {

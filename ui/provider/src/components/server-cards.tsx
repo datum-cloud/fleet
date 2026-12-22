@@ -20,9 +20,9 @@ import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { displayLabel } from '../lib/display-names';
 import { comparedSystem, conditionChips, hostNics, linkState, powerWord, speedWords, staleReason } from '../lib/device-discovery';
 import { interfaceAddresses } from '../lib/device-connections';
-import { deviceDepth, depthLabel } from '../lib/device-depth';
+import { deviceDepth, depthLabel, zeroUInRack } from '../lib/device-depth';
 import { portTraffic, readTraffic } from '../lib/network-traffic';
-import { devicePlacement, placementFacility } from '../lib/device-placement';
+import { devicePlacement, placementFacility, zeroUText } from '../lib/device-placement';
 import { ACTION_WORDS } from '../lib/device-power';
 import { deviceCatalog, deviceModelLabel, listedTypes } from '../lib/hardware-catalog';
 import { projectHref } from '../lib/links';
@@ -69,9 +69,10 @@ export function usePlace(device: RawDevice, helpers: DetailHelpers) {
     const placement = projected?.placement;
     const namespace = device.metadata.namespace;
     const facility = placement ? placementFacility(placement, namespace, helpers.inventory) : undefined;
-    const units = placement?.position === undefined ? undefined : `U${placement.position}${(placement.height ?? 1) > 1 ? `–U${placement.position + (placement.height ?? 1) - 1}` : ''}`;
+    const zeroU = !!projected && zeroUInRack(projected, helpers.inventory);
+    const units = zeroU ? zeroUText(placement) : placement?.position === undefined ? undefined : `U${placement.position}${(placement.height ?? 1) > 1 ? `–U${placement.position + (placement.height ?? 1) - 1}` : ''}`;
     const sites = facility ? helpers.inventory.physical.filter(record => record.kind === 'Site' && record.metadata.namespace === namespace && record.spec.facilityRefs?.some(ref => ref.name === facility)) : [];
-    return { projected, placement, facility, units, sites };
+    return { projected, placement, facility, units, sites, zeroU };
   }, [device, helpers.inventory]);
 }
 
@@ -87,7 +88,7 @@ export function ServerHeader({ device, helpers, title, back, backLabel, actions,
 export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: string; scope: CardScope }) {
   const { placement, facility, units } = usePlace(device, helpers);
   const named = (kind: 'Facility' | 'Rack', name?: string) => { const record = name ? helpers.find(kind, device.metadata.namespace, name)?.record : undefined; return record ? displayLabel(record as PhysicalRecord) : name; };
-  const where = [named('Facility', facility), named('Rack', placement?.rackRef?.name), units ?? (placement?.mount && W.place.mount(placement.mount))].filter(Boolean).join(' › ');
+  const where = [named('Facility', facility), named('Rack', placement?.rackRef?.name), units].filter(Boolean).join(' › ');
   return <div ref={headingRef} tabIndex={-1} className="inventory-record-header flex flex-col gap-2" data-testid={`fleet-plugin-${scope}-header`}>
     <Link to={back} className="fleet-link inline-flex w-fit items-center gap-1 text-sm"><ArrowLeft size={14} aria-hidden="true" />{backLabel}</Link>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
@@ -173,7 +174,7 @@ export function IdentityCard({ device, helpers, scope = 'server' }: { device: Ra
 /** Where it is, and how the records say so: the reported placement or the planned slot, its depth, and the editor that corrects it. */
 export function LocationCard({ device, helpers, editor, scope = 'server' }: { device: RawDevice; helpers: DetailHelpers; editor?: ReactNode; scope?: CardScope }) {
   const P = W.place;
-  const { projected, placement, facility, units, sites } = usePlace(device, helpers);
+  const { projected, placement, facility, units, sites, zeroU } = usePlace(device, helpers);
   const namespace = device.metadata.namespace;
   const rack = placement?.rackRef?.name;
   const report = projected?.basis === 'Reported placement' ? device.spec.reportedPlacement : undefined;
@@ -184,8 +185,8 @@ export function LocationCard({ device, helpers, editor, scope = 'server' }: { de
       { label: P.site, value: sites.length ? <span className="inline-flex flex-wrap gap-x-2">{sites.map(site => <span key={site.metadata.name}>{helpers.reference('Site', namespace, site.metadata.name)}</span>)}</span> : NONE },
       { label: P.facility, value: facility ? helpers.reference('Facility', namespace, facility) : NONE },
       { label: P.rack, value: rack ? helpers.reference('Rack', namespace, rack) : NONE },
-      { label: P.units, value: or(units ? `${units}${placement?.height ? ` (${placement.height}U)` : ''}` : placement?.mount && P.mount(placement.mount)) },
-      { label: P.face, value: or(placement?.face) },
+      { label: P.units, value: or(units && `${units}${placement?.height ? ` (${placement.height}U)` : ''}`) },
+      { label: P.face, value: zeroU && !placement?.face ? <Text size="sm" textColor="muted">—</Text> : or(placement?.face) },
       { label: P.depth, value: depth.source === 'unknown' ? NONE : `${depthLabel(depth)} · ${depth.full ? P.bothFaces : P.oneFace}` },
       { label: P.recordedBy, value: or(report ? P.reported(report.revision, report.observedAt?.slice(0, 10)) : projected ? P.planned : undefined) },
       ...(report?.reason || report?.reference ? [{ label: P.evidence, value: [report.reason, report.reference].filter(Boolean).join(' · ') }] : []),

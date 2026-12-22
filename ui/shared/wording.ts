@@ -729,7 +729,6 @@ export const SERVER_PAGE = {
       fullDepth: 'full depth',
       halfDepth: 'half depth',
       planned: 'Planned slot',
-      mount: (mount: string) => `Mount: ${mount}`,
     },
     health: {
       title: 'Power and health',
@@ -996,6 +995,16 @@ export const RACK_WORDS = {
     noUnit: 'no unit recorded',
     /** Its place comes from its installation plan: nothing reports where it is. */
     planOnly: 'planned, no placement reported',
+  },
+  /** Zero-U equipment: a strip on a rack side, or the tray when its side is not recorded. */
+  zeroU: {
+    /** "0U rear left", "0U rear", "0U": what the records say, nothing invented. */
+    label: (face?: string, side?: string) => ['0U', face, side].filter(Boolean).join(' '),
+    unsided: 'side not recorded',
+    tray: 'Zero-U, side not recorded',
+    trayHint: 'Zero-U equipment with no recorded side or face. Record both in a placement report to draw it on its strip.',
+    conflict: 'records disagree: more than one device on this zero-U strip',
+    disagree: (count: number, face: string, side: string) => `${count} placements disagree on the ${face} ${side} zero-U strip. Flagged, not blocked:`,
   },
   fromRecordsMark: '*',
   /** A server unit's stage and health, for its tooltip and accessible name. */

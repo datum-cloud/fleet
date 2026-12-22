@@ -55,12 +55,12 @@ export function toInventory(claims: RawDeviceClaim[], devices: RawDevice[], phys
 }
 
 export function placementLabel(claim: RawDeviceClaim, issues?: Inventory['issues']): string {
-  const { position, height = 1, face, scope, facilityRef, rackRef, mount } = claim.spec.placement;
+  const { position, height = 1, face, side, scope, facilityRef, rackRef } = claim.spec.placement;
   const facilityName = issues?.Facility ? 'Facility unavailable' : facilityRef?.name;
   const rackName = issues?.Rack ? 'Rack unavailable' : rackRef?.name;
   if (scope === 'Facility') return `${facilityName} · rack and position Unknown`;
   if (scope === 'RackMembership') return `${rackName} · position Unknown (no reserved units)`;
-  if (scope === 'NonRackUnitMount') return `${rackName} · mount ${mount}`;
+  if (scope === 'ZeroU') return `${rackName} · ${['0U', face, face && side].filter(Boolean).join(' ')}`;
   if (position === undefined) return 'Placement Unknown';
   const units = height > 1 ? `U${position}–U${position + height - 1}` : `U${position}`;
   return `${facilityName ?? 'Facility via rack'} · ${rackName} · ${units} ${face}`;

@@ -94,6 +94,12 @@ func TestReportedPlacementAdmission(t *testing.T) {
 			t.Fatal(errs)
 		}
 	}
+	zeroU := reportedDevice()
+	zeroU.Spec.ReportedPlacement.Face = "rear"
+	zeroU.Spec.ReportedPlacement.Side = RackSideLeft
+	if errs := admit(t, "Device", object(t, zeroU), nil); len(errs) != 0 {
+		t.Fatal(errs)
+	}
 	for name, mutate := range map[string]func(*Device){
 		"negative":       func(device *Device) { value := -1.0; device.Spec.ReportedPlacement.Position = &value },
 		"position range": func(device *Device) { value := 101.0; device.Spec.ReportedPlacement.Position = &value },
@@ -109,9 +115,27 @@ func TestReportedPlacementAdmission(t *testing.T) {
 			device.Spec.ReportedPlacement.RackRef = nil
 			device.Spec.ReportedPlacement.Face = "front"
 		},
-		"mount and units": func(device *Device) {
-			device.Spec.ReportedPlacement.Mount = "side"
+		"zero-U side and units": func(device *Device) {
+			position := 12.0
+			device.Spec.ReportedPlacement.Side = RackSideLeft
 			device.Spec.ReportedPlacement.Face = "front"
+			device.Spec.ReportedPlacement.Position = &position
+		},
+		"zero-U side and depth": func(device *Device) {
+			full := true
+			device.Spec.ReportedPlacement.Side = RackSideLeft
+			device.Spec.ReportedPlacement.Face = "front"
+			device.Spec.ReportedPlacement.FullDepth = &full
+		},
+		"zero-U side without a face": func(device *Device) { device.Spec.ReportedPlacement.Side = RackSideRight },
+		"zero-U side without a rack": func(device *Device) {
+			device.Spec.ReportedPlacement.RackRef = nil
+			device.Spec.ReportedPlacement.Side = RackSideRight
+			device.Spec.ReportedPlacement.Face = "rear"
+		},
+		"unknown side": func(device *Device) {
+			device.Spec.ReportedPlacement.Side = "top"
+			device.Spec.ReportedPlacement.Face = "rear"
 		},
 		"missing reason":    func(device *Device) { device.Spec.ReportedPlacement.Reason = "" },
 		"missing reference": func(device *Device) { device.Spec.ReportedPlacement.Reference = "" },

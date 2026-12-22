@@ -99,15 +99,23 @@ type DeviceTypeSpec struct {
 
 // ClaimFitsModel reports why a DeviceClaim's placement does not fit the
 // DeviceType it names, or nil when it fits. A RackUnits placement must span
-// the model's recorded height in whole units; a model with no recorded
-// height fits any span.
+// the model's recorded height in whole units, and a ZeroU placement needs a
+// model recorded as 0U; a model with no recorded height fits either.
 func ClaimFitsModel(claim *DeviceClaim, model *DeviceType) error {
 	placement := claim.Spec.Placement
-	if placement.Scope != "RackUnits" || model.Spec.ModelShape == nil || model.Spec.ModelShape.HeightUnits == nil {
+	if model.Spec.ModelShape == nil || model.Spec.ModelShape.HeightUnits == nil {
 		return nil
 	}
-	if height := *model.Spec.ModelShape.HeightUnits; float64(placement.Height) != height {
-		return fmt.Errorf("placement height %dU does not match the %vU height of hardware model %s", placement.Height, height, model.Name)
+	height := *model.Spec.ModelShape.HeightUnits
+	switch placement.Scope {
+	case PlacementRackUnits:
+		if float64(placement.Height) != height {
+			return fmt.Errorf("placement height %dU does not match the %vU height of hardware model %s", placement.Height, height, model.Name)
+		}
+	case PlacementZeroU:
+		if height != 0 {
+			return fmt.Errorf("zero-U placement does not match the %vU height of hardware model %s", height, model.Name)
+		}
 	}
 	return nil
 }

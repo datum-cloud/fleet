@@ -15,7 +15,7 @@ import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, plannedState } from '../lib/capacity-state';
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
-import { capacityLabel, displayLabel } from '../lib/display-names';
+import { displayLabel, serverRowLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { slotKey } from '../inventory';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
@@ -149,7 +149,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         const state = plannedView ? plannedRowState(plannedView) : withContestedSlot(served, capacity.delivered);
         // A planned server has no Device yet: nothing to link, and nothing missing.
         const noLink = capacity.planned ? undefined : noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
-        const label = place ? displayLabel(place.claim) : capacityLabel(capacity, device);
+        const label = serverRowLabel(capacity, device, place?.claim);
         const actions = capacityActions(capacity, state, plannedView);
         if (actions.attach && !actions.attach.reason && arrived?.length !== 1) actions.attach = { reason: !devicesRead.loaded ? 'Devices could not be read.' : arrived?.length ? 'More than one server is recorded at this slot.' : 'The arrived server is not listed yet.' };
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;

@@ -84,6 +84,14 @@
 .inventory-rack-plan-far a { color:var(--muted-foreground); }
 .inventory-rack-plan-side { font-style:italic; }
 .inventory-rack-plan[data-depth="unknown"]:not(.inventory-rack-plan-far) { border-style:dotted; }
+/* Zero-U: a full-height strip on a rack side, its name running vertically; more than one on a strip share it, flagged. */
+.inventory-rack-strip { z-index:1; display:flex; flex-direction:column; gap:1px; min-width:0; min-height:0; }
+.inventory-rack-strip > .inventory-rack-zero-u { flex:1; min-height:0; }
+.inventory-rack-strip .inventory-rack-plan a { writing-mode:vertical-rl; padding:3px 0; }
+.inventory-rack-tray { display:grid; gap:4px; }
+.inventory-rack-tray h4 { text-transform:uppercase; font-size:11px; letter-spacing:.06em; color:var(--muted-foreground); }
+.inventory-rack-tray ul { display:flex; flex-wrap:wrap; gap:4px; list-style:none; padding:0; margin:0; font-size:9px; line-height:15px; }
+.inventory-rack-tray .inventory-rack-plan { height:20px; max-width:180px; }
 .inventory-equipment-sections { display:grid; gap:16px; min-width:0; }
 .inventory-equipment-sections section { display:grid; gap:10px; }
 .inventory-count { font-size:11px; color:var(--muted-foreground); font-weight:400; }

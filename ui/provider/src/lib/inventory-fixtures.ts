@@ -357,7 +357,8 @@ const devices: Device[] = [
   }),
   device({
     name: FIXTURE_NAMES.pdu, displayName: 'PDU a01 (rear left)', type: TYPES.pdu,
-    placement: placed({ rack: 'example-rack-a01', mount: 'Rear left vertical' }),
+    // Zero-U: the rear face's left strip.
+    placement: placed({ rack: 'example-rack-a01', face: 'rear', side: 'left' }),
     extra: { internalMappings: range(8).map(index => ({ from: { componentID: `outlet-${index}`, position: 1 }, to: { componentID: 'inlet', position: 1 } })) },
   }),
 
@@ -390,6 +391,12 @@ const devices: Device[] = [
     displayName: 'Compute a03-04',
     extra: { bmc: { endpoint: 'https://192.0.2.44:443' }, identity: { manufacturer: 'example-compute', model: 'EX-C1' } },
   }),
+  // Zero-U PDUs, last so earlier serials stay put. Rack A02: two on the
+  // front right strip, so the records disagree. Rack A03: no recorded side,
+  // so it waits in the tray rather than on an invented strip.
+  device({ name: 'example-pdu-a02-01', displayName: 'PDU a02-01', type: TYPES.pdu, placement: placed({ rack: 'example-rack-a02', face: 'front', side: 'right' }) }),
+  device({ name: 'example-pdu-a02-02', displayName: 'PDU a02-02', type: TYPES.pdu, placement: placed({ rack: 'example-rack-a02', face: 'front', side: 'right' }) }),
+  device({ name: 'example-pdu-a03-01', displayName: 'PDU a03-01 (side not recorded)', type: TYPES.pdu, placement: placed({ rack: 'example-rack-a03' }) }),
 ];
 
 // ---- BMC discovery status ----
