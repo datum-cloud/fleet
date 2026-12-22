@@ -1253,7 +1253,9 @@ yet. Admission refuses:
   Without this check the server would be held for the hour until the deadline.
 - **Proof.** Evidence of any phase may carry the text's digest or none. A
   success needs the digest.
-- **Rollout.** Update the CRD first, then the sites, then the manager. An API
+- **Rollout.** Update the CRD first, then roll out the sites and the manager in
+  one change, as [release wipes](../operations/site-execution.md#release-wipes)
+  need: a gap between them withholds servers. An API
   server with the older CRD drops the field. A site can be rolled back: it
   refuses these installations, as above, even while its report still says
   `true`. Before rolling the manager back, let every installation with public
