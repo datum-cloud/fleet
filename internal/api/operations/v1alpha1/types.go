@@ -663,17 +663,26 @@ type WipeEvidence struct {
 }
 
 // DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
-// erased by Method, and every byte read back and compared. For Overwrite,
+// erased by Method, and read back as Verify says. For Overwrite,
 // OverwrittenBytes counts the bytes written; for BlockErase, the bytes the
 // drive's own sanitize covered, which is all of them once it reports done.
+// Full verification reads every byte back; Canary reads back the Samples
+// ranges that held random markers before a block erase.
 type DriveWipeEvidence struct {
-	Name             string         `json:"name"`
-	SerialNumber     string         `json:"serialNumber"`
-	CapacityBytes    int64          `json:"capacityBytes"`
-	Method           CleaningMethod `json:"method"`
-	Verify           VerifyMode     `json:"verify"`
-	OverwrittenBytes int64          `json:"overwrittenBytes"`
-	VerifiedBytes    int64          `json:"verifiedBytes"`
+	Name          string         `json:"name"`
+	SerialNumber  string         `json:"serialNumber"`
+	CapacityBytes int64          `json:"capacityBytes"`
+	Method        CleaningMethod `json:"method"`
+	Verify        VerifyMode     `json:"verify"`
+	// Samples is how many ranges a Canary verification checked. It is
+	// zero for Full verification.
+	Samples int32 `json:"samples,omitempty"`
+	// OverwrittenBytes is how much of the drive was erased: written by an
+	// overwrite, or covered by the drive's own block erase.
+	OverwrittenBytes int64 `json:"overwrittenBytes"`
+	// VerifiedBytes is how much was read back: every byte of the drive for
+	// Full verification, and the bytes of the sampled ranges for Canary.
+	VerifiedBytes int64 `json:"verifiedBytes"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }

@@ -13,13 +13,17 @@ import (
 )
 
 // WipeCapability is what a site's release wipe erases: the drive protocols,
-// the cleaning methods it runs with a full read-back, the most drives one
-// wipe takes, and whether it hands the drives to the HTTPS installer. The
-// zero value erases nothing.
+// the cleaning methods it runs with a full read-back, the methods it runs
+// with a Canary check, the most drives one wipe takes, and whether it hands
+// the drives to the HTTPS installer. The zero value erases nothing.
 type WipeCapability struct {
 	Protocols []ops.DriveProtocol  `json:"protocols,omitempty"`
 	Methods   []ops.CleaningMethod `json:"methods,omitempty"`
-	MaxDrives int                  `json:"maxDrives,omitempty"`
+	// CanaryMethods are the methods the site runs with a Canary check. A
+	// site from before Canary checks reports none, so a drive whose plan
+	// is checked by Canary verification is not erasable there.
+	CanaryMethods []ops.CleaningMethod `json:"canaryMethods,omitempty"`
+	MaxDrives     int                  `json:"maxDrives,omitempty"`
 	// Installer means the wipe names each drive to the HTTPS installer by
 	// its serial number and size, so the installer's own limits on those
 	// and on its methods apply as well.
@@ -28,19 +32,30 @@ type WipeCapability struct {
 
 // Wipes reports whether the capability erases any drive at all.
 func (c WipeCapability) Wipes() bool {
-	return len(c.Protocols) > 0 && len(c.Methods) > 0 && c.MaxDrives > 0
+	return len(c.Protocols) > 0 && (len(c.Methods) > 0 || len(c.CanaryMethods) > 0) && c.MaxDrives > 0
 }
 
 // Clone returns a copy that shares no slice with c.
 func (c WipeCapability) Clone() WipeCapability {
-	return WipeCapability{Protocols: slices.Clone(c.Protocols), Methods: slices.Clone(c.Methods), MaxDrives: c.MaxDrives, Installer: c.Installer}
+	return WipeCapability{Protocols: slices.Clone(c.Protocols), Methods: slices.Clone(c.Methods), CanaryMethods: slices.Clone(c.CanaryMethods),
+		MaxDrives: c.MaxDrives, Installer: c.Installer}
 }
 
-// Accepting keeps only the capability's methods whose evidence the manager
-// takes: a drive erased another way would not prove the wipe.
+// Accepting keeps only the capability's methods, with either check, whose
+// evidence the manager takes: a drive erased another way would not prove
+// the wipe.
 func (c WipeCapability) Accepting(accepted ...ops.CleaningMethod) WipeCapability {
 	out := c.Clone()
 	out.Methods = slices.DeleteFunc(out.Methods, func(m ops.CleaningMethod) bool { return !slices.Contains(accepted, m) })
+	out.CanaryMethods = slices.DeleteFunc(out.CanaryMethods, func(m ops.CleaningMethod) bool { return !slices.Contains(accepted, m) })
+	return out
+}
+
+// AcceptingCanary keeps only the capability's Canary methods whose Canary
+// evidence the manager takes. Its Full methods are kept as they are.
+func (c WipeCapability) AcceptingCanary(accepted ...ops.CleaningMethod) WipeCapability {
+	out := c.Clone()
+	out.CanaryMethods = slices.DeleteFunc(out.CanaryMethods, func(m ops.CleaningMethod) bool { return !slices.Contains(accepted, m) })
 	return out
 }
 
@@ -49,6 +64,12 @@ func (c WipeCapability) Accepting(accepted ...ops.CleaningMethod) WipeCapability
 // snapshot as accepting block erase evidence.
 var ProvenMethods = []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}
 
+// ProvenCanaryMethods are the methods this manager takes Canary evidence
+// for. A Canary check proves only an erase the drive applies to all of its
+// blocks at once, so that sampled ranges stand for the rest: a block erase.
+// An overwrite is always read back in full.
+var ProvenCanaryMethods = []ops.CleaningMethod{ops.MethodBlockErase}
+
 // installerMethods is the HTTPS installer's name for each method it runs.
 var installerMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
 
@@ -56,12 +77,13 @@ var installerMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsb
 // returns the disks a wipe with the capability erases for the planned drives,
 // each with the first method of its plan the capability runs, by the
 // installer's name for it when the capability hands drives to the installer,
-// or an error
-// that names the first drive it cannot erase and why. It refuses a plan with
-// no drive or more than the capability takes, a drive whose protocol it does
-// not erase, a drive with no planned method it runs with Full verification,
-// a drive with no serial number or no size, and two drives that share a
-// serial number. For a capability that hands the drives to the installer, it
+// and with the check the drive's plan names, or an error that names the
+// first drive it cannot erase and why. It refuses a plan with no drive or
+// more than the capability takes, a drive whose protocol it does not erase,
+// a drive with no planned method it runs with the plan's check (Full or
+// Canary), a Canary check of any method but BlockErase or of a drive too
+// small to sample, a drive with no serial number or no size, and two drives
+// that share a serial number. For a capability that hands the drives to the installer, it
 // also refuses a drive the installer could not name or erase.
 //
 // It reads no boot MAC or system UUID: discovery gives those to the
@@ -86,9 +108,26 @@ func PlanErase(capability WipeCapability, drives []ops.PlannedDrive) ([]httpsboo
 		if !slices.Contains(capability.Protocols, drive.Protocol) {
 			return nil, fmt.Errorf("%s is %s, and the site erases only %s drives", named, protocolOf(drive.Protocol), joinProtocols(capability.Protocols))
 		}
-		method, ok := drive.FullMethod(capability.Methods...)
-		if !ok {
-			return nil, fmt.Errorf("%s has no method in its cleaning plan that the site runs with a full read-back (%s)", named, joinMethods(capability.Methods))
+		var method ops.CleaningMethod
+		var samples int32
+		canary := drive.Verify != nil && drive.Verify.Mode == ops.VerifyCanary
+		if canary {
+			found, ok := drive.CanaryMethod(capability.CanaryMethods...)
+			switch {
+			case !ok:
+				return nil, fmt.Errorf("%s has no method in its cleaning plan that the site runs with a Canary check (%s)", named, joinMethods(capability.CanaryMethods))
+			case found != ops.MethodBlockErase:
+				return nil, fmt.Errorf("%s would be checked by Canary verification after %s, and only a block erase is", named, found)
+			case drive.Verify.Samples < httpsboot.MinCanarySamples || drive.Verify.Samples > httpsboot.MaxCanarySamples:
+				return nil, fmt.Errorf("%s plans %d Canary samples, not %d to %d", named, drive.Verify.Samples, httpsboot.MinCanarySamples, httpsboot.MaxCanarySamples)
+			}
+			method, samples = found, drive.Verify.Samples
+		} else {
+			found, ok := drive.FullMethod(capability.Methods...)
+			if !ok {
+				return nil, fmt.Errorf("%s has no method in its cleaning plan that the site runs with a full read-back (%s)", named, joinMethods(capability.Methods))
+			}
+			method = found
 		}
 		switch {
 		case drive.SerialNumber == "":
@@ -101,6 +140,12 @@ func PlanErase(capability WipeCapability, drives []ops.PlannedDrive) ([]httpsboo
 		}
 		seen[drive.SerialNumber] = drive.Name
 		disk := httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: string(method)}
+		if canary {
+			if httpsboot.CanarySampleBytes(drive.CapacityBytes, samples) == 0 {
+				return nil, fmt.Errorf("%s holds fewer than %d ranges of %d bytes for its Canary check", named, samples, httpsboot.CanaryRangeBytes)
+			}
+			disk.Verify, disk.Samples = httpsboot.EraseVerifyCanary, samples
+		}
 		if capability.Installer {
 			name, ok := installerMethods[method]
 			if !ok {
@@ -208,11 +253,13 @@ func (e *NotErasable) Error() string { return ErrDrivesNotErasable.Error() + ": 
 func (e *NotErasable) Unwrap() error { return ErrDrivesNotErasable }
 
 // ErasableBy reports nil when a wipe at every capability's site, counting
-// only the methods this manager proves, erases the planned drives. Otherwise
-// it returns a *NotErasable with what PlanErase refused.
+// only the methods this manager proves with each check, erases the planned
+// drives. Otherwise it returns a *NotErasable with what PlanErase refused. A
+// site that reports no Canary methods, as one built before Canary checks
+// does, cannot erase a drive whose plan is checked by Canary verification.
 func ErasableBy(capabilities []WipeCapability, drives []ops.PlannedDrive) error {
 	for _, capability := range capabilities {
-		if _, err := PlanErase(capability.Accepting(ProvenMethods...), drives); err != nil {
+		if _, err := PlanErase(capability.Accepting(ProvenMethods...).AcceptingCanary(ProvenCanaryMethods...), drives); err != nil {
 			return &NotErasable{Why: err.Error()}
 		}
 	}

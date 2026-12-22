@@ -44,6 +44,9 @@ type eraser struct {
 	// place of the methods the window was opened with, as an installer that
 	// another site build configured does.
 	methods []string
+	// fullChecks, when set, has the installer report every disk checked in
+	// full, whatever the window asked for.
+	fullChecks bool
 }
 
 type releaseTest struct {
@@ -99,7 +102,7 @@ func (e *eraser) boot(l *installLab) {
 		for index := range disks {
 			for _, asked := range request.Erase.Disks {
 				if asked.Serial == disks[index].Serial {
-					disks[index].Method = asked.Method
+					disks[index].Method, disks[index].Verify, disks[index].Samples = asked.Method, asked.Verify, asked.Samples
 				}
 			}
 		}
@@ -107,6 +110,11 @@ func (e *eraser) boot(l *installLab) {
 	l.endpoint.mu.Unlock()
 	for index, method := range e.methods {
 		disks[index].Method = method
+	}
+	if e.fullChecks {
+		for index := range disks {
+			disks[index].Verify, disks[index].Samples = httpsboot.EraseVerifyFull, 0
+		}
 	}
 	if e.failAt < 0 {
 		post(func(s *httpsboot.EraseStatus) { s.Run, s.State, s.Code = run, httpsboot.InstallerFailed, e.code })
@@ -142,7 +150,7 @@ func (e *eraser) boot(l *installLab) {
 			})
 			return
 		}
-		disks[index].VerifiedBytes = disks[index].SizeBytes
+		disks[index].VerifiedBytes = disks[index].VerifyBytes()
 		if !post(func(s *httpsboot.EraseStatus) { s.State, s.Disks = httpsboot.EraseRunning, slices.Clone(disks) }) {
 			return
 		}
@@ -177,7 +185,7 @@ func (r *releaseTest) assign(spec ops.DeviceWipeSpec) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceWipe", "wipe", 1, spec)
 	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted,
-		custody.SnapshotWipeBlockErase: custody.WipeBlockEraseAccepted}
+		custody.SnapshotWipeBlockErase: custody.WipeBlockEraseAccepted, custody.SnapshotWipeCanary: custody.WipeCanaryAccepted}
 	r.work.Deadline = time.Now().Add(custody.DeviceWipeKind().DeadlineFor(r.operation()))
 	r.bmc.key = httpsboot.WindowKey(r.work.Key())
 }
@@ -309,6 +317,55 @@ func TestAReleaseWipeBlockErasesADriveItsPlanPrefers(t *testing.T) {
 	}
 	if methods := r.erasedBy(t, result); !slices.Equal(methods, []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase, ops.MethodOverwrite, ops.MethodOverwrite}) {
 		t.Fatalf("the evidence records %v", methods)
+	}
+}
+
+// canarySpec plans disk-1 for a block erase checked by 64 Canary samples,
+// and the other drives for an overwrite.
+func canarySpec() ops.DeviceWipeSpec {
+	spec := releaseSpec()
+	spec.Drives[1].Methods, spec.Drives[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+	return spec
+}
+
+// TestAReleaseWipeChecksABlockEraseByCanariesWhenItsPlanSaysSo asks the
+// installer for a Canary check of the drive whose plan names one, and
+// records the check, its samples and the bytes they read in the evidence,
+// which custody takes as proof.
+func TestAReleaseWipeChecksABlockEraseByCanariesWhenItsPlanSaysSo(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(canarySpec())
+	result := r.finish(t)
+	r.requireProven(t, result)
+	asked := r.endpoint.requests[r.bmc.key].Erase.Disks
+	if want := (httpsboot.EraseDisk{Serial: "EXAMPLE-NVME-B", SizeBytes: releaseDriveBytes, Method: httpsboot.EraseBlockErase, Verify: httpsboot.EraseVerifyCanary, Samples: 64}); asked[1] != want ||
+		asked[0].Verify != httpsboot.EraseVerifyFull || asked[0].Samples != 0 {
+		t.Fatalf("the installer was asked for %+v", asked)
+	}
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	canary, full := evidence.Drives[1], evidence.Drives[0]
+	if canary.Method != ops.MethodBlockErase || canary.Verify != ops.VerifyCanary || canary.Samples != 64 || canary.OverwrittenBytes != releaseDriveBytes ||
+		canary.VerifiedBytes != httpsboot.CanarySampleBytes(releaseDriveBytes, 64) || full.Verify != ops.VerifyFull || full.Samples != 0 || full.VerifiedBytes != releaseDriveBytes {
+		t.Fatalf("evidence %+v", evidence.Drives)
+	}
+	if capability := r.worker.WipeCapability(); !slices.Equal(capability.CanaryMethods, []ops.CleaningMethod{ops.MethodBlockErase}) {
+		t.Fatalf("the site reports Canary checks of %v", capability.CanaryMethods)
+	}
+}
+
+// TestAReleaseWipeAuthorizesOnlyTheCheckItAskedFor stands in for an
+// installer that reports a Canary disk checked in full: nothing is written,
+// so the drive is never checked another way than its plan says.
+func TestAReleaseWipeAuthorizesOnlyTheCheckItAskedFor(t *testing.T) {
+	r := newReleaseTest(t)
+	r.assign(canarySpec())
+	r.eraser.fullChecks = true
+	r.requireHeld(t, r.finish(t), "another way than its plan says")
+	if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+		t.Fatalf("authorized %v, wrote %v", r.authorizations(), r.eraser.wrote())
 	}
 }
 
@@ -777,8 +834,14 @@ func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
 			spec:   func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase} },
 			extra:  func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeBlockErase) },
 			reason: custody.ReasonTargetDisks},
-		"a block erase checked by canaries": {spec: func(s *ops.DeviceWipeSpec) {
+		"a Canary check, which the manager does not take": {spec: func(s *ops.DeviceWipeSpec) {
 			s.Drives[1].Methods, s.Drives[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+		}, extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeCanary) }, reason: custody.ReasonTargetDisks},
+		"a Canary check of a block erase the manager does not take": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Drives[1].Methods, s.Drives[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+		}, extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeBlockErase) }, reason: custody.ReasonTargetDisks},
+		"a Canary check of too few samples": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Drives[1].Methods, s.Drives[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 8}
 		}, reason: custody.ReasonTargetDisks},
 		"a method this site does not run": {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodCryptographicErase} }, reason: custody.ReasonTargetDisks},
 		"no boot NIC":                     {extra: func(a *site.Assignment) { a.Snapshot.BootMACAddress = "" }, reason: ReasonUnsupportedTarget},

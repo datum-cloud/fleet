@@ -18,6 +18,7 @@ import (
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/serverstatus"
 	"go.datum.net/fleet/internal/site"
+	"go.datum.net/fleet/internal/site/fixture"
 )
 
 // unwiping is a site that does not report that it runs release wipes.
@@ -39,6 +40,52 @@ type nvmeOnly struct{ custody.Sites }
 
 func (nvmeOnly) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
 	return custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}, MaxDrives: httpsboot.MaxEraseDisks}, nil
+}
+
+// canarySite is an HTTPS site that also checks a block erase by Canary
+// samples, as a hardware site from the build that runs them does.
+type canarySite struct{ custody.Sites }
+
+func (canarySite) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
+	return custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
+		CanaryMethods: []ops.CleaningMethod{ops.MethodBlockErase}, MaxDrives: httpsboot.MaxEraseDisks}, nil
+}
+
+// canaryPolicy swaps the fixture policy for one that block erases the
+// simulated NVMe drives and checks them by 64 Canary samples.
+func (e *env) canaryPolicy() {
+	e.t.Helper()
+	if err := e.admin.Delete(e.ctx, e.policy()); err != nil {
+		e.t.Fatal(err)
+	}
+	canary := examplePolicy(namespace)
+	canary.Spec.Rules[0].Methods = []ops.CleaningMethod{ops.MethodBlockErase}
+	canary.Spec.Rules[0].Verify = ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+	canary.Spec.Qualified = []ops.QualifiedModel{{Model: fixture.SimulatedModel, Firmware: []string{"sim"}, Methods: []ops.CleaningMethod{ops.MethodBlockErase}}}
+	e.create(canary)
+}
+
+// TestAServerPlannedForACanaryCheckIsNotBoundAtASiteWithoutOne refuses a
+// server whose drives a Canary rule covers at a site that reports only full
+// read-backs, as a site from before Canary checks does, and binds it once the
+// site reports that it runs them.
+func TestAServerPlannedForACanaryCheckIsNotBoundAtASiteWithoutOne(t *testing.T) {
+	e := startEnv(t)
+	server := e.server(1)
+	e.canaryPolicy()
+	sites := e.allocator.Sites
+	e.allocator.Sites = nvmeOnly{sites}
+	_, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if !errors.Is(err, ErrInsufficientCapacity) || !errors.Is(err, ErrDrivesNotErasable) || !strings.Contains(err.Error(), "has no method in its cleaning plan that the site runs with a Canary check") {
+		t.Fatalf("allocate = %v, want insufficient capacity naming the Canary check", err)
+	}
+	if holder := e.custody(server.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("a server its site cannot check was bound: %+v", holder)
+	}
+	e.allocator.Sites = canarySite{sites}
+	if allocation, err := e.allocator.Allocate(e.ctx, e.request(1)); err != nil || allocation.Spec.DeviceRef.Name != server.Name {
+		t.Fatalf("allocate = %+v, %v", allocation, err)
+	}
 }
 
 // sataDrive makes discovery report a SATA drive beside the server's NVMe

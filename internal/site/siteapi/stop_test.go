@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +152,7 @@ type erasing struct{ serving }
 func (*erasing) WipeCapability() custody.WipeCapability {
 	erases := site.OverwriteWipe.Clone()
 	erases.Installer = true
+	erases.CanaryMethods = []ops.CleaningMethod{ops.MethodBlockErase}
 	return erases
 }
 
@@ -172,7 +174,8 @@ func TestASiteSaysWhatItsReleaseWipeErases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if erases, err := remote.ReleaseWipe(context.Background(), device); err != nil || erases.Wipes() != test.want || (test.want && (erases.MaxDrives != site.OverwriteWipe.MaxDrives || !erases.Installer)) {
+		if erases, err := remote.ReleaseWipe(context.Background(), device); err != nil || erases.Wipes() != test.want || (test.want && (erases.MaxDrives != site.OverwriteWipe.MaxDrives || !erases.Installer ||
+			!slices.Equal(erases.CanaryMethods, []ops.CleaningMethod{ops.MethodBlockErase}))) {
 			t.Errorf("%s: %+v, %v", name, erases, err)
 		}
 		server.Close()
