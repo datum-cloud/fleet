@@ -13,7 +13,7 @@ import { QUALIFY_WORDS as Q } from '../../../shared/wording';
 import { selectorMatches, type RawMachineCapacity } from '../types';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, listAllProvider, proxyFetch } from './api';
 import { fetchCustody, type Caller } from './device-power';
-import { displayLabel } from './display-names';
+import { labelWithModel } from './display-names';
 import { readFailure } from './failure';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -278,7 +278,7 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
     if (facts.devices.error !== undefined) unread.push({ key: 'shared-key', text: Q.unread.key });
     else {
       const sharing = facts.devices.value.filter(other => other.metadata.uid !== device.metadata.uid && other.spec.lifecycle !== 'Retired' && other.status?.discovery?.tls?.publicKeySHA256 === key);
-      if (sharing.length) block('shared-key', Q.blocked.sharedKey(sharing.map(displayLabel).join(', ')));
+      if (sharing.length) block('shared-key', Q.blocked.sharedKey(sharing.map(labelWithModel).join(', ')));
     }
   }
 

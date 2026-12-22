@@ -26,6 +26,7 @@ const NAME = device.metadata.name;
 const FREE = stateOf({ stage: 'Qualified', health: 'NeedsAction', reasons: [{ reason: 'NotCommissioned' }] });
 
 const json = (data: unknown, status = 200) => Response.json(status < 400 ? { data } : { error: 'internal detail' }, { status });
+const refusedByFleet = () => Response.json({ error: 'admission webhook "creator.example.test" denied the request: the server is not Active' }, { status: 403 });
 interface Api { allowed?: boolean | 'error' | 'pending'; caller?: number; plans?: () => unknown[]; post?: () => Response | Promise<Response>; device?: Device; plansStatus?: number; custody?: object; capacities?: () => Response; digest?: string; postPlan?: (body: { metadata: object }) => Response | Promise<Response> }
 
 function stub(api: Api = {}) {
@@ -111,6 +112,18 @@ describe('the dialog', () => {
     await waitFor(() => expect(send()).toBeEnabled());
   });
 
+  it('titles a server known only by its ID with its model, and asks for the ID alone', async () => {
+    stub();
+    wrap(<Row over={{ label: `EX-1U-C · ${NAME}`, typedName: NAME }} />);
+    let item = await openMenu();
+    await waitFor(() => { item = screen.getByRole('menuitem', { name: /Qualify/ }); expect(item).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item);
+    expect(await screen.findByText(Q.title(`EX-1U-C · ${NAME}`))).toBeInTheDocument();
+    expect(await screen.findByText(Q.confirm(NAME))).toBeInTheDocument();
+    await fill();
+    await waitFor(() => expect(send()).toBeEnabled());
+  });
+
   it('offers to send while Fleet would wait, and says so', async () => {
     stub({ device: { ...device, status: undefined } });
     await open();
@@ -190,6 +203,12 @@ describe('the dialog', () => {
     expect(screen.queryByText(/internal detail/)).toBeNull();
     await sendWhenReady();
     await waitFor(() => expect(posts(fetch)).toHaveLength(2));
+  });
+
+  it("gives Fleet's reason when admission refuses the request with a 403", async () => {
+    stub({ post: () => refusedByFleet() });
+    await open(); await fill(); await sendWhenReady();
+    expect(await screen.findByTestId('fleet-plugin-qualify-failure')).toHaveTextContent('Fleet refused it: the server is not Active. Nothing was created.');
   });
 
   it.each([['a lost reply', () => Promise.reject(new TypeError('network'))], ['a gateway error', () => json(null, 502)], ['a reply without a record', () => json({})]])('never sends again after %s, even when reopened', async (_, post) => {
@@ -310,6 +329,16 @@ describe('Create plan', () => {
     fireEvent.click(create());
     expect(await screen.findByTestId('fleet-plugin-create-plan-failure')).toHaveTextContent(P.outcome.changed);
     expect(sent()).toEqual([]);
+  });
+
+  it.each([['admission refuses', () => refusedByFleet(), 'Fleet refused it: the server is not Active. Nothing was created.'], ['the user may not', () => json(null, 403), P.outcome.denied]] as const)('says why no plan was created when %s', async (_, postPlan, text) => {
+    world(postPlan);
+    await openWhenOffered();
+    await chooseArchitecture();
+    fireEvent.click(confirm());
+    await waitFor(() => expect(create()).toBeEnabled());
+    fireEvent.click(create());
+    expect(await screen.findByTestId('fleet-plugin-create-plan-failure')).toHaveTextContent(text);
   });
 
   it('tries again under the same name after a lost answer', async () => {

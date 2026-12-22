@@ -88,6 +88,10 @@ export interface CapacityTableRow extends CapacityRow {
   facets?: FacetValues;
   /** Site › Facility › Rack › U and model, from the Device and the placement records. */
   placement?: ServerPlacement;
+  /** What staff type to confirm an action on it, and what its Device is called: the label without the model. */
+  typedName?: string;
+  /** The Device's recorded serial number. */
+  serial?: string;
   /** More the search matches: the Device's serial, asset tag and BMC address, where the server is, and its hardware. */
   searchText?: string;
   /** What hardware it is, and where each value came from (hardwareSummary). */
@@ -137,8 +141,8 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
   const identifiers = capacity.slot
     ? [capacity.name !== capacity.label && capacity.name, capacity.expectedProfile && `Expected ${capacity.expectedProfile}`, capacity.expectedDelivery && `Due ${capacity.expectedDelivery}`].filter(Boolean).join(' · ')
     : capacity.saleRecord === false
-    ? [capacity.name !== capacity.label && `Device ${capacity.name}`, 'No sale record'].filter(Boolean).join(' · ')
-    : [capacity.name, capacity.device && capacity.device !== capacity.label && `Device ${capacity.device}`].filter(Boolean).join(' · ');
+    ? [capacity.name !== (capacity.typedName ?? capacity.label) && `Device ${capacity.name}`, 'No sale record'].filter(Boolean).join(' · ')
+    : [capacity.name, capacity.device && capacity.device !== (capacity.typedName ?? capacity.label) && `Device ${capacity.device}`].filter(Boolean).join(' · ');
   const text = capacity.shown === capacity.label ? capacity.label : <>{capacity.label}<Muted> · {capacity.name}</Muted></>;
   const noLink = capacity.deviceLink ? (capacity.deviceLink.linked ? undefined : capacity.deviceLink.reason) : noDeviceLinkReason(capacity, undefined);
   const name = !noLink && capacity.device
@@ -290,14 +294,20 @@ function WhereCell({ row }: { row: ShownRow }) {
     : <Muted>—</Muted>;
 }
 
+// The Device's serial number, to check against the label on the server.
+function SerialCell({ row }: { row: ShownRow }) {
+  return row.serial ? <Text size="sm" textColor="muted" className="whitespace-nowrap" data-testid="fleet-plugin-server-serial">{row.serial}</Text> : <Muted>—</Muted>;
+}
+
 // What hardware it is, in one line: the profile, what sets the price, its height, then the model's part number,
-// muted. A value nobody observed (expected from the profile, or declared for the model) is italic, and says
+// muted, unless the Server column already names the server with it. A value nobody observed (expected from the profile, or declared for the model) is italic, and says
 // where it came from in visually hidden text; a profile the reported hardware does not fit carries a warning
 // mark. The cell takes keyboard focus, so its tooltip (every value, one line per source) opens without a mouse.
 function HardwareCell({ row }: { row: ShownRow }) {
   const hardware = row.hardwareView;
   if (!hardware || (!hardware.profile && !hardware.parts.length && !hardware.model)) return <Muted>—</Muted>;
   const profile = hardware.profile;
+  const model = row.label === `${hardware.model} · ${row.typedName}` ? undefined : hardware.model;
   const parts = [
     ...(profile ? [
       <span key="profile" className="fleet-hw-profile" data-mismatch={profile.mismatch ? '' : undefined} data-testid="fleet-plugin-server-hardware-profile">
@@ -320,7 +330,7 @@ function HardwareCell({ row }: { row: ShownRow }) {
     <Tooltip message={<span className="fleet-hw-title">{hardware.title}</span>} hidden={!hardware.title}>
       <span className="fleet-hw-cell" tabIndex={hardware.title ? 0 : undefined} data-testid="fleet-plugin-server-hardware">
         {parts.flatMap((part, index) => (index ? [<span key={`sep-${index}`} aria-hidden="true" className="fleet-hw-sep"> · </span>, part] : [part]))}
-        {hardware.model && <span className="fleet-hw-model">{parts.length ? ' · ' : ''}{hardware.model}</span>}
+        {model && <span className="fleet-hw-model">{parts.length ? ' · ' : ''}{model}</span>}
       </span>
     </Tooltip>
   );
@@ -413,6 +423,7 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'stage', size: 96, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
   { id: 'state', size: 170, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
   { id: 'where', size: 120, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
+  { id: 'serial', size: 120, header: SERVER_LIST_WORDS.serial, cell: ({ row }) => <SerialCell row={row.original} /> },
   { id: 'hardware', size: 230, header: SERVER_LIST_WORDS.hardware, cell: ({ row }) => <HardwareCell row={row.original} /> },
   { id: 'operation', size: 150, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <RowOperation row={row.original} /> },
   { id: 'reservedFor', size: 180, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
@@ -422,16 +433,17 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
 ];
 
 /** Columns that collapse when no row the table shows has a value for them. */
-export type CollapsibleColumn = 'operation' | 'reservedFor' | 'offering';
+export type CollapsibleColumn = 'serial' | 'operation' | 'reservedFor' | 'offering';
 
 /**
- * The Operation, Customer and Offering columns no listed row has a value for:
+ * The Serial, Operation, Customer and Offering columns no listed row has a value for:
  * the table leaves them out. Operation stays while custody could not be read,
  * as each row then says its operation is unknown.
  */
-export function emptyColumns(rows: Pick<CapacityTableRow, 'device' | 'namespace' | 'verdict' | 'reservedFor' | 'reservedForRef' | 'machine' | 'machineProject' | 'bindingUnknown' | 'fix' | 'facets' | 'pool' | 'hardwareView'>[], operations: Pick<RowOperations, 'runningOn' | 'unknown'>): CollapsibleColumn[] {
+export function emptyColumns(rows: Pick<CapacityTableRow, 'device' | 'namespace' | 'verdict' | 'reservedFor' | 'reservedForRef' | 'machine' | 'machineProject' | 'bindingUnknown' | 'fix' | 'facets' | 'pool' | 'hardwareView' | 'serial'>[], operations: Pick<RowOperations, 'runningOn' | 'unknown'>): CollapsibleColumn[] {
   const empty: CollapsibleColumn[] = [];
   const running = (row: (typeof rows)[number]) => !!row.verdict?.operation || (!!row.device && row.namespace === INVENTORY_NAMESPACE && !!operations.runningOn(row.device));
+  if (!rows.some((row) => row.serial)) empty.push('serial');
   if (!operations.unknown && !rows.some(running)) empty.push('operation');
   if (!rows.some((row) => row.reservedFor || row.reservedForRef || row.machine || row.machineProject || row.bindingUnknown || row.fix)) empty.push('reservedFor');
   if (!rows.some((row) => row.facets?.offering || row.pool || row.hardwareView?.profile)) empty.push('offering');
@@ -471,7 +483,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   if (qualify && row.device && !row.planned && row.namespace === INVENTORY_NAMESPACE && (!row.deviceLink || row.deviceLink.linked)) {
     const unavailable = qualifyUnavailable(row.state, { machine: !!row.machine });
     const device = row.device;
-    if (unavailable?.kind !== 'hidden') entries.push({ key: 'qualify', label: QUALIFY_WORDS.menu, disabledReason: qualify.blocked ?? unavailable?.reason, onSelect: () => qualify.start({ device, uid: row.liveDeviceUID, label: row.label }) });
+    if (unavailable?.kind !== 'hidden') entries.push({ key: 'qualify', label: QUALIFY_WORDS.menu, disabledReason: qualify.blocked ?? unavailable?.reason, onSelect: () => qualify.start({ device, uid: row.liveDeviceUID, label: row.label, typedName: row.typedName }) });
   }
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });

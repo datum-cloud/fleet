@@ -15,11 +15,13 @@ const allocation = (over: object = {}, phase = 'Active') => ({
   status: { phase },
 });
 
-interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean; others?: object[]; devicePatch?: number }
+const REFUSAL = 'admission webhook "creator.example.test" denied the request: the server is not Active';
+
+interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean; others?: object[]; devicePatch?: number; error?: string }
 
 function stub(api: Api = {}) {
   let version = 7;
-  const answer = (data: unknown, status = 200) => Response.json(status < 400 ? { data } : { error: 'Failed' }, { status });
+  const answer = (data: unknown, status = 200) => Response.json(status < 400 ? { data } : { error: api.error ?? 'Failed' }, { status });
   const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {
     if (url.includes('/machinecapacities/') && init.method === 'PATCH') { version++; return answer({}, api.patchStatus); }
     if (url.includes('/machinecapacities/')) return answer({
@@ -96,10 +98,32 @@ describe('Install settings', () => {
     const { patches, onDone } = await show({ target: TARGET });
     fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
     expect(screen.getByTestId('fleet-plugin-install-clear-effect')).toHaveTextContent(`${I.clearEffect} ${I.warningUnreserved}`);
+    // Nobody had this server, so there is no earlier data to warn about.
+    expect(screen.queryByTestId('fleet-plugin-install-clear-unwiped')).toBeNull();
     expect(patches()).toHaveLength(0);
     fireEvent.click(save());
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(I.cleared('srv-1')));
     expect(patches()[0].body).toEqual({ metadata: { resourceVersion: '7' }, spec: { httpsInstall: null } });
+  });
+
+  it.each([
+    ['a customer had it', { held: { allocation: 'earlier' } }, 200, I.clearUnwiped],
+    ['that cannot be read', {}, 403, I.clearUnread],
+  ])('warns that a cleared server goes on offer unwiped when %s, and needs a confirm', async (_, custody, custodyStatus, text) => {
+    const { patches } = await show({ target: TARGET, custody, custodyStatus });
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    expect(screen.getByTestId('fleet-plugin-install-clear-unwiped')).toHaveTextContent(text);
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
+    expect(save()).toBeEnabled();
+    // Going back drops the confirm.
+    fireEvent.click(screen.getByRole('button', { name: I.back }));
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
+    fireEvent.click(save());
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0].body.spec).toEqual({ httpsInstall: null });
   });
 
   it('says what clearing means for an adopted server', async () => {
@@ -166,6 +190,14 @@ describe('Install settings', () => {
     expect(patches()[1].body.metadata.resourceVersion).toBe('8');
   });
 
+  it.each([['Fleet refuses', REFUSAL, 'Fleet refused it: the server is not Active'], ['the user may not', undefined, 'Permission denied (403)']])('says why nothing was saved when %s', async (_, error, text) => {
+    const { onDone } = await show({ patchStatus: 403, error });
+    await choose();
+    fireEvent.click(save());
+    expect(await screen.findByText(text, { exact: false })).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('asks for another disk when the current one is gone', async () => {
     await show({ target: { ...TARGET, targetDiskSerial: 'SYNTH-OLD' } });
     expect(screen.getByTestId('fleet-plugin-install-hardware')).toHaveTextContent(I.diskGone('SYNTH-OLD'));
@@ -182,6 +214,7 @@ describe('Install settings', () => {
     const { patches } = await show({ target: TARGET, device: null });
     expect(screen.getByTestId('fleet-plugin-install-blocked')).toHaveTextContent('Permission denied (403)');
     fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
     fireEvent.click(save());
     await waitFor(() => expect(patches()).toHaveLength(1));
   });
@@ -252,6 +285,13 @@ describe('Install settings', () => {
       expect(screen.getByTestId('fleet-plugin-record-port-problem')).toHaveTextContent(I.addPort.taken('srv-2'));
       expect(confirm()).toBeDisabled();
       expect(patches()).toHaveLength(0);
+    });
+
+    it.each([[403, REFUSAL, 'Fleet refused it: the server is not Active. Nothing was written.'], [422, REFUSAL, 'Fleet refused it: the server is not Active. Nothing was written.'], [403, undefined, I.addPort.outcome.denied], [422, undefined, I.addPort.outcome.changed]])('says why nothing was written on %i with %s', async (devicePatch, error, text) => {
+      await show({ device: bare(), devicePatch, error });
+      await add();
+      fireEvent.click(confirm());
+      expect(await screen.findByTestId('fleet-plugin-record-port-problem')).toHaveTextContent(text);
     });
 
     it('says when the answer never came, and does not send twice', async () => {

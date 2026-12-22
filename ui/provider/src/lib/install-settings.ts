@@ -138,6 +138,24 @@ export function wipeRisk(capacity: MachineCapacity, custody: DeviceCustody | nul
   return custody?.spec.held ? 'now' : 'new';
 }
 
+/**
+ * Whether clearing the settings can hand the last holder's data to the next
+ * one. Fleet assigns a server without settings as bare hardware, with no wipe
+ * and no look for an earlier holder (Claim in internal/custody/results.go).
+ * A verified wipe does not silence it: the page cannot tell who had the
+ * server after that wipe.
+ */
+export function clearRisk(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'held' | 'unread' | undefined {
+  // Fleet never offers an adopted server as bare hardware.
+  if (capacity.adopted) return undefined;
+  if (capacity.machineAllocationOnly) return 'held';
+  // The release of a machine assigned with settings wipes the server first. A
+  // release already running may be stuck on a failed wipe, so it still warns.
+  if (capacity.machinePhase === 'Active') return undefined;
+  if (!custody) return 'unread';
+  return custody.spec.held || custody.spec.holder.allocationRef ? 'held' : undefined;
+}
+
 /** The Device a sale record names, as it is now. */
 export async function fetchInstallDevice(capacity: Pick<MachineCapacity, 'namespace' | 'device'>): Promise<Device> {
   if (USE_FIXTURES) {

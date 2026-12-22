@@ -16,7 +16,7 @@ import { useProjectLabels } from '../lib/reservation';
 import { selectsBeyondPool, type MachineCapacity } from '../types';
 import { CreateCapacityDialog } from './create-capacity-dialog';
 import { SetLocationDialog } from './set-location-dialog';
-import { displayLabel } from '../lib/display-names';
+import { labelWithModel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
 import { ServerStateBadge, StatePopover } from './state-popover';
 import { recordView } from '../lib/server-page';
@@ -142,7 +142,7 @@ export function DeviceUsage({ device, devices, types }: { device: Device; device
     {entry.kind === 'unreadable' && <Fact label="Sale"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
       <Fact label="Sale"><UsageBadge usage={entry.usage} records={recordView(device, entry.capacity)} /></Fact>
-      <CapacityFacts capacity={entry.capacity} device={device} read={read} base={base} server={displayLabel(device)} />
+      <CapacityFacts capacity={entry.capacity} device={device} read={read} base={base} server={labelWithModel(device)} />
     </>}
     {entry.kind === 'none' && <>
       <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>

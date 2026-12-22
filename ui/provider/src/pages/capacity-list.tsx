@@ -15,7 +15,7 @@ import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, plannedState } from '../lib/capacity-state';
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
-import { displayLabel, serverRowLabel } from '../lib/display-names';
+import { displayLabel, labelWithModel, serverRowLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { slotKey } from '../inventory';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
@@ -161,7 +161,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         const state = plannedView ? plannedRowState(plannedView) : withContestedSlot(served, capacity.delivered);
         // A planned server has no Device yet: nothing to link, and nothing missing.
         const noLink = capacity.planned ? undefined : noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
-        const label = serverRowLabel(capacity, device, place?.claim);
+        const { label, typed } = serverRowLabel(capacity, device, place?.claim);
         const actions = capacityActions(capacity, state, plannedView);
         if (actions.attach && !actions.attach.reason && arrived?.length !== 1) actions.attach = { reason: !devicesRead.loaded ? 'Devices could not be read.' : arrived?.length ? 'More than one server is recorded at this slot.' : 'The arrived server is not listed yet.' };
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
@@ -171,6 +171,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
           ...capacity,
           ...(device?.metadata.uid && { liveDeviceUID: device.metadata.uid }),
           label,
+          typedName: typed,
           reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
@@ -359,7 +360,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const serverOf = useCallback((device: string): OperationServer | undefined => {
     const row = rowsByDevice.get(device);
     const listed = devices.get(device);
-    const label = row?.label ?? (listed ? displayLabel(listed) : undefined);
+    const label = row?.label ?? (listed ? labelWithModel(listed) : undefined);
     if (!label) return undefined;
     const facility = row?.placement?.facility;
     return { label, href: deviceHref(pluginRoot, INVENTORY_NAMESPACE, device), ...(facility && { facility: { key: facility.name, label: facility.label } }) };
@@ -600,6 +601,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       <DeleteDialog
         name={deleting?.name}
         label={deleting?.label}
+        typed={deleting?.typedName}
         resource="server registration"
         warning="The server stops being sellable; its Device stays in inventory."
         pending={deletion.isPending}
@@ -633,7 +635,8 @@ function unregisteredRow(device: Device, listed: Device[], summary: RawServerSta
     prepared: unknown,
     healthy: unknown,
     available: unknown,
-    label: displayLabel(device),
+    label: labelWithModel(device),
+    typedName: displayLabel(device),
     saleRecord: false,
     // Health is the summary's (Unknown without one, as for any server); No sale record is a sale fact, shown in the Offering column and the Stage facet.
     state: { ...state, reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
@@ -747,5 +750,6 @@ function withFacets(
   const hardware = rowHardware(row, device, placement, records);
   const customer = row.machineProject ?? row.reservedFor;
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search].filter(Boolean).join(' ');
-  return { ...row, verdict, placement, hardwareView: hardware, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
+  const serial = device?.spec.identity.serial?.trim();
+  return { ...row, ...(serial && { serial }), verdict, placement, hardwareView: hardware, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
 }

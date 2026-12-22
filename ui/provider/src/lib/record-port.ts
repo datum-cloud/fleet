@@ -13,8 +13,8 @@ import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { DISCOVERY_MAX_AGE_MS, comparedSystem, staleReason } from './device-discovery';
 import { canCorrectPlacement } from './device-placement-edit';
-import { displayLabel } from './display-names';
-import { readFailure } from './failure';
+import { labelWithModel } from './display-names';
+import { fleetRefusal, readFailure } from './failure';
 import { fetchInstallDevice } from './install-settings';
 import { canonicalMac, unusableMac } from './mac-address';
 import { INVENTORY_FIELD_MANAGER, inventoryPermission } from './inventory-management';
@@ -107,8 +107,8 @@ export async function checkMacFree(device: Device, mac: string): Promise<true> {
   });
   const taken = devicesWithMac(devices, device, mac);
   const active = taken.filter((other) => other.spec.lifecycle !== 'Retired');
-  if (active.length) throw new PortCheckError(A.taken(active.map(displayLabel).join(', ')));
-  if (taken.length) throw new PortCheckError(A.takenRetired(taken.map(displayLabel).join(', ')));
+  if (active.length) throw new PortCheckError(A.taken(active.map(labelWithModel).join(', ')));
+  if (taken.length) throw new PortCheckError(A.takenRetired(taken.map(labelWithModel).join(', ')));
   return true;
 }
 
@@ -158,7 +158,7 @@ export async function recordPort(original: Device, port: UnrecordedPort, operati
   }).catch((error) => {
     operation.assertCurrent();
     // A failed `test` in a JSON patch answers 422, as a refused value does.
-    if (error instanceof ApiError && error.status === 422) throw changed();
+    if (error instanceof ApiError && error.status === 422 && !fleetRefusal(error)) throw changed();
     throw error;
   });
   operation.assertCurrent();

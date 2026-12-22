@@ -592,6 +592,7 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
 export const SERVER_LIST_WORDS = {
   server: 'Server',
   where: 'Where',
+  serial: 'Serial',
   stage: 'Stage',
   /** The mark after a stage the records imply, and its footnote under the table. */
   fromRecordsMark: '*',
@@ -1029,6 +1030,7 @@ export const INSTALL_SETTINGS_WORDS = {
       changed: 'The record changed, or Fleet refused the port. Nothing was written. Go back and look again.',
       denied: 'Your access no longer allows changing device records. Nothing was written.',
       refused: 'Fleet refused the change. Nothing was written.',
+      refusedBecause: (refusal: string) => `${refusal}. Nothing was written.`,
       sessionChanged: 'The session changed. Nothing was written.',
       notSent: 'Nothing was written. Go back and try again.',
       unknown: 'Fleet’s answer never came, so the port may be on the record. Go back to check.',
@@ -1075,12 +1077,16 @@ export const INSTALL_SETTINGS_WORDS = {
   inUse: (machine: string, project: string) => `In use by ${machine} (${project}). A change applies from the next assignment, not to this machine.`,
   pending: (machine: string, project: string) => `Being assigned to ${machine} (${project}). A change may or may not reach this assignment.`,
   bindingUnread: 'Whether a machine uses this server could not be read. A change never reaches a machine already on it.',
-  wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it, and nothing staff can run today counts as that wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for.',
-  wipeAfterRelease: 'This machine’s release will not wipe the server. With install settings, Fleet will not assign it again afterwards, and nothing staff can run today counts as a wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for.',
+  wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it, and nothing staff can run today counts as that wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  wipeAfterRelease: 'This machine’s release will not wipe the server. With install settings, Fleet will not assign it again afterwards, and nothing staff can run today counts as a wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
   wipeNew: 'No verified wipe is recorded for this server. With install settings, Fleet stops assigning it unless Fleet is set to accept new servers without a wipe. Nothing staff can run today counts as that wipe.',
   wipeUnread: 'Whether this server has a verified wipe could not be read. Without one, Fleet may stop assigning it once these settings are saved.',
   wipeConfirm: 'I understand this can take the server out of use.',
   clearEffect: 'Without these settings, customers can’t install an operating system on this server.',
+  /** Bare hardware is assigned with no wipe and no check for an earlier holder. */
+  clearUnwiped: 'This server goes on offer without a wipe. The next holder may find the last one’s data.',
+  clearUnread: 'Whether anyone had this server before could not be read. It goes on offer without a wipe, so the next holder may find the last one’s data.',
+  clearConfirm: 'I understand the next holder may find the last one’s data.',
   clearAdopted: 'This server was adopted with a workload on it. Until its project’s machine holds it, Fleet needs these settings to hand it over, because they say how to wipe it on release.',
   saved: (server: string) => `${server}: install settings saved.`,
   cleared: (server: string) => `${server}: install settings cleared.`,
@@ -1293,7 +1299,7 @@ export const QUALIFY_WORDS = {
   reasonRequired: 'A reason is required.',
   reasonTooLong: (length: number) => `The reason is ${length} characters; the limit is 512.`,
   /** The sale record has install settings, and the server's latest operation is a verified wipe. */
-  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server. Nothing staff can run today counts as a new wipe. Clear the install settings to offer it as bare hardware, to a project it is reserved for.',
+  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server. Nothing staff can run today counts as a new wipe. Clear the install settings to offer it as bare hardware, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
   confirm: (server: string) => `Type ${server} to confirm`,
   send: 'Qualify',
   sending: 'Sending…',
@@ -1361,6 +1367,7 @@ export const QUALIFY_WORDS = {
   outcome: {
     requested: (server: string) => `${server}: qualification requested.`,
     refused: 'Fleet refused the request. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
     denied: 'Your access no longer allows qualifying servers. Nothing was created.',
     notSent: 'Nothing was sent. Try again.',
     sessionChanged: 'The session changed. Nothing was sent.',
@@ -1414,6 +1421,7 @@ export const PLAN_WORDS = {
   },
   outcome: {
     refused: 'Fleet refused the plan. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
     denied: 'Your access no longer allows creating plans. Nothing was created.',
     notSent: 'Nothing was sent. Try again.',
     sessionChanged: 'The session changed. Nothing was sent.',

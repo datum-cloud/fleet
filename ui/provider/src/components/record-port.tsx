@@ -9,6 +9,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Device } from '../../../shared/fleet-api';
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { PortCheckError, imported, openRecordPort, recordPort, type UnrecordedPort } from '../lib/record-port';
 import { FactRows } from './fleet-ui';
@@ -18,6 +19,8 @@ const A = I.addPort;
 function failureOf(error: unknown, sent: boolean): string {
   if (error instanceof InventoryOperationInvalidated) return error.dispatched ? A.outcome.unknown : A.outcome.sessionChanged;
   if (error instanceof PortCheckError) return error.message;
+  const refusal = fleetRefusal(error);
+  if (refusal) return A.outcome.refusedBecause(refusal);
   if (error instanceof ApiError && error.status === 409) return A.outcome.changed;
   if (error instanceof ApiError && [401, 403].includes(error.status)) return A.outcome.denied;
   if (error instanceof ApiError && error.status === 400) return A.outcome.refused;

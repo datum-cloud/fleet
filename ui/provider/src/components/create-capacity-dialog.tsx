@@ -14,7 +14,7 @@ import {
 } from '../lib/capacity-registration';
 import { InventoryOperationContext, InventoryOperationReadyContext, InventoryOperationScope, type InventoryOperation } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
-import { collidingLabels, displayLabel, distinctLabel } from '../lib/display-names';
+import { collidingLabels, displayLabel, distinctLabel, labelWithModel } from '../lib/display-names';
 import type { ProjectLocation } from '../lib/machines';
 import { FieldSelect } from './field-select';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
@@ -215,7 +215,6 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
   const readAgain = () => { if (devices.error) void devices.refetch(); if (capacities.error) void capacities.refetch(); if (locations.error || locations.data?.length === 0) void locations.refetch(); };
   const locationLabel = (name: string) => { const found = locations.data?.find(item => item.metadata.name === name); return found ? displayLabel(found) : name; };
   const selectedUID = selected?.metadata.uid;
-  const selectedLabel = selected && choices?.find(choice => choice.device.metadata.uid === selectedUID)?.label;
   return <>
     <InventoryDraftGuard dirty={open && dirty} pending={pending} uncertain={unknown} />
     <InventoryFormSurface open={open} title="Register server" status={status} hint={hint} hintPopover onDismiss={dismiss} trigger={<Button type="primary" size="small" disabled={!available} aria-describedby={hint?.id} onClick={() => {
@@ -230,7 +229,7 @@ export function CapacityRegistrationForm({ onRegistered, initialDevice }: { onRe
           {choices && !empty && <DevicePicker choices={choices} selected={selectedUID} search={search} onSearch={setSearch} onSelect={choice => setSelected(structuredClone(choice.device))} />}
           {choices && !empty && <PlaceFields pools={pools} poolChoice={poolChoice} onPoolChoice={setPoolChoice} newPool={newPool} onNewPool={setNewPool} locations={locations.data} locationChoice={locationChoice} onLocationChoice={setLocationChoice} />}
           {selected && poolValid && <p className="fleet-register-effect" data-testid="fleet-plugin-register-effect" title={`Creates MachineCapacity ${capacityNameFor(selected)}, Disabled, for Device ${selected.metadata.name}${location ? `, in Location ${locationLabel(location)}` : ''}.`}>
-            Adds {selectedLabel ?? selected.metadata.name} to {pool}, not for sale until it is put up for sale. Nothing on the server changes.
+            Adds {labelWithModel(selected)} to {pool}, not for sale until it is put up for sale. Nothing on the server changes.
           </p>}
           <Button htmlType="submit" disabled={!selected || !poolValid || !location || !!blocked || pending || unknown}>Register</Button>
         </fieldset>

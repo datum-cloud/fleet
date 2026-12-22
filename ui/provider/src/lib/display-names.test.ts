@@ -129,9 +129,17 @@ describe('server row names', () => {
   const capacity = { name: 'k3m8p2x7qa', device: 'k7m2x9q4ab', deviceUID: 'uid-1' };
   const device = { metadata: { name: 'k7m2x9q4ab', uid: 'uid-1' }, spec: {} };
   it('names a server after its Device, never the planned slot it fills', () => {
-    expect(serverRowLabel(capacity, device, slot)).toBe('k7m2x9q4ab');
+    expect(serverRowLabel(capacity, device, slot)).toEqual({ label: 'k7m2x9q4ab', typed: 'k7m2x9q4ab' });
   });
   it('uses the slot name only when no Device is recorded', () => {
-    expect(serverRowLabel({ name: 'k3m8p2x7qa' }, undefined, slot)).toBe('old-host.rack-01.example');
+    expect(serverRowLabel({ name: 'k3m8p2x7qa' }, undefined, slot)).toEqual({ label: 'old-host.rack-01.example', typed: 'old-host.rack-01.example' });
+  });
+  it('puts the model before a bare ID, and has staff type the ID alone', () => {
+    const modelled = { ...device, spec: { identity: { model: 'EX-1U-C' } } };
+    expect(serverRowLabel(capacity, modelled, slot)).toEqual({ label: 'EX-1U-C · k7m2x9q4ab', typed: 'k7m2x9q4ab' });
+    const named = { ...modelled, spec: { ...modelled.spec, displayName: 'Example server 01' } };
+    expect(serverRowLabel(capacity, named, slot)).toEqual({ label: 'Example server 01', typed: 'Example server 01' });
+    // Another incarnation of the Device is not this server.
+    expect(serverRowLabel({ ...capacity, name: 'example-capacity', deviceUID: 'uid-9' }, modelled).label).toBe('example-capacity');
   });
 });

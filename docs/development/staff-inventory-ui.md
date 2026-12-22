@@ -1206,8 +1206,21 @@ allocation-only. **Install settings** sets, changes or clears both
   free server with no current wipe can take it out of supply, although a server
   nobody held still reads `Available`. The dialog says so and asks for a
   confirm. Clearing them offers it again as bare hardware, to a project it is
-  reserved for. The allocator also checks the wipe against the server's current
-  drives and cleaning policy, so it can still refuse a wipe the dialog accepts.
+  reserved for, and with no wipe.
+- **Clearing the settings of a used server.** Fleet assigns bare hardware
+  without a wipe and [without looking for an earlier
+  holder](device-custody.md#a-used-server-is-remembered), so the next holder
+  may read what the last one left. The dialog says so and asks for a confirm
+  when custody shows that someone held the server, or cannot be read. It never
+  refuses, because staff have no wipe to run first. It warns after a verified
+  wipe too, because the page cannot tell who had the server after it, and
+  during a release, whose wipe may have failed. It stays silent for a server
+  nobody held, for an adopted one, which Fleet never offers as bare hardware,
+  and while an active machine assigned with settings holds it, because its
+  release wipes the server.
+- **What the allocator checks.** The allocator also checks the wipe against
+  the server's current drives and cleaning policy, so it can still refuse a
+  wipe the dialog accepts.
 - **Warnings that never block.** Put up for sale, its bulk form and Reserve say
   that customers won't be able to install an operating system when the settings
   are empty. Bare hardware is a real choice. A planned server gets no warning.
@@ -1484,11 +1497,12 @@ records that Device's UID and the Device read has it. Labels can repeat: where t
 registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
-confirmation is typed as the label and shows the resource name once as the
-record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
-annotation through `displayLabel()`, which the offering form sets, with its
-resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
-display name; their resource names are chosen by people and shown as they are.
+confirmation is typed as the label, without the model a bare ID is shown with,
+and shows the resource name once as the record's identifier. A MachineOffering
+is named by its `kubernetes.io/display-name` annotation through
+`displayLabel()`, which the offering form sets, with its resource name as the
+tooltip. MachineProfiles, capacity pools and Machines have no display name;
+their resource names are chosen by people and shown as they are.
 
 ### Port tiles
 
@@ -2036,8 +2050,8 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | Stage | Health | Where | Hardware |
-Operation | Customer | Offering | Next step, with Location after Offering
+**Servers** columns are Server | Stage | Health | Where | Serial |
+Hardware | Operation | Customer | Offering | Next step, with Location after Offering
 only while no server's facility is known and the servers span Locations. The
 row menu sits beside the name, so at phone width name, menu and stage come
 first, and the Customer column is headed Project. The checkbox (where the
@@ -2047,7 +2061,7 @@ least 900 px wide (whatever the window, so a sidebar counts), Next step is
 pinned on the right, so the middle columns scroll under it and the action
 stays in view; the edge fade is then dropped, as the pinned column's border
 marks the edge. A table without Next step, as on a site's page, keeps its
-fade. Operation, Customer and Offering collapse when no row has a
+fade. Serial, Operation, Customer and Offering collapse when no row has a
 value for them (Operation stays while custody cannot be read, as each row then
 says so). The set is worked out from every row the page holds, before search
 and filters, so typing in search never adds or removes a column. Health is the
@@ -2055,12 +2069,20 @@ badge and the reason's short word, cut to the column, with the full reason as
 the word's tooltip. In the paged table Next step stays on one line; the
 grouped table sizes its columns exactly, so a long next step wraps there.
 
+A server known only by its inventory ID is named with its model, "EX-1U-C ·
+k7m2x9q4ab" (`serverRowLabel` in `lib/display-names.ts`), in the list, on
+Machines and Operations, and in the dialogs that act on it. Where staff type a
+name to confirm, they type the ID alone. A planned slot's name never stands in
+for a server. Serial, beside Where, is the Device's recorded serial number, and
+search matches it.
+
 The Hardware column (`lib/server-hardware.ts`, `hardwareSummary`) says what the
-server is in one line, cut to the column with the full text in its tooltip,
+server is in one line. It takes the width the other columns leave, and cuts the
+line only when that runs out, with the full text in its tooltip,
 which keyboard focus also opens: the expected MachineProfile, or else the
 matching profile, first; then what sets the price (GPUs, else CPU sockets,
 cores and memory); then the height; then the hardware model's part number,
-muted. Each part comes from the best source that has it: the sale record's
+muted, unless the server's name already starts with it. Each part comes from the best source that has it: the sale record's
 reported hardware (the declared hardware for an adopted server), else the
 Device's BMC discovery inventory; then the expected profile's requirements;
 then the hardware model's declared summary (DeviceType `spec.hardware`, read

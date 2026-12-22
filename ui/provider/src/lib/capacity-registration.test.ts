@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceClaim, MachineCapacity, PhysicalRecord } from '../../../shared/fleet-api';
 import { attachDevice, attachPatch, attachRefusal, capacityNameFor, deviceSite, isRegistered, isServer, offeredServer, plannedCapacityBody, registerCapacity, registerPlannedCapacity, ineligibleReason, REGISTRATION_OPERATION, registrationAction, registrationChoices, registrationPools, REGISTRATION_DEVICE_UID, REGISTRATION_DEVICE_VERSION, RegistrationUnknown, searchChoices } from './capacity-registration';
+import { writeFailure } from './failure';
 import { InventoryOperationScope } from './inventory-operation';
 
 const device: Device = { metadata: { name: 'chosen-hardware', namespace: 'default', uid: 'device-1', resourceVersion: '7' }, spec: { claimRef: { name: 'installation' }, identity: { model: 'test', serial: 'serial-1', systemUUID: '11111111-1111-1111-1111-111111111111' } } };
@@ -83,6 +84,17 @@ it('registers only Active Devices and still counts Retired ones as conflicts', a
   expect(ineligibleReason(device, [device, retiredTwin])).toContain('Conflicting');
   await expect(registerCapacity({ ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } }, 'operation', new InventoryOperationScope().begin(), PLACE)).rejects.toThrow('only an Active Device');
   expect(transport).not.toHaveBeenCalled();
+});
+
+it('reads an admission refusal as final, with its reason', async () => {
+  transport.mockImplementation(async (input, init) => {
+    if (String(input).includes('selfsubjectaccessreviews')) return Response.json({ data: { status: { allowed: true } } });
+    if (init?.method !== 'POST') return Response.json({ data: device });
+    return Response.json({ error: 'admission webhook "registration.example.test" denied the request: the Device is not Active' }, { status: 403 });
+  });
+  const error = await registerCapacity(device, 'operation', new InventoryOperationScope().begin(), PLACE).catch((caught) => caught);
+  expect(error).not.toBeInstanceOf(RegistrationUnknown);
+  expect(writeFailure(error).reason).toBe('Fleet refused it: the Device is not Active');
 });
 
 it('labels the capacity with the chosen pool, checks the receipt carries it, and refuses an invalid pool', async () => {
