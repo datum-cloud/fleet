@@ -794,7 +794,11 @@ size, more than 16 drives, two drives that share a serial number, or a serial
 number the installer cannot take, such as one with a space, reads
 `Available=False` with `DrivesNotErasable`.
 The message names the drive and why. Replace the drive, or change the cleaning
-policy, and the server is given out again.
+policy, and the server is given out again. The check runs at the bind, so a
+drive found later, or firmware that changes what a drive offers, can still
+make the site refuse the release's wipe. The release then stops with
+`WipeFailed`; fix the drive or the policy, then
+[recover the server](#recovering-a-stranded-server).
 
 **Roll out the sites and the manager together.** A site of an earlier build
 reports only whether it wipes, not what it erases, and the manager of this

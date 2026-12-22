@@ -2627,11 +2627,12 @@ the site would refuse at release; see `NoReleaseWipe` and `DrivesNotErasable`
 under [capacity status](#capacity-status). The check sees only the drives and
 the site's report at the bind. A drive discovered after the bind, or firmware
 that changes the methods a drive offers, can still make the release refuse
-its wipe. Such a server strands, and staff recover it with a
-`DeviceReleaseRecovery`. The bind does not check the boot NIC MAC and system
-UUID that the wipe's admission snapshot needs: admission copies them from
-discovery when the release admits the wipe, after the bind, and a server
-without them is refused before any drive is written.
+its wipe. Such a server strands, and once the drive or the policy is fixed, a
+[staff recovery](#staff-recovery-of-a-stranded-server) wipes and releases it.
+The bind does not check the boot NIC MAC and system UUID that the wipe's
+admission snapshot needs: admission copies them from discovery when the
+release admits the wipe, after the bind, and a server without them is refused
+before any drive is written.
 
 The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it
