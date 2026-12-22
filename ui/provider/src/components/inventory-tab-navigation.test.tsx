@@ -127,7 +127,7 @@ it('fences an in-flight create across a cached tab transition without carrying i
   await view.releaseReview();
   expect(view.collections).toHaveBeenCalledTimes(9);
   expect(view.writes).not.toHaveBeenCalled();
-  await openCategoryMenu();
+  openCategoryMenu();
   chooseCategory('Facilities');
   fireEvent.click(await findEnabledButton({ name: 'Create facility' }));
   expect(screen.getByLabelText('Display name')).toHaveValue('');
@@ -224,7 +224,7 @@ it('defaults to Devices and switches to every category without extra collection 
   }
   // Choosing the current category is not a navigation.
   const loads = view.loader.mock.calls.length;
-  await openCategoryMenu(navigation);
+  openCategoryMenu(navigation);
   chooseCategory('Devices', navigation);
   expect(view.loader).toHaveBeenCalledTimes(loads);
   expect(view.writes).not.toHaveBeenCalled();
@@ -267,7 +267,7 @@ it('restores search and filters with detail, group, Back and Forward presentatio
   await waitFor(() => expect(screen.getByRole('searchbox')).toHaveValue('Example'));
   openFilters();
   expect(selectedValue(screen.getByRole('combobox', { name: 'Filter by facility' }))).toBe('default/example-facility');
-  await openCategoryMenu();
+  openCategoryMenu();
   chooseCategory('Sites');
   await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search sites' })).toBeEnabled());
   await act(async () => { await view.router.navigate(-1); });
@@ -284,7 +284,7 @@ it('restarts management authority after immediate same-principal host navigation
   const view = host('?kind=Facility', true);
   await findEnabledButton({ name: 'Create facility' });
   for (const [category, action] of [['Devices', 'Create device'], ['Facilities', 'Create facility'], ['Devices', 'Create device']]) {
-    await openCategoryMenu();
+    openCategoryMenu();
     const link = categoryLink(category);
     await act(async () => { fireEvent.click(link); });
     await waitFor(() => expect(screen.getByRole('button', { name: action })).toBeEnabled());
