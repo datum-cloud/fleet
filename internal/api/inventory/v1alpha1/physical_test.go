@@ -75,7 +75,9 @@ func TestTypedPlacementScopes(t *testing.T) {
 	for _, placement := range []Placement{
 		{Scope: "Facility", FacilityRef: &LocalReference{Name: "facility-a"}},
 		{Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-a"}, Position: 12, Height: 1, Face: "front"},
-		{Scope: "NonRackUnitMount", RackRef: &LocalReference{Name: "rack-a"}, Mount: "side-a"},
+		{Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}},
+		{Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Face: "rear"},
+		{Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Face: "rear", Side: RackSideLeft},
 	} {
 		candidate := claim
 		candidate.Spec.Placement = placement
@@ -90,6 +92,22 @@ func TestTypedPlacementScopes(t *testing.T) {
 	candidate.Spec.Placement.Position = 1
 	if errs := admit(t, "DeviceClaim", object(t, candidate), nil); len(errs) == 0 {
 		t.Fatal("accepted synthetic units on rack membership")
+	}
+	for name, placement := range map[string]Placement{
+		"zero-U position":         {Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Position: 1},
+		"zero-U height":           {Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Height: 1},
+		"zero-U without a rack":   {Scope: "ZeroU", FacilityRef: &LocalReference{Name: "facility-a"}},
+		"zero-U side, no face":    {Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Side: RackSideRight},
+		"zero-U unknown side":     {Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-a"}, Face: "front", Side: "top"},
+		"side on rack units":      {Scope: "RackUnits", RackRef: &LocalReference{Name: "rack-a"}, Position: 12, Height: 1, Face: "front", Side: RackSideLeft},
+		"side on rack membership": {Scope: "RackMembership", RackRef: &LocalReference{Name: "rack-a"}, Side: RackSideLeft},
+		"face on rack membership": {Scope: "RackMembership", RackRef: &LocalReference{Name: "rack-a"}, Face: "rear"},
+	} {
+		candidate := claim
+		candidate.Spec.Placement = placement
+		if errs := admit(t, "DeviceClaim", object(t, candidate), nil); len(errs) == 0 {
+			t.Errorf("accepted %s", name)
+		}
 	}
 }
 
