@@ -178,12 +178,13 @@ two states counts in both.
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
 | `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
 | `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
+| `DrivesNotErasable` | `drives_not_erasable` | Its release would wipe it, and a site serving it would refuse one of its drives, so nobody is given it. The message names the drive and why |
 
 For what staff can do, see [a server that stays out of
 use](../operations/site-execution.md#a-server-that-stays-out-of-use). The
 reasons of a release come from the allocation's `Cleaning` condition; see
 [Allocation, installation and
-release](device-custody.md#allocation-installation-and-release). The last three
+release](device-custody.md#allocation-installation-and-release). The last four
 are reasons of the capacity's `Available` condition.
 
 During the grace a release reads `WaitingForDrive`. It is not counted, and does

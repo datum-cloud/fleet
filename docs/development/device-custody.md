@@ -576,8 +576,9 @@ Machine, and Fleet still starts nothing on it by itself.
   keeps every other check a candidate passes: an `Active`, identified
   Device of the registered incarnation, custody with no holder and no
   active operation, no allocation still naming the Device, no shared
-  identity, every site serving it reporting that it runs release wipes, and
-  the declared hardware matching the Machine's profile. The
+  identity, every site serving it reporting that its release wipe erases
+  the drives the release would plan, and the declared hardware matching the
+  Machine's profile. The
   normal search never offers adopted capacity, ordinary Machines of the
   project included, and another project's Machine never binds it. The
   quota claim is taken as for any Machine.
@@ -1793,10 +1794,16 @@ inputs, and nothing else writes them.
     has not reported does not wipe. The allocator skips such a server and says
     why; a Machine waiting for an adopted one waits with that reason. A server
     already bound keeps its Machine. A site that cannot be asked leaves
-    `Available` `Unknown` with `ReleaseWipeUnknown`. The site answers for
-    itself, not for each server: a server whose drives its worker refuses, such
-    as one with a drive that is not NVMe, is still given out, and its release
-    then holds it.
+    `Available` `Unknown` with `ReleaseWipeUnknown`.
+  - `DrivesNotErasable`: a site serving the server wipes released servers,
+    but would refuse this server's drives. The projector plans the drives as
+    a bind now would, under the capacity's cleaning policy and what discovery
+    reports, and checks them against what each serving site reports it
+    erases. The message names the first drive the site would refuse and why,
+    such as a drive that is not NVMe. The allocator makes the same check
+    before it binds, skips the server and says why; a Machine waiting for an
+    adopted one waits with that reason. A server whose policy does not
+    resolve or cover its drives reads the cleaning reason instead.
 - **Grants.** Every identity that evaluates capacity, the Metal provider and
   the projector, lists Devices across the provider project, because a
   duplicate in any namespace withdraws an offer.
@@ -2553,17 +2560,34 @@ A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
 nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
 [release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
 each wipe with `UnsupportedKind`, as a site with no worker does.
-The site reports whether it runs release wipes with each Device's report, and
-in the site API: only with a worker that is on and has HTTPS boot settings it
-can use. The manager gives out no server whose release would wipe it unless
-every site serving it reports that it does; see `NoReleaseWipe` under
-[capacity status](#capacity-status).
+The site reports what its release wipe erases with each Device's report, and
+in the site API: the drive protocols, the cleaning methods it runs with a
+`Full` read-back, and the most drives one wipe takes. It reports this only
+with a worker that is on and has HTTPS boot settings it can use; otherwise it
+reports nothing, which erases nothing. A hardware site reports NVMe,
+`Overwrite` and `BlockErase`, and 16 drives. The simulator, local VM and
+virtual media sites report every protocol and `Overwrite`.
+
+**The bind and the wipe make one check.** One function decides whether a
+wipe with a reported capability erases a set of planned drives. The manager's
+bind runs it on the drives a release would plan, against each serving site's
+report, counting only the methods whose evidence this manager takes. Each
+site worker runs it on the admitted plan before anything is sent. It refuses
+a plan with no drive or more than the site takes, a drive of a protocol the
+site does not erase, a drive with no planned method the site runs with a
+`Full` read-back, two drives that share a serial number, and a drive the
+installer cannot name by its serial number and size. So the manager gives out
+no server the site would refuse at release; see `NoReleaseWipe` and
+`DrivesNotErasable` under [capacity status](#capacity-status). The bind does
+not check the boot NIC MAC and system UUID that the wipe's admission snapshot
+needs: admission copies them from discovery when the release admits the wipe,
+after the bind, and a server without them is refused before any drive is
+written.
 
 The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it
 shares with the install worker under `devicewipe-` names. It refuses a plan
-before it sends anything when a drive has no serial number or size, shares its
-serial number with another, or is not NVMe. Each drive is erased by the first
+before it sends anything when the shared check refuses it. Each drive is erased by the first
 method its plan lists, in the rule's order, that the worker runs: `BlockErase`
 or `Overwrite`, both with a `Full` read back. It counts `BlockErase` only
 when the coordinator that admitted the wipe takes its evidence, and refuses a
