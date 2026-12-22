@@ -21,7 +21,7 @@ import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-
 import { slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
 import { lanesOverlap } from '../lib/cable-ends';
-import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
+import { equipmentGeometry, equipmentLabel, placementDevice, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel, labelWithModel } from '../lib/display-names';
 import { depthLabel, equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
@@ -77,9 +77,7 @@ function unitsLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: I
   return `U${placement.position} recorded · incomplete or outside the rack`;
 }
 
-function slotName(slot: EquipmentPlacement) {
-  return displayLabel(slot.record);
-}
+const slotName = equipmentLabel;
 
 export interface RackIssue { kind: 'overlap' | 'unpositioned'; text: string; slots: EquipmentPlacement[] }
 
@@ -305,7 +303,7 @@ function serversHref(base: string, rack: PhysicalRecord, { stage, select = false
 }
 
 /** The single Device a slot draws, as the elevation names it. */
-const slotDevice = (slot: EquipmentPlacement) => slot.kind === 'Device' ? slot.record as Device : slot.devices.length === 1 ? slot.devices[0] : undefined;
+const slotDevice = placementDevice;
 
 /**
  * Above the elevation (slice N3): the rack's units by what the records put in

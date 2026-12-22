@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capacityLabel, collidingLabels, condensedName, displayLabel, distinctLabel, humanName, labelWithModel, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
+import { capacityLabel, collidingLabels, serverRowLabel, condensedName, displayLabel, distinctLabel, humanName, labelWithModel, recordedName, sharedValue, withoutContext, withoutLeadingContext } from './display-names';
 
 describe('recorded names', () => {
   const record = (name: string, displayName?: string, annotations?: Record<string, string>) => ({ metadata: { name, annotations }, spec: { displayName } });
@@ -121,5 +121,17 @@ describe('condensedName', () => {
     expect(condensedName('Ethernet 0')).toBe('eth0');
     expect(condensedName('Outlet 3')).toBe('O3');
     expect(condensedName('swp49')).toBe('swp49');
+  });
+});
+
+describe('server row names', () => {
+  const slot = { metadata: { name: 'k3m8p2x7qa' }, spec: { displayName: 'old-host.rack-01.example' } };
+  const capacity = { name: 'k3m8p2x7qa', device: 'k7m2x9q4ab', deviceUID: 'uid-1' };
+  const device = { metadata: { name: 'k7m2x9q4ab', uid: 'uid-1' }, spec: {} };
+  it('names a server after its Device, never the planned slot it fills', () => {
+    expect(serverRowLabel(capacity, device, slot)).toBe('k7m2x9q4ab');
+  });
+  it('uses the slot name only when no Device is recorded', () => {
+    expect(serverRowLabel({ name: 'k3m8p2x7qa' }, undefined, slot)).toBe('old-host.rack-01.example');
   });
 });

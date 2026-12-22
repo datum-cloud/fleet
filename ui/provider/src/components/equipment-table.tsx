@@ -8,7 +8,7 @@ import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import { deviceConnections, portTiles, type LinkState } from '../lib/device-connections';
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
-import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
+import { equipmentGeometry, equipmentLabel, placementDevice, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
@@ -73,12 +73,14 @@ function PlanCell({ slot, inventory }: { slot: EquipmentPlacement; inventory: In
  */
 export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment', plan = false }: { slots: EquipmentPlacement[]; rack?: PhysicalRecord; inventory: Inventory; label?: string; plan?: boolean }) {
   const devicesDenied = !!inventory.issues?.Device;
-  const sorted = rack ? [...slots].sort((a, b) => rowOrder(b, rack, inventory) - rowOrder(a, rack, inventory)) : [...slots].sort((a, b) => displayLabel(a.devices[0] ?? a.record).localeCompare(displayLabel(b.devices[0] ?? b.record)));
+  const sorted = rack ? [...slots].sort((a, b) => rowOrder(b, rack, inventory) - rowOrder(a, rack, inventory)) : [...slots].sort((a, b) => equipmentLabel(a).localeCompare(equipmentLabel(b)));
   const rows = sorted.map(slot => {
-    const device = !devicesDenied && slot.devices.length === 1 ? slot.devices[0] : undefined;
+    const device = devicesDenied ? undefined : placementDevice(slot);
+    // A planned slot more than one Device names, counted across them all: Devices reporting their own placement elsewhere still contest it.
+    const registrations = slot.kind === 'DeviceClaim' && slot.multipleRegistrations ? Math.max(slot.devices.length, inventory.slots.find(item => item.claim === slot.claim)?.devices.length ?? 0) : slot.devices.length;
     const depth = equipmentDepth(slot, inventory);
     return {
-      slot, device,
+      slot, device, registrations,
       ports: device ? portSummary(device, inventory) : undefined,
       power: device ? powerSummary(device, inventory) : undefined,
       depth: depth.source === 'unknown' ? 'Unknown' : depth.full ? 'Full' : 'Half',
@@ -93,12 +95,12 @@ export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment
       {tags && <TableHead>Asset tag</TableHead>}
       {plan && <TableHead>Plan</TableHead>}
     </TableRow></TableHeader>
-    <TableBody>{rows.map(({ slot, device, ports, power, depth }) => <TableRow key={slot.key} data-attention={ports?.attention}>
+    <TableBody>{rows.map(({ slot, device, ports, power, depth, registrations }) => <TableRow key={slot.key} data-attention={ports?.attention}>
       {rack && <TableCell className="inventory-numeric">{positionLabel(slot, rack, inventory)}</TableCell>}
       <TableCell>
         {devicesDenied ? 'Unavailable' : slot.devices.length ? slot.devices.map(item => <Link key={item.metadata.name} to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link>) : <span className="inventory-muted" title="Planned slot with no device recorded">{displayLabel(slot.record)}</span>}
         {device?.spec.lifecycle && device.spec.lifecycle !== 'Active' && <span className="inventory-muted"> · {device.spec.lifecycle}</span>}
-        {slot.devices.length > 1 && <span className="inventory-muted" title="Multiple devices recorded; the active device is unknown"> · {slot.devices.length} devices</span>}
+        {registrations > 1 && <span className="inventory-muted" title="Multiple devices recorded; the active device is unknown"> · {registrations} devices</span>}
       </TableCell>
       <TableCell>{device ? deviceModelLabel(device, inventory) : slot.claim ? <span className="inventory-muted">{claimModelLabel(slot.claim, inventory)}</span> : '—'}</TableCell>
       <TableCell>{slot.placement.face ?? '—'}</TableCell>

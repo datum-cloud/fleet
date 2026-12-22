@@ -81,6 +81,15 @@ export function capacityLabel(capacity: { name: string; device?: string; deviceU
 }
 
 /**
+ * A server row's name: its Device, by capacityLabel. A planned slot's own
+ * name only when no Device is recorded, since an import's slot name (an old
+ * hostname) is not the Device's.
+ */
+export function serverRowLabel(capacity: { name: string; device?: string; deviceUID?: string }, device?: Named & { metadata: { uid?: string } }, slot?: Named): string {
+  return device || !slot ? capacityLabel(capacity, device) : displayLabel(slot);
+}
+
+/**
  * The labels more than one entry carries. Entries that share a label show
  * their resource name beside it (distinctLabel) so a reader can tell them
  * apart; the others show the label alone.
