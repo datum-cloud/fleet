@@ -203,13 +203,18 @@ describe('the Operating system slot', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it.each(['Power off', 'Restart'])('closes an open %s dialog when the server is taken back', async (action) => {
+  it.each(['Power off', 'Restart'])('closes an open %s dialog when the server is taken back, and forgets the typed name', async (action) => {
     const client = await open();
     fireEvent.click(await menuItem('power', action));
-    await screen.findByRole('dialog');
+    fireEvent.change(within(await screen.findByRole('dialog')).getByRole('textbox'), { target: { value: 'm' } });
+    const held = server.machine;
     server.machine = withReasons('RecoveredByStaff');
     await act(() => client.refetchQueries());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    server.machine = held;
+    await act(() => client.refetchQueries());
+    fireEvent.click(await menuItem('power', action));
+    expect(within(await screen.findByRole('dialog')).getByRole('textbox')).toHaveValue('');
   });
 
   it('leaves Power and Restart on otherwise', async () => {

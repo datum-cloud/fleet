@@ -55,10 +55,11 @@ export function ConfirmDeleteDialog({
   const inputId = useId();
 
   const open = controlledOpen ?? uncontrolledOpen;
+  // Also when the page closes it, so it never opens again already confirmed.
+  if (!open && confirmText) setConfirmText('');
   const canSubmit = confirmText === confirmValue && !isPending;
 
   const setOpen = (next: boolean) => {
-    if (!next) setConfirmText('');
     setUncontrolledOpen(next);
     onOpenChange?.(next);
   };

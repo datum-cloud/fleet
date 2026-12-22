@@ -45,20 +45,21 @@ From the top:
 3. **Operating system**, one slot for the next step: see
    [Installing an operating system](#installing-an-operating-system).
 4. **Power and cooling**, only while the Machine has a server. Power draw and
-   fan speed over 1 hour, 24 hours or 7 days. **These are sample data**, and the heading says so. No customer
-   metric for either is live yet. `src/lib/readings.ts` makes them up from the
-   Machine's UID and the range, names the later sources, and is the only file
-   to change when they exist. Its types let a reading drop the sample mark only
-   with points from `measured()`. The charts load on demand. They use the plugin's own
-   recharts, so `datum-ui/chart` must not be added to `shared` in
+   fan speed over 1 hour, 24 hours or 7 days. **These are sample data**, and the
+   heading says so. No customer metric for either is live yet.
+   `src/lib/readings.ts` makes them up from the Machine's UID and the range,
+   names the later sources, and is the only file to change when they exist. Its
+   types let a reading drop the sample mark only with points from `measured()`.
+   The charts load on demand. They use the plugin's own recharts, so `datum-ui/chart` must not be added to `shared` in
    `vite.config.ts`: the host does not share recharts.
 5. **Details** and **History.** Details has the machine type, class, drives,
    power, location and creation time. It adds an accepted profile that differs
    from the request, GPUs, and the interfaces that have an address or aren't
-   ready. The processor and ports are only in the server card. Power is the observed power (the requested power follows in
-   amber when it differs). Without a server no power state shows, here, in the
-   server card or in the list, even if Fleet still reports one. History lists only recorded times: the Machine's
-   creation, its Accepted and Bound conditions while True, its own installs and
+   ready. The processor and ports are only in the server card. Power is the
+   observed power (the requested power follows in amber when it differs).
+   Without a server no power state shows, here, in the server card or in the
+   list, even if Fleet still reports one. History lists only recorded times: the
+   Machine's creation, its Accepted and Bound conditions while True, its own installs and
    its release. A condition's time is only its last change. An install is listed
    as accepted, not started, because one can end before it begins on the server
    and nothing records when it began. Nothing records who
