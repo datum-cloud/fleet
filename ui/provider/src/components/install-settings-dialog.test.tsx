@@ -98,10 +98,32 @@ describe('Install settings', () => {
     const { patches, onDone } = await show({ target: TARGET });
     fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
     expect(screen.getByTestId('fleet-plugin-install-clear-effect')).toHaveTextContent(`${I.clearEffect} ${I.warningUnreserved}`);
+    // Nobody had this server, so there is no earlier data to warn about.
+    expect(screen.queryByTestId('fleet-plugin-install-clear-unwiped')).toBeNull();
     expect(patches()).toHaveLength(0);
     fireEvent.click(save());
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(I.cleared('srv-1')));
     expect(patches()[0].body).toEqual({ metadata: { resourceVersion: '7' }, spec: { httpsInstall: null } });
+  });
+
+  it.each([
+    ['a customer had it', { held: { allocation: 'earlier' } }, 200, I.clearUnwiped],
+    ['that cannot be read', {}, 403, I.clearUnread],
+  ])('warns that a cleared server goes on offer unwiped when %s, and needs a confirm', async (_, custody, custodyStatus, text) => {
+    const { patches } = await show({ target: TARGET, custody, custodyStatus });
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    expect(screen.getByTestId('fleet-plugin-install-clear-unwiped')).toHaveTextContent(text);
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
+    expect(save()).toBeEnabled();
+    // Going back drops the confirm.
+    fireEvent.click(screen.getByRole('button', { name: I.back }));
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    expect(save()).toBeDisabled();
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
+    fireEvent.click(save());
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0].body.spec).toEqual({ httpsInstall: null });
   });
 
   it('says what clearing means for an adopted server', async () => {
@@ -192,6 +214,7 @@ describe('Install settings', () => {
     const { patches } = await show({ target: TARGET, device: null });
     expect(screen.getByTestId('fleet-plugin-install-blocked')).toHaveTextContent('Permission denied (403)');
     fireEvent.click(screen.getByTestId('fleet-plugin-install-clear'));
+    fireEvent.click(screen.getByTestId('fleet-plugin-install-clear-confirm'));
     fireEvent.click(save());
     await waitFor(() => expect(patches()).toHaveLength(1));
   });

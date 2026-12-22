@@ -15,7 +15,7 @@ import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useInventoryRead } from '../lib/inventory-read';
 import { recordPortPermission, unrecordedPorts, type UnrecordedPort } from '../lib/record-port';
 import { readFailure, writeFailure } from '../lib/failure';
-import { diskChoices, fetchInstallDevice, observedDrives, portChoices, serverDiskProblem, useWriteInstallSettings, wipeRisk, type Choice, type WipeRisk } from '../lib/install-settings';
+import { clearRisk, diskChoices, fetchInstallDevice, observedDrives, portChoices, serverDiskProblem, useWriteInstallSettings, wipeRisk, type Choice, type WipeRisk } from '../lib/install-settings';
 import { useMachineAllocations } from '../lib/machines';
 import { fetchCapacity, useProjectLabels, withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
@@ -88,8 +88,9 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
   ].filter((line): line is string => !!line) : [];
   const risk = !clearing && !reading && device && bound ? wipeRisk(bound, custody.isError ? undefined : custody.data) : undefined;
   const mustConfirm = !!risk && risk !== 'unread';
+  const unwiped = clearing && !reading && bound ? clearRisk(bound, custody.isError ? undefined : custody.data) : undefined;
   const unchanged = !!current && !clearing && chosenDisk === current.targetDiskSerial && chosenPort === current.bootInterface;
-  const ready = clearing ? !!current : !!chosenDisk && !!chosenPort && !unchanged && (!mustConfirm || confirmed);
+  const ready = clearing ? !!current && (!unwiped || confirmed) : !!chosenDisk && !!chosenPort && !unchanged && (!mustConfirm || confirmed);
   const failure = write.error && !(write.error instanceof ApiError && write.error.status === 409) ? writeFailure(write.error).reason : undefined;
 
   const close = () => {
@@ -180,13 +181,20 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
               </label>
             )}
             {!blocked && clearing && <Alert variant="warning" data-testid="fleet-plugin-install-clear-effect"><AlertDescription>{record?.adopted && !bound?.machine ? I.clearAdopted : `${I.clearEffect}${record?.reservedForRef ? '' : ` ${I.warningUnreserved}`}`}</AlertDescription></Alert>}
+            {!blocked && unwiped && <>
+              <Alert variant="warning" data-testid="fleet-plugin-install-clear-unwiped"><AlertDescription className="text-amber-700">{unwiped === 'held' ? I.clearUnwiped : I.clearUnread}</AlertDescription></Alert>
+              <label htmlFor={confirmId} className="flex items-start gap-2 text-sm">
+                <Checkbox id={confirmId} checked={confirmed} onCheckedChange={(next) => setConfirmed(next === true)} data-testid="fleet-plugin-install-clear-confirm" />
+                <span>{I.clearConfirm}</span>
+              </label>
+            </>}
           </div>
         </Dialog.Body>
         <Dialog.Footer className="border-t">
           {current && !blocked && !clearing && (
-            <Button type="danger" theme="outline" htmlType="button" className="mr-auto" onClick={() => setClearing(true)} disabled={reading || write.isPending} data-testid="fleet-plugin-install-clear">{I.clear}</Button>
+            <Button type="danger" theme="outline" htmlType="button" className="mr-auto" onClick={() => { setConfirmed(false); setClearing(true); }} disabled={reading || write.isPending} data-testid="fleet-plugin-install-clear">{I.clear}</Button>
           )}
-          <Button type="quaternary" theme="outline" htmlType="button" onClick={clearing ? () => setClearing(false) : close} disabled={write.isPending}>{clearing ? I.back : I.cancel}</Button>
+          <Button type="quaternary" theme="outline" htmlType="button" onClick={clearing ? () => { setConfirmed(false); setClearing(false); } : close} disabled={write.isPending}>{clearing ? I.back : I.cancel}</Button>
           <Button type={clearing ? 'danger' : 'primary'} htmlType="button" onClick={() => void save()} disabled={reading || !!blocked || !ready || write.isPending} loading={write.isPending} data-testid="fleet-plugin-install-save">
             {reading ? I.reading : write.isPending ? I.saving : clearing ? I.clear : I.save}
           </Button>

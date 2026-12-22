@@ -1206,8 +1206,21 @@ allocation-only. **Install settings** sets, changes or clears both
   free server with no current wipe can take it out of supply, although a server
   nobody held still reads `Available`. The dialog says so and asks for a
   confirm. Clearing them offers it again as bare hardware, to a project it is
-  reserved for. The allocator also checks the wipe against the server's current
-  drives and cleaning policy, so it can still refuse a wipe the dialog accepts.
+  reserved for, and with no wipe.
+- **Clearing the settings of a used server.** Fleet assigns bare hardware
+  without a wipe and [without looking for an earlier
+  holder](device-custody.md#a-used-server-is-remembered), so the next holder may
+  read what the last one left. The dialog says so and asks for a confirm when
+  custody shows that someone held the server, or cannot be read. It never
+  refuses, because staff have no wipe to run first. It warns after a verified
+  wipe too: a bare hardware holder admits no operation, so custody can still
+  name a wipe from before that holder. It stays silent for a server nobody
+  held, for an adopted one, which Fleet never offers as bare hardware, and
+  while a machine assigned with settings holds it, because that release wipes
+  the server.
+- **What the allocator checks.** The allocator also checks the wipe against
+  the server's current drives and cleaning policy, so it can still refuse a
+  wipe the dialog accepts.
 - **Warnings that never block.** Put up for sale, its bulk form and Reserve say
   that customers won't be able to install an operating system when the settings
   are empty. Bare hardware is a real choice. A planned server gets no warning.
