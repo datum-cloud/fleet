@@ -288,14 +288,19 @@ describe('Power control', () => {
     expect(posts(fetch)).toHaveLength(0);
   });
 
-  it('reports a denied create without calling it unknown', async () => {
-    stub({ create: () => json('forbidden', 403) });
+  it.each([
+    ['Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was created.'],
+    ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', 'Power operator access is no longer valid. Nothing was created.'],
+    ['only the status of any other refusal', 422, 'secret internal detail', 'Rejected (422). Nothing was created.'],
+  ])('a refused create says %s, and is not unknown', async (_, status, message, text) => {
+    stub({ create: () => json(message, status) });
     show(named(SERVER));
     await openDialog();
     chooseValue(actionField(), 'On');
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Racked' } });
     fireEvent.click(screen.getByRole('button', { name: 'Power on' }));
-    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent('Power operator access is no longer valid. Nothing was created.'));
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(text));
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/secret|example-staff/);
     expect(screen.getByRole('button', { name: 'Power on' })).toBeEnabled();
   });
 });

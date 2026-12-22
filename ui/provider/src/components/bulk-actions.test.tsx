@@ -23,7 +23,7 @@ function stubApi(refuse: string) {
     calls.push({ method, url, body });
     const reply = (status: number, payload: unknown) => ({ ok: status < 300, status, json: async () => payload });
     if (method === 'PATCH') {
-      if (url.includes(refuse)) return reply(403, { error: 'admission webhook denied the request: capacity cannot leave Disabled: its Device is not Active; clear it first' });
+      if (url.includes(refuse)) return reply(403, { error: 'admission webhook "registration.fleet.datumapis.com" denied the request: capacity cannot leave Disabled: its Device is not Active; clear it first' });
       const name = decodeURIComponent(url.split('/machinecapacities/')[1].split('?')[0]);
       const current = raw(name);
       return reply(200, { data: { ...current, spec: { ...current.spec, ...body.spec } } });
@@ -137,7 +137,7 @@ describe('one batch at a time, kept outside the page', () => {
     const first = startBatch({ requestId: 'r-00000001', action: 'putUp', reason: 'x', now: 0, preflight: [
       { target: target('central1-baremetal-01'), state: 'change' }, { target: target('central1-baremetal-03'), state: 'change' }, { target: target('central1-baremetal-07'), state: 'change' },
     ] });
-    const firstWriter = { write: vi.fn(async (t: BulkTarget) => { await gate; if (t.label.endsWith('03')) throw new ApiError(403, 'admission webhook denied the request: refused'); if (t.label.endsWith('07')) throw new TypeError('Failed to fetch'); }), applied: vi.fn(async () => undefined) };
+    const firstWriter = { write: vi.fn(async (t: BulkTarget) => { await gate; if (t.label.endsWith('03')) throw new ApiError(403, 'admission webhook "registration.fleet.datumapis.com" denied the request: refused'); if (t.label.endsWith('07')) throw new TypeError('Failed to fetch'); }), applied: vi.fn(async () => undefined) };
     act(() => result.current.start({ batch: first, writer: firstWriter }));
     await waitFor(() => expect(result.current.running).toBe(true));
     expect(result.current.blocked).toMatch(/running/);
@@ -172,7 +172,7 @@ describe('a different action on the failed servers', () => {
     const { result } = renderHook(() => useBulkRun(() => {}));
     resetBulkRun();
     const sale = startBatch({ requestId: 'r-00000010', action: 'putUp', reason: 'x', now: 0, preflight: [{ target: target('central1-baremetal-03'), state: 'change' }] });
-    act(() => result.current.start({ batch: sale, writer: { write: async () => { throw new ApiError(403, 'admission webhook denied the request: refused'); }, applied: async () => undefined } }));
+    act(() => result.current.start({ batch: sale, writer: { write: async () => { throw new ApiError(403, 'admission webhook "registration.fleet.datumapis.com" denied the request: refused'); }, applied: async () => undefined } }));
     await waitFor(() => expect(result.current.batch?.finished).toBe(true));
     expect(result.current.batch!.items[0].state).toBe('failed');
     // Select failed, then Power on those servers: not a retry, so a fresh batch under its own request ID.

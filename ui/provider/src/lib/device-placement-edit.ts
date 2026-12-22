@@ -1,5 +1,6 @@
 import type { Device, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
 import { ApiError, PROVIDER_PROJECT, proxyFetch } from './api';
+import { fleetRefusal } from './failure';
 import { inventoryPermission, INVENTORY_FIELD_MANAGER } from './inventory-management';
 import type { InventoryOperation } from './inventory-operation';
 import { readInventoryReference } from './inventory-read-access';
@@ -100,7 +101,8 @@ export async function correctDevicePlacement(original: Device, fields: Placement
   operation.dispatch();
   const saved = await proxyFetch<Device>(PROVIDER_PROJECT, path, { method: 'PATCH', contentType: 'application/json-patch+json', body: patch }).catch(error => {
     operation.assertCurrent();
-    if (error instanceof ApiError && error.status === 422) throw new ApiError(409, 'Patch preconditions or admission rejected this baseline. Reopen the form.');
+    // A failed `test` answers 422, and so can admission: keep Fleet's own reason.
+    if (error instanceof ApiError && error.status === 422 && !fleetRefusal(error)) throw new ApiError(409, 'Patch preconditions rejected this baseline. Reopen the form.');
     throw error;
   });
   operation.assertCurrent();

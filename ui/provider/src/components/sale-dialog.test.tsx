@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS as S } from '../../../shared/wording';
@@ -179,10 +179,25 @@ describe('Put up for sale', () => {
     expect(patches(fetch).every(patch => patch.dryRun)).toBe(true);
   });
 
+  it.each([
+    ['Fleet’s own reason, when it has no plainer words', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held.'],
+    ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', S.refusal.denied],
+    ['only the status of any other refusal', 422, 'secret internal detail', S.refusal.other(422)],
+  ])('Put up and Take off sale say %s', async (_, status, message, text) => {
+    stub({ patch: () => json(message, status) });
+    for (const capacity of [toMachineCapacity(raw()), toMachineCapacity(raw({ enabled: true, pool: 'gpu-x1-exc1', cleaning: 'tenant-reuse', location: 'exc1' }))]) {
+      show(capacity);
+      await giveReason();
+      await check();
+      expect((await screen.findByTestId('fleet-plugin-sale-refusal')).textContent).toBe(text);
+      cleanup();
+    }
+  });
+
   it('offers to apply without the reason when the API refuses the reason annotation', async () => {
     const fetch = stub({
       patch: (body, dryRun) => body.metadata.annotations[CHANGE_REASON]
-        ? json('admission webhook denied the request: registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed', 403)
+        ? json('admission webhook "registration.fleet.datumapis.com" denied the request: registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed', 403)
         : json({ ...raw(), metadata: { ...raw().metadata, labels: body.metadata.labels, resourceVersion: dryRun ? '41' : '42' }, spec: { ...raw().spec, ...body.spec } }),
     });
     const { onDone } = show();

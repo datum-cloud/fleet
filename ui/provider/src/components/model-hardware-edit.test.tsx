@@ -43,6 +43,22 @@ describe('declared hardware editor', () => {
     expect(patch[2]).toEqual({ op: 'add', path: '/spec/hardware', value: { family: 'GPU 8-way', cpuSockets: 2, gpus: { count: 8, model: 'B200' } } });
   });
 
+  it.each([
+    ['Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved.'],
+    ['Fleet’s own reason for a 422', 422, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved.'],
+    ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', 'Session or management access is no longer valid.'],
+    ['a changed record', 422, 'secret internal detail', 'The model changed or disappeared. Refresh and reopen the form.'],
+  ])('a refused save says %s', async (_, status, error, text) => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, request: RequestInit) => request.method === 'PATCH' ? { ok: false, status, json: async () => ({ error }) } : response(request.method === 'POST' ? { status: { allowed: true } } : model)));
+    setup();
+    const edit = await screen.findByRole('button', { name: 'Edit hardware' });
+    await waitFor(() => expect(edit).toBeEnabled());
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByLabelText('Family'), { target: { value: 'GPU 8-way' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(text));
+  });
+
   it('shows a rejected value in the form and sends no PATCH', async () => {
     const fetch = vi.fn().mockImplementation(async (_url: string, request: RequestInit) => response(request.method === 'POST' ? { status: { allowed: true } } : model));
     vi.stubGlobal('fetch', fetch);

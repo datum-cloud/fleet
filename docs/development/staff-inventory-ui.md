@@ -587,6 +587,10 @@ Retained protections:
 - Submit-time permission checks, after-await operation checks, and atomic
   UID/resourceVersion JSON Patch tests on edits, so a stale page cannot
   overwrite a changed record.
+- A write that Fleet's admission refuses shows Fleet's reason, not a missing
+  permission, although both can answer 403. Every form asks `fleetRefusal` in
+  `lib/failure.ts` first. The API server's own text is never shown: any other
+  answer gives only its status or the form's own words.
 - 401 and 403 responses are handled where they occur: expired sessions and
   denials are shown, and denied references are redacted from the view.
 - Dispatched saves whose outcome is uncertain are reported as unknown, never as

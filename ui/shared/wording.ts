@@ -985,9 +985,18 @@ export const SALE_WORDS = {
     reasonAnnotation: 'Refused: this API does not accept the change reason yet.',
     denied: 'Refused: your role does not allow this change.',
     notFound: 'Refused: the sale record no longer exists.',
-    invalid: (detail: string) => `Refused: ${detail}`,
-    other: (detail: string) => `The API refused the change: ${detail}`,
+    /** Fleet's own reason, when none of the above says it better. */
+    fleet: (refusal: string) => `${refusal}.`,
+    /** Any other answer. The API's text is not shown. */
+    other: (status: number) => `Refused: the API did not accept the change (${status}).`,
   },
+} as const;
+
+/** A write Fleet refused, in the forms with no words of their own for it. `refusal` is fleetRefusal's text. */
+export const REFUSED_WORDS = {
+  notSaved: (refusal: string) => `${refusal}. Nothing was saved.`,
+  notCreated: (refusal: string) => `${refusal}. Nothing was created.`,
+  inputKept: (refusal: string) => `${refusal}. Nothing was saved. Your input is kept here.`,
 } as const;
 
 /** Install settings: the disk and network port a customer's operating system install uses (MachineCapacity spec.httpsInstall). */

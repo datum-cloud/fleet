@@ -174,6 +174,20 @@ it('does not echo reference choices into validation summaries or steal focus whi
   expect(name).not.toHaveAttribute('aria-invalid');
 });
 
+const editable = { ...facilities[0], metadata: { ...facilities[0].metadata, managedFields: [{ manager: management.INVENTORY_FIELD_MANAGER }] } } as management.ManagedRecord;
+it.each((['Facility', 'Rack', 'Device', 'Cable', 'DeviceClaim', 'Edit'] as const).flatMap(form => [
+  [form, 'Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved. Your input is kept here.'],
+  [form, 'a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', 'Your management permission changed. Your input is kept here. Ask your administrator for access before trying again.'],
+  [form, 'no server text of any other refusal', 422, 'secret internal detail', 'The API could not accept these values. Review the fields and try again.'],
+] as const))('a refused %s says %s', async (form, _, status, message, text) => {
+  create.mockRejectedValue(new ApiError(status, message));
+  edit.mockRejectedValue(new ApiError(status, message));
+  if (form === 'Edit') { setup('Facility', editable); change('Display name', 'Synthetic record'); }
+  else { setup(form); fill(form); }
+  fireEvent.click(screen.getByRole('button', { name: form === 'Edit' ? /^Save/ : 'Create record' }));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe(text));
+});
+
 it('gives each form a new ID, and a repeated save the same one', async () => {
   create.mockRejectedValue(new ApiError(422, 'refused'));
   setup(); fill('Facility');

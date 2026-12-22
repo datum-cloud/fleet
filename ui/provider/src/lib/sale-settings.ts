@@ -10,6 +10,7 @@ import { SALE_WORDS as S } from '../../../shared/wording';
 import { ApiError, METAL_API, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { CAPACITY_POOL_LABEL, POOL_MESSAGE, POOL_PATTERN } from './capacity-registration';
 import { offeringsFor } from './device-capacity';
+import { fleetRefusal } from './failure';
 import { releaseStopped, type ServerStateView } from './server-status';
 import { toMachineCapacity, type MachineCapacity, type MachineOffering, type RawMachineCapacity } from '../types';
 
@@ -187,17 +188,16 @@ export function refusalOf(error: unknown, requestId: string): Refusal {
   if (error instanceof DryRunWrote) return { kind: 'unknown', text: S.unknown(requestId) };
   if (!(error instanceof ApiError)) return { kind: 'unknown', text: S.unknown(requestId) };
   if (error.status === 409) return { kind: 'conflict', text: S.changed };
-  if (error.status === 401 || error.status === 403) {
-    // Admission webhook denials also come back as 403 Forbidden: read their message first.
-    const admission = admissionRefusal(error.message);
-    return admission ?? { kind: 'refused', text: S.refusal.denied };
-  }
-  if (error.status === 404) return { kind: 'refused', text: S.refusal.notFound };
-  if (error.status === 400 || error.status === 422) return admissionRefusal(error.message) ?? { kind: 'refused', text: S.refusal.invalid(error.message) };
   if (error.status >= 500 || error.status === 0) return { kind: 'unknown', text: S.unknown(requestId) };
-  return admissionRefusal(error.message) ?? { kind: 'refused', text: S.refusal.other(error.message) };
+  // Admission also answers 403, so ask whether Fleet refused it before blaming the role.
+  const refusal = fleetRefusal(error);
+  if (refusal) return admissionRefusal(refusal) ?? { kind: 'refused', text: S.refusal.fleet(refusal) };
+  if (error.status === 401 || error.status === 403) return { kind: 'refused', text: S.refusal.denied };
+  if (error.status === 404) return { kind: 'refused', text: S.refusal.notFound };
+  return { kind: 'refused', text: S.refusal.other(error.status) };
 }
 
+/** Plainer words for the refusals staff meet most. */
 function admissionRefusal(message: string): Refusal | undefined {
   const refused = (text: string): Refusal => ({ kind: 'refused', text });
   if (message.includes('registration annotations cannot be added')) return { kind: 'reason', text: S.refusal.reasonAnnotation };
