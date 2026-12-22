@@ -98,14 +98,15 @@ legacy management-cluster install and will be removed. See
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, `AssetNote`, their ProtectedResources, the
-coordinator, requester, viewer, power operator, cleaning policy admin, plan
-guard and note viewer, author and admin roles, and the creator, cleaning policy and note author
-webhooks. `config/milo` includes all of it, and the `fleet-registration` server
-serves the webhooks at `/validate-operation-creator`,
-`/validate-cleaning-policy`, `/mutate-asset-note-author` and
-`/validate-asset-note-author`. `config/milo-synthetic` includes the kinds,
-ProtectedResources and roles without the webhooks, because it installs no
-registration webhook. `config/standalone` includes only the CRDs and enforces the
+coordinator, requester, viewer, power operator, plan guard, cleaning policy
+admin and note viewer, author and admin roles, and the creator, cleaning policy
+and note author webhooks. `config/milo` includes all of it, and the
+`fleet-registration` server serves the webhooks at
+`/validate-operation-creator`, `/validate-cleaning-policy`,
+`/mutate-asset-note-author` and `/validate-asset-note-author`.
+`config/milo-synthetic` includes the kinds, ProtectedResources and roles without
+the webhooks, because it installs no registration webhook.
+`config/standalone` includes only the CRDs and enforces the
 creator and note author rules with ValidatingAdmissionPolicies. See
 [asset notes](../docs/development/asset-notes.md). Including the kinds installs no
 coordinator: the production manager has no provider, so nothing creates
