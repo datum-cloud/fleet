@@ -427,7 +427,7 @@ Machine reads **In use**; API phase names stay in popovers.
   `lib/commissioning.ts`). It reads what Fleet will check, names everything
   in the way, and sends one `DeviceCommissioning` under the server's current
   plan, with a reason and the server's name typed. It writes no plan: without
-  one it shows what a plan must match. Recent operations and Operations show
+  one it shows the server's model, serial and hardware. Recent operations and Operations show
   a finished run as **Passed** or **Failed** with why, from its evidence, and
   a request Fleet refused or lost as **Refused** or **No result**. See
   [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).

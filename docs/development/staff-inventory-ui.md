@@ -1229,8 +1229,9 @@ words.
   holder and first reason code, never its English next step. A server that a
   customer holds, that is being released, that is retired, or whose BMC has
   not been read has no menu entry; the Server page shows the button disabled
-  with the reason. A reading that has only gone stale leaves it offered. Without a current summary it stays offered, as the dialog
-  reads the live records. Without permission to create
+  with the reason. A reading or a summary that has only gone stale leaves it
+  offered, as the dialog reads the live records, unless the last summary
+  records a holder or a running operation. Without permission to create
   `devicecommissionings`, the button is hidden and the menu entry disabled.
 - **The check.** The dialog reads the Device, its custody, its earlier
   requests, every plan, the other Devices, and the sale records and
