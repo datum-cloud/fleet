@@ -141,27 +141,59 @@ disk and install an OS nobody can log in to. The CRD gets the field last; see
 
 ### What the Installation reports
 
-`status.login` and `status.disk` are written in the same update as the result,
-because a final phase is never handled again.
+`status.login` and `status.disk` are written in the same update as the result.
+After that Fleet only removes from the login, and changes nothing else.
 
 - **`login`** has `user` and `address`. Only an Installation that succeeded and
   had keys has it. The user is recorded on the DeviceInstallation when it is
   created, as the annotation `fleet.datumapis.com/login-user`, so an image that
   is withdrawn or deleted during the install changes nothing. An annotation needs
-  no change to what a site receives. The address is the one in the verified
-  first-boot evidence. It is not updated later, and it is wrong if something
-  between the server and Fleet rewrites addresses.
+  no change to what a site receives. The address is the source of the verified
+  first-boot report. It is shown only if it is public and every site serving the
+  server says that
+  [SSH from the internet was tested](../operations/site-execution.md#ssh-from-the-internet).
+  Otherwise the login has the user alone, and the `Ready` message says to ask the
+  provider for the address. An address is not public if it is in a private,
+  shared, link-local, documentation or other special-purpose range, of IPv4 or
+  IPv6. If the site cannot be read, or has not reported since the manager
+  started, the Installation stays `Installing` until it answers. An address left
+  out of the result would never be added.
 - **`disk`** is what this Installation did to the install disk: `Unchanged`,
   `MayHaveChanged` or `Installed`. Every final result has it, with or without
   keys. It comes from the same decision as the sentence about the disks in the
   message. Whatever Fleet cannot prove is `MayHaveChanged`.
+
+**When the login is removed.** The server's next customer may get the same
+address, so the login must not outlive the Machine's hold on the server:
+
+- **Release.** Fleet removes the login from every Installation of the Machine
+  before it starts to release the server. If a write fails, the release waits and
+  is tried again.
+- **A server taken back by the provider.** Fleet removes the login when it next
+  handles the Installation. Nothing makes the server's next use wait for that.
+- **A site that is no longer `Tested`.** Fleet removes the address and keeps the
+  user. The change of the setting does not itself wake the manager. It happens at
+  the next change to a server record, such as a new BMC reading, that comes five
+  minutes or more after the site was last asked, or when the manager starts. The
+  address does not come back when the site is tested again, because it may be
+  another server's by then. The first-boot evidence still has it, for staff.
+
+**What the address does not prove.** The installed OS does not report its own
+address, so Fleet knows only where the report came from. At a site whose servers
+share one public address, that address passes both checks and can be the wrong
+server. The staff test of the site is what guards against this. The address is
+also not updated later, so the site must keep each server's address reserved. A
+report that carries the server's own address, for Fleet to compare with the
+source, is planned and is needed before customers outside the provider use this.
 
 ### Rollout order
 
 1. The CRDs: `status.login`, `status.disk` and the image's `loginUser`, and
    [`publicUserData`](device-custody.md#public-user-data) on the
    DeviceInstallation. An API server without them drops them with no error, and a
-   login missing from a final status is lost.
+   login missing from a final status is lost. One whose `status.login` still
+   requires `address` refuses a login without one, and the Installation does not
+   become `Ready` until the CRD is updated.
 2. The sites and the manager. SSH keys need no order between them: each site
    reports what it can do, and one that does not say gets no installation with
    keys. [Release wipes](../operations/site-execution.md#release-wipes) have their

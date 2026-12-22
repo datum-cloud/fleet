@@ -911,11 +911,11 @@ spec:
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
               login:
                 type: object
-                description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it.
-                required: [user, address]
+                description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it, until its Machine gives up the server.
+                required: [user]
                 properties:
                   user: {type: string, minLength: 1, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]*$', description: The image's login user.}
-                  address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: The IP address the OS reported its first boot from. It is not updated when the server's address changes.}
+                  address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes.}
               disk:
                 type: string
                 description: What this Installation did to the install disk. MayHaveChanged means that Fleet cannot rule out a change.

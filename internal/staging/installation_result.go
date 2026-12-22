@@ -1,13 +1,10 @@
 package staging
 
 import (
-	"encoding/json"
-	"net/netip"
 	"strings"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/osinstall"
 	"go.datum.net/fleet/internal/sealed"
@@ -242,23 +239,4 @@ func diskAfterRefusal(installation *fleetv1.Installation, reason, message string
 		message = recordLost
 	}
 	return message, fleetv1.DiskMayHaveChanged
-}
-
-// login is how to log in to an OS that was installed with SSH keys, or nil.
-// The user is the one recorded when the operation was created. The address is
-// from the evidence custody verified.
-func login(operation *ops.DeviceInstallation) *fleetv1.InstallationLogin {
-	user := operation.Annotations[ops.AnnotationLoginUser]
-	if operation.Spec.PublicUserData == "" || !catalog.ValidLoginUser(user) || operation.Status.Evidence == nil {
-		return nil
-	}
-	var evidence ops.InstallationEvidence
-	if err := json.Unmarshal(operation.Status.Evidence.Raw, &evidence); err != nil || evidence.FirstBoot == nil {
-		return nil
-	}
-	address, err := netip.ParseAddr(evidence.FirstBoot.From)
-	if err != nil {
-		return nil
-	}
-	return &fleetv1.InstallationLogin{User: user, Address: address.Unmap().WithZone("").String()}
 }

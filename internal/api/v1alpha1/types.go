@@ -591,9 +591,10 @@ const (
 type InstallationLogin struct {
 	// User is the image's login user.
 	User string `json:"user"`
-	// Address is the IP address the OS reported its first boot from. It is
-	// not updated when the server's address changes.
-	Address string `json:"address"`
+	// Address is the public IP address the OS reported its first boot from.
+	// It is empty when Fleet cannot confirm one, and it is not updated when
+	// the server's address changes.
+	Address string `json:"address,omitempty"`
 }
 
 type InstallationStatus struct {
@@ -615,7 +616,8 @@ type InstallationStatus struct {
 	// ResolvedImage is the provider image and digest Fleet admitted.
 	ResolvedImage *ResolvedImage `json:"resolvedImage,omitempty"`
 	// Login is how to log in. Only an Installation that succeeded and set SSH
-	// keys has it, and it is written together with the result.
+	// keys has it. It is written together with the result, and removed when
+	// the Machine gives up its server.
 	Login *InstallationLogin `json:"login,omitempty"`
 	// Disk is what this Installation did to the install disk: Unchanged,
 	// MayHaveChanged or Installed. It is written together with the result.
