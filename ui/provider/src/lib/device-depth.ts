@@ -74,9 +74,11 @@ export function zeroUPlan(claim: DeviceClaim, devices: Device[], inventory: Inve
 /**
  * Zero-U equipment, such as a vertical PDU, in a rack. It takes no rack units,
  * so no position is missing. A placement report with a side reports zero-U
- * and qualifies unless the device records a height above zero. A report
- * without a side qualifies only when it names the rack and nothing else, on
- * a zero-U device: a reported height or face stays visible.
+ * and qualifies unless the device records a height above zero. A report with
+ * no side qualifies only when it records no unit position or height above
+ * zero, and either the device records a height of 0, or it fills a ZeroU plan
+ * and records no height above zero. A reported unit position or height
+ * stays visible.
  */
 export function zeroUInRack(entry: EquipmentPlacement, inventory: Inventory): boolean {
   const { placement } = entry;

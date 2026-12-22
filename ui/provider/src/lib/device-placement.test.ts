@@ -84,6 +84,22 @@ describe('zero-U equipment in a rack', () => {
     const inventory = toInventory([plan], [bare], base.physical);
     expect(zeroUInRack(devicePlacement(bare, inventory)!, inventory)).toBe(true);
   });
+  it('keeps a 1U Device on a ZeroU plan, reporting only its rack and face, flagged as missing a position', () => {
+    const tall = { ...pdu, spec: { ...pdu.spec, modelShape: { heightUnits: 1 }, deviceTypeRef: { name: 'example-unknown-model' }, reportedPlacement: withReport({ face: 'rear' }).spec.reportedPlacement } };
+    const plan = { kind: 'DeviceClaim' as const, metadata: { name: pdu.spec.claimRef.name, namespace: pdu.metadata.namespace }, spec: { lifecycle: 'Installation' as const, deviceTypeRef: { name: 'example-unknown-model' }, placement: { scope: 'ZeroU' as const, rackRef: { name: 'example-rack-a01' } } } };
+    const inventory = toInventory([plan], [tall], base.physical);
+    expect(zeroUInRack(devicePlacement(tall, inventory)!, inventory)).toBe(false);
+  });
+  it('never reads a reported unit position as zero-U, even on a zero-U model', () => {
+    expect(zeroUInRack(devicePlacement(withReport({ position: 12 }), base)!, base)).toBe(false);
+  });
+  it('needs a recorded height of 0 when no ZeroU plan backs a report with no side', () => {
+    // Nothing records a height and the plan is not ZeroU: the position is missing, not zero-U.
+    const unknown = { ...pdu, spec: { ...pdu.spec, modelShape: undefined, deviceTypeRef: { name: 'example-unknown-model' }, reportedPlacement: withReport({}).spec.reportedPlacement } };
+    const plan = { kind: 'DeviceClaim' as const, metadata: { name: pdu.spec.claimRef.name, namespace: pdu.metadata.namespace }, spec: { lifecycle: 'Installation' as const, deviceTypeRef: { name: 'example-unknown-model' }, placement: { scope: 'RackMembership' as const, rackRef: { name: 'example-rack-a01' } } } };
+    const inventory = toInventory([plan], [unknown], base.physical);
+    expect(zeroUInRack(devicePlacement(unknown, inventory)!, inventory)).toBe(false);
+  });
   it('flags two Devices on one strip, and only on the same face and side', () => {
     const on = (name: string, face: 'front' | 'rear', side: 'left' | 'right') => devicePlacement({ ...withReport({ face, side }), metadata: { ...pdu.metadata, name } }, base)!;
     const { strips } = zeroUPlacements([on('pdu-a', 'rear', 'left'), on('pdu-b', 'rear', 'left'), on('pdu-c', 'front', 'left'), on('pdu-d', 'rear', 'right')], base);
