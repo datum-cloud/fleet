@@ -189,7 +189,7 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
               </label>
             )}
             {choosing && workload && <>
-              <Alert variant="warning" data-testid="fleet-plugin-install-erase"><AlertDescription className="text-amber-700 break-words">{(workload === 'yes' ? I.eraseDisk : I.eraseDiskUnread)(chosenDisk)}</AlertDescription></Alert>
+              <Alert variant="warning" data-testid="fleet-plugin-install-erase"><AlertDescription className="text-amber-700 break-words">{{ machine: I.eraseDiskNext, adopted: I.eraseDisk, unread: I.eraseDiskUnread }[workload](chosenDisk)}</AlertDescription></Alert>
               <label htmlFor={eraseId} className="flex items-start gap-2 text-sm">
                 <Checkbox id={eraseId} checked={erases === chosenDisk} onCheckedChange={(next) => setErases(next === true ? chosenDisk : undefined)} data-testid="fleet-plugin-install-erase-confirm" />
                 <span className="min-w-0 break-words">{I.eraseConfirm(chosenDisk)}</span>

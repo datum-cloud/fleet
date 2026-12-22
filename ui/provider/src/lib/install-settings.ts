@@ -163,8 +163,9 @@ export function clearRisk(capacity: MachineCapacity, custody: DeviceCustody | nu
  * Whether the server runs a workload: staff adopted it with one, or a machine
  * has it. Not read counts as running. `capacity` carries who holds it.
  */
-export function runsWorkload(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'yes' | 'unread' | undefined {
-  if (capacity.adopted || capacity.machine || custody?.spec.holder.allocationRef) return 'yes';
+export function runsWorkload(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'machine' | 'adopted' | 'unread' | undefined {
+  if (capacity.machine || custody?.spec.holder.allocationRef) return 'machine';
+  if (capacity.adopted) return 'adopted';
   return capacity.bindingUnknown || custody === undefined ? 'unread' : undefined;
 }
 

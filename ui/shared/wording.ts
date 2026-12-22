@@ -1084,6 +1084,8 @@ export const INSTALL_SETTINGS_WORDS = {
   wipeConfirm: 'I understand this can take the server out of use.',
   /** The install disk of a server that runs a workload, or may. */
   eraseDisk: (disk: string) => `This server runs a workload. An operating system install erases disk ${disk}.`,
+  /** A machine has the server, and keeps the disk pinned when it was assigned. */
+  eraseDiskNext: (disk: string) => `The machine on this server keeps its current disk. From the next assignment, an operating system install erases disk ${disk}.`,
   eraseDiskUnread: (disk: string) => `Whether this server runs a workload could not be read. An operating system install erases disk ${disk}.`,
   eraseConfirm: (disk: string) => `I understand an install erases ${disk}.`,
   /** The checks that run again when staff save. */

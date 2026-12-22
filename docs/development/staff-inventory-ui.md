@@ -1199,8 +1199,9 @@ allocation-only. **Install settings** sets, changes or clears both
   machine already bound keeps its pinned disk.
 - **Before the write** the page reads the sale record, the Device, the
   allocations and custody again. It saves nothing when the disk or port can no
-  longer be used, when the server cannot be read, or when a workload appeared
-  that staff did not confirm. Clearing skips these reads.
+  longer be used, when the server cannot be read, or when a new disk
+  was chosen and a workload appeared that staff did not confirm. Clearing
+  skips these reads.
 - **The write** is one merge patch guarded by the `resourceVersion` read. A
   conflict reads the record again and waits for a new click. Settings can be
   cleared even when the Device cannot be read.
