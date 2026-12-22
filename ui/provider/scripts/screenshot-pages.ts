@@ -128,6 +128,9 @@ export const PAGES: CapturePage[] = [
   { name: 'server-qualify-unavailable', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-qualify"]', element: '.inventory-record-header', viewports: ['desktop-light', 'phone'] },
   { name: 'servers-qualify-menu', path: '/plugins/metal-datumapis-com?tab=all&q=a02-03&fixture=qualify-ready', ready: '[data-testid="fleet-plugin-row-menu"]', click: '[data-testid="fleet-plugin-row-menu"]', viewports: ['desktop-light', 'phone'] },
   { name: 'servers-qualify-operations', path: '/plugins/metal-datumapis-com/operations?fixture=qualify-failed', ready: '[data-testid="fleet-plugin-operations-table"] table', viewports: ['desktop-light', 'phone'] },
+  // A site's servers with a planned capacity and a planned slot not marked as capacity yet, and that slot's menu.
+  { name: 'site-planned', path: '/plugins/metal-datumapis-com/sites/example-site-one', ready: '[data-testid="fleet-plugin-capacity-slot"]' },
+  { name: 'site-planned-menu', path: '/plugins/metal-datumapis-com/sites/example-site-one?q=A03', ready: '[data-testid="fleet-plugin-capacity-slot"]', click: '[aria-label="Actions for Installation · A03 U30"]', viewports: ['desktop-light', 'phone'] },
   { name: 'server-page-needs-action', path: record('Device', 'example-srv-a01-05'), ready: '[data-testid="fleet-plugin-server-health"]' },
   { name: 'server-page-no-summary', path: record('Device', 'example-srv-a03-01'), ready: '[data-testid="fleet-plugin-server-health"]' },
   { name: 'server-page-hardware', path: record('Device', 'example-srv-a01-01'), ready: '[data-testid="fleet-plugin-server-hardware"]' },

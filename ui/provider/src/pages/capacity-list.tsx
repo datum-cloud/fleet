@@ -300,7 +300,8 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
     // A site's page has no selection to fill.
     if (siteKey || params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
     selectApplied.current = true;
-    setSelected(new Set(shown.map(capacityRowKey)));
+    // Its planned slots are listed too, but hold no server a bulk action could change.
+    setSelected(new Set(shown.filter((row) => !row.plannedView).map(capacityRowKey)));
     setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
   }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace, siteKey]);
   const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
@@ -739,7 +740,10 @@ function withFacets(
 ): CapacityTableRow {
   // While the summary is not current, the records the Server page falls back to give the stage and holder.
   const verdict = deviceVerdict(row.state, device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
-  const placement = placementOf(device, { location: row.location, pool: row.pool });
+  if (row.plannedView) verdict.planned = row.plannedView.key;
+  // No Device to place a planned row by: its slot does, when the inventory lists it.
+  const planned = row.plannedView && row.namespace === INVENTORY_NAMESPACE ? { slot: row.slot?.claim } : undefined;
+  const placement = placementOf(device, { location: row.location, pool: row.pool, ...(planned && { planned }) });
   const hardware = rowHardware(row, device, placement, records);
   const customer = row.machineProject ?? row.reservedFor;
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search].filter(Boolean).join(' ');

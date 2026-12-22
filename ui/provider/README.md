@@ -344,7 +344,11 @@ Machine reads **In use**; API phase names stay in popovers.
   (address, PUE, measured draw, devices by role, PDU and switch state,
   bandwidth) is simply absent. A server's facility comes from the first of:
   its reported rack or facility, its installation plan, the sale record's
-  Location, its pool, then the Device's name or labels; servers nothing places
+  Location, its pool, then the Device's name or labels. A planned slot or
+  planned capacity has no Device: its slot places it as an installation plan
+  does (its facility, or its rack's), else its Location or pool, so it is
+  listed and counted at its own site. It is no server in a rack yet, and while
+  it waits for delivery it has no health and needs no attention. Servers nothing places
   get an **Unplaced** card, and a facility without servers gets a card only
   to fill a spare slot in the last row of three. It
   shows only while the grid has three columns (or, all of them, when a search

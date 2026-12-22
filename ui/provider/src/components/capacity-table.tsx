@@ -150,7 +150,8 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
         <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
           <span data-testid="fleet-plugin-capacity-name">{name}</span>
         </Tooltip>
-        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {slotText(capacity.slot)}</span></Muted>}
+        {/* The Where column says the place; without it, the slot's own words do. */}
+        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {placementLine(capacity.placement) ? capacity.slot.model : slotText(capacity.slot)}</span></Muted>}
         {noLink && (
           <StatePopover
             label="No device record"

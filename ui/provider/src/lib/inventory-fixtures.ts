@@ -491,6 +491,11 @@ function claim(name: string, rack: RackName, position: number, height: number, f
   };
 }
 
+function rackOnly(item: DeviceClaim): DeviceClaim {
+  const { facilityRef: _facility, ...placement } = item.spec.placement;
+  return { ...item, spec: { ...item.spec, placement } };
+}
+
 const claims: DeviceClaim[] = [
   ...devices.flatMap(item => {
     const report = item.spec.reportedPlacement;
@@ -499,6 +504,8 @@ const claims: DeviceClaim[] = [
   }),
   // A planned installation with no Device registered yet.
   claim('example-plan-a02-u35', 'example-rack-a02', 35, 1, 'front', TYPES.server1U.metadata.name),
+  // A planned slot nobody has marked as capacity, which names only its rack: the rack says which facility it is in.
+  rackOnly(claim('example-plan-a03-u30', 'example-rack-a03', 30, 1, 'front', TYPES.server1U.metadata.name)),
 ];
 
 // ---- Cables ----
