@@ -90,6 +90,14 @@ describe('the write', () => {
     ]);
   });
 
+  it('names a retired Device that has the MAC address as the record to delete', async () => {
+    const holder = (name: string, lifecycle?: string) => ({ ...other({ spec: { lifecycle, interfaces: [{ name: 'x', macAddress: PORT.mac }] } }), metadata: { name, namespace: 'default', uid: `uid-${name}` } }) as Device;
+    stub({ devices: [device(), holder('srv-old', 'Retired')] });
+    await expect(run()).rejects.toThrow(A.takenRetired('srv-old'));
+    stub({ devices: [device(), holder('srv-old', 'Retired'), holder('srv-2')] });
+    await expect(run()).rejects.toThrow(A.taken('srv-2'));
+  });
+
   it('appends to the ports already there', () => {
     expect(portPatch(device({ spec: { interfaces: [{ name: 'a' }] } }), PORT)[2]).toEqual({ op: 'add', path: '/spec/interfaces/-', value: { name: 'NIC.1', macAddress: PORT.mac } });
   });

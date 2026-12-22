@@ -1013,6 +1013,7 @@ export const INSTALL_SETTINGS_WORDS = {
     sending: 'Adding…',
     added: (port: string) => `${port} is on the record.`,
     taken: (servers: string) => `Another device has this MAC address: ${servers}.`,
+    takenRetired: (servers: string) => `A retired device still has this MAC address: ${servers}. Delete its record first.`,
     unchecked: (why: string) => `Whether another device has this MAC address could not be checked. ${why}.`,
     denied: 'You can’t change device records.',
     permissionUnknown: 'Whether you may change device records could not be checked.',

@@ -1169,14 +1169,17 @@ allocation-only. **Install settings** sets, changes or clears both
   - **When it is refused.** The BMC is not confirmed as this server's or was
     not read lately, the record is full or managed by GitOps, the name is taken
     or too long, the MAC address cannot name one port, or another port or
-    Device has it, a retired one included. Admission compares ports within one Device
-    only, so the page reads every Device before the confirm and again before
-    the write. Two people adding one MAC address to two Devices at the same
-    moment can still both succeed.
+    Device has it. Admission compares ports within one Device only, so the page
+    reads every Device before the confirm and again before the write. Two
+    people adding one MAC address to two Devices at the same moment can still
+    both succeed. A retired Device counts too, and the page names the record to
+    delete: its release wipe may still boot by that address, and registration
+    refuses a second Device with the same serial number until the first is
+    deleted.
   - **The write** is one JSON patch that tests the UID and `resourceVersion`
     the confirm step read. That step reads the Device again when it opens,
-    because discovery updates the Device soon after a port is added. It needs `patch` on Devices, which the inventory editor and manager
-    roles have.
+    because discovery updates the Device soon after a port is added. It needs
+    `patch` on Devices, which the inventory editor and manager roles have.
   - **The NetBox importer** writes the same list, only for ports whose MAC
     address NetBox records. It applies without force and the list merges by
     name, so it keeps this entry. If NetBox later records the MAC address under

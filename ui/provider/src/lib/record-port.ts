@@ -82,7 +82,11 @@ const canAdd = (device: Device, port: UnrecordedPort) => unrecordedPorts(device)
 /** Whether the NetBox importer writes this Device, so it may later record the port itself. */
 export const imported = (device: Device) => !!device.metadata.labels?.[LABEL_IMPORT_SOURCE];
 
-/** The other Devices that have the MAC address, on their record or by their BMC. */
+/**
+ * The other Devices that have the MAC address, on their record or by their
+ * BMC. A Retired one counts: its release wipe may still network boot it by
+ * that address, and its record keeps a new one of the same server off sale.
+ */
 export function devicesWithMac(devices: Device[], device: Device, mac: string): Device[] {
   return devices.filter((other) => {
     if (other.metadata.name === device.metadata.name) return false;
@@ -102,7 +106,9 @@ export async function checkMacFree(device: Device, mac: string): Promise<true> {
     throw new PortCheckError(A.unchecked(readFailure(error).reason));
   });
   const taken = devicesWithMac(devices, device, mac);
-  if (taken.length) throw new PortCheckError(A.taken(taken.map(displayLabel).join(', ')));
+  const active = taken.filter((other) => other.spec.lifecycle !== 'Retired');
+  if (active.length) throw new PortCheckError(A.taken(active.map(displayLabel).join(', ')));
+  if (taken.length) throw new PortCheckError(A.takenRetired(taken.map(displayLabel).join(', ')));
   return true;
 }
 
