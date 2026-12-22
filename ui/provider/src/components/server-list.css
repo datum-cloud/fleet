@@ -6,8 +6,12 @@
 /* Pinning, in every Servers table mode (paged with or without the checkbox column, and grouped): the checkbox
    and the Server name stay on the left, and at wide widths Next step stays on the right, so the middle columns
    scroll and the name and the action never do. Cells are found by what they hold (data-pin, the checkbox), not by
-   position, as the checkbox column comes and goes and the grouped table builds its own. */
-.fleet-server-pins th:has([role="checkbox"]),.fleet-server-pins td:has([role="checkbox"]) { position:sticky; left:0; z-index:1; width:40px; min-width:40px; max-width:40px; background:var(--card); }
+   position, as the checkbox column comes and goes and the grouped table builds its own. The frame is a size
+   container, so Next step pins by the table's own width, not the viewport's (a sidebar narrows the table). The
+   checkbox rule repeats its class to outrank the 44vw phone rule for a table's first column
+   (physical-inventory.css), which ties with it otherwise. */
+.fleet-server-pins { container:fleet-servers / inline-size; }
+.fleet-server-pins.fleet-server-pins th:has([role="checkbox"]),.fleet-server-pins.fleet-server-pins td:has([role="checkbox"]) { position:sticky; left:0; z-index:1; width:40px; min-width:40px; max-width:40px; background:var(--card); }
 .fleet-server-pins th:has([data-pin="name"]),.fleet-server-pins td:has([data-pin="name"]) { position:sticky; left:0; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); }
 /* A planned slot's place after its name is cut to fit, so the pinned name never squeezes out the middle; the
    whole place is its tooltip. */
@@ -21,10 +25,15 @@
 .fleet-server-pins [data-slot="grouped-table-group-content"] { overflow:clip !important; }
 .fleet-server-pins:has(td [role="checkbox"]) th:has([data-pin="name"]),.fleet-server-pins:has(td [role="checkbox"]) td:has([data-pin="name"]) { left:40px; }
 .fleet-server-pins thead th:has([data-pin="name"]),.fleet-server-pins thead th:has([role="checkbox"]),.fleet-server-pins thead th:has([data-pin="next"]) { z-index:11; background:var(--table-header-background, var(--card)); }
-@media (min-width:481px) {
+/* Next step pins on the right only once the table is 900 px wide: narrower, a pinned name and a pinned action
+   would leave the middle columns a sliver. */
+@container fleet-servers (min-width:900px) {
   .fleet-server-pins th:has([data-pin="next"]),.fleet-server-pins td:has([data-pin="next"]) { position:sticky; right:0; z-index:1; background:var(--card); box-shadow:inset 1px 0 var(--border); }
-  /* Next step is pinned at the right edge, so the edge fade would cover it: the pinned column's border marks the edge. */
-  .fleet-server-pins[data-scroll-more]::after { display:none; }
+}
+/* The edge fade would cover a pinned Next step, whose border marks the edge instead. A table without Next step
+   (a site's page) keeps its fade. The fade is the frame's own ::after, which queries the frame itself. */
+@container fleet-servers (min-width:900px) {
+  .fleet-server-pins:has([data-pin="next"])[data-scroll-more]::after { display:none; }
 }
 /* Health: the badge, then the reason's word cut to the column; the full reason is the word's tooltip. */
 .fleet-health-cell { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-width:0; }

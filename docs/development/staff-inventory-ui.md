@@ -1846,14 +1846,18 @@ only while no server's facility is known and the servers span Locations. The
 row menu sits beside the name, so at phone width name, menu and stage come
 first, and the Customer column is headed Project. The checkbox (where the
 table has one) and the Server name are pinned on the left in the paged table,
-the grouped table and the site page's table. Above phone width Next step is
+the grouped table and the site page's table. Once the table itself is at
+least 900 px wide (whatever the window, so a sidebar counts), Next step is
 pinned on the right, so the middle columns scroll under it and the action
-stays in view. Operation, Customer and Offering collapse when no row has a
+stays in view; the edge fade is then dropped, as the pinned column's border
+marks the edge. A table without Next step, as on a site's page, keeps its
+fade. Operation, Customer and Offering collapse when no row has a
 value for them (Operation stays while custody cannot be read, as each row then
 says so). The set is worked out from every row the page holds, before search
 and filters, so typing in search never adds or removes a column. Health is the
 badge and the reason's short word, cut to the column, with the full reason as
-the word's tooltip. Next step stays on one line.
+the word's tooltip. In the paged table Next step stays on one line; the
+grouped table sizes its columns exactly, so a long next step wraps there.
 
 The Hardware column (`lib/server-hardware.ts`, `hardwareSummary`) says what the
 server is in one line, cut to the column with the full text in its tooltip,
@@ -1883,9 +1887,12 @@ With no offering, the Offering cell names the expected or matching profile
 instead, and says why in its tooltip.
 
 Hardware is also a facet and a Group by choice. The group is the hardware
-itself, whichever source supplied it: GPU count, the sorted GPU models and the
-height for a GPU server, and CPU sockets, memory and the height otherwise. A
-profile's GPU range and an exact count of the same model group together.
+itself, whichever source supplied it: GPU count, the sorted GPU models (or,
+when no model is known, the vendor) and the height for a GPU server, and CPU
+sockets, cores, memory and the height otherwise. A server with neither a GPU
+nor a CPU socket or core count known is under Hardware unknown. A profile's
+GPU floor and an exact count of the same model group together, while the row
+itself still reads the floor ("8+×"), marked as expected.
 Search matches the values only (profile name, each part, the model's part
 number and family), not the tooltip's wording. The Hardware model facet stays,
 as the Sites overview links to it.

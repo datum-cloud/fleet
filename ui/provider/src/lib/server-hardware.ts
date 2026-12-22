@@ -136,7 +136,7 @@ function countOf(count: { exact?: number; min?: number; max?: number }): { value
   return undefined;
 }
 
-interface GpuValue { part: HardwarePart; count: number; models: string[] }
+interface GpuValue { part: HardwarePart; count: number; models: string[]; vendor?: string }
 
 /** GPUs as one name: the model when they share one, the vendor's GPU, else "GPU". A slot name never names a GPU. */
 function gpuWhat(models: string[], vendor?: string): string {
@@ -150,13 +150,14 @@ function gpuValue(input: HardwareInput, declared: DeclaredHardware | undefined):
     const models = named ? [...new Set(gpus.map((gpu) => shortGpu(gpu.model!)))].sort() : [];
     const vendors = [...new Set(gpus.map((gpu) => gpu.vendor?.trim()).filter(Boolean))];
     const full = [...new Set(gpus.map((gpu) => gpu.model?.trim()).filter(Boolean))].sort();
-    return { count: gpus.length, models, part: { text: `${gpus.length}× ${gpuWhat(models, vendors.length === 1 ? vendors[0] : undefined)}`, source: input.adopted ? 'adopted' : 'reported', ...(full.length && { detail: full.join(', ') }) } };
+    const vendor = vendors.length === 1 ? vendors[0] : undefined;
+    return { count: gpus.length, models, ...(vendor && { vendor }), part: { text: `${gpus.length}× ${gpuWhat(models, vendor)}`, source: input.adopted ? 'adopted' : 'reported', ...(full.length && { detail: full.join(', ') }) } };
   }
   const wanted = input.expected?.spec?.gpus;
   const count = wanted && countOf(wanted.count);
   if (wanted && count && count.value > 0) {
     const models = [...new Set((wanted.models ?? []).map(shortGpu))].sort();
-    return { count: count.value, models, part: { text: `${count.text}× ${models.length > 1 ? models.join(' / ') : gpuWhat(models, wanted.vendor)}`, source: 'profile', ...(wanted.models?.length && { detail: wanted.models.join(' / ') }) } };
+    return { count: count.value, models, ...(wanted.vendor?.trim() && { vendor: wanted.vendor.trim() }), part: { text: `${count.text}× ${models.length > 1 ? models.join(' / ') : gpuWhat(models, wanted.vendor)}`, source: 'profile', ...(wanted.models?.length && { detail: wanted.models.join(' / ') }) } };
   }
   if (declared?.gpus) {
     const models = declared.gpus.model ? [shortGpu(declared.gpus.model)] : [];
@@ -165,7 +166,7 @@ function gpuValue(input: HardwareInput, declared: DeclaredHardware | undefined):
   return undefined;
 }
 
-interface CpuValue { parts: HardwarePart[]; sockets?: number }
+interface CpuValue { parts: HardwarePart[]; sockets?: number; cores?: number }
 
 /** CPU sockets, and cores; a GPU server keeps its cores off the line. */
 function cpuValue(input: HardwareInput, declared: DeclaredHardware | undefined, gpu: boolean): CpuValue {
@@ -182,13 +183,14 @@ function cpuValue(input: HardwareInput, declared: DeclaredHardware | undefined, 
     const extra = detail(observed);
     if (observed.sockets) parts.push({ text: `${observed.sockets}× CPU`, source: observed.source, ...(extra && { detail: extra }) });
     if (observed.cores) parts.push({ text: `${observed.cores} cores`, source: observed.source, ...(!observed.sockets && extra && { detail: extra }), ...(gpu && observed.sockets && { hidden: true as const }) });
-    return { parts, ...(observed.sockets && { sockets: observed.sockets }) };
+    return { parts, ...(observed.sockets && { sockets: observed.sockets }), ...(observed.cores && { cores: observed.cores }) };
   }
   const cores = input.expected?.spec?.cpu?.cores;
   const architecture = input.expected?.spec?.cpu?.architecture;
   const expected: HardwarePart | undefined = typeof cores === 'number' && cores > 0 ? { text: `${cores} cores`, source: 'profile', ...(architecture && { detail: architecture }) } : undefined;
-  if (declared?.cpuSockets) return { sockets: declared.cpuSockets, parts: [{ text: `${declared.cpuSockets}× CPU`, source: 'model' }, ...(expected ? [{ ...expected, ...(gpu && { hidden: true as const }) }] : [])] };
-  return { parts: expected ? [expected] : [] };
+  const known = expected ? { cores: cores as number } : {};
+  if (declared?.cpuSockets) return { sockets: declared.cpuSockets, ...known, parts: [{ text: `${declared.cpuSockets}× CPU`, source: 'model' }, ...(expected ? [{ ...expected, ...(gpu && { hidden: true as const }) }] : [])] };
+  return { parts: expected ? [expected] : [], ...known };
 }
 
 /** Installed memory as text and bytes; a GPU server keeps it off the line. */
@@ -247,12 +249,16 @@ export function hardwareSummary(input: HardwareInput): HardwareSummary {
     declared?.family && !familyLeads && `Family ${declared.family}`,
   ].filter(Boolean).join('\n');
   const search = [profile?.name, ...all.flatMap((part) => [part.text, part.detail]), model, declared?.family].filter(Boolean).join(' ');
-  // The group is the hardware value alone: GPU count, models and height for a GPU server; sockets, memory and height otherwise.
+  // The group is the hardware value alone: GPU count, models (else vendor) and height for a GPU server; sockets,
+  // cores, memory and height otherwise. A server with no GPU and no CPU known has no group, whatever else is known.
   const groupParts = gpu
-    ? [`${gpu.count}× ${gpu.models.length ? gpu.models.join(' / ') : 'GPU'}`, heightPart?.text]
-    : [cpu.sockets && `${cpu.sockets}× CPU`, memory?.text, heightPart?.text];
+    ? [`${gpu.count}× ${gpu.models.length ? gpu.models.join(' / ') : gpuWhat([], gpu.vendor)}`, heightPart?.text]
+    : [cpu.sockets && `${cpu.sockets}× CPU`, cpu.cores && `${cpu.cores} cores`, memory?.text, heightPart?.text];
   const shown = groupParts.filter((part): part is string => !!part);
-  const keyed = gpu || cpu.sockets || memory;
+  const keyed = gpu || cpu.sockets || cpu.cores;
+  const key = gpu
+    ? `gpu|${gpu.count}|${gpu.models.length ? gpu.models.join(',').toLowerCase() : `vendor:${gpu.vendor?.toLowerCase() ?? ''}`}|${height ?? ''}`
+    : `cpu|${cpu.sockets ?? ''}|${cpu.cores ?? ''}|${memory?.text ?? ''}|${height ?? ''}`;
   return {
     ...(profile && { profile }),
     parts,
@@ -261,6 +267,6 @@ export function hardwareSummary(input: HardwareInput): HardwareSummary {
     line,
     title,
     search,
-    ...(keyed && { group: { key: gpu ? `gpu|${gpu.count}|${gpu.models.join(',').toLowerCase()}|${height ?? ''}` : `cpu|${cpu.sockets ?? ''}|${memory?.text ?? ''}|${height ?? ''}`, label: shown.join(' · ') } }),
+    ...(keyed && { group: { key, label: shown.join(' · ') } }),
   };
 }

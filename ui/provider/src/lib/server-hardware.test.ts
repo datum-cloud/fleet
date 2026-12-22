@@ -210,6 +210,9 @@ describe('hardware groups', () => {
     const ranged = key({ expected: { name: 'gpu-any', spec: { ...gpuProfile, gpus: { count: { min: 8 }, models: ['NVIDIA B200'] } } }, height: 8 });
     expect(reported).toEqual({ key: 'gpu|8|b200|8', label: '8× B200 · 8U' });
     for (const other of [expected, declared, ranged]) expect(other).toEqual(reported);
+    // The row itself still reads the floor, marked as expected.
+    const rangedRow = hardwareSummary({ expected: { name: 'gpu-any', spec: { ...gpuProfile, gpus: { count: { min: 8 }, models: ['NVIDIA B200'] } } }, height: 8 });
+    expect(shown(rangedRow)[0]).toEqual(['8+× B200', 'profile']);
     // Memory and CPU are not part of a GPU server's group.
     expect(key({ reported: { gpus: eightB200, cpu: { sockets: 1 }, memory: { capacity: '1Ti' } }, height: 8 })).toEqual(reported);
     expect(key({ reported: { gpus: eightB200 }, height: 4 })?.key).not.toBe(reported!.key);
@@ -222,10 +225,29 @@ describe('hardware groups', () => {
     expect(other).toEqual(one);
   });
 
-  it('groups CPU servers by sockets, memory and height, whatever source gave them', () => {
+  it('groups unnamed GPUs by vendor, so one vendor never merges with another', () => {
+    const nvidia = key({ reported: { gpus: [{ name: 'GPU.Slot.0', vendor: 'NVIDIA' }, { name: 'GPU.Slot.1', vendor: 'NVIDIA' }] }, height: 2 });
+    const amd = key({ reported: { gpus: [{ name: 'GPU.Slot.0', vendor: 'AMD' }, { name: 'GPU.Slot.1', vendor: 'AMD' }] }, height: 2 });
+    expect(nvidia).toEqual({ key: 'gpu|2|vendor:nvidia|2', label: '2× NVIDIA GPU · 2U' });
+    expect(amd).toEqual({ key: 'gpu|2|vendor:amd|2', label: '2× AMD GPU · 2U' });
+    // A profile naming the vendor but no model groups with the reported vendor.
+    expect(key({ expected: { name: 'p', spec: { ...cpuProfile, gpus: { count: { exact: 2 }, vendor: 'NVIDIA' } } }, height: 2 })?.key).toBe(nvidia!.key);
+    expect(key({ reported: { gpus: [{ name: 'GPU.Slot.0' }, { name: 'GPU.Slot.1' }] }, height: 2 })).toEqual({ key: 'gpu|2|vendor:|2', label: '2× GPU · 2U' });
+  });
+
+  it('groups CPU servers by sockets, cores, memory and height, whatever source gave them', () => {
     const reported = key({ reported: { cpu: { sockets: 2, cores: 64 }, memory: { capacity: '512Gi' } }, height: 1 });
-    expect(reported).toEqual({ key: 'cpu|2|512 GiB|1', label: '2× CPU · 512 GiB · 1U' });
-    expect(key({ device: discovered({ sockets: 2, cores: 32 }, 512 * 1024), height: 1 })).toEqual(reported);
+    expect(reported).toEqual({ key: 'cpu|2|64|512 GiB|1', label: '2× CPU · 64 cores · 512 GiB · 1U' });
+    expect(key({ device: discovered({ sockets: 2, cores: 64 }, 512 * 1024), height: 1 })).toEqual(reported);
     expect(key({ type: type({ hardware: { cpuSockets: 2 } }), expected: { name: 'cpu-medium', spec: cpuProfile }, height: 1 })).toEqual(reported);
+    // Different cores, different group.
+    expect(key({ reported: { cpu: { sockets: 2, cores: 32 }, memory: { capacity: '512Gi' } }, height: 1 })?.key).not.toBe(reported!.key);
+    // Cores without sockets still name a CPU.
+    expect(key({ reported: { cpu: { cores: 64 }, memory: { capacity: '512Gi' } } })).toEqual({ key: 'cpu||64|512 GiB|', label: '64 cores · 512 GiB' });
+  });
+
+  it('puts a server with memory and height but no CPU or GPU known under no group', () => {
+    expect(key({ reported: { memory: { capacity: '512Gi' } }, height: 1 })).toBeUndefined();
+    expect(key({ device: discovered(undefined, 512 * 1024), height: 1 })).toBeUndefined();
   });
 });

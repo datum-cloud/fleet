@@ -2749,11 +2749,11 @@ describe('CapacityList names', () => {
       expect(fits).toHaveTextContent(`${PROFILES[0].name} (expected profile)`);
     });
 
-    it('groups by the hardware value alone: GPUs and height, or sockets, memory and height', async () => {
+    it('groups by the hardware value alone: GPUs and height, or sockets, cores, memory and height', async () => {
       respond({ models: [SERVER_MODEL, GPU_MODEL], extraDevices: [gpuServer] });
       mockResult({ data: [registered] });
       renderPage('/plugins/metal-datumapis-com?group=hardware');
-      await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((title) => title.textContent).sort()).toEqual(['2× CPU · 128 GiB', '8× B200 · 8U']));
+      await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((title) => title.textContent).sort()).toEqual(['2× CPU · 24 cores · 128 GiB', '8× B200 · 8U']));
     });
 
     it('finds a server by its GPU model, never by the tooltip\'s words about sources', async () => {
@@ -2826,6 +2826,11 @@ describe('CapacityList names', () => {
       // The stylesheet pins by those marks, whatever column they land in.
       const css = readFileSync('src/components/server-list.css', 'utf8');
       for (const rule of [/td:has\(\[role="checkbox"\]\)[^{]*\{[^}]*position:sticky; left:0/, /td:has\(\[data-pin="name"\]\)[^{]*\{[^}]*position:sticky; left:0/, /td:has\(\[data-pin="next"\]\)[^{]*\{[^}]*position:sticky; right:0/]) expect(css).toMatch(rule);
+      // Next step pins only once the table frame itself is wide enough, and only a table with Next step loses its edge fade.
+      expect(css).toMatch(/@container fleet-servers \(min-width:900px\) \{\s*\.fleet-server-pins th:has\(\[data-pin="next"\]\)/);
+      expect(css).not.toMatch(/@media[^{]*\{\s*[^}]*data-pin="next"/);
+      expect(css).toMatch(/\.fleet-server-pins:has\(\[data-pin="next"\]\)\[data-scroll-more\]::after \{ display:none; \}/);
+      expect(css).not.toMatch(/\.fleet-server-pins\[data-scroll-more\]::after/);
     });
   });
 });
