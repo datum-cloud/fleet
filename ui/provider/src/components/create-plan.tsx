@@ -97,7 +97,7 @@ export function CreatePlan({ target, label, device, facts, offer, caller, busy, 
         <FactRows rows={[
           { label: P.applies, value: P.onlyThis },
           ...(shown.supersedes.length ? [{ label: P.replaces, value: <span className="break-all">{shown.supersedes.join(', ')}</span> }] : []),
-          { label: P.image, value: <span className="break-all font-mono text-xs">{shown.digest}</span> },
+          { label: P.image, value: <>{P.current}<span className="block break-all font-mono text-xs">{shown.digest}</span></> },
         ]} />
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">

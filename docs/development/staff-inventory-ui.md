@@ -1293,7 +1293,12 @@ confirmation. `components/create-plan.tsx` is the form,
   `ServerStatus.status.burnInImageDigest`; see
   [server status](server-status.md). A manager or site from before that field
   reports none. Without one, or without a current summary, the button is
-  disabled and says why.
+  disabled and says why. The form calls it the site's current image and shows
+  the digest, because the image has no version of its own: its build is
+  reproducible, and one burn-in image can ship in several releases. Each site
+  image's labels name its burn-in digest, but the page has no way to look a
+  digest up. Once the site moves to another image, a plan still runs the one it
+  pins while the boot endpoint carries it.
 - **The values** come from discovery: cores, memory, the disks that inspection
   counts, and network interfaces. Cores and memory must match exactly what
   inspection adds up, and discovery reads the BMC's own totals, which some BMCs
@@ -1313,7 +1318,8 @@ confirmation. `components/create-plan.tsx` is the form,
   once leaves two current plans, and the dialog then offers a plan that
   replaces both.
 - **No second approval.** One person can create the plan and then qualify the
-  server, as with the command-line tool.
+  server, as with the command-line tool. Fleet requires no separate approval of
+  a plan ([#300](https://github.com/datum-cloud/fleet/pull/300)).
 - **Permission.** Creating `devicecommissioningplans`, which
   `fleet.datumapis.com-device-commissioning-plan-author` grants.
 

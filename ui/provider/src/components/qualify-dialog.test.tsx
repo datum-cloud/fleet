@@ -225,6 +225,7 @@ describe('Create plan', () => {
     await openWhenOffered();
     // Nothing has inspected this server, so staff choose the architecture before they can confirm.
     expect(confirm()).toBeDisabled();
+    expect(screen.getByTestId('fleet-plugin-create-plan')).toHaveTextContent(`${P.current}${DIGEST}`);
     await chooseArchitecture();
     expect(create()).toBeDisabled();
     fireEvent.click(confirm());

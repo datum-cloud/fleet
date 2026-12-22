@@ -1268,6 +1268,8 @@ export const PLAN_WORDS = {
   onlyThis: 'This server only',
   replaces: 'Replaces',
   image: 'Burn-in image',
+  /** The image has no version of its own, only its digest. */
+  current: 'The site’s current image',
   fields: { architecture: 'Architecture', cores: 'Cores', memory: 'Memory', disks: 'Disks, at least', minDisk: 'Smallest disk', interfaces: 'Network interfaces, at least', minutes: 'Burn-in, minutes' },
   hints: { memory: 'Must match exactly, such as 512Gi.', cores: 'Must match exactly.' },
   /** An earlier inspection filled the value in, and the BMC's own total is another. */
