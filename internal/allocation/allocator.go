@@ -247,7 +247,17 @@ type Allocator struct {
 	// declares, the same declaration the coordinator admits against. Each
 	// installation records the method selected from it.
 	Sites custody.Sites
+	// Machines reads a Machine live from its consumer's API. A recovery of
+	// a server whose custody was lost asks it whether the release was
+	// asked for. Nil reads nothing, so such a recovery is accepted only for
+	// a project that departed or a reservation that was reclaimed.
+	Machines MachineReleases
 }
+
+// MachineReleases reports, from a live read of the consumer's API, whether
+// the Machine asks for its release: it is being deleted, or its name holds
+// no object or one of another UID. An error means the read could not tell.
+type MachineReleases func(ctx context.Context, machine Machine) (bool, error)
 
 // ErrNoReportAddress means the site has no address source that claims a
 // Machine's address without a boot attachment, so a virtual media install
@@ -431,8 +441,8 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		}
 	}
 	uid := types.UID(allocation.Labels[fleetv1.LabelDeviceUID])
-	var free *ops.DeviceCustody
-	took := func(before *ops.DeviceCustody) { free = before }
+	claimed := false
+	took := func() { claimed = true }
 	var err error
 	// An adopted server is claimed with no clean handoff: its disks hold
 	// its own consumer's workload, not another tenant's.
@@ -451,11 +461,11 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 	}
 	switch {
 	case err == nil:
-		err := a.activate(ctx, allocation, free)
+		err := a.activate(ctx, allocation, claimed)
 		return err == nil, err
 	case !errors.Is(err, custody.ErrUnavailable):
-		if free != nil {
-			err = errors.Join(err, a.Custody.Unclaim(ctx, free, allocation.Name))
+		if claimed {
+			err = errors.Join(err, a.Custody.Unclaim(ctx, allocation.Spec.DeviceRef.Name, allocation.Name))
 		}
 		return false, err
 	case allocation.Status.Phase == fleetv1.AllocationActive:
@@ -482,10 +492,11 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 // allocation stays: a withdrawn allocation is deleted too, while its Machine is
 // live. ReleaseMachine returns it once the Machine is not.
 //
-// free is custody as the claim found it, or nil when the allocation already
-// held the Device.
-func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAllocation, free *ops.DeviceCustody) error {
-	if free == nil && allocation.Status.Phase == fleetv1.AllocationActive {
+// claimed is set when this pass took the Device, and unset when the allocation
+// already held it. Unclaim decides from custody alone whether the undo is safe,
+// so a pass that only found the claim undoes it too.
+func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAllocation, claimed bool) error {
+	if !claimed && allocation.Status.Phase == fleetv1.AllocationActive {
 		return nil
 	}
 	var err error
@@ -497,10 +508,8 @@ func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAll
 		}
 		released := current.Status.Phase == fleetv1.AllocationReleased
 		if err != nil || released || current.Spec.DeviceRef.Name != allocation.Spec.DeviceRef.Name {
-			if free != nil {
-				if err := a.Custody.Unclaim(ctx, free, allocation.Name); err != nil {
-					return err
-				}
+			if err := a.Custody.Unclaim(ctx, allocation.Spec.DeviceRef.Name, allocation.Name); err != nil {
+				return err
 			}
 			if released {
 				if err := a.releaseQuota(ctx, allocation, Owner(allocation)); err != nil {
@@ -512,7 +521,7 @@ func (a *Allocator) activate(ctx context.Context, allocation *fleetv1.MachineAll
 		if current.Status.Phase == fleetv1.AllocationReleasing {
 			return ErrReleased
 		}
-		if current.Status.Phase != fleetv1.AllocationActive && (free == nil || current.UID != allocation.UID) {
+		if current.Status.Phase != fleetv1.AllocationActive && (!claimed || current.UID != allocation.UID) {
 			if err := a.Custody.TakeOver(ctx, current.Spec.DeviceRef.Name, current.Name, current.UID); err != nil {
 				return err
 			}
@@ -1219,35 +1228,87 @@ func absentAPI(err error) bool {
 	return apiMeta.IsNoMatchError(err)
 }
 
+// claimRecord is where a requester records the boot claims it makes for its
+// operations, so each release is verified from the record even after the claim
+// and the operation are gone: an allocation's status, or, for a recovery's
+// wipes, the recovery's.
+type claimRecord interface {
+	// owner is the allocation the claims are labelled with.
+	owner() string
+	// device is the Device the operations run on.
+	device() string
+	records() []fleetv1.BootClaimRecord
+	// save stores records on the object as last read, and keeps the stored
+	// object.
+	save(ctx context.Context, records []fleetv1.BootClaimRecord) error
+	// reread reads the stored object again.
+	reread(ctx context.Context) error
+	// owns reports whether the operation is the requester's own, so that only
+	// its own claims are released through this record.
+	owns(kind, operation string) bool
+}
+
+// allocationRecord records boot claims in the allocation's status, with the
+// Metal provider's client.
+type allocationRecord struct {
+	a          *Allocator
+	allocation *fleetv1.MachineAllocation
+}
+
+func (r allocationRecord) owner() string                      { return r.allocation.Name }
+func (r allocationRecord) device() string                     { return r.allocation.Spec.DeviceRef.Name }
+func (r allocationRecord) records() []fleetv1.BootClaimRecord { return r.allocation.Status.BootClaims }
+func (r allocationRecord) owns(string, string) bool           { return true }
+
+func (r allocationRecord) save(ctx context.Context, records []fleetv1.BootClaimRecord) error {
+	r.allocation.Status.BootClaims = records
+	return r.a.Provider.Status().Update(ctx, r.allocation)
+}
+
+func (r allocationRecord) reread(ctx context.Context) error {
+	stored := &fleetv1.MachineAllocation{}
+	if err := r.a.Provider.Get(ctx, client.ObjectKeyFromObject(r.allocation), stored); err != nil {
+		return err
+	}
+	*r.allocation = *stored.DeepCopyObject().(*fleetv1.MachineAllocation)
+	return nil
+}
+
 // recordBootClaim records, in the allocation's status, the boot claim the
-// requester is about to make for an operation, so its release is verified
-// from the record even after the claim and the operation are gone. Only a
-// source whose address can outlive its claim needs the record; IPAM's
-// claims are verified from the claims that remain, as before.
+// requester is about to make for an operation.
 func (a *Allocator) recordBootClaim(ctx context.Context, allocation *fleetv1.MachineAllocation, source bootaddress.Source, kind, operation string) error {
+	return a.recordClaim(ctx, allocationRecord{a, allocation}, source, kind, operation)
+}
+
+// recordClaim records the boot claim the requester is about to make for an
+// operation, so its release is verified from the record even after the claim
+// and the operation are gone. Only a source whose address can outlive its
+// claim needs the record; IPAM's claims are verified from the claims that
+// remain, as before.
+func (a *Allocator) recordClaim(ctx context.Context, record claimRecord, source bootaddress.Source, kind, operation string) error {
 	if _, ok := source.(bootaddress.Lingering); !ok {
 		return nil
 	}
 	claimKind := source.ClaimKind()
-	record := fleetv1.BootClaimRecord{OperationKind: kind, Operation: operation,
+	entry := fleetv1.BootClaimRecord{OperationKind: kind, Operation: operation,
 		Claim: fleetv1.TypedReference{APIGroup: claimKind.Group, Kind: claimKind.Kind, Name: bootaddress.ClaimName(operation)}}
-	if slices.Contains(allocation.Status.BootClaims, record) {
+	records := record.records()
+	if slices.Contains(records, entry) {
 		return nil
 	}
 	// A full record fails closed: no entry is ever dropped or overwritten
 	// before its release is verified.
-	if len(allocation.Status.BootClaims) >= MaxBootClaims {
-		return fmt.Errorf("%w: %d recorded", ErrBootClaimsFull, len(allocation.Status.BootClaims))
+	if len(records) >= MaxBootClaims {
+		return fmt.Errorf("%w: %d recorded", ErrBootClaimsFull, len(records))
 	}
-	allocation.Status.BootClaims = append(allocation.Status.BootClaims, record)
-	return a.Provider.Status().Update(ctx, allocation)
+	return record.save(ctx, append(slices.Clone(records), entry))
 }
 
 // recordedBootClaims returns the operations of one kind whose recorded boot
 // claim is of the claim kind.
-func recordedBootClaims(allocation *fleetv1.MachineAllocation, kind string, claimKind schema.GroupKind) []string {
+func recordedBootClaims(records []fleetv1.BootClaimRecord, kind string, claimKind schema.GroupKind) []string {
 	var operations []string
-	for _, record := range allocation.Status.BootClaims {
+	for _, record := range records {
 		if record.OperationKind == kind && (schema.GroupKind{Group: record.Claim.APIGroup, Kind: record.Claim.Kind}) == claimKind {
 			operations = append(operations, record.Operation)
 		}
@@ -1260,34 +1321,39 @@ func recordedBootClaims(allocation *fleetv1.MachineAllocation, kind string, clai
 // the operation exists. No address is claimed until the boot NIC is on the
 // boot network. It returns nil when the site's DHCP is not synchronized.
 func (a *Allocator) bootNetwork(ctx context.Context, source bootaddress.Source, allocation *fleetv1.MachineAllocation, kind, operation string) (*ops.BootNetworkInput, error) {
+	return a.claimBootNetwork(ctx, source, allocationRecord{a, allocation}, allocation, kind, operation)
+}
+
+// claimBootNetwork is bootNetwork with the record the claim is kept in. view
+// is the allocation the operation's authority names, as the boot NIC's
+// source reads it: its name, Device, boot interface and Device incarnation.
+func (a *Allocator) claimBootNetwork(ctx context.Context, source bootaddress.Source, record claimRecord, view *fleetv1.MachineAllocation, kind, operation string) (*ops.BootNetworkInput, error) {
 	if source == nil {
 		return nil, nil
 	}
 	if _, moves := source.(attaches); moves {
-		if err := a.mayAttach(ctx, allocation, kind, operation); err != nil {
+		if err := a.mayAttach(ctx, view, kind, operation); err != nil {
 			return nil, err
 		}
 	}
-	if err := a.recordBootClaim(ctx, allocation, source, kind, operation); err != nil {
+	if err := a.recordClaim(ctx, record, source, kind, operation); err != nil {
 		return nil, err
 	}
-	if err := source.Attach(ctx, allocation, operation); err != nil {
+	if err := source.Attach(ctx, view, operation); err != nil {
 		return nil, err
 	}
 	// A release pass may have found no claim and cleared the record while
 	// the claim was being made, so the record is written again from the
-	// stored allocation before any address is handed out.
+	// stored object before any address is handed out.
 	if _, ok := source.(bootaddress.Lingering); ok {
-		stored := &fleetv1.MachineAllocation{}
-		if err := a.Provider.Get(ctx, client.ObjectKeyFromObject(allocation), stored); err != nil {
+		if err := record.reread(ctx); err != nil {
 			return nil, err
 		}
-		if err := a.recordBootClaim(ctx, stored, source, kind, operation); err != nil {
+		if err := a.recordClaim(ctx, record, source, kind, operation); err != nil {
 			return nil, err
 		}
-		*allocation = *stored.DeepCopyObject().(*fleetv1.MachineAllocation)
 	}
-	return source.Claim(ctx, allocation.Name, operation)
+	return source.Claim(ctx, view.Name, operation)
 }
 
 // ErrBootNICBusy means custody does not yet let this operation move the

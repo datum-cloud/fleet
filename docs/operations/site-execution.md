@@ -959,10 +959,10 @@ namespace that holds the servers:
    kubectl get machineallocations -o custom-columns='NAME:.metadata.name,SERVER:.spec.deviceRef.name,PHASE:.status.phase,WHY:.status.conditions[?(@.type=="Cleaning")].message'
    ```
 
-3. Who custody says holds the server:
+3. Who custody says holds the server, and its fence:
 
    ```sh
-   kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{"\n"}'
+   kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{" fence "}{.spec.fence}{"\n"}'
    ```
 
 Each needs a role in the provider project:
@@ -971,30 +971,129 @@ Each needs a role in the provider project:
 | --- | --- |
 | `serverstatuses` | `fleet.datumapis.com-server-status-viewer` |
 | `machineallocations` | `metal.datumapis.com-provider`. It can also change capacities and offerings; no staff role only reads allocations |
-| `devicecustodies`, `devicewipes` | `fleet.datumapis.com-device-operations-viewer` |
+| `devicecustodies`, `devicewipes`, `devicereleaserecoveries` | `fleet.datumapis.com-device-operations-viewer` |
 | `devices` | `fleet.datumapis.com-inventory-viewer` |
 
 Never edit custody or an allocation's status to free a server. That can hand
-one customer's disks to another.
+one customer's disks to another. Where the table says to recover the server,
+create a [recovery](#recovering-a-stranded-server) instead.
 
 | Reason | Meaning | Command | What staff can do today |
 | --- | --- | --- | --- |
-| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
-| `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server) |
+| `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what kept the evidence short, then [recover it](#recovering-a-stranded-server) |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
 | `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
 | `DriveMissing` | The ten minutes are over and the drive is still missing. Fleet now makes wipes, which fail | 2, then `kubectl get device <server> -o yaml` | Put the same drive back before the third wipe fails. After that the reason is `WipeFailed` |
 | `DriveUncovered` | The same, for a drive that no method covers | 2 | Correct the drive, or what discovery reads from it, in the same time |
 | `NoDriveToWipe` | The plan covers no drive | 2 | Check the drives. The release goes on once discovery reports one |
-| `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted: keep it out of use |
+| `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted, or its project departed: [recover it](#recovering-a-stranded-server) |
 | `DeviceRecreated` | The Device was recorded again during the release | 2 | Keep it out of use. Do not delete a Device that is held |
-| `HolderEnded` | Custody names an allocation that is over, so no release is running | 3 | Keep it held. Fleet cannot free it yet |
+| `HolderEnded` | Custody names an allocation that is over, so no release is running | 3 | When the next step is empty, wait: nothing ran since the claim, and Fleet gives the server back by itself. Otherwise [recover it](#recovering-a-stranded-server) |
 | `StillAllocated` | Custody has no holder, and an allocation that has not ended names the server | 2 and 3 | Wait, because this normally passes. If it lasts, keep the server out of use |
 | `CleaningStopped` | A release stopped for a reason that this version of the status does not know | 2 | Read the message. Keep the server held |
-| `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it |
+| `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it. Or [recover it](#recovering-a-stranded-server): its allocation is then Released and its quota returned |
 | `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
 | `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
+| `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
+| `RecoveryFailed` | The last staff recovery of the server failed | 1, then the recovery | Read its reason and message, fix the cause, and create a new recovery |
+
+#### Recovering a stranded server
+
+A `DeviceReleaseRecovery` asks the release controller to wipe a stranded
+server and finish its release. It is a staff request with a reason; custody
+never admits it as an operation. The release controller decides it from live
+reads, records what it accepted in the recovery's status before it changes
+anything, and then:
+
+1. moves custody to a release of the allocation that the recovery holds;
+2. lets the allocation's release close its other gates, so the server leaves
+   the customer's networks first;
+3. wipes the server with up to three wipes of its own, named
+   `<recovery>-wipe-<step>`, each planned from the cleaning policy and drives
+   it accepted. While the recovery holds the server, only its own proven wipe
+   closes the Cleaning gate;
+4. lets the release finish: the allocation becomes Released, its quota is
+   returned, and custody returns the server to no holder.
+
+It recovers a server whose release stopped with `WipeFailed` or
+`WipeUnproven`, one held for an allocation that is over (`HolderEnded`), one
+whose custody was lost while its Machine was being deleted or its project
+departed (`CustodyLost`), and one whose project is gone or is no longer a
+customer (`NotACustomer`). For lost custody the release controller reads the
+Machine from the project itself; while it cannot, the recovery waits. A project departed when it is gone, or when two
+reads of the customers at least 30 seconds apart did not name it. A recovery
+also takes over a server that an earlier, failed recovery still holds.
+
+It refuses, and changes nothing, when:
+
+| Reason | Why |
+| --- | --- |
+| `HolderChanged` | Custody's holder, fence or allocation is not what the recovery expects. Read custody again and create a new recovery |
+| `SystemUUIDMismatch`, `DeviceIdentityMismatch`, `AllocationMismatch` | The recovery names another server or allocation than custody does |
+| `CreatorNotPermitted` | The creator is a Fleet identity. Only staff recover a server |
+| `HeldByCustomer`, `ReleaseNotRequested` | A customer's live Machine still uses the server |
+| `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
+| `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
+| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
+| `Expired` | The release controller did not accept it within five minutes |
+
+A recovery does not cover a server bound allocation-only: no wipe can clean
+it. Nor does it remove the finalizer of a Machine in a project that is still a
+customer.
+
+To recover a server, read custody with step 3 and the allocation with step 2,
+then create the recovery in the provider project's device namespace. The
+`expectedHolder` and `expectedFence` are custody's as you read them; the fence
+only rises, so a server that changed hands since is refused. The
+`fleet.datumapis.com/device-uid` label is the Device's UID. The example uses
+synthetic values:
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceReleaseRecovery
+metadata:
+  name: node7-recovery-1
+  namespace: fleet-provider
+  labels:
+    fleet.datumapis.com/device-uid: 00000000-0000-4000-8000-000000000007
+spec:
+  creator:
+    username: alice@example.com
+  deviceRef:
+    name: node7
+  authority:
+    serviceRequest:
+      reason: Every release wipe failed on a drive that was replaced
+  expectedSystemUUID: 00000000-0000-4000-8000-0000000000a7
+  allocationRef:
+    name: alloc-0123456789abcdef
+  expectedHolder: Release
+  expectedFence: 12
+```
+
+Then watch it:
+
+```sh
+kubectl get devicereleaserecovery node7-recovery-1 -o custom-columns='PHASE:.status.phase,REASON:.status.reason,MESSAGE:.status.message,WIPES:.status.wipes[*].name'
+```
+
+It goes `Pending`, `Accepted`, `Wiping`, `Releasing` and ends `Succeeded`,
+`Failed` or `Cancelled`. A `Pending` recovery with the reason `Undecided` waits
+for a second read of the customers. A failed recovery that still holds the
+server keeps it out of use; create a new one once its cause is fixed.
+
+Creating a recovery needs the `fleet.datumapis.com-device-release-recovery-operator`
+role, which also reads custody and operations. The creator webhook requires
+`spec.creator` to be the caller, and the spec cannot change once created.
+
+**Claims made before this version.** A claim that lands after its allocation's
+release ended is now undone by itself, once the allocation is Released or
+deleted, when custody shows nothing ran since the claim. A claim made before
+this version records no claim fence, so custody cannot show that. Such a
+server stays `HolderEnded`, and needs a recovery.
 
 ### Commissioning at a hardware cell
 

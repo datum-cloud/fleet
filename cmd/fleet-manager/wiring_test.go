@@ -53,7 +53,7 @@ func TestTheStatusAsksForAWipeWhereTheAllocatorDoes(t *testing.T) {
 	} {
 		flags := &managerFlags{syntheticStaging: test.synthetic, physicalLifecycle: test.lifecycle, syntheticDeviceNamespace: "default", syntheticProviderURL: server.URL,
 			syntheticEnrollmentFile: enrollment, syntheticTokenFile: token, syntheticCoordinatorCertDir: certs, syntheticReleaseCertDir: certs, syntheticProjectorCertDir: certs}
-		allocator, loop, _, err := providerCustody(context.Background(), runtime.NewScheme(), &rest.Config{Host: server.URL}, flags, nil,
+		allocator, loop, _, _, err := providerCustody(context.Background(), runtime.NewScheme(), &rest.Config{Host: server.URL}, flags, nil,
 			func(context.Context) (map[string]bool, error) { return map[string]bool{"project-a": true}, nil })
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

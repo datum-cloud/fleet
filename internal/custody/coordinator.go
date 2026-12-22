@@ -156,6 +156,9 @@ func (c *Coordinator) config() Config { return c.Config.withDefaults() }
 // SkewMargin is how far apart the coordinator allows two clocks to be.
 func (c *Coordinator) SkewMargin() time.Duration { return c.config().SkewMargin }
 
+// StaffExpiry is how long a staff request may wait to be admitted or accepted.
+func (c *Coordinator) StaffExpiry() time.Duration { return c.config().StaffExpiry }
+
 // Outcome reports what one reconcile did.
 type Outcome struct {
 	// Changed is set when the reconcile wrote anything. Call again.

@@ -38,8 +38,9 @@ runs in the custody loop (`internal/delivery.Loop`) right after the capacity
 projector, so each pass reads the `Prepared`, `Healthy` and `Available`
 conditions that pass just wrote. It uses the capacity projector's identity, so
 an environment binds nothing new: the `fleet.datumapis.com-capacity-projector`
-role now also reads DeviceTypes (for `IsServer`) and writes ServerStatus (it
-already reads MachineAllocations). No other role
+role now also reads DeviceTypes (for `IsServer`), lists and watches
+DeviceReleaseRecoveries, and writes ServerStatus (it already reads
+MachineAllocations). No other role
 holds a write verb (pinned by
 `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`).
 
@@ -49,8 +50,9 @@ acceptance runs do not run it.
 
 Each pass:
 
-1. Lists Devices, DeviceTypes, MachineCapacities, DeviceCustodies and MachineAllocations
-   once. A list that fails fails the pass: a summary is never derived from a
+1. Lists Devices, DeviceTypes, MachineCapacities, DeviceCustodies,
+   MachineAllocations and DeviceReleaseRecoveries once. A cluster that does not
+   serve recoveries yet has none. A list that fails fails the pass: a summary is never derived from a
    partial read.
 2. Builds the set of servers: every Device for which `inventory.IsServer`
    holds (its own `spec.function`, else its DeviceType's class, which the pass
@@ -173,11 +175,25 @@ two states counts in both.
 | `NoDriveToWipe` | `no_drive_to_wipe` | The plan covers no drive |
 | `CustodyLost` | `custody_lost` | An `Active` allocation names the server, and custody does not |
 | `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
-| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The undo of a late claim failed. The stage is Releasing, because nobody uses the server |
+| `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The stage is Releasing, because nobody uses the server. When custody shows nothing ran since the claim, Fleet undoes it by itself and the summary has no next step; otherwise the next step is a recovery |
 | `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
 | `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
 | `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
+| `Recovering` | `recovering` | A staff `DeviceReleaseRecovery` of the server has not ended. It comes first, with the step to watch it, and health is OK while it runs |
+| `RecoveryFailed` | `recovery_failed` | The latest staff recovery failed, and the server is still out of use or the recovery still holds it. It comes after the other reasons |
+
+The next step of `WipeFailed`, `WipeUnproven`, a `CustodyLost` whose release
+was asked for, `HolderEnded` and `NotACustomer` is to create a
+`DeviceReleaseRecovery`, unless the recovery would be refused. For an
+allocation bound allocation-only, which no wipe cleans, the step is to keep
+the server out of use, and `NotACustomer` asks only for the project back.
+When the allocation is gone, a capacity that names no cleaning policy, or one
+that does not exist, asks for the policy first. Whether a capacity is bound
+allocation-only is the site's configuration, which the projector does not
+read, so for an allocation that is gone the step says the recovery does not
+cover such a server. An allocation that a recovery took is not reported
+`NotACustomer`: the recovery releases it without the project.
 
 For what staff can do, see [a server that stays out of
 use](../operations/site-execution.md#a-server-that-stays-out-of-use). The
@@ -217,8 +233,8 @@ themselves. Alert on the states that staff can fix, and only track the others:
   for: 5m
 ```
 
-The second alert stays on while such a server exists, because Fleet has no fix
-for those states yet. Send it where work is tracked, not to on-call. Of its
+The second alert stays on while such a server exists. Most of its states need a
+staff recovery, and `wipe_proof_ended` and `wipe_required` have no fix yet. Send it where work is tracked, not to on-call. Of its
 states, `custody_lost` and `holder_ended` can clear by themselves.
 
 A pass that fails to read the servers leaves the gauge at its last values. The

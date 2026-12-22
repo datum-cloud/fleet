@@ -344,7 +344,11 @@ func DeviceWipeKind() Kind {
 		},
 		Naming: DeterministicName,
 		Name: func(operation ops.Operation) string {
-			return WipeName(allocationName(operation), operation.(*ops.DeviceWipe).Spec.Step)
+			wipe := operation.(*ops.DeviceWipe)
+			if recovery := wipe.Spec.Recovery; recovery != nil {
+				return WipeName(recovery.Name, wipe.Spec.Step)
+			}
+			return WipeName(allocationName(operation), wipe.Spec.Step)
 		},
 		Deadline:      WipeDeadline,
 		DeadlineFor:   wipeDeadline,
@@ -366,7 +370,7 @@ func DeviceWipeKind() Kind {
 			return checkWipeTime(wipe)
 		},
 		SnapshotExtra: wipeSnapshot,
-		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
+		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonRecoveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
 		Evidence:      StrictEvidence(wipeEvidenceLimit, validateWipeEvidence),
 		// A wipe's success frees its server for the next holder, so it
 		// counts only with proof for each drive the wipe was admitted to
@@ -415,6 +419,9 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	if reference == nil {
 		return refuse(ReasonPlanMismatch, "a wipe names no allocation")
 	}
+	if wipe.Spec.Recovery != nil {
+		return checkRecoveryWipe(ctx, admission)
+	}
 	allocation := &metal.MachineAllocation{}
 	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: reference.Name}, allocation); err != nil {
 		return refuse(ReasonPlanMismatch, "the wipe's allocation cannot be read: %v", err)
@@ -429,6 +436,51 @@ func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	}
 	if wipe.Spec.Policy != pin.CleaningPolicyReference || wipe.Spec.Assurance != pin.Spec.Assurance || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
 		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its allocation and current discovery give")
+	}
+	return nil
+}
+
+// ReasonRecoveryMismatch means a recovery's wipe is not for the recovery that
+// holds the Device, or that recovery recorded no acceptance to plan it from.
+const ReasonRecoveryMismatch = "RecoveryMismatch"
+
+// checkRecoveryWipe admits a DeviceReleaseRecovery's wipe only while that
+// recovery holds the Device, and only if its plan is exactly what the shared
+// planner makes from the cleaning policy, manifest and boot interface the
+// recovery accepted and the drives discovery reports now. The recovery's
+// allocation may be deleted, so nothing is read from it.
+func checkRecoveryWipe(ctx context.Context, admission *Admission) *Refusal {
+	wipe := admission.Operation.(*ops.DeviceWipe)
+	name := wipe.Spec.Recovery.Name
+	if held := admission.Custody.Spec.Holder.Recovery; held == nil || held.Name != name {
+		return refuse(ReasonRecoveryMismatch, "recovery %s does not hold the Device", quoteBounded(name))
+	}
+	recovery := &ops.DeviceReleaseRecovery{}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: name}, recovery); apierrors.IsNotFound(err) {
+		return refuse(ReasonRecoveryMismatch, "recovery %s does not exist", quoteBounded(name))
+	} else if err != nil {
+		return undecided(ReasonRecoveryMismatch, "waiting: recovery %s could not be read: %v", quoteBounded(name), err)
+	}
+	accepted := recovery.Status.Acceptance
+	if accepted == nil {
+		return refuse(ReasonRecoveryMismatch, "recovery %s recorded no acceptance", quoteBounded(name))
+	}
+	if digest, err := SpecDigest(recovery.Spec); err != nil || digest != accepted.InputDigest {
+		return refuse(ReasonRecoveryMismatch, "recovery %s changed since it was accepted", quoteBounded(name))
+	}
+	if recovery.Spec.AllocationRef.Name != wipe.Spec.Authority.AllocationRef.Name || recovery.Spec.DeviceRef != wipe.Spec.DeviceRef || recovery.Labels[ops.LabelDeviceUID] != wipe.Labels[ops.LabelDeviceUID] {
+		return refuse(ReasonRecoveryMismatch, "the wipe is for another allocation or Device than recovery %s", quoteBounded(name))
+	}
+	if refusal := storageUnread(admission.Device, ReasonPlanMismatch); refusal != nil {
+		return refusal
+	}
+	pin := accepted.Pin
+	plan, err := cleaning.Plan(pin.CleaningPolicy.Spec, pin.Drives, cleaning.StorageOf(admission.Device), nil)
+	if err != nil {
+		return refuse(ReasonPlanMismatch, "the wipe cannot be planned: %v", err)
+	}
+	if wipe.Spec.Policy != pin.CleaningPolicy.CleaningPolicyReference || wipe.Spec.Assurance != pin.CleaningPolicy.Spec.Assurance || wipe.Spec.BootInterface != pin.BootInterface || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
+		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its recovery and current discovery give")
 	}
 	return nil
 }

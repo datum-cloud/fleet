@@ -21,3 +21,4 @@ resources:
   - asset-note-viewer.yaml
   - asset-note-author.yaml
   - asset-note-admin.yaml
+  - device-release-recovery-operator.yaml

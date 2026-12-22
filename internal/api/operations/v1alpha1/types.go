@@ -7,6 +7,11 @@
 // coordinator is the only writer of operation status. Requesters write an
 // operation's spec once, at create; it is immutable afterwards.
 //
+// DeviceReleaseRecovery is a request, not an operation, as an AssetNote is a
+// record: custody never admits it. The release controller consumes it and is
+// the only writer of its status; every custody change it makes goes through
+// the coordinator.
+//
 // Nothing here sends anything to a BMC. These kinds live only in the provider
 // project and are never served to consumer projects.
 package v1alpha1
@@ -147,6 +152,14 @@ type Holder struct {
 	Type          HolderType      `json:"type"`
 	AllocationRef *LocalReference `json:"allocationRef,omitempty"`
 	OpenGates     []ReleaseGate   `json:"openGates,omitempty"`
+	// Recovery is set only on a Release holder that a DeviceReleaseRecovery
+	// took. Only that recovery closes the Cleaning gate.
+	Recovery *LocalReference `json:"recovery,omitempty"`
+	// ClaimFence is custody's fence when the claim took the Device, set only
+	// on an Allocation holder. While the fence is unchanged nothing was
+	// admitted since, so a claim for an allocation that is over can be
+	// undone without a wipe.
+	ClaimFence *int64 `json:"claimFence,omitempty"`
 }
 
 // OperationReference names an operation by kind and name. Custody always
@@ -615,6 +628,10 @@ type DeviceWipeSpec struct {
 	// before it existed stay valid.
 	BootInterface string            `json:"bootInterface,omitempty"`
 	BootNetwork   *BootNetworkInput `json:"bootNetwork,omitempty"`
+	// Recovery names the DeviceReleaseRecovery the wipe is for. Its name is
+	// then the recovery's and its step's, and admission plans it from the
+	// recovery's acceptance, not from the allocation.
+	Recovery *LocalReference `json:"recovery,omitempty"`
 }
 
 // WipeEvidence is the result evidence of a DeviceWipe.
@@ -686,6 +703,9 @@ func addKnown(s *runtime.Scheme) error {
 		return err
 	}
 	if err := addNotes(s); err != nil {
+		return err
+	}
+	if err := addRecovery(s); err != nil {
 		return err
 	}
 	metav1.AddToGroupVersion(s, GroupVersion)

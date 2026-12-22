@@ -82,7 +82,7 @@ if len(routing) != 2 or any(x['namespace'] != 'default' or x['watch'] != 'Added 
     fail('missing independent native project create/watch evidence')
 
 custody_rules = json.loads((ev / 'custody-crd-rules.json').read_text())
-if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 14 or not all(c.get('refused') for c in custody_rules['checks']):
+if not custody_rules.get('objectsRemoved') or len(custody_rules.get('checks', [])) != 16 or not all(c.get('refused') for c in custody_rules['checks']):
     fail('the provider project API did not refuse every forbidden custody write')
 
 phases = (s / 'phases.log').read_text()
@@ -120,6 +120,15 @@ if SYNCED and GROUP != 'flux':
         fail('an operation booted without IPAM allocating its address to its own claim')
     if dhcp.get('claimsRemaining') != 0 or dhcp.get('allocationsRemaining') != 0:
         fail('IPAM still held boot address claims or allocations after the run')
+# The Redfish suite's release group checks consumer A's release wipe when it
+# ends, then runs a later cycle of the server for consumer B's new Machine,
+# strands its release and recovers it.
+RECOVERY_MARKERS = ('release-wiped: consumer-a', 'recycle-machine: consumer-b', 'reallocate-b: verified', 'install-b: verified',
+                    'release-strand: consumer-b', 'release-recovery-stale: a recovery expecting fence', 'release-recovery: recovery ')
+if REDFISH:
+    markers += RECOVERY_MARKERS
+    if GROUP == 'flux':
+        skipped += RECOVERY_MARKERS
 if REDFISH:
     markers += ('bmc-upstream: DMTF Redfish-Interface-Emulator 1.2.2 archive verified', 'bmc-self-test: upstream emulator and lab adapter self-test passed',
                 'redfish-enroll: synthetic per-Device BMC credentials', 'redfish-baseline: both lab target disks present', 'redfish-discovery-faults: real emulator discovery',
@@ -133,7 +142,10 @@ def site_operations():
     matched to the provider project's operations by site key: kind, name and
     fence. Expected order: consumer A's install, A's release wipe, consumer
     B's install, which failed at its deadline, and B's release wipe, with
-    strictly increasing fences. Each operation but the failed one Succeeded
+    strictly increasing fences. In Redfish mode a later cycle follows: the
+    install for consumer B's new Machine and the wipe of the staff recovery
+    of its stranded release. A wipe the site refused before any step is not
+    journaled. Each operation but the failed one Succeeded
     at its fence; that one is returned apart. The store is the site process's
     memory: it holds what ran since the site process started."""
     store, _ = harness.site_store(s)
@@ -159,7 +171,8 @@ def site_operations():
         st = p.get('status', {})
         if st.get('phase') != 'Succeeded' or st.get('fence') != o['fence']:
             fail('%s %s is %s at fence %s, journaled at fence %s' % (p['kind'], p['metadata']['name'], st.get('phase'), st.get('fence'), o['fence']))
-        ops.append(dict(o, name=p['metadata']['name'], allocation=p['spec']['authority']['allocationRef']['name'], phase=st['phase']))
+        ops.append(dict(o, name=p['metadata']['name'], allocation=p['spec']['authority']['allocationRef']['name'], phase=st['phase'],
+                        recovery=(p['spec'].get('recovery') or {}).get('name')))
     if failed is None:
         fail('the site journal holds no deadline installation')
     return store, ops, provider, failed
@@ -171,24 +184,31 @@ def lab_mac(system):
 
 
 def check_sequence(ops, failed):
-    """Consumer A's allocation holds the first install; the other is B's,
-    whose installation failed at its deadline."""
+    """Consumer A's allocation holds the first install; the next is B's,
+    whose installation failed at its deadline. Each wipe is its owner's
+    first step, and both releases wiped the Device themselves. In Redfish
+    mode the third allocation, for consumer B's new Machine, holds the later
+    install, and the staff recovery of its stranded release wiped it."""
     a = ops[0]['allocation'] if ops else None
     b = next((o['allocation'] for o in ops if o['allocation'] != a), None)
-    want = [('DeviceInstallation', a), ('DeviceWipe', a), ('DeviceWipe', b)]
-    if not a or not b or failed['allocation'] != b or [(o['kind'], o['allocation']) for o in ops] != want:
+    c = next((o['allocation'] for o in ops if o['allocation'] not in (a, b)), None) if REDFISH else None
+    want = [('DeviceInstallation', a), ('DeviceWipe', a), ('DeviceWipe', b)] + ([('DeviceInstallation', c), ('DeviceWipe', c)] if REDFISH else [])
+    if not a or not b or (REDFISH and not c) or failed['allocation'] != b or [(o['kind'], o['allocation']) for o in ops] != want:
         fail('expected %s, got %s' % (want, [(o['kind'], o['allocation']) for o in ops]))
-    if any(o['kind'] == 'DeviceWipe' and o['name'] != o['allocation'] + '-wipe-1' for o in ops):
-        fail('a release wiped the Device other than with its first wipe step')
-    return a, b
+    if any(o['kind'] == 'DeviceWipe' and o['name'] != (o['recovery'] or o['allocation']) + '-wipe-1' for o in ops):
+        fail('a release or recovery wiped the Device other than with its first wipe step')
+    if [bool(o['recovery']) for o in ops if o['kind'] == 'DeviceWipe'] != [False, False] + ([True] if REDFISH else []):
+        fail('expected %s, got wipes %s' % ("A's and B's release wipes and the later cycle's recovery wipe" if REDFISH else 'two release wipes',
+                                            [(o['name'], o['recovery']) for o in ops if o['kind'] == 'DeviceWipe']))
+    return a, b, c
 
 
-def custody_evidence(store, ops, provider, a, b):
-    """Final provider custody: the Device returned to no holder, both
-    allocations Released, and custody's fence no lower than the site's."""
+def custody_evidence(store, ops, provider, a, b, c=None):
+    """Final provider custody: the Device returned to no holder, every
+    allocation Released, and custody's fence no lower than the site's."""
     custody = next((i for i in provider.values() if i['kind'] == 'DeviceCustody' and i['metadata']['name'] == harness.DEVICE.split('/')[1]), None)
     allocations = {i['metadata']['name']: i for i in provider.values() if i['kind'] == 'MachineAllocation'}
-    if not custody or a not in allocations or b not in allocations:
+    if not custody or a not in allocations or b not in allocations or (c and c not in allocations):
         fail('missing the Device custody or a consumer allocation in the provider project')
     spec = custody['spec']
     if spec.get('holder', {}).get('type') != 'None' or spec.get('activeOperation'):
@@ -200,7 +220,7 @@ def custody_evidence(store, ops, provider, a, b):
     record = {'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'device': harness.DEVICE,
               'custody': {'holder': spec['holder'], 'fence': spec['fence'], 'activeOperation': None},
               'siteFence': {'seen': store['fence']}, 'allocations': {}}
-    for consumer, name in (('consumerA', a), ('consumerB', b)):
+    for consumer, name in (('consumerA', a), ('consumerB', b)) + ((('consumerBLaterCycle', c),) if c else ()):
         m = allocations[name]
         if m.get('status', {}).get('phase') != 'Released' or m['spec']['deviceRef']['name'] != harness.DEVICE.split('/')[1]:
             fail('%s allocation %s is not Released for the Device' % (consumer, name))
@@ -224,7 +244,7 @@ def libvirt_provider():
     copy_out('/var/lib/fleet-boot', raw / 'boot-evidence', 'site')
     copy_out('/var/log/libvirt/qemu', raw / 'libvirt-qemu')
     store, ops, provider, failed = site_operations()
-    a, b = check_sequence(ops, failed)
+    a, b, _ = check_sequence(ops, failed)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
 
@@ -296,7 +316,7 @@ def redfish_provider():
     copy_out('/var/log/libvirt/qemu', raw / 'libvirt-qemu')
     copy_out('/var/lib/fleet-lab-console', raw / 'lab-console')
     store, ops, provider, failed = site_operations()
-    a_alloc, b_alloc = check_sequence(ops, failed)
+    a_alloc, b_alloc, c_alloc = check_sequence(ops, failed)
     installs = [o for o in ops if o['kind'] == 'DeviceInstallation']
     wipes = [o for o in ops if o['kind'] == 'DeviceWipe']
     enrollment = json.loads(next(l for l in pathlib.Path('config/site/redfish/services/enrollment.yaml').read_text().splitlines() if l.strip().startswith("enrollment: '{")).split("'")[1])
@@ -329,17 +349,19 @@ def redfish_provider():
         fail('console receipts are out of order or include another operation')
     installed = [boot_record(store, 'boot', o['operation'])['receipt'] for o in ops if o['kind'] == 'DeviceInstallation']
     partitions = [r for l in console for r in PARTITIONED.findall(l)]
-    if len(installed) != 1 or partitions != installed:
-        fail('the installer partitioned the target disk %d times, not once for the one finished install' % len(partitions))
+    if len(installed) != 2 or partitions != installed:
+        fail('the installer partitioned the target disk %d times, not once for each of the two finished installs' % len(partitions))
     qemu = (raw / 'libvirt-qemu' / 'fleet-lab-target-a.log').read_text(errors='replace')
     blocks = harness.start_blocks(qemu)
     order = harness.boot_kinds(qemu)
     starts = {'targetA': order, 'targetB': (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').read_text(errors='replace').count(': starting up ')
               if (raw / 'libvirt-qemu' / 'fleet-lab-target-b.log').exists() else 0}
     # The commissioning's burn-in, A install (network, disk), A wipe, B's
-    # install (its network boot was withheld by the lab boot hook), B wipe.
-    if order != ['network', 'network', 'disk', 'network', 'network', 'network'] or starts['targetB']:
-        fail('expected target A boots network (burn-in), network, disk, network, network, network and no target B start; got %s; '
+    # install (its network boot was withheld by the lab boot hook), B wipe,
+    # the later cycle's install (network, disk) and its recovery wipe. The
+    # stranded release's refused wipes started nothing.
+    if order != ['network', 'network', 'disk', 'network', 'network', 'network', 'network', 'disk', 'network'] or starts['targetB']:
+        fail('expected target A boots network (burn-in), network, disk, network, network, network, network, disk, network and no target B start; got %s; '
              "target A's devices with a boot index, by start: %s" % (starts, harness.boot_devices(qemu)))
     # Every lab target start ran the selected accelerator: libvirt logs each
     # QEMU command line, which names the accelerator it ran. The adapter
@@ -358,8 +380,11 @@ def redfish_provider():
         fail('a target other than System-1 received an effect')
     effects = [e for e in audit[commission['auditEntries']:] if e['method'] not in ('GET', 'HEAD')]
     ons = [e for e in effects if e.get('resetType') == 'On']
-    if len(ons) != 5 or any(not e.get('effect', '').startswith('started') for e in ons) or any('/System-1' not in e['path'] for e in effects):
-        fail('expected exactly five effective On requests, all to System-1, and no other target effect')
+    # One per target A start after the commissioning: A's install (network,
+    # disk), A's wipe, B's install and wipe, the later install (network,
+    # disk) and its recovery wipe.
+    if len(ons) != 8 or any(not e.get('effect', '').startswith('started') for e in ons) or any('/System-1' not in e['path'] for e in effects):
+        fail('expected exactly eight effective On requests, all to System-1, and no other target effect')
     # Each boot was requested once: one journaled power-on step per phase.
     powered = sum(1 for o in ops + [failed] for n, st in o['steps'] if n.endswith('-power-on') and st == 'Done')
     if powered != len(ons):
@@ -373,7 +398,7 @@ def redfish_provider():
     if not denials.startswith('PASS'):
         fail('missing live closed-boot HTTP denial evidence')
     starts['redfishEffects'] = [{k: e.get(k) for k in ('method', 'path', 'status', 'resetType', 'boot', 'effect', 'fault')} for e in effects]
-    custody = custody_evidence(store, ops, provider, a_alloc, b_alloc)
+    custody = custody_evidence(store, ops, provider, a_alloc, b_alloc, c_alloc)
     return ops, installs, wipes, custody, receipts, starts, denials
 
 
@@ -513,6 +538,15 @@ if REDFISH:
                                     physicalHardware=False, physicalBMC=False, vendorRedfishQualified=False, bmcTLS=True, mediaSanitization=False)
     summary['scenarios']['wipeAndReuse'] = {'fences': [o['fence'] for o in ops], 'installs': len(installs), 'wipes': [o['name'] for o in wipes], 'reinstallOnReusedTarget': True,
                                             'wipe': 'PXE-booted wipe environment zeroed and read back the whole 2 GiB virtual disk; the harness hashed the disk file as all zeroes. Logical test wipe, not media sanitization.'}
+    if not (ev / 'release-wiped.json').exists():
+        fail('missing release cleanup evidence release-wiped.json')
+    summary['scenarios']['releaseCleanup'] = json.loads((ev / 'release-wiped.json').read_text())
+    summary['scenarios']['releasedProjection']['consumerBLaterCycle'] = {'machine': 'Released by the release-recovered phase after the staff recovery'}
+    recovery_files = ('release-strand.json', 'release-recovery-stale.json', 'release-recovery.json')
+    for name in recovery_files:
+        if not (ev / name).exists():
+            fail('missing release recovery evidence ' + name)
+    summary['scenarios']['releaseRecovery'] = {name[:-len('.json')]: json.loads((ev / name).read_text()) for name in recovery_files}
     summary['scenarios']['redfish'] = {'evidence': ['redfish-upstream.json', 'redfish-enrollment.json', 'redfish-discovery-faults.json',
                                                     'redfish-isolation.json', 'redfish-audit.jsonl'],
                                        'bootOrderTargetA': starts['targetA'], 'targetBStarts': starts['targetB'], 'effects': starts['redfishEffects']}

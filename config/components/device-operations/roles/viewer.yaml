@@ -41,3 +41,6 @@ spec:
     - fleet.datumapis.com/devicemanagementsessions.get
     - fleet.datumapis.com/devicemanagementsessions.list
     - fleet.datumapis.com/devicemanagementsessions.watch
+    - fleet.datumapis.com/devicereleaserecoveries.get
+    - fleet.datumapis.com/devicereleaserecoveries.list
+    - fleet.datumapis.com/devicereleaserecoveries.watch

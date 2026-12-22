@@ -26,9 +26,9 @@ socket and reaches two lab VMs only through the DMTF Redfish Interface Emulator.
 
 | Surface | Local implementation | Writer |
 | --- | --- | --- |
-| Provider project | Milo v0.32.5 native `/projects/provider/control-plane` route; dedicated API Deployment and etcd StatefulSet with its own PVC on the platform kind cluster, reconciled by Flux. It holds the inventory and custody CRDs, the Devices, `DeviceCustody`, the operations and the MachineAllocations. It enforces the custody CRD rules. It registers no creator webhook. | Bootstrap fixture supplies definitions and observations. Each component has its own token: the custody coordinator (the only custody writer), the Metal provider (allocations and installations), the release controller (wipes), and a discovery identity (fixture discovery). |
+| Provider project | Milo v0.32.5 native `/projects/provider/control-plane` route; dedicated API Deployment and etcd StatefulSet with its own PVC on the platform kind cluster, reconciled by Flux. It holds the inventory and custody CRDs, the Devices, `DeviceCustody`, the operations and the MachineAllocations. It enforces the custody CRD rules. It registers no creator webhook. | Bootstrap fixture supplies definitions and observations. Each component has its own token: the custody coordinator (the only custody writer), the Metal provider (allocations and installations), the release controller (wipes), a discovery identity (fixture discovery), and a staff recovery operator (DeviceReleaseRecoveries) in Redfish mode. |
 | Consumer A / B | Two independently restartable Milo v0.32.5 Deployments and etcds, one Flux Kustomization each; native project routes; both use namespace `default` and Machine name `allocation` | Separate customer credentials create/watch requests; management writes public status |
-| Custody coordinator | A workstation process for the run, started by `hack/multiplane/coordinator.sh` | The coordinator's own token. It admits operations, delivers each assignment through Karmada, and accepts the cell's results by fence. |
+| Custody coordinator | A workstation process for the run, started by `hack/multiplane/coordinator.sh`. It also hosts the release recovery controller and the ServerStatus projector, as `fleet-manager` does. | The coordinator's own token. It admits operations, delivers each assignment through Karmada, and accepts the cell's results by fence. The recovery controller watches under the Metal provider and release controller tokens, and ServerStatus is written under the projector token. |
 | Coordination intent | Karmada v1.16.0 API (hub Flux `HelmRelease`), separate from the host Kubernetes API | The coordinator's credential creates immutable handoffs and labels them answered; it cannot write status |
 | Selected cell | Separate kind Kubernetes API running its own Flux and the Flux-owned site Deployment | Karmada delivers intent; the site's ServiceAccount is the only local status writer |
 | Reflected results | Karmada interpreter aggregates each member's identity and observation | Karmada; management validates before projection |
@@ -298,6 +298,7 @@ mode-0700 `/tmp/fleet-multiplane.*` state directory (override the parent with
 | `kubernetes-execution.json` | The site Deployment's containers, images and volume kinds, the site Pod's UID and restart counts, and that no volume claim exists. Evidence fails if the site container restarted during the run |
 | `install.json`, `delivery-faults.json`, `wrong-location.json` | Scenario-specific observations, no secrets |
 | `import-inert.json`, `staff-access.json`, `contention.json`, `release-waits.json`, `deadline-failed.json`, `deadline-released.json` | The #174 failure scenarios ([coverage](../../test/acceptance/coverage.md#device-custody-and-operations)) |
+| `release-wiped.json`, `release-strand.json`, `release-recovery-stale.json`, `release-recovery.json` | Redfish mode only: consumer A's ordinary release wipe; then, on a later cycle of the server, the stranded release, the stale recovery refused, and the staff recovery that wiped and released the server ([phases](redfish-lab.md#acceptance-phases)) |
 | `source-SHA256SUMS`, `binary-SHA256SUMS`, `image-id`, `sysctl.json`, `teardown.json` | Tested inputs and teardown record |
 
 A failure snapshot holds custody and each Device operation's phase, reason
@@ -623,6 +624,13 @@ provider creates allocations and installations, and the release controller
 creates wipes, each with its own token. An operation's creator is the identity a
 `SelfSubjectReview` reports. The local Milo enforces the custody CRD rules and
 registers no creator webhook, so this run does not prove that rule.
+
+The same process hosts the release recovery controller on a controller-runtime
+manager, as `fleet-manager` does. It watches custody and allocations as the
+Metal provider and recoveries and wipes as the release controller, reads each
+consumer's Machine before a recovery releases its allocation, and creates
+recovery wipes as the release controller. The ServerStatus projector writes
+each server's summary under the projector token.
 
 **Handoffs.** `internal/coordination.Hub` creates an immutable
 `MachineAllocationHandoff` under `coordination.fleet.datumapis.com/v1alpha1`,

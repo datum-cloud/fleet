@@ -15,6 +15,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -40,6 +41,8 @@ var strandedStates = map[string]string{
 	custody.ReasonDeviceRecreated: "device_recreated",
 	reasonHolderEnded:             "holder_ended",
 	reasonNotACustomer:            "not_a_customer",
+	reasonRecovering:              "recovering",
+	reasonRecoveryFailed:          "recovery_failed",
 	"WipeProofEnded":              "wipe_proof_ended",
 	"WipeRequired":                "wipe_required",
 	custody.ReasonNoReleaseWipe:   "no_release_wipe",
@@ -186,6 +189,15 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	if err := p.Reader.List(ctx, &custodies, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeviceCustodies: %w", err)
 	}
+	// A cluster that does not serve recoveries yet has none.
+	var recoveries ops.DeviceReleaseRecoveryList
+	if err := p.Reader.List(ctx, &recoveries, client.InNamespace(p.Namespace)); err != nil && !apimeta.IsNoMatchError(err) {
+		return nil, fmt.Errorf("list DeviceReleaseRecoveries: %w", err)
+	}
+	recoveriesOf := map[string][]ops.DeviceReleaseRecovery{}
+	for _, recovery := range recoveries.Items {
+		recoveriesOf[recovery.Spec.DeviceRef.Name] = append(recoveriesOf[recovery.Spec.DeviceRef.Name], recovery)
+	}
 	// Not knowing the customers costs one line of a summary, so it fails
 	// nothing.
 	var gone map[string]bool
@@ -248,7 +260,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
-		in.Allocations, in.Gone = allocations.Items, gone
+		in.Allocations, in.Gone, in.Recoveries = allocations.Items, gone, recoveriesOf[in.Name]
 		if in.Device != nil {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec

@@ -1,0 +1,17 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: ProtectedResource
+metadata:
+  name: fleet.datumapis.com-devicereleaserecovery
+spec:
+  serviceRef:
+    name: fleet.datumapis.com
+  kind: DeviceReleaseRecovery
+  plural: devicereleaserecoveries
+  singular: devicereleaserecovery
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  subresources:
+    - name: status
+      permissions: [update, patch]
+  parentResources:
+    - apiGroup: resourcemanager.miloapis.com
+      kind: Project

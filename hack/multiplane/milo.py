@@ -12,8 +12,9 @@ source revision must never hold:
   grants and the metal CRDs inside the project, and in the provider project
   the inventory and Device custody CRDs. The provider project's Fleet
   components each get their own token: the Metal provider (management), the
-  custody coordinator, the release controller and fixture discovery. A staff
-  token creates recoveries.
+  custody coordinator, the release controller and fixture discovery. Staff
+  read inventory and custody, and a recovery operator creates
+  DeviceReleaseRecoveries.
 - with IPAM (synchronized lab DHCP or the virtual media suite), IPAM's credentials
   (its Milo token, serving key and database password), the APIService that
   aggregates IPAM into the provider API, and the boot address class and pool
@@ -97,7 +98,7 @@ for role in roles:
   # IPAM delegates TokenReview and SubjectAccessReview to the provider API
   # as system:masters, as the platform's IPAM client identity does.
   # Only a run with IPAM, synchronized DHCP or virtual media, gets its token.
-  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','operator','capacity-operator')+(('ipam',) if with_ipam else ())+(('install-staff',) if with_install_staff else ()) if role=='provider' else ())
+  who=('bootstrap','management','customer')+(('coordinator','release','discovery','staff','projector','plan-author','operator','capacity-operator','recovery-operator')+(('ipam',) if with_ipam else ())+(('install-staff',) if with_install_staff else ()) if role=='provider' else ())
   tokens={r:secrets.token_hex(32) for r in who}
   (d/'tokens.csv').write_text('\n'.join(f'{v},{k},{k},'+('system:masters' if k in ('bootstrap','ipam') else 'fleet-local') for k,v in tokens.items())+'\n')
   run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(d/'tls.key'),'-out',str(d/'tls.crt'),'-days','2','-subj','/CN=fleet-local','-addext',f'subjectAltName=DNS:milo-apiserver.{ns}.svc,IP:127.0.0.1',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -172,7 +173,7 @@ for role in roles:
  apply(config,{'apiVersion':'v1','kind':'Namespace','metadata':{'name':ns}})
  rules=[{'apiGroups':[''],'resources':['namespaces'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machineclasses','machineprofiles','machinecapacities','machines','installations','machineimages'],'verbs':['get','list','watch']}]
  if role=='provider':
-  for crds in ('config/base/crd/provider.metal.datumapis.com.yaml','config/components/inventory/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/sealedpayloads.yaml'):
+  for crds in ('config/base/crd/provider.metal.datumapis.com.yaml','config/components/inventory/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/fleet.datumapis.com.yaml','config/components/device-operations/crds/sealedpayloads.yaml','config/components/device-operations/crds/serverstatuses.yaml'):
    kubectl(config,'apply','-f',crds,stdout=subprocess.DEVNULL)
   kubectl(config,'wait','--for=condition=Established','crd','--all','--timeout=90s',stdout=subprocess.DEVNULL)
   # The CRD rule check writes its synthetic objects here, away from the
@@ -203,11 +204,23 @@ for role in roles:
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations','devicewipes','devicepoweroperations','devicecommissionings','devicediskwipes','devicebmcresets','devicemanagementsessions'],'verbs':['get','list','watch','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicecommissionings/status','devicediskwipes/status','devicebmcresets/status','devicemanagementsessions/status'],'verbs':['get','update']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']},
+                  # A recovery's wipe is admitted only against the recovery's
+                  # acceptance.
+                  {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get']},
                   {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations','machinecapacities'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
-   'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','create']}]+([claims,allocations,{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get']}] if with_ipam else []),
-   # The capacity projector is the only writer of capacity status.
+   # The release controller mirrors wipe-requester.yaml: it creates wipes,
+   # reads custody, and consumes recoveries, whose status and finalizer it
+   # alone writes. The coordinator process watches recoveries and wipes
+   # under this token.
+   'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','list','watch','create']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get','list','watch']},
+              {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get','list','watch','update']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries/status'],'verbs':['update']}]+([claims,allocations] if with_ipam else []),
+   # The capacity projector is the only writer of capacity status and, as
+   # in capacity-projector.yaml, of the server summaries, which read the
+   # recoveries of each server.
    'projector':[{'apiGroups':['fleet.datumapis.com'],'resources':['cleaningpolicies','deviceclaims'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','watch']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities/status'],'verbs':['get','update']},{'apiGroups':['metal.datumapis.com'],'resources':['machineallocations'],'verbs':['get','list','watch']},
-                {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']}],
+                {'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies','devicecommissionings','devicecommissioningplans','devicecommissioningplanapprovals','devicetypes'],'verbs':['get','list','watch']},
+                {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['list','watch']},
+                {'apiGroups':['fleet.datumapis.com'],'resources':['serverstatuses'],'verbs':['get','list','watch','create','update','delete']}],
    # Three people commission a server: one writes the plan, another approves
    # it, and an operator commissions the Device.
    'plan-author':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans'],'verbs':['get','create']}],
@@ -215,9 +228,16 @@ for role in roles:
    # A capacity operator, not the commissioning operator, enables capacity.
    'capacity-operator':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices'],'verbs':['get']},{'apiGroups':['metal.datumapis.com'],'resources':['machinecapacities'],'verbs':['get','list','update']}],
    'discovery':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices'],'verbs':['get','list']},{'apiGroups':['fleet.datumapis.com'],'resources':['devices/status'],'verbs':['get','update']}],
-   # Staff create recoveries and read inventory and custody, nothing else.
+   # Staff read inventory and custody, nothing else.
    # The coordinator treats every unconfigured creator as staff.
-   'staff':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies'],'verbs':['get','list','watch']}]}
+   'staff':[{'apiGroups':['fleet.datumapis.com'],'resources':['devices','devicecustodies'],'verbs':['get','list','watch']}],
+   # The recovery operator mirrors device-release-recovery-operator.yaml:
+   # the device operations viewer, which reads custody, operations and
+   # recoveries but not Devices or allocations, and creates recoveries.
+   # Unconfigured, the coordinator classes it as staff.
+   'recovery-operator':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies','deviceinstallations','devicewipes','devicepoweroperations','cleaningpolicies','devicecommissionings',
+                                                                           'devicecommissioningplans','devicecommissioningplanapprovals','devicediskwipes','devicebmcresets','devicemanagementsessions'],'verbs':['get','list','watch']},
+                        {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get','list','watch','create']}]}
   # The https-install mode's staff member reads inventory and custody and
   # creates staff installations. Unconfigured, the coordinator classes it
   # as staff.
