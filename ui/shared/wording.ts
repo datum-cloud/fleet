@@ -1086,6 +1086,10 @@ export const INSTALL_SETTINGS_WORDS = {
   eraseDisk: (disk: string) => `This server runs a workload. An operating system install erases disk ${disk}.`,
   /** A machine has the server, and keeps the disk pinned when it was assigned. */
   eraseDiskNext: (disk: string) => `The machine on this server keeps its current disk. From the next assignment, an operating system install erases disk ${disk}.`,
+  /** Bare hardware has no install disk to keep. */
+  eraseDiskBare: (disk: string) => `The machine on this server can’t install an operating system. An install for a later machine erases disk ${disk}.`,
+  /** Fleet can make a pending assignment again with the new disk. */
+  eraseDiskPending: (disk: string) => `This server is being assigned to a machine. An operating system install erases disk ${disk}.`,
   eraseDiskUnread: (disk: string) => `Whether this server runs a workload could not be read. An operating system install erases disk ${disk}.`,
   eraseConfirm: (disk: string) => `I understand an install erases ${disk}.`,
   /** The checks that run again when staff save. */

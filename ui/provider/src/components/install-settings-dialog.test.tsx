@@ -229,6 +229,11 @@ describe('Install settings', () => {
       ['it was adopted', { adopted: true }, I.eraseDisk],
       ['a machine has it', { allocations: [allocation()] }, I.eraseDiskNext],
       ['an adopted server has a machine', { adopted: true, allocations: [allocation()] }, I.eraseDiskNext],
+      ['a machine is giving it back', { allocations: [allocation({}, 'Releasing')] }, I.eraseDiskNext],
+      ['a bare hardware machine has it', { allocations: [allocation({ allocationOnly: true })] }, I.eraseDiskBare],
+      ['it is being assigned', { allocations: [allocation({}, 'Pending')] }, I.eraseDiskPending],
+      ['an adopted server is being assigned', { adopted: true, allocations: [allocation({}, 'Pending')] }, I.eraseDisk],
+      ['its assignment is in an unknown phase', { allocations: [allocation({}, 'Odd')] }, I.eraseDiskUnread],
       ['allocations cannot be read', { allocationsStatus: 403 }, I.eraseDiskUnread],
       ['custody cannot be read', { custodyStatus: 403 }, I.eraseDiskUnread],
     ] as [string, Api, (disk: string) => string][])('names the disk an install erases and needs a confirm when %s', async (_, api, words) => {

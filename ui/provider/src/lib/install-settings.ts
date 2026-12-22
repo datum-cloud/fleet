@@ -163,9 +163,12 @@ export function clearRisk(capacity: MachineCapacity, custody: DeviceCustody | nu
  * Whether the server runs a workload: staff adopted it with one, or a machine
  * has it. Not read counts as running. `capacity` carries who holds it.
  */
-export function runsWorkload(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'machine' | 'adopted' | 'unread' | undefined {
-  if (capacity.machine || custody?.spec.holder.allocationRef) return 'machine';
+export function runsWorkload(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'machine' | 'bare' | 'adopted' | 'pending' | 'unread' | undefined {
+  // Only a machine that has the server is sure to keep its disk: Fleet can make a pending assignment again.
+  if (capacity.machinePhase === 'Active' || capacity.machinePhase === 'Releasing') return capacity.machineAllocationOnly ? 'bare' : 'machine';
   if (capacity.adopted) return 'adopted';
+  if (capacity.machinePhase === 'Pending') return 'pending';
+  if (capacity.machine || custody?.spec.holder.allocationRef) return 'unread';
   return capacity.bindingUnknown || custody === undefined ? 'unread' : undefined;
 }
 

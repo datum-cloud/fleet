@@ -1196,7 +1196,8 @@ allocation-only. **Install settings** sets, changes or clears both
   already runs its project's workload before that bind. So a new disk on an
   adopted server, or on one a machine has, is named in a warning that needs a
   confirm. Custody or allocations that cannot be read count as a workload. A
-  machine already bound keeps its pinned disk.
+  machine that has the server keeps its pinned disk, but Fleet can make a
+  pending assignment again with the new one.
 - **Before the write** the page reads the sale record, the Device, the
   allocations and custody again. It saves nothing when the disk or port can no
   longer be used, when the server cannot be read, or when a new disk
