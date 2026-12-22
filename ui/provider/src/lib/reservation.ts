@@ -189,6 +189,8 @@ export interface AllocationRecord {
     reservedOnly?: boolean;
     /** What Fleet accepted: the offering the allocation was made through. */
     accepted?: { machineOfferingRef?: { name: string } };
+    /** Made by adopting a server that already ran its project's workload. */
+    adoption?: unknown;
     /** Made for an allocation-only server: never shared. */
     allocationOnly?: boolean;
   };

@@ -257,12 +257,13 @@ function cardTitle(facility: FacilitySummary): { code: string; name?: string } {
 /**
  * The health of the servers counted: none, no status; any needing action,
  * Needs action; every one OK, OK; otherwise Unknown. Never OK by default.
+ * A planned server not delivered yet has no health, so it changes no status.
  */
 function siteStatus(linked: Linker, scope: Facets): Exclude<OverviewStatus, 'all'> | undefined {
-  const all = linked(scope).count;
-  if (!all) return undefined;
-  if (linked({ ...scope, health: ['needs-action'] }).count > 0) return 'needs-action';
-  return linked({ ...scope, health: ['ok'] }).count === all ? 'ok' : 'unknown';
+  const count = (health: (typeof HEALTH_KEYS)[number]) => linked({ ...scope, health: [health] }).count;
+  if (count('needs-action') > 0) return 'needs-action';
+  if (count('unknown') > 0) return 'unknown';
+  return count('ok') > 0 ? 'ok' : undefined;
 }
 
 /**
@@ -438,7 +439,8 @@ function FacilityCard({ facility, items, linked }: { facility: FacilitySummary; 
   // Every row opens the site's page for now; the foot keeps its own links.
   const siteTo = `${base}/sites/${encodeURIComponent(siteKeyOf(facility))}`;
   const placed = items.filter((item) => item.values.facility?.key === facility.name);
-  const racksWithServers = new Set(placed.flatMap((item) => (item.placement?.rack ? [item.placement.rack.name] : []))).size;
+  // A planned slot puts no server in its rack yet.
+  const racksWithServers = new Set(placed.flatMap((item) => (item.placement?.rack && !item.verdict.planned ? [item.placement.rack.name] : []))).size;
   const racks = Math.max(facility.racks.length, racksWithServers);
   const rackChips: Count[] = [
     // Rack counts, not server counts: no chip links, so every linked number on the page still counts servers. The chevron opens the servers by rack.

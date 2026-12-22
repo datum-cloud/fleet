@@ -679,6 +679,7 @@ export const SERVER_PAGE = {
   actions: {
     label: 'Server actions',
     power: 'Power',
+    qualify: 'Qualify',
   },
   who: {
     title: 'Who’s using it?',
@@ -1158,6 +1159,105 @@ export const BULK_WORDS = {
   },
 } as const;
 
+/** Qualify on the Server page and in the Servers list's row menu: the dialog, what stands in the way, and what became of the request. */
+export const QUALIFY_WORDS = {
+  menu: 'Qualify…',
+  title: (server: string) => `Qualify: ${server}`,
+  effect: (duration: string) => `Shuts the server down, runs the burn-in for ${duration}, and leaves it off.`,
+  effectNoPlan: 'Shuts the server down, runs its plan’s burn-in, and leaves it off.',
+  reading: 'Checking what Fleet needs…',
+  readAgain: 'Check again',
+  plan: 'Plan',
+  burnIn: 'Burn-in',
+  expects: 'Expects',
+  /** What the plan expects the BMC to report. */
+  expectation: ({ architecture, cores, memory, disks, minDisk, interfaces }: { architecture: string; cores: number; memory: string; disks: number; minDisk: string; interfaces: number }) =>
+    `${architecture} · ${cores} ${cores === 1 ? 'core' : 'cores'} · ${memory} memory · ${disks} ${disks === 1 ? 'disk' : 'disks'} of ${minDisk} or more · ${interfaces} ${interfaces === 1 ? 'network interface' : 'network interfaces'}`,
+  firmware: 'Firmware',
+  blockedTitle: 'This server cannot be qualified yet',
+  waitsTitle: 'Fleet will wait for this first',
+  waitsNote: 'If it does not clear within a few minutes, Fleet cancels the request.',
+  unreadTitle: 'Not checked here',
+  serverDecides: (networkBoot: boolean) => `Fleet checks the rest after you send: how recent discovery is, and that this server’s site runs the plan’s burn-in image${networkBoot ? ' and offers network boot' : ''}.`,
+  reason: 'Reason',
+  reasonHint: 'Required. It is kept with the qualification.',
+  reasonPlaceholder: 'For example: new delivery, ready to qualify',
+  reasonRequired: 'A reason is required.',
+  reasonTooLong: (length: number) => `The reason is ${length} characters; the limit is 512.`,
+  confirm: (server: string) => `Type ${server} to confirm`,
+  send: 'Qualify',
+  sending: 'Sending…',
+  cancel: 'Cancel',
+  close: 'Close',
+  busy: 'An operation is running on this server.',
+  tooEarly: 'The BMC has not been read yet.',
+  checking: 'Checking access…',
+  reads: { device: 'The server record', custody: 'Who holds the server', plans: 'Qualification plans', requests: 'Earlier qualification requests' },
+  kinds: { DevicePowerOperation: 'a power operation', DeviceCommissioning: 'a qualification', DeviceWipe: 'a wipe', DeviceInstallation: 'an install' } as Record<string, string>,
+  blocked: {
+    unread: (what: string, why: string) => `${what} could not be read. ${why}.`,
+    gone: 'Fleet has no record of this server any more.',
+    replaced: 'This server’s record was replaced since the page read it. Reload the page.',
+    retired: 'The server is retired.',
+    decommissioning: 'The server is being decommissioned.',
+    held: 'A customer’s machine holds this server.',
+    releasing: 'The server is being released from a customer. Wait until the release finishes.',
+    staff: 'The server is held for a staff operation.',
+    running: (kind: string, name: string) => `Fleet is running ${kind} on this server: ${name}.`,
+    requested: (name: string) => `A qualification is already requested: ${name}.`,
+    adopted: 'The server may run a workload Fleet did not install. Clear the adoption on its sale record first.',
+    noBMC: 'No BMC address is recorded.',
+    noUUID: 'No system UUID is recorded.',
+    noSerial: 'No serial number is recorded, and the site refuses a server without one. A recorded identity cannot change, so it needs a new server record.',
+    identity: 'The BMC reports another identity than the server record.',
+    sharedKey: (servers: string) => `Another server records the same BMC key: ${servers}.`,
+    noPlan: 'No qualification plan matches this server.',
+    ambiguous: (names: string) => `More than one qualification plan applies: ${names}. Exactly one must apply.`,
+    methodRemoved: (plan: string) => `Plan ${plan} uses a burn-in method Fleet no longer runs. It needs a new plan.`,
+    methodUnknown: (plan: string, method: string) => `Plan ${plan} uses a burn-in method this page does not know: ${method}.`,
+    diagnostic: (plan: string) => `Plan ${plan} is a diagnostic, which needs a preflight record. Request it with the commissioning-request tool.`,
+    duration: (plan: string, duration: string) => `Plan ${plan} runs its burn-in for ${duration}. Fleet runs one for 1 to 30 minutes.`,
+    bootInterface: 'The server record has no interface named “primary” with a MAC address, which this plan boots from.',
+    insecure: 'This page is not served over HTTPS, so the browser cannot work out the plan’s digest.',
+    caller: 'Your username could not be read, so the request could not name you.',
+  },
+  waits: {
+    identity: 'Discovery has not matched the BMC’s identity to the current server record.',
+    discovery: 'Discovery has not read the BMC’s hardware.',
+    key: 'Discovery has not read the BMC key at the current address.',
+  },
+  unread: {
+    adoption: 'Whether the server runs a workload Fleet did not install.',
+    key: 'Whether another server records the same BMC key.',
+  },
+  facts: {
+    title: 'This server',
+    model: 'Model',
+    serial: 'Serial',
+    architecture: 'Architecture',
+    cores: 'Cores',
+    memory: 'Memory',
+    disks: 'Disks',
+    disk: (count: number, smallest?: string) => `${count}${smallest ? `, smallest ${smallest}` : ''}`,
+    interfaces: 'Network interfaces',
+    unknown: 'Not known',
+  },
+  permission: {
+    checking: 'Checking whether you may qualify servers…',
+    unknown: 'Whether you may qualify servers could not be checked.',
+    denied: 'You can’t qualify servers: your role does not allow requesting a qualification.',
+  },
+  outcome: {
+    requested: (server: string) => `${server}: qualification requested.`,
+    refused: 'Fleet refused the request. Nothing was created.',
+    denied: 'Your access no longer allows qualifying servers. Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    changed: 'Something changed since the check. Nothing was sent; look again.',
+    unknown: 'Fleet’s answer never came, so the qualification may have been requested. Look in Recent operations before you do anything else. Reload the page to ask again.',
+  },
+} as const;
+
 /** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
 export const OPERATIONS_WORDS = {
   tab: 'Operations',
@@ -1182,6 +1282,20 @@ export const OPERATIONS_WORDS = {
     Failed: 'Failed',
     Cancelled: 'Cancelled',
     unknown: 'Phase not reported',
+  },
+  /**
+   * How a qualification ended. Fleet's phase says whether the run finished, not what it found: a server that failed
+   * its burn-in ends Succeeded with a Failed result, and phase Failed means refused, or no result was recorded.
+   */
+  qualification: {
+    passed: 'Passed',
+    failed: 'Failed',
+    refused: 'Refused',
+    noResult: 'No result',
+    failedAt: { Inspect: 'Failed the hardware inspection', Firmware: 'Failed the firmware check', BurnIn: 'Failed the burn-in' } as Record<string, string>,
+    failedSomewhere: 'Failed its qualification',
+    /** A diagnostic tests network boot only: Fleet records it as Failed even when the boot was delivered, as it never qualifies a server. */
+    diagnostic: { delivered: 'Boot delivered', notDelivered: 'Boot not delivered' },
   },
   timing: {
     slow: 'Taking longer than expected',

@@ -11,9 +11,11 @@ import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
 import { OBSERVED_SOURCES, sourceWords, type HardwareSummary } from '../lib/server-hardware';
-import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
+import type { QualifyTarget } from './qualify-dialog';
+import { qualifyUnavailable } from '../lib/commissioning';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
@@ -72,6 +74,8 @@ export interface CapacityTableRow extends CapacityRow {
   actions: CapacityActions;
   /** Reserved for a project that cannot use it: what would let it, or why nothing the UI writes would. */
   fix?: ReservationFix;
+  /** The UID of the Device the page read, for the actions that go to that incarnation. */
+  liveDeviceUID?: string;
   /** The Device page the name links to, or why there is none ("No device record"). */
   deviceLink?: { linked: true } | { linked: false; reason: string };
   /** Reserved, usable, and with no Machine bound or waiting: the Machine Deliver a machine makes. */
@@ -146,7 +150,8 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
         <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
           <span data-testid="fleet-plugin-capacity-name">{name}</span>
         </Tooltip>
-        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {slotText(capacity.slot)}</span></Muted>}
+        {/* The Where column says the place; without it, the slot's own words do. */}
+        {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {placementLine(capacity.placement) ? capacity.slot.model : slotText(capacity.slot)}</span></Muted>}
         {noLink && (
           <StatePopover
             label="No device record"
@@ -443,15 +448,27 @@ export interface SaleAction {
   blocked?: string;
 }
 
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, sale?: SaleAction, onMark?: RowDialog, onAttach?: RowDialog): RowAction[] {
+/** Qualify in a row's menu: what opens the dialog, and why it is disabled when it is. */
+export interface QualifyAction {
+  start: (target: QualifyTarget) => void;
+  blocked?: string;
+}
+
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, sale?: SaleAction, onMark?: RowDialog, onAttach?: RowDialog, qualify?: QualifyAction): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
   if (onMark && actions.mark) entries.push({ key: 'mark', label: 'Mark as capacity…', disabledReason: actions.mark.reason, onSelect: () => onMark(row) });
   if (onAttach && actions.attach) entries.push({ key: 'attach', label: 'Attach server…', disabledReason: actions.attach.reason, onSelect: () => onAttach(row) });
-  // A planned server has no Device and is never supply: no sale control. A server without a sale record has no menu: its row's next step says to register it.
+  // A planned server has no Device and is never supply: no sale control. Nor has a server without a sale record: its row's next step says what comes first.
   if (sale && row.saleRecord !== false && !row.planned) {
     const verb = saleVerb(row);
     entries.push({ key: 'sale', label: `${verb === 'putUp' ? SALE_WORDS.putUp : SALE_WORDS.takeOff}…`, disabledReason: sale.blocked ?? (row.deleting ? SALE_WORDS.deleting : undefined), onSelect: () => sale.start({ capacity: row, label: row.label }) });
+  }
+  // A server with or without a sale record can be qualified; it needs a Device in the inventory, and nobody using it.
+  if (qualify && row.device && !row.planned && row.namespace === INVENTORY_NAMESPACE && (!row.deviceLink || row.deviceLink.linked)) {
+    const unavailable = qualifyUnavailable(row.state, { machine: !!row.machine });
+    const device = row.device;
+    if (unavailable?.kind !== 'hidden') entries.push({ key: 'qualify', label: QUALIFY_WORDS.menu, disabledReason: qualify.blocked ?? unavailable?.reason, onSelect: () => qualify.start({ device, uid: row.liveDeviceUID, label: row.label }) });
   }
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
@@ -586,6 +603,7 @@ export function CapacityTable({
   onMark,
   onAttach,
   sale,
+  qualify,
   selection,
   omitColumns,
   columnRows,
@@ -609,6 +627,8 @@ export function CapacityTable({
   onSetLocation?: SetLocation;
   /** Opens Put up for sale / Take off sale. */
   sale?: SaleAction;
+  /** Opens Qualify. */
+  qualify?: QualifyAction;
   /** Clears the filters; offered when they leave nothing to show. */
   onClear?: () => void;
   /** The bulk selection; absent, the table has no checkbox column. */
@@ -628,9 +648,11 @@ export function CapacityTable({
   const operations = useContext(OperationsContext);
   // A string, so the columns are rebuilt only when which ones collapse changes.
   const collapsed = emptyColumns(columnRows ?? capacities, operations).join(' ');
+  const qualifyStart = qualify?.start;
+  const qualifyBlocked = qualify?.blocked;
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, qualifyStart, qualifyBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">

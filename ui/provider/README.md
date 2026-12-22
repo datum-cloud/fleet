@@ -53,8 +53,8 @@ Machine reads **In use**; API phase names stay in popovers.
   hardware-model filter, and has its own filter group beside Stage and Health. Inventory › Facilities and Sites show a Servers count beside Devices, by
   the same test. A server Device with no
   MachineCapacity reads **No sale record**, with its next step (Register
-  server, or what blocks registration) on its Device page, and has no row
-  menu. A MachineCapacity with no Device carries a **No device record** badge
+  server, or what blocks registration) on its Device page. Its row menu offers
+  only Qualify, and only where the server can be qualified. A MachineCapacity with no Device carries a **No device record** badge
   whose popover says why. Two MachineCapacities naming one Device (admission
   refuses this) show as that Device's one row, as Fleet's summary reports it.
   When the Device list cannot be read the page says so and lists
@@ -344,7 +344,11 @@ Machine reads **In use**; API phase names stay in popovers.
   (address, PUE, measured draw, devices by role, PDU and switch state,
   bandwidth) is simply absent. A server's facility comes from the first of:
   its reported rack or facility, its installation plan, the sale record's
-  Location, its pool, then the Device's name or labels; servers nothing places
+  Location, its pool, then the Device's name or labels. A planned slot or
+  planned capacity has no Device: its slot places it as an installation plan
+  does (its facility, or its rack's), else its Location or pool, so it is
+  listed and counted at its own site. It is no server in a rack yet, and while
+  it waits for delivery it has no health and needs no attention. Servers nothing places
   get an **Unplaced** card, and a facility without servers gets a card only
   to fill a spare slot in the last row of three. It
   shows only while the grid has three columns (or, all of them, when a search
@@ -418,6 +422,22 @@ Machine reads **In use**; API phase names stay in popovers.
   only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.
+- **Qualify** is one dialog, from the Server page's action bar and the row
+  menu on Servers (`components/qualify-dialog.tsx`,
+  `lib/commissioning.ts`). It reads what Fleet will check, names everything
+  in the way, and sends one `DeviceCommissioning` under the server's current
+  plan, with a reason and the server's name typed. It writes no plan: without
+  one it shows the server's model, serial and hardware. Recent operations and Operations show
+  a finished run as **Passed** or **Failed** with why, from its evidence, and
+  a request Fleet refused or lost as **Refused** or **No result**. See
+  [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).
+  `lib/commissioning-vectors.json` holds the digest and request Go produces.
+  Both languages test against it; after a deliberate change, rewrite it from
+  the repository root:
+
+  ```sh
+  UPDATE_COMMISSIONING_VECTORS=1 go test ./internal/custody -run TestCommissioningVectors
+  ```
 - **Bulk actions** (slice P3, decision D15 A). All servers has a checkbox
   column (datum-ui's selection column), a selection that survives filters
   and grouping, **Select group** in the bar when grouped, and the rack page's
@@ -842,7 +862,9 @@ fixture build replaces every API read with synthetic data:
 
 Add `?fixture=<scenario>` to a preview URL to deny whole collections, as a
 403 would: `power-feeds-denied`, `devices-denied` or `cables-denied`
-(`FIXTURE_SCENARIOS`). The scenario is read once per page load.
+(`FIXTURE_SCENARIOS`). `qualify-<state>`, such as `qualify-ready` or
+`qualify-failed`, puts the Qualify dialog or its result in that state
+(`src/lib/commissioning-fixtures.ts`). The scenario is read once per page load.
 
 `?fixture=fleet-scale` swaps the Servers list's records for 2,000 synthetic
 servers over three sites and four facilities (`src/lib/fleet-scale-fixture.ts`),

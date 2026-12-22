@@ -97,6 +97,8 @@ export interface PlacementHints {
   location?: string;
   /** The sale record's pool. */
   pool?: string;
+  /** The row has no Device yet: a planned slot, or a planned capacity. Its slot, else its Location or pool, places it. */
+  planned?: { slot?: DeviceClaim };
 }
 
 export interface ServerPlacement {
@@ -154,7 +156,8 @@ function facilityMatcher(records: PhysicalRecord[]): (text?: string) => string |
  * A function from a Device to its placement, built from the records read.
  * The facility comes from the first of: the reported rack or facility, the
  * installation plan's rack or facility, the sale record's Location, its
- * pool, then the Device's name, display name and labels.
+ * pool, then the Device's name, display name and labels. A planned server has
+ * no Device: its slot is its installation plan, and places it the same way.
  */
 export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceClaim[] = []): (device?: Device, hints?: PlacementHints) => ServerPlacement {
   const byKind = (kind: PhysicalRecord['kind']) => new Map(records.filter((r) => r.kind === kind).map((r) => [r.metadata.name, r]));
@@ -165,37 +168,38 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
   const siteOfFacility = new Map<string, PhysicalRecord>();
   for (const site of records.filter((r) => r.kind === 'Site')) for (const ref of site.spec.facilityRefs ?? []) siteOfFacility.set(ref.name, site);
   const match = facilityMatcher(records);
-  const inferred = (device: Device, hints: PlacementHints): { facility: string; via: PlacementSource } | undefined => {
-    const plan = device.spec.claimRef ? plans.get(device.spec.claimRef.name)?.spec.placement : undefined;
+  const inferred = (device: Device | undefined, plan: DeviceClaim['spec']['placement'] | undefined, hints: PlacementHints): { facility: string; via: PlacementSource } | undefined => {
     const planned = plan?.facilityRef?.name ?? (plan?.rackRef ? racks.get(plan.rackRef.name)?.spec.facilityRef?.name : undefined);
     if (planned) return { facility: planned, via: 'plan' };
     const byLocation = match(hints.location);
     if (byLocation) return { facility: byLocation, via: 'location' };
     const byPool = match(hints.pool);
     if (byPool) return { facility: byPool, via: 'pool' };
-    for (const text of [device.metadata.name, device.spec.displayName, ...Object.values(device.metadata.labels ?? {})]) {
+    for (const text of device ? [device.metadata.name, device.spec.displayName, ...Object.values(device.metadata.labels ?? {})] : []) {
       const found = match(text);
       if (found) return { facility: found, via: 'device' };
     }
     return undefined;
   };
   return (device, hints = {}) => {
-    if (!device || device.metadata.namespace !== INVENTORY_NAMESPACE) return {};
+    if (device ? device.metadata.namespace !== INVENTORY_NAMESPACE : !hints.planned) return {};
+    const claim = device ? (device.spec.claimRef && plans.get(device.spec.claimRef.name)) : hints.planned?.slot;
+    const plan = claim?.spec.placement;
     // The rack and unit are the reported ones, else the installation plan's (the elevation's planned-slot fallback).
-    const reportedPlace = device.spec.reportedPlacement;
-    const planPlace = !reportedPlace?.rackRef && device.spec.claimRef ? plans.get(device.spec.claimRef.name)?.spec.placement : undefined;
+    const reportedPlace = device?.spec.reportedPlacement;
+    const planPlace = reportedPlace?.rackRef ? undefined : plan;
     const placed = reportedPlace;
     const rackRef = reportedPlace?.rackRef ?? planPlace?.rackRef;
     const unit = reportedPlace?.rackRef ? reportedPlace.position : planPlace?.position;
     const rackRecord = rackRef ? racks.get(rackRef.name) : undefined;
     const reported = placed?.facilityRef?.name ?? (placed?.rackRef ? racks.get(placed.rackRef.name)?.spec.facilityRef?.name : undefined);
-    const guess = reported ? undefined : inferred(device, hints);
+    const guess = reported ? undefined : inferred(device, plan, hints);
     const facilityName = reported ?? guess?.facility;
     const facilityRecord = facilityName ? facilities.get(facilityName) : undefined;
     const siteRecord = facilityName ? siteOfFacility.get(facilityName) : undefined;
-    const typeName = device.spec.deviceTypeRef?.name;
+    const typeName = (device ?? claim)?.spec.deviceTypeRef?.name;
     const typeRecord = typeName ? types.get(typeName) : undefined;
-    const modelName = typeName ?? device.spec.identity.model;
+    const modelName = typeName ?? device?.spec.identity.model;
     return {
       ...(siteRecord && { site: { name: siteRecord.metadata.name, label: codeOf(siteRecord) } }),
       ...(facilityName && { facility: { name: facilityName, label: facilityRecord ? codeOf(facilityRecord) : facilityName, ...(facilityRecord?.spec.displayName && { title: facilityRecord.spec.displayName }) }, via: reported ? 'reported' as const : guess!.via }),
@@ -203,7 +207,7 @@ export function placementIndex(records: PhysicalRecord[] = [], claims: DeviceCla
       ...(rackRef && unit !== undefined && { position: unit }),
       ...(rackRef && unit !== undefined && (reportedPlace?.rackRef ? reportedPlace.height : planPlace?.height) && { height: reportedPlace?.rackRef ? reportedPlace.height : planPlace?.height }),
       ...(rackRef && (reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face) && { face: reportedPlace?.rackRef ? reportedPlace.face : planPlace?.face }),
-      ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device.spec.identity.model ?? modelName } }),
+      ...(modelName && { model: { name: modelName, label: typeRecord?.spec.displayName ?? device?.spec.identity.model ?? modelName } }),
     };
   };
 }

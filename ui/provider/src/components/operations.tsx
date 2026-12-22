@@ -15,14 +15,13 @@ import { OPERATIONS_WORDS as W } from '../../../shared/wording';
 import { actionWord, countStates } from '../lib/bulk';
 import { ACTION_WORDS } from '../lib/device-power';
 import { useSummaryClock } from '../lib/server-status';
-import { OPERATION_KINDS, isRunning, operationView, recentOperations, type OperationKind, type OperationRecord, type OperationsRead } from '../lib/operations';
+import { OPERATION_KINDS, isRunning, operationOutcome, operationView, recentOperations, type OperationKind, type OperationRecord, type OperationsRead } from '../lib/operations';
 import { useBulkRun } from './bulk-actions';
 import { FieldSelect } from './field-select';
 import { Panel, Pill, type Tone } from './fleet-ui';
 import { ScrollFrame } from './scroll-fade';
 
 const TIMING_TONE: Record<'slow' | 'overdue', Tone> = { slow: 'info', overdue: 'attention' };
-const OUTCOME_TONE: Record<string, Tone> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 
 /**
  * One operation as a line: "Qualifying · Sent to the site · 2 h 10 min",
@@ -79,7 +78,7 @@ export function OperationsTab({ read, serverOf, allServersHref }: { read: Operat
     { id: 'server', size: 180, header: W.columns.server, cell: cell((r) => r.server?.href ? <Link className="fleet-link" to={r.server.href}>{r.server.label}</Link> : <Text size="sm">{r.server?.label ?? r.record.device}</Text>) },
     // A power operation's action is the tooltip: the line is the one every page shows, and custody does not record the action.
     { id: 'operation', size: 340, header: W.columns.operation, cell: cell((r) => <span title={r.record.action ? ACTION_WORDS[r.record.action] : undefined}><OperationLine record={r.record} now={now} /></span>) },
-    { id: 'outcome', size: 110, header: W.columns.outcome, cell: cell((r) => { const phase = r.record.phase; return phase && OUTCOME_TONE[phase] ? <span title={[r.record.reason, r.record.message].filter(Boolean).join(': ') || undefined}><Pill tone={OUTCOME_TONE[phase]}>{W.phases[phase]}</Pill></span> : <Text size="sm" textColor="muted">{W.blank}</Text>; }) },
+    { id: 'outcome', size: 110, header: W.columns.outcome, cell: cell((r) => { const outcome = operationOutcome(r.record); return outcome ? <span title={r.record.qualification ? outcome.detail : [r.record.reason, r.record.message].filter(Boolean).join(': ') || undefined}><Pill tone={outcome.tone}>{outcome.label}</Pill>{r.record.qualification && outcome.detail && <Text as="span" size="xs" textColor="muted" className="block min-w-56 max-w-64 whitespace-normal">{outcome.detail}</Text>}</span> : <Text size="sm" textColor="muted">{W.blank}</Text>; }) },
     { id: 'started', size: 150, header: W.columns.started, cell: cell((r) => <Text size="sm" textColor="muted">{stamp(r.record.admittedAt ?? r.record.createdAt)}</Text>) },
     { id: 'deadline', size: 150, header: W.columns.deadline, cell: cell((r) => <Text size="sm" textColor="muted">{isRunning(r.record) ? stamp(r.record.deadline) : W.blank}</Text>) },
     { id: 'request', size: 110, header: W.columns.request, cell: cell((r) => r.record.requestId ? <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={() => setFilter('request', r.record.requestId!)}>{r.record.requestId}</Button> : <Text size="sm" textColor="muted">{W.blank}</Text>) },
