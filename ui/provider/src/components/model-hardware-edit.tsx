@@ -4,8 +4,10 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { useContext, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
+import { REFUSED_WORDS } from '../../../shared/wording';
 import type { Inventory } from '../inventory';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryValidationError } from '../lib/inventory-hardware';
 import { PERMISSION_QUERY_KEY } from '../lib/inventory-management';
 import { useInventoryRead } from '../lib/inventory-read';
@@ -56,10 +58,12 @@ export function ModelHardwareEdit({ model, issues }: { model: PhysicalRecord; is
       setBaseline(undefined); setOpen(false); setMessage('Hardware saved.');
       await client.invalidateQueries({ queryKey: [PLUGIN_ID, 'inventory', PROVIDER_PROJECT] });
     } catch (error) {
+      const refusal = fleetRefusal(error);
       setBlocked(true); setNeedsRefresh(true);
       if (error instanceof InventoryOperationInvalidated) { setMessage(error.message); setUncertain(error.dispatched); }
       else if (error instanceof InventoryValidationError) { setBlocked(false); setNeedsRefresh(false); setMessage(error.message); }
       else if (error instanceof InventoryReferenceReadError) setMessage('The model is unavailable. No write was dispatched.');
+      else if (refusal) setMessage(REFUSED_WORDS.notSaved(refusal));
       else if (error instanceof ApiError && [401, 403].includes(error.status)) setMessage('Session or management access is no longer valid.');
       else if (error instanceof ApiError && [404, 409].includes(error.status)) setMessage('The model changed or disappeared. Refresh and reopen the form.');
       else { setMessage('The save outcome is unknown. Check the model before another attempt.'); setUncertain(true); }

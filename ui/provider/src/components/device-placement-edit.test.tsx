@@ -102,6 +102,17 @@ describe('reported location editor', () => {
     expect(patch[2].value.height).toBe(existing ? 4 : undefined);
     expect(patch[2].value.fullDepth).toBe(existing ? true : undefined);
   });
+  it.each([
+    ['Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved. Reload the page to try again.'],
+    ['Fleet’s own reason for a 422', 422, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved. Reload the page to try again.'],
+    ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', 'Session or management access is no longer valid. Reopen inventory after access is restored.'],
+    ['a changed record', 422, 'secret internal detail', 'The Device or a reference changed or disappeared. Refresh and reopen the form; do not retry this baseline.'],
+  ])('a refused save says %s', async (_, status, error, text) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response(device)).mockResolvedValueOnce({ ok: false, status, json: async () => ({ error }) }));
+    setup(); openAndFill();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(text));
+  });
   it.each([401, 403, 404, 409, 422, 503])('does not retry failed dispatch %s', async status => {
     const fetch = vi.fn().mockResolvedValueOnce(response({ status: { allowed: true } })).mockResolvedValueOnce(response(device)).mockResolvedValueOnce(response({}, status));
     vi.stubGlobal('fetch', fetch); setup(); openAndFill();

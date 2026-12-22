@@ -5,9 +5,11 @@ import { DateTimePicker } from '@datum-cloud/datum-ui/picker';
 import { useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
+import { REFUSED_WORDS } from '../../../shared/wording';
 import type { Inventory } from '../inventory';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
 import { canCorrectPlacement, correctDevicePlacement, placementFields, type PlacementFields } from '../lib/device-placement-edit';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryValidationError } from '../lib/inventory-hardware';
 import { useInventoryPermission } from '../lib/inventory-management';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationReadyContext, InventoryOperationInvalidated, InventoryOperationScope } from '../lib/inventory-operation';
@@ -87,6 +89,7 @@ function DevicePlacementForm({ device, locations, issues }: { device: Device; lo
       setBaseline(undefined); setOpen(false); setMessage('Location saved.');
       await client.invalidateQueries({ queryKey: [PLUGIN_ID, 'inventory', PROVIDER_PROJECT] });
     } catch (error) {
+      const refusal = fleetRefusal(error);
       setBlocked(true);
       setNeedsRefresh(true);
       if (error instanceof InventoryOperationInvalidated) { setMessage(error.message); setUncertain(error.dispatched); }
@@ -99,6 +102,7 @@ function DevicePlacementForm({ device, locations, issues }: { device: Device; lo
         await client.cancelQueries({ queryKey });
         client.setQueriesData<Inventory>({ queryKey }, previous => previous ? redactInventory(previous, failures) : previous);
       } else if (error instanceof InventoryValidationError) { setBlocked(false); setNeedsRefresh(false); setMessage(error.message); }
+      else if (refusal) setMessage(REFUSED_WORDS.notSaved(refusal));
       else if (error instanceof ApiError && error.status === 422) { setBlocked(false); setNeedsRefresh(false); setMessage('Values rejected — check the fields.'); }
       else if (error instanceof ApiError && [401, 403].includes(error.status)) setMessage('Session or management access is no longer valid. Reopen inventory after access is restored.');
       else if (error instanceof ApiError && [404, 409].includes(error.status)) setMessage('The Device or a reference changed or disappeared. Refresh and reopen the form; do not retry this baseline.');

@@ -46,7 +46,7 @@ describe('a bulk run', () => {
     const write = vi.fn(async (item: BulkTarget) => {
       const patch = salePatch(item.capacity!, 'putUp', choice, { requestId: batch.requestId, withReason: true });
       reasons.push(patch.metadata.annotations[CHANGE_REASON]!);
-      if (item.label === 'srv-b') throw new ApiError(403, 'admission webhook denied the request: cleaning policy "example-cleaning" does not resolve');
+      if (item.label === 'srv-b') throw new ApiError(403, 'admission webhook "registration.fleet.datumapis.com" denied the request: cleaning policy "example-cleaning" does not resolve');
       if (item.label === 'srv-c') return new Promise(() => {});
     });
     const updates: string[] = [];

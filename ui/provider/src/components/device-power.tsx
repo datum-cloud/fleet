@@ -11,6 +11,7 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { Device, DevicePowerOperation, PowerAction } from '../../../shared/fleet-api';
+import { REFUSED_WORDS } from '../../../shared/wording';
 import { ApiError } from '../lib/api';
 import { comparedSystem, powerWord, staleReason } from '../lib/device-discovery';
 import {
@@ -18,6 +19,7 @@ import {
   useCaller, useCustody, usePowerOperations, usePowerPermission, type PowerOutcome,
 } from '../lib/device-power';
 import { labelWithModel } from '../lib/display-names';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
@@ -65,6 +67,8 @@ export function DevicePowerFact({ device }: { device: Device }) {
 
 function failureMessage(error: unknown, sent: boolean): { message: string; uncertain: boolean } {
   if (error instanceof InventoryOperationInvalidated) return { message: error.dispatched ? 'Outcome unknown: the session changed after sending. Check Operations before another request.' : 'The session changed. Nothing was sent.', uncertain: error.dispatched };
+  const refusal = fleetRefusal(error);
+  if (refusal) return { message: REFUSED_WORDS.notCreated(refusal), uncertain: false };
   if (error instanceof ApiError && error.status === 422) return { message: 'Rejected (422). Nothing was created.', uncertain: false };
   if (error instanceof ApiError && [401, 403].includes(error.status)) return { message: 'Power operator access is no longer valid. Nothing was created.', uncertain: false };
   // Before the POST went out, nothing can have been created.
