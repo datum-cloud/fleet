@@ -61,7 +61,7 @@ export function ConfirmDeleteDialog({
         <Dialog.Header
           title={title}
           description={description}
-          descriptionClassName="break-all"
+          descriptionClassName="break-words"
           onClose={isPending ? undefined : () => setOpen(false)}
         />
         <Dialog.Body className="px-5 py-0">

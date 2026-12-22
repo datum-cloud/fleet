@@ -108,7 +108,12 @@ export function fixtureInstall(
   };
 }
 
-const LOGIN = { user: 'debian', address: '203.0.113.7' };
+// Each fixture image's login user has the name of its family.
+const loginFor = (image: string) => ({
+  user: FIXTURE_IMAGES.find(({ metadata }) => metadata.name === image)?.status?.resolved?.family ?? 'debian',
+  address: '203.0.113.7',
+});
+const LOGIN = loginFor('debian-12');
 const DAY = 24 * 60;
 const replaces = (name: string): Partial<Installation['spec']> => ({ expectedPredecessor: { type: 'Installation', name } });
 
@@ -122,7 +127,7 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
-    fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), LOGIN), {
+    fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), loginFor('ubuntu-24-04')), {
       ...replaces('os-reinstalled-a1'),
       imageRef: { name: 'ubuntu-24-04' },
     }),
@@ -234,7 +239,7 @@ export function installStore({
       all().push(fixtureInstall(machine, name, now, STATUS.waiting(bound ? 'AddressUnavailable' : 'MachineNotBound', now), spec));
       if (!bound) return;
       advance(name, () => STATUS.installing(new Date().toISOString()), WAITING_MS, () =>
-        advance(name, () => STATUS.installed(new Date().toISOString(), LOGIN), INSTALLING_MS, () => onInstalled(machine, name))
+        advance(name, () => STATUS.installed(new Date().toISOString(), loginFor(spec.imageRef.name)), INSTALLING_MS, () => onInstalled(machine, name))
       );
     },
     cancel: (name: string, resourceVersion: string | undefined): void => {

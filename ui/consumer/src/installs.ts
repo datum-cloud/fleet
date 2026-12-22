@@ -171,6 +171,9 @@ export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deleting
 export function osView(machine: OsMachine, installs: Install[]): OsView {
   const mine = installs.filter((install) => belongsTo(machine, install));
 
+  // Fleet can refuse the second while the first still runs, so it may end before the first does.
+  const refusedSince = (install: Install) => mine.some((other) => isSecond(other) && at(other.createdAt) >= at(install.createdAt));
+
   // The one that runs comes first, then one with a job, then the oldest.
   const rank = (install: Install) => (install.phase === 'installing' ? 0 : install.hasJob ? 1 : 2);
   const active = mine.filter(isActive).sort((a, b) => rank(a) - rank(b) || at(a.createdAt) - at(b.createdAt));
@@ -178,7 +181,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
     const [install] = active;
     return {
       state: { kind: install.phase === 'installing' ? 'installing' : 'waiting', install },
-      second: active.length > 1 ? 'waiting' : undefined,
+      second: active.length > 1 ? 'waiting' : refusedSince(install) ? 'refused' : undefined,
       settling: false,
     };
   }
@@ -190,7 +193,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   const ended = mine
     .filter((install) => !isActive(install))
     .sort((a, b) => at(a.endedAt) - at(b.endedAt) || Number(isSecond(a)) - Number(isSecond(b)) || at(a.createdAt) - at(b.createdAt));
-  const second = ended.length > 0 && isSecond(ended[ended.length - 1]) ? 'refused' : undefined;
+  const second = ended.length > 0 && refusedSince(ended[ended.length - 1]) ? 'refused' : undefined;
 
   const named = machine.currentInstallation;
   const succeeded = ended.filter((install) => install.phase === 'installed');

@@ -1,10 +1,10 @@
-import { canCancel, canInstall, hasRunningJob, osView, toImage, toInstall, type OsState } from './installs';
+import { canCancel, canInstall, hasRunningJob, installsChanging, osView, toImage, toInstall, type OsState } from './installs';
 import { FIXTURE_MACHINES } from './lib/fixtures';
-import { FIXTURE_IMAGES, fixtureInstall, STATUS } from './lib/install-fixtures';
+import { FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
 import { toMachineDetail, type RawMachine } from './types';
 import type { Installation } from '../../shared/installation-api';
 import { INSTALL_FAILURE_WORDS, INSTALL_WAIT_WORDS } from '../../shared/wording';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const T = (minute: number) => new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString();
 const LOGIN = { user: 'debian', address: '203.0.113.7' };
@@ -52,6 +52,25 @@ describe('which install the card shows', () => {
     }
   });
 
+  // Such as one from a dialog opened before the last install ended.
+  it('notes a second one refused while the first still waits or runs', () => {
+    const refused = install('c', 11, STATUS.refused('PredecessorMismatch', T(11)));
+    for (const status of [STATUS.installing(T(10)), STATUS.waiting('AddressUnavailable', T(10))]) {
+      const { state, second } = view(machine('a'), A, install('b', 10, status, 'a'), refused);
+      expect(brief(state)[1]).toBe('b');
+      expect(second).toBe('refused');
+    }
+    // The note stays once the first ends, which is after the refusal.
+    expect(view(machine('b'), A, install('b', 10, STATUS.installed(T(20), LOGIN), 'a'), refused).second).toBe('refused');
+    // One refused before this install was asked for says nothing about it.
+    expect(view(machine('a'), A, install('d', 12, STATUS.installing(T(12)), 'a'), refused).second).toBeUndefined();
+  });
+
+  it('puts one with a server job before an older one without', () => {
+    const waits = install('b', 1, STATUS.waiting('InstallationInProgress', T(1)));
+    expect(brief(view(machine(), waits, install('c', 2, STATUS.queued(T(2)))).state)).toEqual(['waiting', 'c']);
+  });
+
   it('shows the first as failed when it failed, with the second as a note', () => {
     const { state, second } = view(
       machine(),
@@ -85,6 +104,15 @@ describe('which install the card shows', () => {
   it('shows a finished install the machine does not name yet, and says it is not settled', () => {
     expect(view(machine(), A)).toMatchObject({ state: { kind: 'installed' }, settling: true });
     expect(view(machine('a'), A).settling).toBe(false);
+    // The page reads again soon until the machine names it.
+    expect(installsChanging(machine(), [toInstall(A)])).toBe(true);
+    expect(installsChanging(machine('a'), [toInstall(A)])).toBe(false);
+  });
+
+  it('shows a newer finished install than the one the machine still names', () => {
+    const { state, settling } = view(machine('a'), A, install('b', 10, STATUS.installed(T(20), LOGIN), 'a'));
+    expect(brief(state)).toEqual(['installed', 'b']);
+    expect(settling).toBe(true);
   });
 });
 
@@ -111,6 +139,18 @@ describe('after a failed reinstall', () => {
     expect(failed(view(machine('a'), A, refused).state)).toMatchObject({ touched: true, previous: undefined });
     const second = install('d', 20, { ...STATUS.refused('PredecessorUnknown', T(21)), lastRunUID: 'uid-deleted' }, 'a');
     expect(view(machine('a'), A, second).state).toMatchObject({ kind: 'installed', install: { login: undefined } });
+  });
+
+  it('counts one asked for before the current system that ended after it', () => {
+    const late = install('z', 0, STATUS.failed('StepFailed', T(10)));
+    expect(failed(view(machine('a'), late, A).state)).toMatchObject({ kind: 'failed', touched: true, previous: undefined });
+  });
+
+  it("knows a failed reinstall by what it replaces when the current system's record is gone", () => {
+    const again = install('b', 10, STATUS.refused('ImageWithdrawn', T(11)), 'a');
+    expect(failed(view(machine('a'), again).state)).toMatchObject({ kind: 'failed', reinstall: true, previous: undefined });
+    const unrelated = install('z', 1, STATUS.failed('StepFailed', T(2)));
+    expect(view(machine('a'), unrelated).state).toEqual({ kind: 'installed', install: undefined });
   });
 
   it('forgets failures from before the current system', () => {
@@ -151,6 +191,12 @@ describe('what the page offers', () => {
     expect(can(STATUS.queued(T(1)))).toBe(false);
     expect(can(STATUS.installing(T(1)))).toBe(false);
     expect(can({ phase: 'SomethingNew' })).toBe(false);
+    const deleting = install('a', 1, STATUS.waiting('AddressUnavailable', T(1)));
+    expect(canCancel(toInstall({ ...deleting, metadata: { ...deleting.metadata, deletionTimestamp: T(2) } }))).toBe(false);
+    // Without both, the delete could not be held to the version the page shows.
+    for (const missing of ['uid', 'resourceVersion']) {
+      expect(canCancel(toInstall({ ...deleting, metadata: { ...deleting.metadata, [missing]: undefined } }))).toBe(false);
+    }
   });
 
   it('counts a queued or running job, not a request without one, as an install the release waits for', () => {
@@ -185,6 +231,8 @@ describe('images', () => {
       { name: 'debian-11', label: 'Debian 11', offered: false },
       { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false },
     ]);
+    const [debian] = FIXTURE_IMAGES;
+    expect(toImage({ ...debian, metadata: { ...debian.metadata, deletionTimestamp: T(1) } }).offered).toBe(false);
     expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false });
   });
 });
@@ -192,5 +240,21 @@ describe('images', () => {
 it('has no API names in the words for waits and failures', () => {
   for (const word of [...Object.values(INSTALL_WAIT_WORDS), ...Object.values(INSTALL_FAILURE_WORDS)]) {
     expect(word).not.toMatch(/Installation\b|spec\.|status\.|expectedPredecessor|BMC/);
+  }
+});
+
+it("gives each fixture login the user of its install's image", () => {
+  vi.useFakeTimers();
+  try {
+    const store = installStore({ hasServer: () => true, onInstalled: () => {} });
+    const spec = { machineRef: { name: 'os-none' }, imageRef: { name: 'ubuntu-24-04' }, expectedPredecessor: { type: 'None' as const } };
+    store.create({ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Installation', metadata: { generateName: 'os-none-', namespace: 'default' }, spec });
+    vi.runAllTimers();
+    expect(store.list().at(-1)?.status?.login?.user).toBe('ubuntu');
+    for (const { spec: { imageRef }, status } of fixtureInstallList()) {
+      if (status?.login?.user) expect(imageRef.name).toMatch(new RegExp(`^${status.login.user}-`));
+    }
+  } finally {
+    vi.useRealTimers();
   }
 });

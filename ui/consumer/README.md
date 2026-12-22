@@ -25,14 +25,12 @@ list; the layout follows network-services-operator's NLB pages.
 - Each name opens the Machine's page (`:machineName`): the status chip with the
   observed power (the requested power follows in amber only when it differs;
   when power was reported is in the tooltip), then what was requested, the
-  hardware and the network, then the steps **Accepted**, **Server
-  assigned**, **Network** and **Ready**, from the Accepted, Bound,
-  NetworkReady and Ready conditions, with the time elapsed since the Machine
-  was created, shown until it is Ready. A Machine that installs an
-  OS (`spec.initialInstallationRef` or `status.currentInstallationRef`, or
-  Ready with reason `Installing`) has an **Installing OS** step before Ready.
-  A failed install still shows as in progress, because no failure reason is
-  mapped to a word yet.
+  hardware and the network, then the **Operating system** card (see
+  [Installing an operating system](#installing-an-operating-system)), then the
+  steps **Accepted**, **Server assigned**, **Network** and **Ready**, from the
+  Accepted, Bound, NetworkReady and Ready conditions, with the time elapsed
+  since the Machine was created, shown until it is Ready. An install is not a
+  step: a Machine can be Ready before it has an operating system.
   A condition Fleet hasn't written yet is a step still to come. A refused
   request says what the customer can do: release the Machine or contact
   support. The network card leads with each interface's addresses
@@ -89,10 +87,10 @@ Deploying creates a Machine in the `default` namespace for the chosen
 class, profile and location, with its power unmanaged. Every choice names its
 class, profile and location; `us-central-1` is the only location offered for
 now (`DEPLOY_LOCATIONS` in `src/lib/api.ts`), because neither a MachineClass
-nor a MachineOffering publishes its locations yet. It allocates hardware only; installing an OS is a separate
-Installation this plugin does not offer yet. Creating a Machine reserves
-nothing: it lists as Waiting for capacity or Pending until Fleet assigns a
-server.
+nor a MachineOffering publishes its locations yet. It allocates hardware only;
+an operating system is installed afterwards, from the Machine's page. Creating a
+Machine reserves nothing: it lists as Waiting for capacity or Pending until
+Fleet assigns a server.
 
 **Deploy machine** (or a profile card, which picks the profile) opens a dialog
 that asks for a profile and location and a name, shows the profile's hardware
@@ -123,16 +121,70 @@ table:
   `PowerRequestFulfilled` condition reports a failure, but the plugin does not
   read it yet, so this state does not show.
 
-**Reinstall** is not offered until the Installation successor API exists, and
-**Console** not until the brokered session API exists
+**Console** is not offered until the brokered session API exists
 (`docs/enhancements/metal-cli`).
 
 **Release**, at the top of a Machine's page or as a row action in the list,
 uses the same icon in both places and deletes the Machine after the user types
 its name. Fleet's finalizer keeps the Machine, listed as Releasing, until
 cleanup finishes; then it disappears and the page shows it as not found.
-Release is hidden on a Machine that is already releasing. In fixture mode a
-released Machine stays Releasing until the page reloads.
+Release is hidden on a Machine that is already releasing. It stays offered
+during an install. While a server job is queued or running, the dialog adds that
+the release waits until the install ends, on the Machine's page and in the list.
+Fleet waits until every install on the server has ended, then wipes the server
+(`internal/allocation/release.go`).
+In fixture mode a released Machine stays Releasing until the page reloads.
+
+### Installing an operating system
+
+The **Operating system** card shows where the Machine's installs stand. The
+logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
+
+| State | The card shows | Button |
+| --- | --- | --- |
+| Not installed | "Not installed" | Install |
+| Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
+| Installing | The image, and the time so far | None |
+| Installed | The image, the date and the `ssh` command | Reinstall |
+| Failed | What happened, and whether the disk may have changed | Try again |
+
+- **Install**, **Reinstall** and **Try again** open one dialog: an image, one to
+  five SSH public keys, and the Machine's name to confirm that the disk is
+  erased. Reinstall and Try again fill in the last image and keys. Each creates
+  a new Installation. `spec.expectedPredecessor` names the Machine's
+  `status.currentInstallationRef`, or is `None`, as read when the dialog
+  opened, so Fleet refuses the request if another install finished since.
+- The dialog offers only images that are Available and list `NoCloud` in
+  `bootstrapFormats`. Without one it says so, and Install stays off.
+- No button shows on a Machine that is releasing, taken back, rejected or
+  allocation-only, except Cancel on an install that waits, which only releasing
+  hides. While the installs can't be read, only Retry shows.
+- After a reinstall the card adds `ssh-keygen -R <address>`, because the
+  server's SSH identity changed. After a failed reinstall it shows the old login
+  only when no attempt since may have touched the disk. A login that isn't a
+  plain user name and an IP address is never shown.
+- **Matching.** Installations outlive their Machine and names are reused, so the
+  card matches `status.machineUID` to the Machine's UID. While that is empty it
+  matches by name, and ignores an Installation older than the Machine.
+- **Two at once.** The card shows the install that runs. The other appears as a
+  note under it, waiting or refused, never as "Install failed".
+- **Cancel** deletes the Installation, only if it hasn't changed since the page
+  read it. Fleet creates the server job just before it writes status, so a
+  cancel can still come too late.
+- **Power on**, **Power off** and **Restart** are off while an install runs.
+- **Polling.** The page reads the project's Installations every 10 seconds, or
+  every 3 seconds while one of this Machine's waits, runs or has just finished.
+  The interval grows with the number of pages, as for the other lists.
+
+**Installs don't work against today's API.** `spec.sshAuthorizedKeys`,
+`status.login` and `status.disk` are not in the live API yet; their names in
+`ui/shared/installation-api.ts` are assumed. The plugin creates with
+`fieldValidation=Strict`, so today's API refuses the request with a 400 rather
+than dropping the keys and installing a system no one can sign in to. The dialog
+then says that installs with SSH keys aren't available yet. Until Fleet writes
+the two status fields, an installed system shows "No login reported", and a
+failed install says the disk may have changed unless Fleet refused it before it
+ran.
 
 This started as the MVP from [#16](https://github.com/datum-cloud/fleet/issues/16).
 It is deployed by `config/components/consumer-ui-plugin` and registered through
@@ -164,9 +216,14 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
 `VITE_FLEET_FIXTURES=true` at build time makes `useMachines` return the
 synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
-control plane: one Ready, one waiting for capacity, one releasing, and one
-still connecting a second interface (documentation-range addresses). Machines deployed in fixture mode are kept in memory until the
-page reloads. They follow Fleet's standalone fixtures and the statuses its
+control plane: one Ready, one waiting for capacity, one releasing, one still
+connecting a second interface, and one with an install running
+(documentation-range addresses). `src/lib/install-fixtures.ts` adds one Machine
+for each other state of the Operating system card, named `os-` and the state. An
+install requested in fixture mode finishes in about 25 seconds, on a Machine
+that has a server. The project named `no-images` has no images, so its dialog
+shows that state. Machines and installs made in fixture mode are kept in memory
+until the page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without
 it to use the real API.
 
