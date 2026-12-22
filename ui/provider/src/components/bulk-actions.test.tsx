@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { INSTALL_SETTINGS_WORDS } from '../../../shared/wording';
 import { FIXTURE_CAPACITIES } from '../lib/fixtures';
 import { toMachineCapacity } from '../types';
 import { startBatch, type Batch, type BulkTarget } from '../lib/bulk';
@@ -33,11 +34,18 @@ function stubApi(refuse: string) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-function renderDialog(targets: BulkTarget[], onStart: (start: BulkStart) => void) {
-  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BulkDialog action="takeOff" targets={targets} onClose={() => {}} onStart={onStart} /></MemoryRouter></QueryClientProvider>);
+function renderDialog(targets: BulkTarget[], onStart: (start: BulkStart) => void, action: 'takeOff' | 'putUp' = 'takeOff') {
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BulkDialog action={action} targets={targets} onClose={() => {}} onStart={onStart} /></MemoryRouter></QueryClientProvider>);
 }
 
 describe('the bulk dialog', () => {
+  it('names the servers that go on sale with empty install settings, and only those', () => {
+    stubApi('');
+    const off = (name: string, over: object = {}) => ({ ...target(name), capacity: { ...target(name).capacity!, allocationPolicy: 'Disabled', ...over } });
+    renderDialog([off('central1-baremetal-01'), off('central1-baremetal-04', { installTarget: { bootInterface: 'eth0', targetDiskSerial: 'SYNTH-D1' } }), target('central1-baremetal-02')], vi.fn(), 'putUp');
+    expect(screen.getByTestId('fleet-plugin-bulk-no-install')).toHaveTextContent(INSTALL_SETTINGS_WORDS.warningBulk(1, 'central1-baremetal-01'));
+  });
+
   it('checks every change with a dry run, moves a refusal to Skipped, asks for the typed count, and starts one batch under one request ID', async () => {
     const calls = stubApi('central1-baremetal-04');
     const onStart = vi.fn();

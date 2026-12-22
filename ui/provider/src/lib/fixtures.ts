@@ -104,14 +104,14 @@ export const FIXTURE_CAPACITIES: RawMachineCapacity[] = [
 // example-srv-a03-04 has no serial or system UUID, and switches, PDUs and
 // patch panels are not servers.
 const INVENTORY_POOL = { [POOL]: 'example-dc1-metal' };
-const inventoryCapacity = (device: string, conditions: ReturnType<typeof c>[], reservedFor?: string): RawMachineCapacity => ({
+const inventoryCapacity = (device: string, conditions: ReturnType<typeof c>[], reservedFor?: string, httpsInstall?: RawMachineCapacity['spec']['httpsInstall']): RawMachineCapacity => ({
   metadata: { name: `${device}-install`, namespace: 'default', labels: INVENTORY_POOL, resourceVersion: '1', annotations: { 'fleet.datumapis.com/registration-device-uid': `synthetic-${device}` } },
-  spec: spec(device, 'Enabled', reservedFor),
+  spec: { ...spec(device, 'Enabled', reservedFor), ...(httpsInstall && { httpsInstall }) },
   status: { hardware: HARDWARE, conditions },
 });
 
 export const FIXTURE_INVENTORY_CAPACITIES: RawMachineCapacity[] = [
-  inventoryCapacity('example-srv-a01-01', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), held('Allocation')]),
+  inventoryCapacity('example-srv-a01-01', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), held('Allocation')], undefined, { bootInterface: 'eth0', targetDiskSerial: 'SYNTH-A01-01-D1' }),
   inventoryCapacity('example-srv-a02-03', [PREPARED, HEALTHY, AVAILABLE]),
   inventoryCapacity('example-srv-a01-02', [PREPARED, HEALTHY, AVAILABLE], BRAVO),
   inventoryCapacity('example-srv-a01-05', [PREPARED, c('Healthy', 'False', 'DiscoveryNotCurrent', 'discovery evidence is missing or old'), NOT_HEALTHY]),

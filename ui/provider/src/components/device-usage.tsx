@@ -21,7 +21,10 @@ import { useTabHref } from './inventory-record-layout';
 import { ServerStateBadge, StatePopover } from './state-popover';
 import { recordView } from '../lib/server-page';
 import { STAGE_LABEL } from '../lib/server-status';
-import { SERVER_PAGE } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { targetProblem } from '../lib/install-settings';
+import { InstallSettingsDialog } from './install-settings-dialog';
+import { useSalePermission } from './sale-dialog';
 
 /** The plugin's mount path, `/plugins/<slug>`, from the current address. */
 export function pluginBase(pathname: string): string {
@@ -74,7 +77,26 @@ function LocationFact({ capacity, server, onWritten }: { capacity: MachineCapaci
   </Fact>;
 }
 
-function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapacity; read: DeviceCapacityRead; base: string; server: string }) {
+// Whether a customer can install an operating system here, and the action that sets it. A planned server has neither.
+function InstallFact({ capacity, device, server, onWritten }: { capacity: MachineCapacity; device: Device; server: string; onWritten: () => void }) {
+  const [open, setOpen] = useState(false);
+  const denied = useSalePermission(capacity.namespace, !capacity.planned);
+  if (capacity.planned) return null;
+  const target = capacity.installTarget;
+  const problem = target && targetProblem(target, device);
+  const blocked = denied ?? (capacity.deleting ? SALE_WORDS.deleting : undefined);
+  return <Fact label={I.row}>
+    <span data-testid="fleet-plugin-device-installs" data-state={!target ? 'empty' : problem ? 'unusable' : 'set'}>
+      {!target ? <Reasoned className="inventory-muted" text={I.notSetUp} reason={I.notSetUpReason} />
+        : problem ? <Reasoned text={I.setUpUnusable} reason={I.unusable(problem)} />
+          : <Reasoned text={I.setUp} reason={I.target(target.targetDiskSerial, target.bootInterface)} />}
+    </span>{' '}
+    <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" disabled={!!blocked} title={blocked} data-testid="fleet-plugin-device-install-edit" onClick={() => setOpen(true)}>{I.action}</Button>
+    <InstallSettingsDialog server={open ? { name: capacity.name, namespace: capacity.namespace, label: server } : undefined} onClose={() => setOpen(false)} onDone={onWritten} />
+  </Fact>;
+}
+
+function CapacityFacts({ capacity, device, read, base, server }: { capacity: MachineCapacity; device: Device; read: DeviceCapacityRead; base: string; server: string }) {
   const label = useProjectLabels([capacity.reservedFor, capacity.machineProject]);
   const offerings = read.offerings && offeringsFor(capacity, read.offerings);
   const machineProject = capacity.machineProject && capacity.machineProject !== capacity.reservedFor ? label(capacity.machineProject) : undefined;
@@ -83,6 +105,7 @@ function CapacityFacts({ capacity, read, base, server }: { capacity: MachineCapa
       ? <Link to={capacityHref(base, capacity.pool)}>{capacity.pool}</Link>
       : <Reasoned className="inventory-muted" text="—" reason="No pool label: no offering can sell it" />}</Fact>
     <LocationFact capacity={capacity} server={server} onWritten={read.refetch} />
+    <InstallFact capacity={capacity} device={device} server={server} onWritten={read.refetch} />
     {capacity.reservedFor && <Fact label="Reserved for">
       <Link to={projectHref(base, capacity.reservedFor)}>{label(capacity.reservedFor)}</Link>
     </Fact>}
@@ -119,7 +142,7 @@ export function DeviceUsage({ device, devices, types }: { device: Device; device
     {entry.kind === 'unreadable' && <Fact label="Sale"><Reasoned className="inventory-muted" text="Unreadable" reason={entry.reason} /></Fact>}
     {entry.kind === 'capacity' && <>
       <Fact label="Sale"><UsageBadge usage={entry.usage} records={recordView(device, entry.capacity)} /></Fact>
-      <CapacityFacts capacity={entry.capacity} read={read} base={base} server={displayLabel(device)} />
+      <CapacityFacts capacity={entry.capacity} device={device} read={read} base={base} server={displayLabel(device)} />
     </>}
     {entry.kind === 'none' && <>
       <Fact label="Sale"><UsageBadge usage={entry.usage} /></Fact>

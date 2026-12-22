@@ -52,6 +52,10 @@ const tile = (componentID: string) => `.inventory-port[data-tile$="/${componentI
 const INVENTORY = '/plugins/metal-datumapis-com/inventory';
 const record = (kind: string, name: string, extra = '') => `${INVENTORY}?kind=${kind}&record=${name}&namespace=default${extra}`;
 
+const INSTALL_EDIT = '[data-testid="fleet-plugin-device-install-edit"]:enabled';
+/** The current value, once the disks and ports are read; clicking it changes nothing. */
+const INSTALL_READY = '[data-testid="fleet-plugin-install-settings"]:has([role="combobox"]:enabled) [data-testid="fleet-plugin-install-current"]';
+
 export const PAGES: CapturePage[] = [
   { name: 'inventory-list', path: INVENTORY, ready: '[data-testid="fleet-plugin-inventory-list"] table' },
   { name: 'hardware-models', path: '/plugins/metal-datumapis-com/inventory?kind=Manufacturer', ready: '[data-testid="fleet-plugin-inventory-list"] table' },
@@ -70,6 +74,19 @@ export const PAGES: CapturePage[] = [
   { name: 'capacity-reserve-no-offering', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]', '[data-testid="fleet-plugin-reserve-capacity-form"] [role="combobox"]', 'role=option[name="Example Org / Alpha"]'], viewports: ['desktop-light', 'phone'] },
   // A server no profile fits: Reserve is blocked, with the way to Profiles.
   { name: 'capacity-reserve-no-fit', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for edge1-baremetal-03"]', 'role=menuitem[name=/^Reserve…/]'], viewports: ['desktop-light', 'phone'] },
+  // Install settings: nothing set, the disk list, set and in use, clearing, a used server that was never wiped, the port list, adding a port, no hardware read, the Server page's row, the row menu and Reserve's warning.
+  { name: 'install-empty', path: record('Device', 'example-srv-a01-02'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY], viewports: ['desktop-light', 'phone'] },
+  { name: 'install-disks', path: record('Device', 'example-srv-a01-02'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY, 'role=combobox[name="Install disk"]'], viewports: ['desktop-light', 'phone'] },
+  { name: 'install-in-use', path: record('Device', 'example-srv-a01-01'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'install-clear', path: record('Device', 'example-srv-a01-01'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, '[data-testid="fleet-plugin-install-clear"]:enabled'], viewports: ['desktop-light'] },
+  { name: 'install-never-wiped', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'install-ports', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY, 'role=combobox[name="Network port"]'], viewports: ['desktop-light'] },
+  { name: 'install-add-port', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY, 'role=button[name="Add EthernetInterface1 to the record"]', '[data-testid="fleet-plugin-record-port-send"]:enabled'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'install-no-hardware', path: record('Device', 'example-srv-a02-03'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, '[data-testid="fleet-plugin-install-hardware"] >> nth=0'], viewports: ['desktop-light'] },
+  { name: 'install-row-set', path: record('Device', 'example-srv-a01-01'), ready: INSTALL_EDIT, element: '[data-testid="fleet-plugin-server-lifecycle"]', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'install-row-empty', path: record('Device', 'example-srv-a01-02'), ready: INSTALL_EDIT, element: '[data-testid="fleet-plugin-server-lifecycle"]', viewports: ['desktop-light'] },
+  { name: 'install-menu', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: '[aria-label="Actions for central1-baremetal-07"]', viewports: ['desktop-light'] },
+  { name: 'install-reserve-warning', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-01"]', 'role=menuitem[name=/^Reserve…/]', '[data-testid="fleet-plugin-reserve-no-install"]'], viewports: ['desktop-light', 'desktop-dark'] },
   // Release: what the project loses.
   { name: 'sale-put-up', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]'], viewports: ['desktop-light', 'phone'] },
   { name: 'sale-put-up-preflight', path: '/plugins/metal-datumapis-com?tab=all', ready: '[data-testid="fleet-plugin-capacity-table"] table', click: ['[aria-label="Actions for central1-baremetal-07"]', 'role=menuitem[name=/^Put up for sale…/]', { fill: '[data-testid="fleet-plugin-sale-reason"]', text: 'Qualified; rack A01 ready for sale' }, '[data-testid="fleet-plugin-sale-check"]', '[data-testid="fleet-plugin-sale-confirm"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
@@ -115,6 +132,7 @@ export const PAGES: CapturePage[] = [
   // Qualify: the dialog with a usable plan, each thing in its way, and the run's progress and result in Recent operations.
   { name: 'server-qualify-ready', path: record('Device', 'example-srv-a02-03', '&fixture=qualify-ready'), ready: '[data-testid="fleet-plugin-qualify"] button:not([disabled])', click: ['[data-testid="fleet-plugin-qualify"] button:not([disabled])', { fill: '[data-testid="fleet-plugin-qualify-reason"]', text: 'New delivery, ready to qualify' }, { fill: '[data-testid="fleet-plugin-qualify-confirm"]', text: 'Compute a02-03' }], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'server-qualify-waiting', path: record('Device', 'example-srv-a02-03', '&fixture=qualify-waiting'), ready: '[data-testid="fleet-plugin-qualify"] button:not([disabled])', click: ['[data-testid="fleet-plugin-qualify"] button:not([disabled])', '[data-testid="fleet-plugin-qualify-waits"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
+  { name: 'server-qualify-wiped', path: record('Device', 'example-srv-a02-03', '&fixture=qualify-wiped'), ready: '[data-testid="fleet-plugin-qualify"] button:not([disabled])', click: ['[data-testid="fleet-plugin-qualify"] button:not([disabled])', '[data-testid="fleet-plugin-qualify-wipe"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'server-qualify-no-plan', path: record('Device', 'example-srv-a02-03', '&fixture=qualify-no-plan'), ready: '[data-testid="fleet-plugin-qualify"] button:not([disabled])', click: ['[data-testid="fleet-plugin-qualify"] button:not([disabled])', '[data-testid="fleet-plugin-qualify-blockers"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   // Create plan, from the same dialog: as it opens, confirmed, created, replacing two plans, and refused.
   { name: 'server-create-plan', path: record('Device', 'example-srv-a02-03', '&fixture=qualify-no-plan'), ready: '[data-testid="fleet-plugin-qualify"] button:not([disabled])', click: ['[data-testid="fleet-plugin-qualify"] button:not([disabled])', '[data-testid="fleet-plugin-create-plan-open"]:not([disabled])', '[data-testid="fleet-plugin-create-plan"]'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },

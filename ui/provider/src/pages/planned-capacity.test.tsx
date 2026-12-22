@@ -253,6 +253,8 @@ describe('Planned servers on the Servers page', () => {
     expect(screen.getByRole('dialog')).toHaveAccessibleName(/Reserve GPU slot U20/);
     const project = within(form).getByRole('combobox', { name: /Project/ });
     await waitFor(() => expect(project).toBeEnabled());
+    // No server is there yet, so no install settings can be missing.
+    expect(screen.queryByTestId('fleet-plugin-reserve-no-install')).toBeNull();
     openSelect(project);
     fireEvent.click(screen.getByRole('option', { name: PROJECT }));
     const reserve = screen.getByRole('button', { name: 'Reserve' });

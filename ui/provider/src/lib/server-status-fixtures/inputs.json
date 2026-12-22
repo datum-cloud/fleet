@@ -303,7 +303,33 @@
            "cores": 64,
            "threads": 128
           },
-          "memoryMiB": 524288
+          "memoryMiB": 524288,
+          "storage": {
+           "drives": [
+            {
+             "id": "Disk.Bay.0",
+             "model": "Example NVMe 960",
+             "serialNumber": "SYNTH-A01-01-D1",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 960197124096
+            },
+            {
+             "id": "Disk.Bay.1",
+             "model": "Example NVMe 3840",
+             "serialNumber": "SYNTH-A01-01-D2",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 3840755982336
+            },
+            {
+             "id": "USB.1",
+             "model": "Virtual Cdrom Device",
+             "serialNumber": "SYNTH-USB",
+             "protocol": "USB"
+            }
+           ]
+          }
          }
         ]
        }
@@ -690,7 +716,33 @@
            "cores": 64,
            "threads": 128
           },
-          "memoryMiB": 524288
+          "memoryMiB": 524288,
+          "storage": {
+           "drives": [
+            {
+             "id": "Disk.Bay.0",
+             "model": "Example NVMe 960",
+             "serialNumber": "SYNTH-A01-02-D1",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 960197124096
+            },
+            {
+             "id": "Disk.Bay.1",
+             "model": "Example NVMe 3840",
+             "serialNumber": "SYNTH-A01-02-D2",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 3840755982336
+            },
+            {
+             "id": "USB.1",
+             "model": "Virtual Cdrom Device",
+             "serialNumber": "SYNTH-USB",
+             "protocol": "USB"
+            }
+           ]
+          }
          }
         ]
        }
@@ -982,7 +1034,13 @@
       },
       "bmc": {
        "endpoint": "https://192.0.2.12:443"
-      }
+      },
+      "interfaces": [
+       {
+        "name": "eth0",
+        "macAddress": "00:00:5e:00:53:31"
+       }
+      ]
      },
      "status": {
       "observedGeneration": 1,
@@ -1060,7 +1118,33 @@
            "cores": 64,
            "threads": 128
           },
-          "memoryMiB": 524288
+          "memoryMiB": 524288,
+          "storage": {
+           "drives": [
+            {
+             "id": "Disk.Bay.0",
+             "model": "Example NVMe 960",
+             "serialNumber": "SYNTH-A01-05-D1",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 960197124096
+            },
+            {
+             "id": "Disk.Bay.1",
+             "model": "Example NVMe 3840",
+             "serialNumber": "SYNTH-A01-05-D2",
+             "protocol": "NVMe",
+             "mediaType": "SSD",
+             "capacityBytes": 3840755982336
+            },
+            {
+             "id": "USB.1",
+             "model": "Virtual Cdrom Device",
+             "serialNumber": "SYNTH-USB",
+             "protocol": "USB"
+            }
+           ]
+          }
          }
         ]
        }
@@ -9623,7 +9707,11 @@
        "name": "synthetic-tenant-reuse-v1"
       },
       "reclaimPolicy": "Retain",
-      "reservationReleasePolicy": "Retain"
+      "reservationReleasePolicy": "Retain",
+      "httpsInstall": {
+       "bootInterface": "eth0",
+       "targetDiskSerial": "SYNTH-A01-01-D1"
+      }
      },
      "status": {
       "hardware": {

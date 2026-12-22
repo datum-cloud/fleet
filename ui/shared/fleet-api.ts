@@ -188,6 +188,8 @@ export type AllocationPolicy = 'Enabled' | 'Disabled';
 /** What happens to a Machine bound through a reserved-only offering when the reservation is removed or moved. */
 export type ReservationReleasePolicy = 'Retain' | 'Reclaim';
 
+export interface HTTPSInstallTarget { bootInterface: string; targetDiskSerial: string }
+
 export interface MachineCapacity {
   metadata: ObjectMeta;
   spec: {
@@ -209,6 +211,8 @@ export interface MachineCapacity {
     reservationReleasePolicy?: ReservationReleasePolicy;
     /** The server already runs its project's workload: a reserved-only Machine of the project binds it with no hardware effect. The hardware is declared, not inspected. */
     adoption?: { hardware: Hardware };
+    /** The Device interface customers' installations boot from and the serial of the disk they write. Attached capacity only; without it the server is assigned with no operating system install. */
+    httpsInstall?: HTTPSInstallTarget;
   };
   status?: {
     hardware?: Hardware;
@@ -582,6 +586,10 @@ export interface DeviceCustody {
     fence: number;
     activeOperation?: OperationReference & { fence: number; phase: OperationPhase; admittedAt: string; deadline: string; creator: OperationCreator };
     lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string };
+    /** The same for operations that reach only the BMC, which leave lastResult standing. */
+    lastBMCResult?: OperationReference & { fence: number; phase: OperationPhase; finishedAt: string };
+    /** Set by the first allocation that held the server, and never removed. */
+    held?: { allocation: string };
   };
 }
 

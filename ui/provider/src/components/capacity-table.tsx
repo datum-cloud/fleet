@@ -11,7 +11,7 @@ import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
 import { OBSERVED_SOURCES, sourceWords, type HardwareSummary } from '../lib/server-hardware';
-import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
 import type { QualifyTarget } from './qualify-dialog';
@@ -445,6 +445,8 @@ export type RowDialog = (row: CapacityTableRow) => void;
 /** Put up for sale / Take off sale in a row's menu: what opens the dialog, and why it is disabled when it is. */
 export interface SaleAction {
   start: (target: SaleTarget) => void;
+  /** Opens Install settings, a write to the same sale record. */
+  install?: (row: CapacityTableRow) => void;
   blocked?: string;
 }
 
@@ -463,6 +465,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   if (sale && row.saleRecord !== false && !row.planned) {
     const verb = saleVerb(row);
     entries.push({ key: 'sale', label: `${verb === 'putUp' ? SALE_WORDS.putUp : SALE_WORDS.takeOff}…`, disabledReason: sale.blocked ?? (row.deleting ? SALE_WORDS.deleting : undefined), onSelect: () => sale.start({ capacity: row, label: row.label }) });
+    if (sale.install) entries.push({ key: 'install', label: `${INSTALL_SETTINGS_WORDS.action}…`, disabledReason: sale.blocked ?? (row.deleting ? SALE_WORDS.deleting : undefined), onSelect: () => sale.install!(row) });
   }
   // A server with or without a sale record can be qualified; it needs a Device in the inventory, and nobody using it.
   if (qualify && row.device && !row.planned && row.namespace === INVENTORY_NAMESPACE && (!row.deviceLink || row.deviceLink.linked)) {
@@ -644,6 +647,7 @@ export function CapacityTable({
   // Like the collapsing columns, Location is read from every listed server, so filtering never changes the columns.
   const location = spansLocations(columnRows ?? capacities);
   const saleStart = sale?.start;
+  const saleInstall = sale?.install;
   const saleBlocked = sale?.blocked;
   const operations = useContext(OperationsContext);
   // A string, so the columns are rebuilt only when which ones collapse changes.
@@ -651,8 +655,8 @@ export function CapacityTable({
   const qualifyStart = qualify?.start;
   const qualifyBlocked = qualify?.blocked;
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, qualifyStart, qualifyBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, install: saleInstall, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleInstall, saleBlocked, qualifyStart, qualifyBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">

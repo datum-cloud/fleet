@@ -417,10 +417,15 @@ const DAY = 86_400_000;
 const condition = (type: string, status: Condition['status'], reason: string, message: string): Condition => ({ type, status, reason, message, observedGeneration: 1, lastTransitionTime: at(-2 * MINUTE) });
 const nic = (id: string, macAddress: string, linkStatus = 'LinkUp', speedMbps = 25000) => ({ id, macAddress, linkStatus, speedMbps });
 const key = (byte: string) => byte.repeat(32);
+/** Two NVMe disks a customer can install on, and the BMC's own virtual media. */
+const drives = (server: string) => [
+  ...[1, 2].map(n => ({ id: `Disk.Bay.${n - 1}`, model: `Example NVMe ${n === 1 ? '960' : '3840'}`, serialNumber: `SYNTH-${server}-D${n}`, protocol: 'NVMe', mediaType: 'SSD', capacityBytes: n === 1 ? 960_197_124_096 : 3_840_755_982_336 })),
+  { id: 'USB.1', model: 'Virtual Cdrom Device', serialNumber: 'SYNTH-USB', protocol: 'USB' },
+];
 
 const RESET_TYPES = ['On', 'ForceOff', 'GracefulShutdown', 'ForceRestart', 'PowerCycle', 'Nmi'];
 
-function discovery(device: Device, { serial, key: publicKeySHA256, notAfter, nics, managerNic, conditions, resetTypes = RESET_TYPES }: { serial: string; key: string; notAfter: string; nics: ReturnType<typeof nic>[]; managerNic: ReturnType<typeof nic>; conditions: Condition[]; resetTypes?: string[] }): DeviceStatus {
+function discovery(device: Device, { serial, key: publicKeySHA256, notAfter, nics, managerNic, conditions, resetTypes = RESET_TYPES, storageDrives = drives(device.metadata.name.slice(-6).toUpperCase()) }: { serial: string; key: string; notAfter: string; nics: ReturnType<typeof nic>[]; managerNic: ReturnType<typeof nic>; conditions: Condition[]; resetTypes?: string[]; storageDrives?: ReturnType<typeof drives> }): DeviceStatus {
   const endpoint = device.spec.bmc!.endpoint;
   return {
     observedGeneration: 1,
@@ -435,6 +440,7 @@ function discovery(device: Device, { serial, key: publicKeySHA256, notAfter, nic
           id: 'System.Embedded.1', uuid: device.spec.identity.systemUUID, manufacturer: 'Example Compute', model: `Example ${device.spec.identity.model}`,
           serialNumber: serial, sku: 'SYNTH-SKU-1', powerState: 'On', networkInterfaces: nics, resetTypes, resetTypesObserved: true,
           processors: { model: 'Example CPU 32C', sockets: 2, cores: 64, threads: 128 }, memoryMiB: 524288,
+          storage: { drives: storageDrives },
         }],
       },
     },
@@ -472,6 +478,8 @@ const DISCOVERED: Record<string, (device: Device) => DeviceStatus> = {
       matched, unique],
   }),
 };
+// One port on the record; the BMC reports a second one.
+devices.find(item => item.metadata.name === FIXTURE_NAMES.singleFeedServer)!.spec.interfaces = [{ name: 'eth0', macAddress: '00:00:5e:00:53:31' }];
 for (const item of devices) {
   const status = DISCOVERED[item.metadata.name];
   if (status) item.status = status(item);
@@ -581,7 +589,7 @@ export const FIXTURE_SCENARIOS: Record<string, InventoryKind[]> = {
   // The Servers list's 2,000 synthetic servers (fleet-scale-fixture.ts). Inventory pages keep these records.
   'fleet-scale': [],
   // The Qualify dialog and its results (commissioning-fixtures.ts). Every record is readable.
-  ...Object.fromEntries(['ready', 'waiting', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'].map(name => [`qualify-${name}`, []])),
+  ...Object.fromEntries(['ready', 'waiting', 'wiped', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'].map(name => [`qualify-${name}`, []])),
 };
 
 export function fixtureInventory(scenario: string | null | undefined = 'default'): Inventory {
@@ -589,4 +597,13 @@ export function fixtureInventory(scenario: string | null | undefined = 'default'
   const issues: Inventory['issues'] = Object.fromEntries([...denied].map(kind => [kind, { status: 403 }]));
   const inventory = toInventory(denied.has('DeviceClaim') ? [] : claims, denied.has('Device') ? [] : devices, inventoryFixture.physical.filter(record => !denied.has(record.kind)));
   return denied.size ? { ...inventory, issues } : inventory;
+}
+
+/** Adds a port to a fixture Device's record, as Add to record does. */
+export function addFixturePort(name: string, port: { name: string; macAddress: string }): Device {
+  const index = inventoryFixture.devices.findIndex(item => item.metadata.name === name);
+  const device = inventoryFixture.devices[index];
+  const saved = { ...device, spec: { ...device.spec, interfaces: [...(device.spec.interfaces ?? []), port] } };
+  inventoryFixture.devices[index] = saved;
+  return saved;
 }

@@ -470,7 +470,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       </span>
     </div>
   );
-  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare columnRows={columnRows} selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} qualify={server.startQualify && { start: server.startQualify, blocked: server.qualifyBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
+  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare columnRows={columnRows} selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, install: server.startInstall, blocked: server.saleBlocked }} qualify={server.startQualify && { start: server.startQualify, blocked: server.qualifyBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   if (movedTo) {
     const next = new URLSearchParams(params);

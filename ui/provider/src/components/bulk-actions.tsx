@@ -19,7 +19,7 @@ import { ChevronDown } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import type { PowerAction } from '../../../shared/fleet-api';
-import { BULK_WORDS as B, SALE_WORDS as S } from '../../../shared/wording';
+import { BULK_WORDS as B, INSTALL_SETTINGS_WORDS, SALE_WORDS as S } from '../../../shared/wording';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from '../lib/api';
 import {
   actionWord, countStates, isSaleAction, mergeRetry, needsTypedCount, powerPreflight, recheckUnknown, resultsFailedFirst, runBatch, salePreflight, startBatch,
@@ -29,6 +29,7 @@ import { powerWriter, saleImpact, saleWriter, type BulkWriter } from '../lib/bul
 import { POOL_PATTERN, registrationLocations } from '../lib/capacity-registration';
 import { POWER_ACTIONS, fetchCaller, fetchCustody, fetchPowerOperations } from '../lib/device-power';
 import { displayLabel } from '../lib/display-names';
+import { lacksInstall } from '../lib/install-settings';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { choiceProblem, fetchCleaningPolicies, newRequestId, refusalOf, type SaleChoice } from '../lib/sale-settings';
 import type { MachineCapacity } from '../types';
@@ -251,6 +252,8 @@ export function BulkDialog({ action, targets, onClose, onStart, retryOf }: {
   // Take off sale never evicts: name the customers who keep running.
   const keepRunning = action === 'takeOff' ? Object.entries(Object.groupBy((items ?? []).filter((item) => item.state === 'change' && item.target.customer), (item) => item.target.customer!)) : [];
   const inUse = keepRunning.reduce((sum, [, list]) => sum + (list?.length ?? 0), 0);
+  // Never a block: bare hardware is a real choice.
+  const noInstall = putUp ? (items ?? []).filter((item) => item.state === 'change' && item.target.capacity && lacksInstall(item.target.capacity)).map((item) => item.target.label) : [];
   const poolOptions = [...pools.map((name) => ({ value: name, label: name })), { value: NEW_POOL, label: S.poolNew }];
   const box = (state: PreflightItem['state'], label: string) => {
     const list = (items ?? []).filter((item) => item.state === state);
@@ -289,6 +292,7 @@ export function BulkDialog({ action, targets, onClose, onStart, retryOf }: {
               {!items ? <Text as="p" size="sm" textColor="muted">{B.preflight.reading}</Text> : (
                 <div className="flex flex-col gap-2 sm:flex-row">{box('change', B.preflight.change)}{box('done', B.preflight.done)}{box('skip', B.preflight.skip)}</div>
               )}
+              {noInstall.length > 0 && <Alert variant="warning" data-testid="fleet-plugin-bulk-no-install"><AlertDescription>{INSTALL_SETTINGS_WORDS.warningBulk(noInstall.length, [...noInstall.slice(0, 4), ...(noInstall.length > 4 ? [INSTALL_SETTINGS_WORDS.more(noInstall.length - 4)] : [])].join(', '))}</AlertDescription></Alert>}
               {inUse > 0 && (
                 <div data-testid="fleet-plugin-bulk-keep-running">
                   <Text as="p" size="sm">{B.preflight.keepRunning(inUse)}</Text>

@@ -10,7 +10,7 @@ import { FIXTURE_NAMES, inventoryFixture } from './inventory-fixtures';
 import type { RawOperation } from './operations';
 import type { AllocationRecord } from './reservation';
 
-const SCENARIOS = ['ready', 'waiting', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
+const SCENARIOS = ['ready', 'waiting', 'wiped', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
 export type QualifyScenario = (typeof SCENARIOS)[number];
 
 /** The Qualify state the address asks the preview for. */
@@ -110,6 +110,11 @@ export async function fixtureQualifyFacts(name: string): Promise<QualifyFacts> {
   facts.devices = { value: inventoryFixture.devices.map(item => (item.metadata.name === name ? device : item)) };
   switch (scenario) {
     case 'waiting': return { ...facts, device: { value: { ...device, status: undefined } }, devices: { error: 'Permission denied (403)' }, capacities: { error: 'Read failed (503)' } };
+    case 'wiped': return {
+      ...facts,
+      capacities: { value: FIXTURE_INVENTORY_CAPACITIES.map(item => item.spec.deviceRef?.name === name ? { ...item, spec: { ...item.spec, httpsInstall: { bootInterface: 'eth0', targetDiskSerial: 'SYNTH-DISK-1' } } } : item) },
+      custody: { value: { metadata: { name, namespace: 'default', labels: { [LABEL_DEVICE_UID]: device.metadata.uid! } }, spec: { deviceRef: { name }, holder: { type: 'None' }, fence: 3, held: { allocation: 'synthetic-allocation' }, lastResult: { kind: 'DeviceWipe', name: 'synthetic-wipe', fence: 3, phase: 'Succeeded', finishedAt: at(Date.now(), 90) } } } },
+    };
     case 'no-image':
     case 'no-plan': return { ...facts, plans: { value: plansCreated }, capacities: { value: [] } };
     case 'ambiguous': return { ...facts, plans: { value: [plan('example-r1-burnin-v1'), plan('example-r1-burnin-v2'), ...plansCreated] }, capacities: { value: [] } };

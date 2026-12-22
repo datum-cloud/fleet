@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SALE_WORDS as S } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS as S } from '../../../shared/wording';
 import { CHANGE_REASON, takeOffImpact } from '../lib/sale-settings';
 import { stateOf } from '../test/server-status';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -89,6 +89,24 @@ async function confirmAndApply() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('Put up for sale', () => {
+  it('warns that nothing can be installed while the install settings are empty, and goes on', async () => {
+    stub();
+    show();
+    expect(await screen.findByTestId('fleet-plugin-sale-no-install')).toHaveTextContent(`${I.warning} ${I.warningUnreserved}`);
+    await giveReason();
+    await check();
+    await confirmAndApply();
+  });
+
+  it('says nothing when they are set', async () => {
+    const capacity = raw();
+    capacity.spec.httpsInstall = { bootInterface: 'eth0', targetDiskSerial: 'SYNTH-D1' };
+    stub({ capacity });
+    show();
+    await waitFor(() => expect(checkButton()).not.toHaveTextContent(S.reading));
+    expect(screen.queryByTestId('fleet-plugin-sale-no-install')).toBeNull();
+  });
+
   it('checks with a server-side dry run, shows what will change, and writes only after the explicit confirm', async () => {
     const fetch = stub();
     const { onDone } = show();
@@ -274,6 +292,19 @@ describe('Who may change sale settings', () => {
     stub({ allowed: true });
     probe();
     await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('allowed'));
+  });
+
+  it('offers Install settings beside it, by the same permission, and not for a planned server', () => {
+    const row = { ...toMachineCapacity(raw()), label: 'srv-a02', actions: {} } as unknown as CapacityTableRow;
+    const install = vi.fn();
+    const menu = (over: Partial<CapacityTableRow> = {}, blocked?: string) => capacityMenu({ ...row, ...over }, undefined, undefined, undefined, undefined, { start: vi.fn(), install, blocked }).find((entry) => entry.key === 'install');
+    expect(menu()).toMatchObject({ label: `${I.action}…`, disabledReason: undefined });
+    menu()!.onSelect();
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: 'device-uid-a02', label: 'srv-a02' }));
+    expect(menu({}, S.denied)).toMatchObject({ disabledReason: S.denied });
+    expect(menu({ deleting: true })).toMatchObject({ disabledReason: S.deleting });
+    expect(menu({ planned: true })).toBeUndefined();
+    expect(menu({ saleRecord: false })).toBeUndefined();
   });
 
   it('disables the row entry with the reason, and leaves it out for a server without a sale record', () => {
