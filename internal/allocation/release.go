@@ -86,8 +86,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 					return false, err
 				}
-				last, holds, err := a.beforeEnd(ctx, allocation)
-				if err != nil || holds {
+				if holds, err := a.beforeEnd(ctx, allocation); err != nil || holds {
 					return false, err
 				}
 				uid, version := allocation.UID, allocation.ResourceVersion
@@ -96,7 +95,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				} else if err != nil && !apierrors.IsNotFound(err) {
 					return false, err
 				}
-				return a.released(ctx, last, allocation)
+				return a.released(ctx, allocation)
 			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
 			// Custody returned the Device after every gate closed.
@@ -111,15 +110,14 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if gone, err := a.releaseBootAddresses(ctx, allocation, true); err != nil || !gone {
 			return false, err
 		}
-		last, holds, err := a.beforeEnd(ctx, allocation)
-		if err != nil || holds {
+		if holds, err := a.beforeEnd(ctx, allocation); err != nil || holds {
 			return false, err
 		}
 		apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
 		if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleased); err != nil {
 			return false, err
 		}
-		return a.released(ctx, last, allocation)
+		return a.released(ctx, allocation)
 	}
 	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
 		return false, err
@@ -160,6 +158,12 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		return false, a.Custody.CloseGate(ctx, state.Name, allocation.Name, ops.GateOperations)
 	}
 	if slices.Contains(holder.OpenGates, ops.GateCleaning) {
+		// A DeviceReleaseRecovery holds the release: its own wipes clean
+		// the server, and only it closes the gate. The release's stop is
+		// resolved by that, so it no longer says the release stopped.
+		if holder.Recovery != nil {
+			return false, a.resumed(ctx, allocation, custody.ReasonWipeFailed, custody.ReasonWipeUnproven)
+		}
 		cleaned, err := a.clean(ctx, state, allocation)
 		if err != nil || !cleaned {
 			return false, err
@@ -179,26 +183,24 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 // allocation holds the Device after all, because a claim made from an earlier
 // read of the allocation landed since the release began. The release then goes
 // on as one that holds the Device.
-func (a *Allocator) beforeEnd(ctx context.Context, allocation *fleetv1.MachineAllocation) (*ops.DeviceCustody, bool, error) {
-	device := allocation.Spec.DeviceRef.Name
+func (a *Allocator) beforeEnd(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	state := &ops.DeviceCustody{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); client.IgnoreNotFound(err) != nil {
-		return nil, false, err
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); client.IgnoreNotFound(err) != nil {
+		return false, err
 	}
-	state.Name = device
 	holder := state.Spec.Holder.AllocationRef
-	return state, holder != nil && holder.Name == allocation.Name, nil
+	return holder != nil && holder.Name == allocation.Name, nil
 }
 
 // released ends a release whose allocation is now Released or deleted, and
-// reports that it is done. last is custody as beforeEnd read it, before the
-// allocation changed. A claim can still have landed between that read and the
-// change, so custody is read once more, and a claim that holds the Device for
-// this allocation is undone. With no such claim there is nothing to undo. It
-// returns an error only for a claim that last cannot show to be safe to undo,
-// and the Device then stays held.
-func (a *Allocator) released(ctx context.Context, last *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (bool, error) {
-	if err := a.Custody.Unclaim(ctx, last, allocation.Name); err != nil {
+// reports that it is done. A claim can still have landed between beforeEnd's
+// read and the change, so a claim that holds the Device for this allocation is
+// undone. With no such claim there is nothing to undo. It returns an error
+// only for a claim that custody cannot show to be safe to undo, and the
+// Device then stays held; the Reclaimer tries the undo again whenever custody
+// or the allocation changes.
+func (a *Allocator) released(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if err := a.Custody.Unclaim(ctx, allocation.Spec.DeviceRef.Name, allocation.Name); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -216,24 +218,43 @@ func (a *Allocator) released(ctx context.Context, last *ops.DeviceCustody, alloc
 // deletes every claim: the Device left the allocation, so no operation of
 // it can still be created.
 func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv1.MachineAllocation, all bool) (bool, error) {
+	return a.releaseClaims(ctx, allocationRecord{a, allocation}, all, slices.Concat(a.installRequesters(), a.wipeRequesters()))
+}
+
+// claimRequester is one requester's source of boot claims for one operation
+// kind, with the requester's own client.
+type claimRequester struct {
+	claimer  bootaddress.Source
+	implicit bool
+	api      client.Client
+	kind     string
+	new      func() ops.Operation
+}
+
+func (a *Allocator) installRequesters() []claimRequester {
+	var pairs []claimRequester
+	for _, known := range a.releaseSources(a.Provider, "DeviceInstallation") {
+		pairs = append(pairs, claimRequester{known.source, known.implicit, a.Provider, "DeviceInstallation", func() ops.Operation { return &ops.DeviceInstallation{} }})
+	}
+	return pairs
+}
+
+func (a *Allocator) wipeRequesters() []claimRequester {
+	var pairs []claimRequester
+	for _, known := range a.releaseSources(a.Releaser, "DeviceWipe") {
+		pairs = append(pairs, claimRequester{known.source, known.implicit, a.Releaser, "DeviceWipe", func() ops.Operation { return &ops.DeviceWipe{} }})
+	}
+	return pairs
+}
+
+// releaseClaims is releaseBootAddresses for the claims kept in one record and
+// made by the given requesters. Only the operations the record owns are
+// released through it.
+func (a *Allocator) releaseClaims(ctx context.Context, record claimRecord, all bool, pairs []claimRequester) (bool, error) {
 	none := true
 	var verified []fleetv1.BootClaimRecord
-	type requester struct {
-		claimer  bootaddress.Source
-		implicit bool
-		api      client.Client
-		kind     string
-		new      func() ops.Operation
-	}
-	var pairs []requester
-	for _, known := range a.releaseSources(a.Provider, "DeviceInstallation") {
-		pairs = append(pairs, requester{known.source, known.implicit, a.Provider, "DeviceInstallation", func() ops.Operation { return &ops.DeviceInstallation{} }})
-	}
-	for _, known := range a.releaseSources(a.Releaser, "DeviceWipe") {
-		pairs = append(pairs, requester{known.source, known.implicit, a.Releaser, "DeviceWipe", func() ops.Operation { return &ops.DeviceWipe{} }})
-	}
 	for _, pair := range pairs {
-		operations, err := pair.claimer.Operations(ctx, allocation.Name)
+		operations, err := pair.claimer.Operations(ctx, record.owner())
 		if pair.implicit && absentAPI(err) {
 			// No IPAM API, so no IPAM claim to release.
 			continue
@@ -241,8 +262,9 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 		if err != nil {
 			return false, err
 		}
+		operations = slices.DeleteFunc(operations, func(name string) bool { return !record.owns(pair.kind, name) })
 		surviving := slices.Clone(operations)
-		for _, name := range recordedBootClaims(allocation, pair.kind, pair.claimer.ClaimKind()) {
+		for _, name := range recordedBootClaims(record.records(), pair.kind, pair.claimer.ClaimKind()) {
 			if !slices.Contains(operations, name) {
 				operations = append(operations, name)
 			}
@@ -271,7 +293,7 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 						none = false
 						continue
 					}
-					unwithdrawn, err := a.unwithdrawn(ctx, allocation, operation)
+					unwithdrawn, err := a.unwithdrawn(ctx, record.device(), operation)
 					if err != nil {
 						return false, err
 					}
@@ -319,11 +341,10 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 			}
 		}
 	}
-	if kept := slices.DeleteFunc(slices.Clone(allocation.Status.BootClaims), func(record fleetv1.BootClaimRecord) bool {
-		return slices.Contains(verified, record)
-	}); len(kept) != len(allocation.Status.BootClaims) {
-		allocation.Status.BootClaims = kept
-		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
+	if kept := slices.DeleteFunc(slices.Clone(record.records()), func(entry fleetv1.BootClaimRecord) bool {
+		return slices.Contains(verified, entry)
+	}); len(kept) != len(record.records()) {
+		if err := record.save(ctx, kept); err != nil {
 			return false, err
 		}
 	}
@@ -336,13 +357,13 @@ func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv
 // earlier reservation for the Device withdrawn. Until then the operation
 // keeps its boot address and boot NIC claims, so no DHCP instance serves an
 // address that was handed to someone else.
-func (a *Allocator) unwithdrawn(ctx context.Context, allocation *fleetv1.MachineAllocation, operation ops.Operation) (bool, error) {
+func (a *Allocator) unwithdrawn(ctx context.Context, device string, operation ops.Operation) (bool, error) {
 	status := operation.OperationStatus()
 	if !custody.Unproven(*status) {
 		return false, nil
 	}
 	state := &ops.DeviceCustody{}
-	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	last := state.Spec.LastResult
@@ -443,7 +464,11 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 		}
 		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
-		failed, err := a.failedSteps(ctx, allocation.Name, current.Step)
+		names := make([]string, 0, current.Step)
+		for n := int32(1); n <= current.Step; n++ {
+			names = append(names, custody.WipeName(allocation.Name, n))
+		}
+		failed, err := a.failedSteps(ctx, names)
 		if err != nil {
 			return false, err
 		}
@@ -539,13 +564,14 @@ func (a *Allocator) startWipe(ctx context.Context, allocation *fleetv1.MachineAl
 // errNothingToClean means the plan covers no drive.
 var errNothingToClean = errors.New("the plan covers no drive")
 
-// failedSteps counts the release's wipes up to step that ended Failed or
-// Cancelled for a reason other than PlanMismatch.
-func (a *Allocator) failedSteps(ctx context.Context, allocation string, step int32) (int, error) {
+// failedSteps counts the named wipes that ended Failed or Cancelled for a
+// reason other than PlanMismatch. A release names its wipes up to its current
+// step; a recovery names the wipes it recorded, so it gets its own tries.
+func (a *Allocator) failedSteps(ctx context.Context, names []string) (int, error) {
 	failed := 0
-	for n := int32(1); n <= step; n++ {
+	for _, name := range names {
 		wipe := &ops.DeviceWipe{}
-		if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: custody.WipeName(allocation, n)}, wipe); apierrors.IsNotFound(err) {
+		if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, wipe); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
 			return 0, err
@@ -698,6 +724,11 @@ func (a *Allocator) offersNetworkBoot(ctx context.Context, allocation *fleetv1.M
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); err != nil {
 		return err
 	}
+	return a.networkBootOffered(ctx, device)
+}
+
+// networkBootOffered is offersNetworkBoot for a Device already read.
+func (a *Allocator) networkBootOffered(ctx context.Context, device *inventory.Device) error {
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	switch {
 	case err != nil:

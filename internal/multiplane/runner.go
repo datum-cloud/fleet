@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlmanager "sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -38,6 +39,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/serverstatus"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/tenancy"
 )
@@ -185,8 +187,10 @@ type CoordinatorOptions struct {
 }
 
 // Coordinate is the coordinator process: the custody loop, delivering
-// through Karmada, and fixture discovery for the cell's Devices under the
-// discovery identity.
+// through Karmada, fixture discovery for the cell's Devices under the
+// discovery identity, and the release controller's recoverer of staff
+// DeviceReleaseRecoveries. The loop and the recoverer run on one
+// controller-runtime manager, as they do in fleet-manager.
 func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError func(error)) error {
 	registry, err := custody.DefaultRegistry()
 	if err != nil {
@@ -195,7 +199,7 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 	if o.InstallationDeadline > 0 {
 		registry.Kind("DeviceInstallation").Deadline = o.InstallationDeadline
 	}
-	coord, _, sites, api, err := coordinator(ctx, c, registry)
+	coord, hub, sites, api, err := coordinator(ctx, c, registry)
 	if err != nil {
 		return err
 	}
@@ -211,14 +215,28 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 		return err
 	}
 	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: capacity.Policies(projectorAPI, DeviceNamespace)}
-	loop := &delivery.Loop{Client: api, Coordinator: coord, Namespace: DeviceNamespace, OnError: onError, Capacity: projector,
+	// The capacity projector's identity also writes the server summaries, as
+	// in fleet-manager. The lab serves a fixed set of projects, so it names
+	// no customer set.
+	summaries := &serverstatus.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace}
+	loop := &delivery.Loop{Client: api, Coordinator: coord, Namespace: DeviceNamespace, OnError: onError, Capacity: projector, ServerStatus: summaries,
 		Courier: &delivery.Courier{Client: api, Registry: registry, Coordinator: coord, Sites: sites, Namespace: DeviceNamespace}}
+	r, err := runner(ctx, c, coord, hub, sites)
+	if err != nil {
+		return err
+	}
+	mgr, err := recoverer(ctx, c, r)
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(ctrlmanager.RunnableFunc(loop.Run)); err != nil {
+		return err
+	}
 	go fixture.Run(ctx, discovery, c.Enrollment, 30*time.Second, func(err error) { onError(fmt.Errorf("fixture discovery: %w", err)) })
-	return loop.Run(ctx)
+	return mgr.Start(ctx)
 }
 
 func New(ctx context.Context, c Config) (*Runner, error) {
-	r := &Runner{Config: c}
 	registry, err := custody.DefaultRegistry()
 	if err != nil {
 		return nil, err
@@ -227,7 +245,14 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Hub = hub
+	return runner(ctx, c, coord, hub, sites)
+}
+
+// runner builds the management phases' allocator on the given custody
+// coordinator: the Metal provider's and the release controller's own tokens,
+// as the manager's allocator uses them.
+func runner(ctx context.Context, c Config, coord *custody.Coordinator, hub *coordination.Hub, sites *delivery.Sites) (*Runner, error) {
+	r := &Runner{Config: c, Hub: hub}
 	_, providerCreator, releaseCreator, err := principals(ctx, c.State)
 	if err != nil {
 		return nil, err

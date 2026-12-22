@@ -16,6 +16,7 @@ package serverstatus
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,8 @@ type Inputs struct {
 	// Gone are the projects that hold an allocation and are no customers any
 	// more. It leaves out any project of which that is not known.
 	Gone map[string]bool
+	// Recoveries are the DeviceReleaseRecoveries that name the server.
+	Recoveries []ops.DeviceReleaseRecovery
 	// Reservation is nil when the server is reserved for no one.
 	Reservation *Reservation
 	// Duplicate is true when another Device shares one of the Device's
@@ -148,20 +151,57 @@ var holders = map[ops.HolderType]finding{
 }
 
 const (
-	reasonHolderEnded  = "HolderEnded"
-	reasonNotACustomer = "NotACustomer"
+	reasonHolderEnded    = "HolderEnded"
+	reasonNotACustomer   = "NotACustomer"
+	reasonRecovering     = "Recovering"
+	reasonRecoveryFailed = "RecoveryFailed"
 )
+
+// The next step for a server only a staff recovery frees, by what the
+// release controller would refuse the recovery for. It refuses an
+// allocation-only allocation, which no wipe cleans, and, for an allocation
+// that is gone, a capacity whose cleaning policy it cannot pin. Whether such
+// a capacity is bound allocation-only is the site's configuration, which the
+// projector does not read.
+const (
+	recoverNext      = "Create a DeviceReleaseRecovery to wipe and release it"
+	recoverMaybeNext = recoverNext + ", unless the server is bound allocation-only"
+	unwipeableNext   = "Keep it out of use; no wipe cleans a server bound allocation-only"
+	noPolicyNext     = "Set a cleaning policy that exists, then create a DeviceReleaseRecovery"
+)
+
+// recoveryNext is the step to create a recovery of the server, from the
+// allocation the recovery would name when it exists, or else the capacity.
+func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity) string {
+	switch {
+	case allocation != nil && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted():
+		return unwipeableNext
+	case allocation != nil:
+		return recoverNext
+	case capacity == nil:
+		return recoverMaybeNext
+	case capacity.Spec.CleaningPolicyRef.Name == "":
+		return noPolicyNext
+	case capacity.Spec.Adoption != nil:
+		// An adopted server is always wiped.
+		return recoverNext
+	}
+	if available := condition(capacity, custody.ConditionAvailable); isStatus(available, metav1.ConditionFalse) && available.Reason == "CleaningPolicyUnresolved" {
+		return noPolicyNext
+	}
+	return recoverMaybeNext
+}
 
 // Why a release cannot go on, from the allocation's Cleaning condition. The
 // condition's own message follows.
 var stops = map[string]finding{
-	custody.ReasonWipeFailed:      {message: "every wipe failed", next: "Keep it held; Fleet cannot wipe it again yet"},
-	custody.ReasonWipeUnproven:    {message: "a wipe succeeded, but its evidence does not show every drive erased", next: "Keep it held; Fleet cannot wipe it again yet"},
+	custody.ReasonWipeFailed:      {message: "every wipe failed", next: recoverNext},
+	custody.ReasonWipeUnproven:    {message: "a wipe succeeded, but its evidence does not show every drive erased", next: recoverNext},
 	custody.ReasonNoWipeMethod:    {message: "its site cannot boot the wipe", next: "Give the site network boot; the release then goes on"},
 	custody.ReasonNoDriveToWipe:   {message: "there is no drive to wipe", next: "Check the server's drives and its cleaning policy"},
 	custody.ReasonDriveMissing:    {message: "one of its drives is missing", next: "Put the drive back, then let discovery read the server"},
 	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
-	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: recoverNext},
 	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
 }
 
@@ -184,6 +224,9 @@ func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f f
 	if !known {
 		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
 	}
+	if f.next == recoverNext {
+		f.next = recoveryNext(allocation, nil)
+	}
 	f.state = stateReleasing
 	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
 	return f, true, true
@@ -204,15 +247,27 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 		return finding{}, nil, false
 	}
 	name, how := in.Custody.Holder.AllocationRef.Name, "no longer exists"
+	var ended *metal.MachineAllocation
 	for index := range in.Allocations {
 		if allocation := &in.Allocations[index]; allocation.Name == name {
 			if allocation.Status.Phase != metal.AllocationReleased {
 				return finding{}, allocation, false
 			}
-			how = "is Released"
+			how, ended = "is Released", allocation
 		}
 	}
-	return finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: "Keep it held; Fleet cannot free it yet"}, nil, true
+	var capacity *metal.MachineCapacity
+	if len(in.Capacities) == 1 {
+		capacity = &in.Capacities[0]
+	}
+	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity)}
+	// A claim whose fence has not moved, with nothing running, shows that
+	// nothing ran since the server was free: Fleet undoes it by itself.
+	if holder := in.Custody.Holder; holder.Type == ops.HolderAllocation && holder.ClaimFence != nil && *holder.ClaimFence == in.Custody.Fence && in.Custody.ActiveOperation == nil {
+		f.message = "Held for allocation " + name + ", which " + how + "; nothing ran on the server since, so Fleet gives it back by itself."
+		f.next = ""
+	}
+	return f, nil, true
 }
 
 // withoutCustomer adds that the project an allocation was made for is gone, or
@@ -227,7 +282,16 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !gone[ref.Name] {
 		return v
 	}
-	next := "Make the project a customer again, or keep the server held"
+	// A staff recovery releases it without the project.
+	if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Recovered") != nil {
+		return v
+	}
+	// A recovery of an allocation no wipe cleans is refused.
+	recoverable := recoveryNext(bound.allocation, capacity) == recoverNext
+	next := "Make the project a customer again"
+	if recoverable {
+		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
+	}
 	switch bound.phase {
 	case metal.AllocationReleasing:
 		if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Reclaimed") != nil {
@@ -239,6 +303,9 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 				return v
 			}
 			next = "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+			if recoverable {
+				next = "Make the project a customer again, remove the reservation, which takes the server from its Machine for good, or create a DeviceReleaseRecovery"
+			}
 		}
 	default:
 		return v
@@ -788,6 +855,8 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		v = verdict{findings: []finding{{state: stateUnknown, reason: "NoRecords", message: "No Device or sale record exists for this server."}}}
 	}
 
+	ended := v.primary().reason == reasonHolderEnded
+	v = withRecovery(v, in)
 	out.Stage = stageOf(device, capacity, bound, v, in)
 	out.Health = healthOf(v)
 	for _, f := range v.findings {
@@ -801,11 +870,52 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		}
 	}
 	out.HeldBy = holderOf(bound, in.Custody)
-	if v.primary().reason == reasonHolderEnded {
+	if ended {
 		// No customer uses the server, and it is not free either.
 		out.Stage, out.HeldBy = ops.StageReleasing, ops.ServerHolder{Type: ops.HeldByRelease, Summary: "An ended allocation"}
 	}
 	return out
+}
+
+// withRecovery says what the latest staff recovery of the server does. One
+// that has not ended comes first, and its own step replaces the step to create
+// one. One that failed is added while the server is still out of use.
+func withRecovery(v verdict, in Inputs) verdict {
+	var latest *ops.DeviceReleaseRecovery
+	for index := range in.Recoveries {
+		recovery := &in.Recoveries[index]
+		if latest == nil || recovery.CreationTimestamp.After(latest.CreationTimestamp.Time) || (recovery.CreationTimestamp.Equal(&latest.CreationTimestamp) && recovery.Name > latest.Name) {
+			latest = recovery
+		}
+	}
+	if latest == nil {
+		return v
+	}
+	status := latest.Status
+	why := strings.TrimSuffix(orDefault(status.Message, status.Reason), ".")
+	if !status.Phase.Ended() {
+		message := "Staff recovery " + latest.Name + " is wiping and releasing the server."
+		if status.Phase == "" || status.Phase == ops.RecoveryPending {
+			message = "Staff recovery " + latest.Name + " is deciding whether the server is stranded."
+			if why != "" {
+				message = "Staff recovery " + latest.Name + " waits: " + why + "."
+			}
+		}
+		// Staff have acted: the server needs no other action while it runs.
+		v.findings = append([]finding{{state: stateReleasing, reason: reasonRecovering, message: message, next: "Watch recovery " + latest.Name}}, v.findings...)
+		v.warning = false
+		return v
+	}
+	// A failed recovery that still holds the server keeps it out of use
+	// whatever the release says.
+	holds := in.Custody != nil && in.Custody.Holder.Recovery != nil && in.Custody.Holder.Recovery.Name == latest.Name
+	if status.Phase != ops.RecoveryFailed || !holds && !slices.ContainsFunc(v.findings, func(f finding) bool { return strandedStates[f.reason] != "" }) {
+		return v
+	}
+	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonRecoveryFailed, message: "Staff recovery " + latest.Name + " failed: " + orDefault(why, "no reason given") + ".",
+		next: "Read why recovery " + latest.Name + " failed, then create a new one"})
+	v.warning = true
+	return v
 }
 
 func timeOrNil(t metav1.Time) *metav1.Time {

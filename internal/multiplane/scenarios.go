@@ -23,6 +23,24 @@ import (
 // ErrAdmittedUnknown once custody admitted it.
 func (r *Runner) AdmitInstallSecond(ctx context.Context) error { return r.admitIndex(ctx, 1) }
 
+// ReallocateSecond allocates consumer B's Machine again after the customer
+// created it anew, so the Redfish suite runs a later cycle of the same
+// server. The new Machine is protected first, as Allocate protects the
+// first ones.
+func (r *Runner) ReallocateSecond(ctx context.Context) error {
+	b, err := r.request(ctx, 1)
+	if err != nil {
+		return err
+	}
+	if err := b.protect(ctx); err != nil {
+		return err
+	}
+	return r.Reuse(ctx)
+}
+
+// InstallSecond installs consumer B's Machine and publishes it Ready.
+func (r *Runner) InstallSecond(ctx context.Context) error { return r.InstallIndex(ctx, 1) }
+
 // TenantIsolation runs while consumer A holds the Device and consumer B
 // holds nothing. B's project serves no Device API, and an installation the
 // Metal provider names for B's allocation, which never held the Device, is

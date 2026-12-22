@@ -59,6 +59,9 @@ spec:
     - fleet.datumapis.com/devicemanagementsessions.watch
     - fleet.datumapis.com/devicemanagementsessions.updateStatus
     - fleet.datumapis.com/devicemanagementsessions/status.update
+    # A recovery's wipe is admitted only against the recovery's acceptance,
+    # and custody moves to a recovery only while no live one holds it.
+    - fleet.datumapis.com/devicereleaserecoveries.get
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch

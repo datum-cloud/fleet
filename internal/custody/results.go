@@ -258,11 +258,11 @@ func progressRank(phase ops.Phase) int {
 // incarnation, so a Device recreated after selection is never claimed for an
 // allocation made against the earlier one.
 //
-// Each took is called with custody as the claim read it while the Device was
-// free, which Unclaim needs, just before each write that takes the Device. The
-// write may still fail, or succeed and lose its answer. None is called when
-// the allocation already held the Device.
-func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func(free *ops.DeviceCustody)) error {
+// Each took is called just before each write that takes the Device. The write
+// may still fail, or succeed and lose its answer. None is called when the
+// allocation already held the Device. The claim records custody's fence on
+// the holder, so Unclaim can later show that nothing ran since.
+func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func()) error {
 	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, false, took)
 }
 
@@ -271,7 +271,7 @@ func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID ty
 // records are read in the same conditional update that takes the Device. It
 // returns ErrHeldMarkDropped while the stored definition drops the marks,
 // because their absence then shows nothing.
-func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func(free *ops.DeviceCustody)) error {
+func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func()) error {
 	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true, took)
 }
 
@@ -279,19 +279,18 @@ func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, dev
 // records that wipe, so its proof can still end while the allocation holds the
 // Device. It returns ErrHeldMarkDropped while the stored definition drops the
 // record.
-func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, took ...func(free *ops.DeviceCustody)) error {
+func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, took ...func()) error {
 	if wipe == "" || fence < 1 {
 		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
 	}
 	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence, false, took)
 }
 
-func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, neverHeld bool, took []func(*ops.DeviceCustody)) error {
+func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, neverHeld bool, took []func()) error {
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
 	return ignoreNoChange(c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
-		free := custody.DeepCopy()
 		device, err := c.device(ctx, deviceName)
 		if err != nil {
 			return err
@@ -345,7 +344,8 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 				return fmt.Errorf("%w: %s shows the server had an earlier holder, and no verified wipe since is named", ErrUnavailable, earlier)
 			}
 		}
-		holder := ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}}
+		claimFence := spec.Fence
+		holder := ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: allocation}, ClaimFence: &claimFence}
 		if spec.Held == nil {
 			if spec.Held, err = c.heldMark(ctx, deviceName, holder, device); err != nil {
 				return err
@@ -360,7 +360,7 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			}
 		}
 		for _, report := range took {
-			report(free)
+			report()
 		}
 		return nil
 	}))
@@ -389,15 +389,18 @@ func (c *Coordinator) TakeOver(ctx context.Context, deviceName, allocation strin
 	}))
 }
 
-// Unclaim gives back a Device that a claim took for an allocation that was
-// already Released or deleted. free is custody as it was before that claim.
-// Nothing releases the Device otherwise: the allocation's release is over.
+// Unclaim gives back a Device that a claim took for an allocation that is
+// over: Released, deleted, or naming another Device. Nothing releases the
+// Device otherwise: the allocation's release is over. It is safe to call at any
+// time, and again after a crash: it changes nothing while the allocation still
+// holds the Device, or once custody names another holder.
 //
-// While the fence has not moved, no operation was admitted since the Device
-// was free, so the server is as clean as it was then and no wipe is skipped.
-// When custody cannot show that, the Device stays held and Unclaim returns
-// ErrUnavailable. It changes nothing while the allocation still holds the
-// Device, or once custody names another holder.
+// The claim recorded custody's fence on the holder. While the fence has not
+// moved, no operation was admitted since the Device was free, so the server is
+// as clean as it was then and no wipe is skipped. When custody cannot show
+// that, because the fence moved, an operation runs, or the holder records no
+// claim fence, the Device stays held and Unclaim returns ErrUnavailable. Staff
+// then recover it with a DeviceReleaseRecovery.
 //
 // The allocation is read after custody, so one that is created later must write
 // custody before it becomes Active; see TakeOver.
@@ -405,24 +408,36 @@ func (c *Coordinator) TakeOver(ctx context.Context, deviceName, allocation strin
 // The mark of the server's use stays: custody does not show which claim wrote
 // it, and it may name an earlier customer. So it can stay on a server nobody
 // used.
-func (c *Coordinator) Unclaim(ctx context.Context, free *ops.DeviceCustody, allocation string) error {
-	return client.IgnoreNotFound(ignoreNoChange(c.update(ctx, free.Name, func(custody *ops.DeviceCustody) error {
+func (c *Coordinator) Unclaim(ctx context.Context, deviceName, allocation string) error {
+	return client.IgnoreNotFound(ignoreNoChange(c.update(ctx, deviceName, func(custody *ops.DeviceCustody) error {
 		spec := &custody.Spec
-		if spec.Holder.AllocationRef == nil || spec.Holder.AllocationRef.Name != allocation {
+		holder := spec.Holder
+		if holder.Type != ops.HolderAllocation || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation {
 			return errNoChange
 		}
-		current := &metal.MachineAllocation{}
-		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: custody.Namespace, Name: allocation}, current); client.IgnoreNotFound(err) != nil {
+		if over, err := c.allocationOver(ctx, custody, allocation); err != nil {
 			return err
-		} else if err == nil && current.Status.Phase != metal.AllocationReleased && current.Spec.DeviceRef.Name == custody.Name {
+		} else if !over {
 			return errNoChange
 		}
-		if custody.UID != free.UID || free.Spec.Holder.Type != ops.HolderNone || free.Spec.ActiveOperation != nil || spec.ActiveOperation != nil || spec.Fence != free.Spec.Fence {
-			return fmt.Errorf("%w: custody does not show that nothing ran since the Device was free, so it stays held for allocation %s", ErrUnavailable, allocation)
+		if holder.ClaimFence == nil || *holder.ClaimFence != spec.Fence || spec.ActiveOperation != nil {
+			return fmt.Errorf("%w: custody does not show that nothing ran since the claim, so it stays held for allocation %s", ErrUnavailable, allocation)
 		}
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 		return nil
 	})))
+}
+
+// allocationOver reports whether the allocation is Released, deleted, or names
+// another Device, so that it no longer holds this one.
+func (c *Coordinator) allocationOver(ctx context.Context, custody *ops.DeviceCustody, allocation string) (bool, error) {
+	current := &metal.MachineAllocation{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: custody.Namespace, Name: allocation}, current); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return current.Status.Phase == metal.AllocationReleased || current.Spec.DeviceRef.Name != custody.Name, nil
 }
 
 // BeginRelease moves an allocated Device to Release with every gate open. An
@@ -459,6 +474,10 @@ func (c *Coordinator) CloseGate(ctx context.Context, deviceName, allocation stri
 		}
 		if !slices.Contains(spec.Holder.OpenGates, gate) {
 			return errNoChange
+		}
+		// Only the recovery that holds the Device shows it clean.
+		if gate == ops.GateCleaning && spec.Holder.Recovery != nil {
+			return fmt.Errorf("%w: recovery %s holds the Device, so only it closes the Cleaning gate", ErrUnavailable, spec.Holder.Recovery.Name)
 		}
 		spec.Holder.OpenGates = slices.DeleteFunc(slices.Clone(spec.Holder.OpenGates), func(open ops.ReleaseGate) bool { return open == gate })
 		return nil

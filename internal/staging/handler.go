@@ -116,9 +116,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	// A reclaimed allocation is terminal and named for this Machine, so the
-	// Machine is never allocated again and keeps saying why.
-	if existing != nil && allocation.Reclaimed(existing) {
+	// A reclaimed or recovered allocation is terminal and named for this
+	// Machine, so the Machine is never allocated again and keeps saying why.
+	if existing != nil && (allocation.Reclaimed(existing) || allocation.Recovered(existing)) {
 		return h.reclaimed(ctx, &claim, existing)
 	}
 	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
@@ -593,20 +593,30 @@ const ReasonAdoptedNetwork = "AdoptedNetworkNotAttached"
 const (
 	reclaimingMessage = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again."
 	reclaimedMessage  = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again."
+	recoveringMessage = "The provider is taking this Machine's server back; this Machine will not be bound again."
+	recoveredMessage  = "The provider took this Machine's server back; this Machine will not be bound again."
 )
 
-// reclaimed reports a Machine whose allocation the provider reclaimed: it
-// is no longer bound and holds no hardware. The Machine itself is left in
-// place for its owner to delete.
+// reclaimed reports a Machine whose allocation the provider reclaimed, or
+// staff recovered: it is no longer bound and holds no hardware. The Machine
+// itself is left in place for its owner to delete.
 func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) manager.Outcome {
-	message := reclaimedMessage
+	reason, message := allocation.ReasonReclaimedByProvider, reclaimedMessage
 	if record.Status.Phase != fleetv1.AllocationReleased {
 		message = reclaimingMessage
 	}
+	// A staff recovery is said without naming why: the customer sees only
+	// that the server is gone.
+	if !allocation.Reclaimed(record) {
+		reason, message = allocation.ReasonRecoveredByStaff, recoveredMessage
+		if record.Status.Phase != fleetv1.AllocationReleased {
+			message = recoveringMessage
+		}
+	}
 	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
-		condition("Bound", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
-		condition("Ready", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
+		condition("Bound", metav1.ConditionFalse, claim.Generation, reason, message),
+		condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message),
 	}}
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {

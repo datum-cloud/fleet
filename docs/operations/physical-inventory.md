@@ -527,6 +527,12 @@ offered. The registration service does not read either field yet: a capacity
 still needs the identity and BMC checks in
 [capacity registration](../development/inventory-capacity-registration.md).
 
+`DeviceType.spec.hardware` is separate from the class: an optional summary
+staff declare (a family name, CPU sockets, GPU count and model) so a model
+reads as a kind of hardware before discovery runs. It is for display only.
+Allocation, matching and registration never read it; see the
+[hardware catalog](../development/hardware-catalog.md#implemented-contracts).
+
 ## Replacing hardware
 
 To replace the hardware, create a new Device with its own name and identity

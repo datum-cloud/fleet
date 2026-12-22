@@ -498,27 +498,38 @@ fixture discovery for the lab Devices. Real BMC discovery is not part of this ru
 | `redfish-discovery-faults` | Uses the real emulator through `fleet-multiplane redfish-probe` and the production discovery code. Each enrolled System is discovered exactly. A wrong credential exits 10. Target A's Id with target B's UUID, or an unknown UUID, exits 12. An injected unadvertised `On` exits 11. A TLS key other than the pin exits 13 and reaches no request. Every probe carries one run-scoped User-Agent, and the checks read only audit entries with it, so discovery or a worker reading the same BMC with the same credential cannot change the result. Those entries are GETs only. |
 | `redfish-commission-mark` | The commissioning's burn-in is target A's one effective `On`, with one passed receipt and no effect on target B |
 | `complete` | The site publishes the install's `Succeeded` result |
+| `release-wiped` | Right after consumer A's ordinary release: the release's own first wipe, not a recovery's, `Succeeded`, target A's disk hashes as all zeroes, custody is free, no recovery exists, and target B is unchanged |
 | `deadline-admit`, `machine-delete`, `deadline-failed`, `deadline-released` | After the wipe and reuse, consumer B's installation runs under the lab installation deadline with the lab boot hook armed. Its `On` is sent and its installer is never served. The Machine is deleted mid-install, the installation ends `Failed` at its deadline, and custody keeps the Device for the release. The release wipe powers the target off and frees the Device. |
 | `boot-denials` | Closed per-MAC scripts and capabilities of all four operations, target B's MAC and unknown identities are denied over the live boot Service |
+| `recycle-machine`, `reallocate-b`, `install-b` | A later cycle of the same server. Consumer B's customer creates a new Machine, which is allocated and installed, so target A's disk holds data again. |
+| `release-strand` | The new Machine's release runs with the lab BMC hiding `On`. The site refuses each release wipe before any effect or journal step, and the release stops `WipeFailed` after three steps. Custody keeps the Device for the release, and ServerStatus reports the server stranded. The fault is then lifted. |
+| `release-recovery-stale` | The recovery operator creates a DeviceReleaseRecovery with a stale expected fence. It ends `Failed` with `HolderChanged`, and no wipe or BMC request follows. |
+| `release-recovery` | The recovery operator creates a DeviceReleaseRecovery from custody's holder and fence. The release controller runs at most three wipes marked with the recovery. The recovery ends `Succeeded`, target A's disk hashes as all zeroes, custody is free, the allocation is `Released` with the `Recovered` condition, and ServerStatus no longer reports the server stranded. Target B's disk, QEMU starts and BMC requests are unchanged. |
+| `release-recovered` | The release publishes the new Machine `Released` |
 | `redfish-isolation` | Target B: unchanged disk digest, no QEMU start, no console line, no mutating Redfish request. Target A: disk hashes as all zeroes, and no domain is running, Exports the BMC audit. |
 
 The final `evidence` phase adds these independent checks in Redfish mode:
 
 - **Console.** Target A's console holds exactly one receipt line per boot, in
-  operation order: install, disk boot, wipe, wipe. B's failed installation
-  prints none.
-- **QEMU.** libvirt's append-only log shows exactly five starts of target A, in
-  the boot order network, disk, network, network, network (read from
-  `bootindex`), and none of target B.
-- **BMC audit.** Exactly five effective `On` requests, all to System-1, and
-  one journaled power-on step for each.
+  operation order: install, disk boot, wipe, wipe, install, disk boot, wipe.
+  The first two wipes are consumer A's and B's release wipes, and the last is
+  the recovery's; the stranded release's refused wipes sent nothing. B's
+  failed installation prints none.
+- **QEMU.** libvirt's append-only log shows exactly eight starts of target A
+  after the commissioning's, in the boot order network, disk, network,
+  network, network, network, disk, network (read from `bootindex`), and none
+  of target B.
+- **BMC audit.** Exactly eight effective `On` requests after the
+  commissioning, all to System-1, and one journaled power-on step for each.
 - **Kubernetes.** The site container selects the Redfish provider with no
   hypervisor mount or URI, the site Pod never restarted, and no volume claim
   exists.
 
 Redfish-specific evidence files are `redfish-upstream.json`,
 `redfish-enrollment.json` (no password), `redfish-discovery-faults.json`,
-`redfish-isolation.json` and `redfish-audit.jsonl`. `summary.json` records the
+`redfish-isolation.json`, `redfish-audit.jsonl`, `release-wiped.json`,
+`release-strand.json`, `release-recovery-stale.json` and
+`release-recovery.json`. `summary.json` records the
 `physicalHardware`, `physicalBMC`, `vendorRedfishQualified`, `bmcTLS` and
 `mediaSanitization` flags as `false`.
 

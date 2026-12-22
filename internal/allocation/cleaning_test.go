@@ -324,7 +324,7 @@ func TestPlanMismatchSpendsNoWipeStep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	failed, err := e.allocator.failedSteps(e.ctx, "alloc-steps", 3)
+	failed, err := e.allocator.failedSteps(e.ctx, []string{custody.WipeName("alloc-steps", 1), custody.WipeName("alloc-steps", 2), custody.WipeName("alloc-steps", 3)})
 	if err != nil || failed != 1 {
 		t.Fatalf("failed steps = %d, %v; want 1", failed, err)
 	}

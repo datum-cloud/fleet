@@ -40,6 +40,21 @@ shape pinning, physical qualification, reservations, or component reconciliation
   spec provenance, imported source identities, or synthetic timestamp advances.
   A catalog edit changes no Device, claim, installed component, recorded hardware
   observation, or reported placement.
+- DeviceType has an optional, mutable `hardware` summary that staff declare:
+  `family` (a short name such as "GPU 8-way", 1 to 32 characters, not blank),
+  `cpuSockets` (1 to 8) and `gpus {count, model}` (count 1 to 64, required
+  when `gpus` is set; model 1 to 63 characters, not blank). It lets a server
+  read as a kind of hardware before discovery reports anything. It is
+  declared, never observed, and for display only: allocation, matching and
+  capacity never read it, and it never stands in for what discovery or a sale
+  record reports. Height stays `modelShape.heightUnits`.
+- Staff are the one writer of `hardware`, by convention rather than
+  enforcement. The importer role may create and patch DeviceTypes; an
+  importer applies under its own field manager and does not set `hardware`.
+  Server-side apply removes only fields the applying manager owns, so an
+  import that omits `hardware` leaves a declaration the staff UI owns in
+  place. The staff UI edits only `spec.hardware`, and refuses when another
+  field manager owns that path, naming the manager in the tooltip.
 - Device gains an optional `deviceTypeRef: {name}` outside immutable `identity`.
   Once attached, the reference cannot be removed or rebound. Existing inline
   manufacturer/model, serial, system UUID and claimRef remain unchanged and
@@ -198,10 +213,10 @@ an unavailable selection without disclosing its label and blocks the write. It
 does not silently clear the attachment and create an unassigned Device instead.
 
 Inventory viewer gains catalog get/list/watch. Importer inherits those reads and
-gains catalog create only, without update, patch, or delete permissions. The
-exact-role regression test checks these grants alongside every inventory kind.
-Manager gains create/update/patch;
-editor also has delete, consistent with the existing editor role. No status,
+gains catalog create and patch, for server-side apply, without update or delete
+permissions. The exact-role regression test checks these grants alongside every
+inventory kind. Manager gains create/update/patch; editor also has delete,
+consistent with the existing editor role. No status,
 wildcard, consumer, membership or operational permission is added. Deploying
 these definitions does not bind anyone to these roles.
 
@@ -260,7 +275,8 @@ Selection never copies labels, components or shape into recorded observations;
 inline observed model data remains required. These reads are not an atomic
 cross-object lock: a later recreation follows the documented name semantics.
 Catalog create/edit forms and attachment/correction forms for **existing** Devices
-are not implemented. Creating catalog records does not attach
+are not implemented, except the declared `hardware` summary, which staff set
+from the DeviceType page. Creating catalog records does not attach
 existing or new Devices; shape/template import, legacy-source migration,
 assignment correction/rebinding and accepted-plan revision pinning need follow-up.
 

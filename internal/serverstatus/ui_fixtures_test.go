@@ -114,7 +114,7 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client
 		list.Items = r.capacities
 	case *metal.MachineAllocationList:
 		list.Items = r.allocations
-	case *ops.DeviceCustodyList, *ops.ServerStatusList:
+	case *ops.DeviceCustodyList, *ops.ServerStatusList, *ops.DeviceReleaseRecoveryList:
 	default:
 		return fmt.Errorf("unexpected list %T", list)
 	}

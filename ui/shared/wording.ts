@@ -375,6 +375,8 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   DeviceRecreated: 'Device recorded again',
   HolderEnded: 'Held for an ended allocation',
   NotACustomer: 'Project is no customer',
+  Recovering: 'Being recovered',
+  RecoveryFailed: 'Recovery failed',
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',
@@ -399,7 +401,7 @@ export const OPERATION_WORDS = {
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
 /** The facets in the Filter panel, in order, with their labels. */
-export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'hardware' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   stage: 'Stage',
@@ -407,6 +409,7 @@ export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   reason: 'Reason',
   facility: 'Site › Facility',
   rack: 'Rack',
+  hardware: 'Hardware',
   model: 'Hardware model',
   offering: 'Offering',
   held: 'Held by',
@@ -436,6 +439,7 @@ export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
   stage: 'No summary',
   facility: 'No placement',
   rack: 'No rack',
+  hardware: 'Hardware unknown',
   model: 'No model',
   offering: 'No offering',
   customer: 'No customer',
@@ -561,12 +565,13 @@ export const SITE_PAGE_WORDS = {
 } as const;
 
 /** Group by: the choices above the table. */
-export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';
+export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'hardware' | 'stage' | 'offering' | 'customer';
 
 export const SERVER_GROUP_WORDS: Record<ServerGroupKey, string> = {
   none: 'No grouping',
   facility: 'Facility',
   rack: 'Rack',
+  hardware: 'Hardware',
   stage: 'Stage',
   offering: 'Offering',
   customer: 'Customer',
@@ -596,7 +601,7 @@ export const SERVER_LIST_WORDS = {
   customer: 'Customer',
   machine: 'Machine',
   offering: 'Offering',
-  model: 'Model',
+  hardware: 'Hardware',
   next: 'Next step',
   groupBy: 'Group by',
   copyLink: 'Copy link',

@@ -276,18 +276,17 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			var again *fleetv1.MachineAllocation
 			undoer, steps := e.manager()
 			if stale {
-				free := e.custody(device)
 				claim(t, allocation)
 				remove(t, allocation)
 				steps.read = func() {
 					pending(t, device, n)
 					claimed := *allocation
 					again = &claimed
-					if err := e.allocator.activate(e.ctx, again, free); err != nil {
+					if err := e.allocator.activate(e.ctx, again, true); err != nil {
 						t.Errorf("activate = %v", err)
 					}
 				}
-				if err := undoer.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+				if err := undoer.Custody.Unclaim(e.ctx, device, allocation.Name); err != nil {
 					t.Errorf("unclaim = %v", err)
 				}
 			} else {
@@ -339,7 +338,6 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 	run("allocated again on the same server, and over again", func(t *testing.T) {
 		n, device := next(), unused()
 		allocation := pending(t, device, n)
-		free := e.custody(device)
 		claim(t, allocation)
 		remove(t, allocation)
 		pending(t, device, n)
@@ -348,7 +346,7 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			t.Fatal(err)
 		}
 		remove(t, again)
-		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+		if err := e.allocator.Custody.Unclaim(e.ctx, device, allocation.Name); err != nil {
 			t.Fatal(err)
 		}
 		requireFree(t, allocation, "deleted")
@@ -496,14 +494,7 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 		claim(t, allocation)
 		remove(t, allocation)
 		available(t, device, metav1.ConditionFalse, "Held")
-		// Custody read while another allocation held the server cannot show
-		// that it is clean.
-		seen := free.DeepCopy()
-		seen.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "another-allocation"}}
-		if err := e.allocator.Custody.Unclaim(e.ctx, seen, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy(device) != allocation.Name {
-			t.Fatalf("unclaim = %v, held by %q", err, heldBy(device))
-		}
-		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil {
+		if err := e.allocator.Custody.Unclaim(e.ctx, device, allocation.Name); err != nil {
 			t.Fatal(err)
 		}
 		requireFree(t, allocation, "deleted")
@@ -514,15 +505,14 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 	})
 	run("an operation was admitted since the claim", func(t *testing.T) {
 		n := next()
-		free := e.custody(used)
 		allocation := active(t, n)
 		refuses := func(when string) {
 			t.Helper()
-			if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy(used) != allocation.Name {
+			if err := e.allocator.Custody.Unclaim(e.ctx, used, allocation.Name); !errors.Is(err, custody.ErrUnavailable) || heldBy(used) != allocation.Name {
 				t.Fatalf("unclaim %s = %v, held by %q", when, err, heldBy(used))
 			}
 		}
-		if err := e.allocator.Custody.Unclaim(e.ctx, free, allocation.Name); err != nil || heldBy(used) != allocation.Name {
+		if err := e.allocator.Custody.Unclaim(e.ctx, used, allocation.Name); err != nil || heldBy(used) != allocation.Name {
 			t.Fatalf("unclaim of a live allocation = %v, held by %q", err, heldBy(used))
 		}
 		operation, err := e.allocator.Install(e.ctx, allocation, Installation{Installation: e.installation(n, "debian-12", ""), Image: image()})
