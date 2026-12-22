@@ -136,9 +136,9 @@ type burnInRead struct {
 // burnInDigest asks the Device's site at most once in burnInKept, because a
 // pass runs every second. Not knowing the digest costs one field of a summary,
 // so a failed read fails nothing: it keeps the last answer. A plan that pins
-// an outdated digest runs that older image while the endpoint still holds it,
-// and is refused before the server is touched once it does not. One pass at a
-// time uses it.
+// an outdated digest runs that older image while the endpoint still holds it.
+// Once it does not, the run is refused when its window opens, which can be
+// after the worker prepared the server's firmware. One pass at a time uses it.
 func (p *Projector) burnInDigest(ctx context.Context, device *inventory.Device) string {
 	if p.BurnInDigest == nil {
 		return ""

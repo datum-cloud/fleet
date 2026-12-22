@@ -88,8 +88,9 @@ The field is absent when the site runs no HTTPS burn-in, when its boot endpoint
 or the site itself is a build from before the field, or when nothing serves the
 Device. When a site or an endpoint cannot be reached, the last answer stays.
 A plan that pins an outdated digest runs that older image while the endpoint
-still carries it from an earlier build, and is refused before the server is
-touched once it does not; see
+still carries it from an earlier build. Once it does not, the run is refused
+when its window opens, which can be after the worker has prepared the server's
+firmware; see
 [a rollout to another image](../operations/https-install.md#a-rollout-to-another-image).
 
 Apply the ServerStatus definition before the manager that writes the field.
