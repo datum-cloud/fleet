@@ -225,6 +225,9 @@ func main() {
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				// The recoverer reads recoveries and wipes as the release
 				// controller, which writes them.
+				// A recovery reads a Machine live to tell whether its
+				// release was asked for.
+				allocator.Machines = staging.MachineReleases(projects)
 				releaseCluster, err := ctrlcluster.New(releaseConfig, func(options *ctrlcluster.Options) {
 					options.Scheme = scheme
 					options.Cache = eventmanager.ProjectCacheOptions()

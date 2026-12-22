@@ -74,6 +74,25 @@ type RecoveryResult struct {
 // again.
 type Departure func(ctx context.Context, allocation *fleetv1.MachineAllocation) (departed, known bool, retry time.Duration, err error)
 
+// releaseRequested reports, from live reads, whether the allocation's release
+// was asked for: its reservation was released under the Reclaim policy, or
+// its Machine is being deleted or is gone.
+func (a *Allocator) releaseRequested(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Spec.ReservedOnly {
+		if due, err := a.reclaimDue(ctx, allocation); err != nil || due {
+			return due, err
+		}
+	}
+	if a.Machines == nil {
+		return false, nil
+	}
+	owner := Owner(allocation)
+	if !owner.Valid() {
+		return false, nil
+	}
+	return a.Machines(ctx, owner)
+}
+
 // recoveryRetry is how soon an undecided acceptance is tried again.
 const recoveryRetry = 5 * time.Second
 
@@ -335,9 +354,15 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 		if occupant != allocation.Name {
 			return refuseRecovery(RecoveryNotStranded, "allocation %s is not the server's occupant", allocation.Name)
 		}
-		if stop != custody.ReasonCustodyLost {
+		// The release's CustodyLost condition says a release ran once; it
+		// is not read as a release asked for now. Only live reads are.
+		requested, unread := a.releaseRequested(ctx, allocation)
+		if !requested {
 			if wait := departure(); wait != nil {
 				return *wait
+			}
+			if !gone && unread != nil {
+				return waitRecovery(0, "whether allocation %s's release was asked for could not be read: %v", allocation.Name, unread)
 			}
 			if !gone {
 				return refuseRecovery(RecoveryReleaseNotRequested, "custody lost allocation %s, whose Machine is live and asked for no release", allocation.Name)

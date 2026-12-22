@@ -428,8 +428,10 @@ for kind, word, spec, request, result in ops:
     fleet_spec = dict(spec, authority=for_alloc)
     t(f"{kind} requested by staff", kind, audit(kind, "create", None, resp=obj(kind, name, staff_spec, labels=dev_uid)),
       "request-by-staff", f"alice@example.com {request}: {REASON}")
-    t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
-      "request-for-allocation", f"Fleet {request} for allocation {alloc}")
+    # Only staff request a recovery.
+    if kind != "DeviceReleaseRecovery":
+        t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
+          "request-for-allocation", f"Fleet {request} for allocation {alloc}")
     article = "an" if word[0] in "aeiou" else "a"
     t(f"{kind} metadata-level request with a name", kind, audit(kind, "create", name), "request",
       f"alice@example.com requested {article} {word} {name}")

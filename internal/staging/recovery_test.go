@@ -2,21 +2,29 @@ package staging
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlcluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 // startRecoverer runs the recoverer as the manager wires it, with the release
@@ -180,5 +188,60 @@ func TestARecoveredMachineIsNeverBoundAgain(t *testing.T) {
 	}
 	if got.Status.AllocatedHardware != nil {
 		t.Fatalf("a recovered Machine holds hardware: %+v", got.Status.AllocatedHardware)
+	}
+}
+
+// TestARecoveryReadsTheMachineLive asks the consumer's control plane, not a
+// cache, whether a Machine asks for its release, and only through the
+// project incarnation the allocation records.
+func TestARecoveryReadsTheMachineLive(t *testing.T) {
+	ctx := context.Background()
+	owner := allocation.Machine{Consumer: tenancy.Project(consumerProject.RouteName), ConsumerUID: consumerProject.UID, Namespace: "default", Name: "machine-1", UID: types.UID(uid(601))}
+	machine := func(id types.UID, finalizers ...string) *fleetv1.Machine {
+		return &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: owner.Namespace, Name: owner.Name, UID: id, Finalizers: finalizers}}
+	}
+	deleting := machine(owner.UID, "example.com/hold")
+	deleting.DeletionTimestamp = ptr.To(metav1.Now())
+	unreachable := interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return errors.New("synthetic unreachable control plane")
+	}}
+	for _, test := range []struct {
+		name      string
+		objects   []client.Object
+		funcs     *interceptor.Funcs
+		project   *controller.ProjectIdentity
+		unbound   bool
+		requested bool
+		unknown   bool
+	}{
+		{name: "live", objects: []client.Object{machine(owner.UID)}},
+		{name: "gone", requested: true},
+		{name: "recreated", objects: []client.Object{machine(types.UID(uid(602)))}, requested: true},
+		{name: "deleting", objects: []client.Object{deleting}, requested: true},
+		{name: "unreadable", objects: []client.Object{machine(owner.UID)}, funcs: &unreachable, unknown: true},
+		{name: "not engaged", unbound: true, unknown: true},
+		{name: "another incarnation", project: &controller.ProjectIdentity{AuthorityID: consumerProject.AuthorityID, RouteName: consumerProject.RouteName, UID: types.UID(uid(12))}, unknown: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(stackScheme(t)).WithObjects(test.objects...)
+			if test.funcs != nil {
+				builder = builder.WithInterceptorFuncs(*test.funcs)
+			}
+			var binding *manager.ProjectBinding
+			if !test.unbound {
+				project := consumerProject
+				if test.project != nil {
+					project = *test.project
+				}
+				binding = &manager.ProjectBinding{ClusterName: multicluster.ClusterName(project.RouteName), Project: project, Live: builder.Build()}
+			}
+			requested, err := machineReleased(ctx, binding, owner)
+			if requested != test.requested || (err != nil) != test.unknown {
+				t.Fatalf("released = %v, %v; want %v, unknown %v", requested, err, test.requested, test.unknown)
+			}
+		})
+	}
+	if _, err := MachineReleases(nil)(ctx, owner); err == nil {
+		t.Fatal("a reader with no projects told")
 	}
 }

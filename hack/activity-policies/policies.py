@@ -316,18 +316,22 @@ PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:
     result_plain = result.replace(OP_SERVER, PLAIN_SERVER)
     article = "an" if word[0] in "aeiou" else "a"
+    # Staff alone request a recovery, and the release controller writes its
+    # status.
+    staff_only = kind == "DeviceReleaseRecovery"
+    writer = "release controller" if staff_only else "custody coordinator"
     rules = [
         rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",
              "The Device link carries the UID from the device-uid label. The coordinator\n"
              "fails an operation without one; the last rule describes that result."),
-        rule("request-for-allocation", [CREATE, MAIN, *OK, BODY, *DEVICE_UID], f"{WHO_ANY} {request}{FOR_ALLOCATION}"),
+        *([] if staff_only else [rule("request-for-allocation", [CREATE, MAIN, *OK, BODY, *DEVICE_UID], f"{WHO_ANY} {request}{FOR_ALLOCATION}")]),
         rule("request", [CREATE, MAIN, *OK],
              f"{WHO_ANY} requested {article} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
              "A staff request uses generateName, so without bodies it has no name."),
         rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted {word} {DELETED}"),
         rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
              f"{result} succeeded",
-             "The custody coordinator writes status once per phase; only the final phase\nis described."),
+             f"The {writer} writes status once per phase; only the final phase\nis described."),
         rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
              f"{result} failed{FAILURE}"),
         rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,10 +15,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/serverstatus"
 	"go.datum.net/fleet/internal/tenancy"
 )
@@ -60,6 +63,40 @@ func (r Recoverer) Reconcile(ctx context.Context, request reconcile.Request) (re
 		return reconcile.Result{RequeueAfter: result.RequeueAfter}, nil
 	}
 	return reconcile.Result{}, errRecovering
+}
+
+// MachineReleases reads a Machine live from its project's control plane, for
+// a recovery of a server whose custody was lost. A project that is not
+// engaged, or is engaged as another incarnation, cannot tell.
+func MachineReleases(projects *manager.Projects) allocation.MachineReleases {
+	return func(ctx context.Context, owner allocation.Machine) (bool, error) {
+		if projects == nil || owner.Consumer != tenancy.Project(owner.Consumer.Name) {
+			return false, fmt.Errorf("no engaged project serves consumer %s", owner.Consumer.Name)
+		}
+		var binding *manager.ProjectBinding
+		if runtime := projects.Get(multicluster.ClusterName(owner.Consumer.Name)); runtime != nil {
+			binding = &runtime.Binding
+		}
+		return machineReleased(ctx, binding, owner)
+	}
+}
+
+// machineReleased reads the Machine live through the project it is engaged
+// under.
+func machineReleased(ctx context.Context, binding *manager.ProjectBinding, owner allocation.Machine) (bool, error) {
+	switch {
+	case binding == nil || binding.Live == nil:
+		return false, fmt.Errorf("project %s is not engaged", owner.Consumer.Name)
+	case binding.Project.UID != owner.ConsumerUID:
+		return false, fmt.Errorf("project %s is engaged as another incarnation", owner.Consumer.Name)
+	}
+	current := &fleetv1.Machine{}
+	if err := binding.Live.Get(ctx, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, current); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return current.UID != owner.UID || !current.DeletionTimestamp.IsZero(), nil
 }
 
 // DefaultDepartureInterval is how far apart the two reads of the customers

@@ -305,6 +305,72 @@ func TestARecoveryWaitsForASecondReadOfTheCustomers(t *testing.T) {
 	e.until("the server is free", func() bool { return Free(e.custody(device.Name), e.device(device.Name)) })
 }
 
+// TestARecoveryOfLostCustodyReadsTheMachine strands a server whose custody
+// was lost after its release reported CustodyLost. That condition says only
+// that a release ran once: while a live read shows the Machine, the recovery
+// is refused, while the read cannot tell it waits, and once the Machine is
+// being deleted it wipes and releases the server.
+func TestARecoveryOfLostCustodyReadsTheMachine(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := e.allocator.Release(e.ctx, e.read(held), machine(1)); released || !errors.Is(err, ErrCustodyLost) {
+		t.Fatalf("release = %v, %v, want %v", released, err, ErrCustodyLost)
+	}
+	e.requireStopped(held, custody.ReasonCustodyLost, "custody no longer names the allocation")
+	stays := Departure(func(context.Context, *fleetv1.MachineAllocation) (bool, bool, time.Duration, error) {
+		return false, true, 0, nil
+	})
+	var read Machine
+	deleting, unread := false, error(nil)
+	e.allocator.Machines = func(_ context.Context, owner Machine) (bool, error) {
+		read = owner
+		return deleting, unread
+	}
+
+	e.requireRefused(e.newRecovery("recovery-machine-live", device, held.Name), stays, RecoveryReleaseNotRequested)
+	if read != machine(1) {
+		t.Fatalf("the recovery read Machine %+v, want %+v", read, machine(1))
+	}
+	// With no reader, only a departed project is recovered.
+	e.allocator.Machines = nil
+	e.requireRefused(e.newRecovery("recovery-machine-unknown", device, held.Name), stays, RecoveryReleaseNotRequested)
+	e.allocator.Machines = func(context.Context, Machine) (bool, error) { return deleting, unread }
+
+	unread = errors.New("synthetic unreachable project")
+	waiting := e.newRecovery("recovery-machine-unread", device, held.Name)
+	e.create(waiting)
+	if _, err := e.allocator.Recover(e.ctx, client.ObjectKeyFromObject(waiting), stays); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readRecovery(waiting.Name); got.Status.Phase != ops.RecoveryPending || got.Status.Reason != RecoveryUndecided {
+		t.Fatalf("with the Machine unread = %+v", got.Status)
+	}
+	if err := e.admin.Delete(e.ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+
+	deleting, unread = true, nil
+	recovery := e.newRecovery("recovery-machine-deleting", device, held.Name)
+	e.create(recovery)
+	done := e.recoverUntil(e.allocator, recovery.Name, stays, ops.RecoverySucceeded)
+	if accepted := done.Status.Acceptance; accepted.Departed || !slices.Equal(accepted.States, []ops.RecoveryState{ops.RecoveryCustodyLost}) {
+		t.Fatalf("acceptance = %+v", accepted)
+	}
+	e.requireRecoveryWipes(done)
+	if phase := e.read(held).Status.Phase; phase != fleetv1.AllocationReleased {
+		t.Fatalf("allocation = %s", phase)
+	}
+}
+
 // TestARecoveryFreesAServerHeldForAnEndedAllocation strands a server the way a
 // late claim did before claims recorded their fence: custody holds it for a
 // Released allocation, and the fence moved since. Nothing undoes that, and a
@@ -344,6 +410,41 @@ func TestARecoveryFreesAServerHeldForAnEndedAllocation(t *testing.T) {
 		t.Fatal("a recovery of an ended allocation changed it")
 	}
 	e.until("the server is free", func() bool { return Free(e.custody(device.Name), e.device(device.Name)) })
+}
+
+// TestARecoveryWhoseFenceMovedTakesNothing moves the fence after a recovery
+// was accepted and before it takes the server. Custody refuses the take, so
+// the recovery fails and the holder stays as it was.
+func TestARecoveryWhoseFenceMovedTakesNothing(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := e.read(held)
+	ended.Status.Phase = fleetv1.AllocationReleased
+	if err := e.admin.Status().Update(e.ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	recovery := e.newRecovery("recovery-fence-moved", device, held.Name)
+	e.create(recovery)
+	e.recoverUntil(e.allocator, recovery.Name, nil, ops.RecoveryAccepted)
+	state := e.custody(device.Name)
+	state.Spec.Fence++
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	before := e.custody(device.Name)
+	if _, err := e.allocator.Recover(e.ctx, client.ObjectKeyFromObject(recovery), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readRecovery(recovery.Name); got.Status.Phase != ops.RecoveryFailed || got.Status.Reason != RecoveryHolderChanged {
+		t.Fatalf("recovery = %+v, want Failed %s", got.Status, RecoveryHolderChanged)
+	}
+	if after := e.custody(device.Name); after.ResourceVersion != before.ResourceVersion || after.Spec.Holder.Recovery != nil || after.Spec.Holder.Type != ops.HolderAllocation {
+		t.Fatalf("a recovery whose fence moved changed custody: %+v", after.Spec)
+	}
 }
 
 // TestTwoRecoveriesOfOneServer accepts both, and only the first takes the

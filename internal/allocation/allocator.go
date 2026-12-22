@@ -247,7 +247,17 @@ type Allocator struct {
 	// declares, the same declaration the coordinator admits against. Each
 	// installation records the method selected from it.
 	Sites custody.Sites
+	// Machines reads a Machine live from its consumer's API. A recovery of
+	// a server whose custody was lost asks it whether the release was
+	// asked for. Nil reads nothing, so such a recovery is accepted only for
+	// a project that departed or a reservation that was reclaimed.
+	Machines MachineReleases
 }
+
+// MachineReleases reports, from a live read of the consumer's API, whether
+// the Machine asks for its release: it is being deleted, or its name holds
+// no object or one of another UID. An error means the read could not tell.
+type MachineReleases func(ctx context.Context, machine Machine) (bool, error)
 
 // ErrNoReportAddress means the site has no address source that claims a
 // Machine's address without a boot attachment, so a virtual media install

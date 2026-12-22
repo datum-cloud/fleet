@@ -85,7 +85,8 @@ func held(holder ops.HolderType) metav1.Condition {
 
 func newCapacity(conditions ...metav1.Condition) metal.MachineCapacity {
 	c := metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: capacityName, Namespace: namespace, Labels: map[string]string{PoolLabel: "example-pool"}}}
-	c.Spec = metal.MachineCapacitySpec{DeviceRef: &metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", LocationRef: &metal.LocalReference{Name: "example-location"}}
+	c.Spec = metal.MachineCapacitySpec{DeviceRef: &metal.LocalReference{Name: deviceName}, AllocationPolicy: "Enabled", LocationRef: &metal.LocalReference{Name: "example-location"},
+		CleaningPolicyRef: metal.LocalReference{Name: "example-cleaning"}}
 	c.Status.Conditions = conditions
 	return c
 }
@@ -421,14 +422,58 @@ func TestEveryHealthReason(t *testing.T) {
 	current.Custody = holder(ops.HolderAllocation, "example-allocation")
 	run(t, "Custody names the allocation", current, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
 	// An undo that did not happen leaves a holder that is over.
-	for name, allocations := range map[string][]metal.MachineAllocation{"no longer exists": nil, "is Released": {newAllocation(metal.AllocationReleased)}} {
-		ended := bound(allocations...)
+	// Whether a server whose allocation is gone was bound allocation-only
+	// is the site's configuration, so the step says when a recovery is
+	// refused.
+	for name, test := range map[string]struct {
+		allocations []metal.MachineAllocation
+		next        string
+	}{"no longer exists": {nil, recoverMaybeNext}, "is Released": {[]metal.MachineAllocation{newAllocation(metal.AllocationReleased)}, recoverNext}} {
+		ended := bound(test.allocations...)
 		ended.Custody = holder(ops.HolderAllocation, "example-allocation")
-		got = run(t, "The holder "+name, ended, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverNext, held: ops.HeldByRelease})
+		got = run(t, "The holder "+name, ended, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: test.next, held: ops.HeldByRelease})
 		if got.Summary != "Held for allocation example-allocation, which "+name+", so no release will free the server." {
 			t.Errorf("summary = %q", got.Summary)
 		}
 	}
+	// A recovery is refused for an allocation no wipe cleans, and for a
+	// capacity whose cleaning policy it cannot pin, so the step is not to
+	// create one.
+	allocationOnly := func(phase string, conditions ...metav1.Condition) metal.MachineAllocation {
+		a := newAllocation(phase, conditions...)
+		a.Spec.AllocationOnly = true
+		return a
+	}
+	adopted := allocationOnly(metal.AllocationReleased)
+	adopted.Spec.Adoption = &metal.MachineAdoption{}
+	for name, test := range map[string]struct {
+		in   Inputs
+		next string
+	}{
+		"its allocation was allocation-only": {bound(allocationOnly(metal.AllocationReleased)), unwipeableNext},
+		"its allocation was adopted":         {bound(adopted), recoverNext},
+		"its capacity names no cleaning policy": {func() Inputs {
+			in := bound()
+			in.Capacities[0].Spec.CleaningPolicyRef.Name = ""
+			return in
+		}(), noPolicyNext},
+		"its cleaning policy does not exist": {func() Inputs {
+			in := bound()
+			in.Capacities[0].Status.Conditions[2] = avail("CleaningPolicyUnresolved")
+			return in
+		}(), noPolicyNext},
+		"its capacity is adopted": {func() Inputs {
+			in := bound()
+			in.Capacities[0].Spec.Adoption = &metal.MachineAdoption{}
+			return in
+		}(), recoverNext},
+	} {
+		test.in.Custody = holder(ops.HolderAllocation, "example-allocation")
+		run(t, "The holder is over and "+name, test.in, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: test.next, held: ops.HeldByRelease})
+	}
+	unwipeable := bound(allocationOnly(metal.AllocationActive, stoppedAt(custody.ReasonCustodyLost, "", time.Hour)))
+	unwipeable.Custody = holding(ops.HolderNone)
+	run(t, "Custody lost of an allocation-only allocation", unwipeable, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: unwipeableNext})
 	// The Device was recorded again, so the allocation is another
 	// incarnation's, and custody still names it.
 	replaced := newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonDeviceRecreated, "the Device was recorded again"))
@@ -462,7 +507,7 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	moved := fence + 1
 	undone.Custody.Fence = moved
-	run(t, "The holder is over and the fence moved since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverNext})
+	run(t, "The holder is over and the fence moved since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverMaybeNext})
 	// A staff recovery that runs comes first and replaces the step to create
 	// one; one that failed is added while the server stays out of use.
 	recovery := func(name string, phase ops.RecoveryPhase, age time.Duration) ops.DeviceReleaseRecovery {
@@ -536,6 +581,22 @@ func TestEveryHealthReason(t *testing.T) {
 		reported := slices.ContainsFunc(got.Reasons, func(r ops.ServerHealthReason) bool { return r.Reason == "NotACustomer" })
 		if reported != (test.next != "") || (reported && (got.Next != test.next || got.Health != ops.HealthNeedsAction)) {
 			t.Errorf("%s: health %s, next %q, reasons %+v, want next %q", name, got.Health, got.Next, got.Reasons, test.next)
+		}
+	}
+	// No recovery wipes an allocation-only allocation.
+	for name, test := range map[string]struct {
+		reserved *api.TypedReference
+		next     string
+	}{
+		"unreserved": {nil, "Make the project a customer again"},
+		"reserved":   {&consumer, "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"},
+	} {
+		in := bound(allocationOnly(metal.AllocationActive))
+		in.Allocations[0].Spec.ReservedOnly = test.reserved != nil
+		in.Gone = gone.Gone
+		in.Capacities[0].Spec.ReservedFor, in.Capacities[0].Spec.ReservationReleasePolicy = test.reserved, metal.ReservationReleaseReclaim
+		if got := Derive(in); got.Next != test.next || got.Reasons[1].Reason != "NotACustomer" {
+			t.Errorf("allocation-only, %s: next %q, reasons %+v, want next %q", name, got.Next, got.Reasons, test.next)
 		}
 	}
 	shared := bound(newAllocation(metal.AllocationActive))

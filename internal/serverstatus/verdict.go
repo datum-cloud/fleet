@@ -156,8 +156,40 @@ const (
 	reasonRecoveryFailed = "RecoveryFailed"
 )
 
-// recoverNext is the next step for a server only a staff recovery frees.
-const recoverNext = "Create a DeviceReleaseRecovery to wipe and release it"
+// The next step for a server only a staff recovery frees, by what the
+// release controller would refuse the recovery for. It refuses an
+// allocation-only allocation, which no wipe cleans, and, for an allocation
+// that is gone, a capacity whose cleaning policy it cannot pin. Whether such
+// a capacity is bound allocation-only is the site's configuration, which the
+// projector does not read.
+const (
+	recoverNext      = "Create a DeviceReleaseRecovery to wipe and release it"
+	recoverMaybeNext = recoverNext + ", unless the server is bound allocation-only"
+	unwipeableNext   = "Keep it out of use; no wipe cleans a server bound allocation-only"
+	noPolicyNext     = "Set a cleaning policy that exists, then create a DeviceReleaseRecovery"
+)
+
+// recoveryNext is the step to create a recovery of the server, from the
+// allocation the recovery would name when it exists, or else the capacity.
+func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity) string {
+	switch {
+	case allocation != nil && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted():
+		return unwipeableNext
+	case allocation != nil:
+		return recoverNext
+	case capacity == nil:
+		return recoverMaybeNext
+	case capacity.Spec.CleaningPolicyRef.Name == "":
+		return noPolicyNext
+	case capacity.Spec.Adoption != nil:
+		// An adopted server is always wiped.
+		return recoverNext
+	}
+	if available := condition(capacity, custody.ConditionAvailable); isStatus(available, metav1.ConditionFalse) && available.Reason == "CleaningPolicyUnresolved" {
+		return noPolicyNext
+	}
+	return recoverMaybeNext
+}
 
 // Why a release cannot go on, from the allocation's Cleaning condition. The
 // condition's own message follows.
@@ -191,6 +223,9 @@ func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f f
 	if !known {
 		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
 	}
+	if f.next == recoverNext {
+		f.next = recoveryNext(allocation, nil)
+	}
 	f.state = stateReleasing
 	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
 	return f, true, true
@@ -211,15 +246,20 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 		return finding{}, nil, false
 	}
 	name, how := in.Custody.Holder.AllocationRef.Name, "no longer exists"
+	var ended *metal.MachineAllocation
 	for index := range in.Allocations {
 		if allocation := &in.Allocations[index]; allocation.Name == name {
 			if allocation.Status.Phase != metal.AllocationReleased {
 				return finding{}, allocation, false
 			}
-			how = "is Released"
+			how, ended = "is Released", allocation
 		}
 	}
-	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoverNext}
+	var capacity *metal.MachineCapacity
+	if len(in.Capacities) == 1 {
+		capacity = &in.Capacities[0]
+	}
+	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity)}
 	// A claim whose fence has not moved, with nothing running, shows that
 	// nothing ran since the server was free: Fleet undoes it by itself.
 	if holder := in.Custody.Holder; holder.Type == ops.HolderAllocation && holder.ClaimFence != nil && *holder.ClaimFence == in.Custody.Fence && in.Custody.ActiveOperation == nil {
@@ -245,7 +285,12 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 	if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Recovered") != nil {
 		return v
 	}
-	next := "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"
+	// A recovery of an allocation no wipe cleans is refused.
+	recoverable := recoveryNext(bound.allocation, capacity) == recoverNext
+	next := "Make the project a customer again"
+	if recoverable {
+		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
+	}
 	switch bound.phase {
 	case metal.AllocationReleasing:
 		if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Reclaimed") != nil {
@@ -256,7 +301,10 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 			if reserved := capacity.Spec.ReservedFor; reserved == nil || *reserved != spec.ConsumerRef {
 				return v
 			}
-			next = "Make the project a customer again, remove the reservation, which takes the server from its Machine for good, or create a DeviceReleaseRecovery"
+			next = "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+			if recoverable {
+				next = "Make the project a customer again, remove the reservation, which takes the server from its Machine for good, or create a DeviceReleaseRecovery"
+			}
 		}
 	default:
 		return v

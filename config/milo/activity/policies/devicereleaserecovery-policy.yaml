@@ -52,23 +52,6 @@ spec:
         audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}:
         {{ audit.responseObject.spec.authority.serviceRequest.reason }}
 
-    - name: request-for-allocation
-      match: >-
-        audit.verb == 'create'
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-      summary: >-
-        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} asked to
-        {{ link('recover', audit.responseObject) }} server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} for
-        allocation {{ audit.responseObject.spec.authority.allocationRef.name }}
-
     # A staff request uses generateName, so without bodies it has no name.
     - name: request
       match: >-
@@ -92,7 +75,7 @@ spec:
         ? 'Fleet' : link(actor, actorRef) }} deleted release recovery
         {{ audit.objectRef.name }}
 
-    # The custody coordinator writes status once per phase; only the final phase
+    # The release controller writes status once per phase; only the final phase
     # is described.
     - name: succeeded
       match: >-
