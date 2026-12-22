@@ -10,7 +10,10 @@ import type { Device, DeviceCustody, HTTPSInstallTarget, ObservedDrive } from '.
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { METAL_API, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, ApiError, proxyFetch } from './api';
 import { hostNics } from './device-discovery';
+import { fetchCustody } from './device-power';
+import { readFailure } from './failure';
 import { canonicalMac, unusableMac } from './mac-address';
+import { allocationRecords, fetchCapacity, withBinding } from './reservation';
 import type { MachineCapacity } from '../types';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 
@@ -156,6 +159,39 @@ export function clearRisk(capacity: MachineCapacity, custody: DeviceCustody | nu
   return custody.spec.held || custody.spec.holder.allocationRef ? 'held' : undefined;
 }
 
+/**
+ * Whether the server runs a workload: staff adopted it with one, or a machine
+ * has it. Not read counts as running. `capacity` carries who holds it.
+ */
+export function runsWorkload(capacity: MachineCapacity, custody: DeviceCustody | null | undefined): 'yes' | 'unread' | undefined {
+  if (capacity.adopted || capacity.machine || custody?.spec.holder.allocationRef) return 'yes';
+  return capacity.bindingUnknown || custody === undefined ? 'unread' : undefined;
+}
+
+/** A check that failed when staff saved. Nothing was written, and its text is for them. */
+export class InstallCheckError extends Error {}
+
+/**
+ * Reads the server again just before the write, and throws unless the disk
+ * and port can still be used. A new disk on a server that runs a workload
+ * also needs `accepted`, the confirm that names the disk.
+ */
+export async function checkTarget(capacity: MachineCapacity, target: HTTPSInstallTarget, accepted: boolean): Promise<void> {
+  const failed = (error: unknown) => new InstallCheckError(I.recheckFailed(readFailure(error).reason));
+  const [current, device, allocations] = await Promise.all([
+    fetchCapacity(capacity).catch((error) => { throw failed(error); }),
+    fetchInstallDevice(capacity).catch((error) => { throw failed(error); }),
+    allocationRecords().catch(() => undefined),
+  ]);
+  // Another write came first: the version guard would refuse this one too.
+  if (current.resourceVersion !== capacity.resourceVersion || current.device !== capacity.device) throw new ApiError(409, 'The sale record changed.');
+  if (!usable(diskChoices(device), target.targetDiskSerial)) throw new InstallCheckError(I.choiceGone(I.diskNamed(target.targetDiskSerial)));
+  if (!usable(portChoices(device), target.bootInterface)) throw new InstallCheckError(I.choiceGone(I.portNamed(target.bootInterface)));
+  if (accepted || target.targetDiskSerial === current.installTarget?.targetDiskSerial) return;
+  const custody = await fetchCustody(device).catch(() => undefined);
+  if (runsWorkload(withBinding(current, allocations), custody)) throw new InstallCheckError(I.nowRuns);
+}
+
 /** The Device a sale record names, as it is now. */
 export async function fetchInstallDevice(capacity: Pick<MachineCapacity, 'namespace' | 'device'>): Promise<Device> {
   if (USE_FIXTURES) {
@@ -172,7 +208,8 @@ export const installPatch = (capacity: Pick<MachineCapacity, 'resourceVersion'>,
   spec: { httpsInstall: target ? { bootInterface: target.bootInterface, targetDiskSerial: target.targetDiskSerial } : null },
 });
 
-async function writeInstallSettings({ capacity, target }: { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'>; target?: HTTPSInstallTarget }): Promise<void> {
+async function writeInstallSettings({ capacity, target, accepted }: { capacity: MachineCapacity; target?: HTTPSInstallTarget; accepted?: boolean }): Promise<void> {
+  if (target) await checkTarget(capacity, target, !!accepted);
   const patch = installPatch(capacity, target);
   if (USE_FIXTURES) {
     (await import('./fixtures')).fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);

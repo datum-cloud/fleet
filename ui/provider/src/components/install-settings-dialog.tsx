@@ -15,7 +15,7 @@ import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { useInventoryRead } from '../lib/inventory-read';
 import { recordPortPermission, unrecordedPorts, type UnrecordedPort } from '../lib/record-port';
 import { readFailure, writeFailure } from '../lib/failure';
-import { clearRisk, diskChoices, fetchInstallDevice, observedDrives, portChoices, serverDiskProblem, useWriteInstallSettings, wipeRisk, type Choice, type WipeRisk } from '../lib/install-settings';
+import { InstallCheckError, clearRisk, diskChoices, fetchInstallDevice, observedDrives, portChoices, runsWorkload, serverDiskProblem, useWriteInstallSettings, wipeRisk, type Choice, type WipeRisk } from '../lib/install-settings';
 import { useMachineAllocations } from '../lib/machines';
 import { fetchCapacity, useProjectLabels, withBinding } from '../lib/reservation';
 import type { MachineCapacity } from '../types';
@@ -48,10 +48,13 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
   const allocations = useMachineAllocations(open);
   const write = useWriteInstallSettings();
   const confirmId = useId();
+  const eraseId = useId();
   const [disk, setDisk] = useState<string>();
   const [port, setPort] = useState<string>();
   const [clearing, setClearing] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  /** The disk staff confirmed an install erases. */
+  const [erases, setErases] = useState<string>();
   const [changed, setChanged] = useState(false);
   /** The port being added, with the record as it was read when staff chose it. */
   const [adding, setAdding] = useState<{ port: UnrecordedPort; device: Device }>();
@@ -89,25 +92,30 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
   const risk = !clearing && !reading && device && bound ? wipeRisk(bound, custody.isError ? undefined : custody.data) : undefined;
   const mustConfirm = !!risk && risk !== 'unread';
   const unwiped = clearing && !reading && bound ? clearRisk(bound, custody.isError ? undefined : custody.data) : undefined;
+  const workload = !clearing && !reading && bound && chosenDisk && chosenDisk !== current?.targetDiskSerial ? runsWorkload(bound, custody.isError ? undefined : custody.data) : undefined;
   const unchanged = !!current && !clearing && chosenDisk === current.targetDiskSerial && chosenPort === current.bootInterface;
-  const ready = clearing ? !!current && (!unwiped || confirmed) : !!chosenDisk && !!chosenPort && !unchanged && (!mustConfirm || confirmed);
+  const ready = clearing ? !!current && (!unwiped || confirmed) : !!chosenDisk && !!chosenPort && !unchanged && (!mustConfirm || confirmed) && (!workload || erases === chosenDisk);
   const failure = write.error && !(write.error instanceof ApiError && write.error.status === 409) ? writeFailure(write.error).reason : undefined;
 
   const close = () => {
     write.reset();
-    setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false); setChanged(false); setAdding(undefined); setAdded(undefined);
+    setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false); setErases(undefined); setChanged(false); setAdding(undefined); setAdded(undefined);
     onClose();
   };
   const save = async () => {
     if (!server || !record?.resourceVersion || !ready) return;
     setChanged(false);
     try {
-      await write.mutateAsync({ capacity: record, ...(!clearing && { target: { bootInterface: chosenPort, targetDiskSerial: chosenDisk } }) });
+      await write.mutateAsync({ capacity: record, ...(!clearing && { target: { bootInterface: chosenPort, targetDiskSerial: chosenDisk }, accepted: erases === chosenDisk }) });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // Someone else wrote first: show what is there now, and let only a new click write.
-        setChanged(true); setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false);
+        setChanged(true); setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false); setErases(undefined);
         void live.refetch(); void allocations.refetch();
+      } else if (error instanceof InstallCheckError) {
+        // Show the server as it is now, and let only a new choice and click write.
+        setDisk(undefined); setPort(undefined); setConfirmed(false); setErases(undefined);
+        void hardware.refetch(); void custody.refetch(); void allocations.refetch();
       }
       return;
     }
@@ -180,6 +188,13 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
                 <span>{I.wipeConfirm}</span>
               </label>
             )}
+            {choosing && workload && <>
+              <Alert variant="warning" data-testid="fleet-plugin-install-erase"><AlertDescription className="text-amber-700 break-words">{(workload === 'yes' ? I.eraseDisk : I.eraseDiskUnread)(chosenDisk)}</AlertDescription></Alert>
+              <label htmlFor={eraseId} className="flex items-start gap-2 text-sm">
+                <Checkbox id={eraseId} checked={erases === chosenDisk} onCheckedChange={(next) => setErases(next === true ? chosenDisk : undefined)} data-testid="fleet-plugin-install-erase-confirm" />
+                <span className="min-w-0 break-words">{I.eraseConfirm(chosenDisk)}</span>
+              </label>
+            </>}
             {!blocked && clearing && <Alert variant="warning" data-testid="fleet-plugin-install-clear-effect"><AlertDescription>{record?.adopted && !bound?.machine ? I.clearAdopted : `${I.clearEffect}${record?.reservedForRef ? '' : ` ${I.warningUnreserved}`}`}</AlertDescription></Alert>}
             {!blocked && unwiped && <>
               <Alert variant="warning" data-testid="fleet-plugin-install-clear-unwiped"><AlertDescription className="text-amber-700">{unwiped === 'held' ? I.clearUnwiped : I.clearUnread}</AlertDescription></Alert>

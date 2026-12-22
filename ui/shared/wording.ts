@@ -1082,6 +1082,16 @@ export const INSTALL_SETTINGS_WORDS = {
   wipeNew: 'No verified wipe is recorded for this server. With install settings, Fleet stops assigning it unless Fleet is set to accept new servers without a wipe. Nothing staff can run today counts as that wipe.',
   wipeUnread: 'Whether this server has a verified wipe could not be read. Without one, Fleet may stop assigning it once these settings are saved.',
   wipeConfirm: 'I understand this can take the server out of use.',
+  /** The install disk of a server that runs a workload, or may. */
+  eraseDisk: (disk: string) => `This server runs a workload. An operating system install erases disk ${disk}.`,
+  eraseDiskUnread: (disk: string) => `Whether this server runs a workload could not be read. An operating system install erases disk ${disk}.`,
+  eraseConfirm: (disk: string) => `I understand an install erases ${disk}.`,
+  /** The checks that run again when staff save. */
+  choiceGone: (what: string) => `${what} can’t be used any more. Nothing was saved. Choose again.`,
+  diskNamed: (serial: string) => `Disk ${serial}`,
+  portNamed: (port: string) => `Port ${port}`,
+  nowRuns: 'This server may run a workload now. Nothing was saved. Look again.',
+  recheckFailed: (why: string) => `The server could not be checked again, so nothing was saved. ${why}.`,
   clearEffect: 'Without these settings, customers can’t install an operating system on this server.',
   /** Bare hardware is assigned with no wipe and no check for an earlier holder. */
   clearUnwiped: 'This server goes on offer without a wipe. The next holder may find the last one’s data.',
