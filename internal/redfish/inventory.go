@@ -504,6 +504,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	}
 	out := []Drive{}
 	index := map[string]int{}
+	held := map[string]bool{}
 	var volumeCollections []string
 	for _, storage := range storages {
 		var doc struct {
@@ -514,10 +515,6 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
 		}
-		enclosures, err := storageEnclosures(api, owner, doc.Links.Enclosures)
-		if err != nil {
-			return nil, err
-		}
 		for _, d := range doc.Drives {
 			p, err := cleanPath(d.ID)
 			if err != nil {
@@ -525,8 +522,8 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			}
 			id, ok := strings.CutPrefix(p, owner+"/")
 			if !ok {
-				if !slices.ContainsFunc(enclosures, func(e string) bool { return strings.HasPrefix(p, e+"/") }) {
-					return nil, errors.New("redfish: Drive outside its System")
+				if err := enclosed(api, owner, doc.Links.Enclosures, p, held); err != nil {
+					return nil, err
 				}
 				id = strings.TrimPrefix(p, "/redfish/v1/")
 			}
@@ -580,36 +577,42 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	return out, nil
 }
 
-// storageEnclosures returns the Chassis paths a Storage names as its
-// enclosures. Each must be a Chassis under the service root whose
-// Links.ComputerSystems names owner, so a shared enclosure or another node's
-// cannot add drives to this System.
-func storageEnclosures(api *gofish.APIClient, owner string, linked []link) ([]string, error) {
+// enclosed checks that drive sits under one of the Chassis a Storage names
+// in Links.Enclosures, and that the Chassis links back to owner, so a shared
+// enclosure or another node's adds no drive to this System. Only the
+// enclosure that holds the drive is read, once for the System, and held
+// caches whether it links back. The other enclosures a Storage names are
+// not read.
+func enclosed(api *gofish.APIClient, owner string, linked []link, drive string, held map[string]bool) error {
 	if len(linked) > maxInventoryStorage {
-		return nil, errors.New("redfish: a Storage names more enclosures than Fleet reads")
+		return errors.New("redfish: a Storage names more enclosures than Fleet reads")
 	}
-	var out []string
 	for _, e := range linked {
 		p, err := cleanPath(e.ID)
 		name := strings.TrimPrefix(p, "/redfish/v1/Chassis/")
-		if err != nil || name == p || name == "" || strings.Contains(name, "/") {
-			return nil, errors.New("redfish: a Storage names an invalid enclosure")
+		if err != nil || name == p || name == "" || strings.Contains(name, "/") || !strings.HasPrefix(drive, p+"/") {
+			continue
 		}
-		var doc struct {
-			Links struct{ ComputerSystems []link }
+		ok, seen := held[p]
+		if !seen {
+			var doc struct {
+				Links struct{ ComputerSystems []link }
+			}
+			if err := readDoc(api, p, &doc, "Chassis"); err != nil {
+				return err
+			}
+			ok = slices.ContainsFunc(doc.Links.ComputerSystems, func(s link) bool {
+				q, err := cleanPath(s.ID)
+				return err == nil && q == owner
+			})
+			held[p] = ok
 		}
-		if err := readDoc(api, p, &doc, "Chassis"); err != nil {
-			return nil, err
+		if !ok {
+			return errors.New("redfish: a Storage names an enclosure that does not hold its System")
 		}
-		if !slices.ContainsFunc(doc.Links.ComputerSystems, func(s link) bool {
-			q, err := cleanPath(s.ID)
-			return err == nil && q == owner
-		}) {
-			return nil, errors.New("redfish: a Storage names an enclosure that does not hold its System")
-		}
-		out = append(out, p)
+		return nil
 	}
-	return out, nil
+	return errors.New("redfish: Drive outside its System")
 }
 
 // readDrive reads one Drive and records it under id.

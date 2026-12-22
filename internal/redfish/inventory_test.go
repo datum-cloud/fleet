@@ -109,6 +109,30 @@ func TestInventoryReadsStorageDrivesUnderTheirEnclosure(t *testing.T) {
 	}
 }
 
+func TestInventoryIgnoresEnclosuresNoDriveSitsUnder(t *testing.T) {
+	a := "/redfish/v1/Systems/A"
+	for name, enclosure := range map[string]any{
+		"one that names no system": map[string]any{"ChassisType": "Enclosure"},
+		"one the BMC does not serve": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			withStorage(b)
+			b.docs[a+"/Storage/1"].(map[string]any)["Links"] = map[string]any{"Enclosures": []any{map[string]string{"@odata.id": "/redfish/v1/Chassis/Unused"}}}
+			if enclosure != nil {
+				b.docs["/redfish/v1/Chassis/Unused"] = enclosure
+			}
+			inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a := inv.Systems[0]; !a.StorageReported || len(a.Drives) != 2 {
+				t.Fatalf("drives under the System must not depend on an enclosure none of them sits under: %+v", a)
+			}
+		})
+	}
+}
+
 func TestInventoryRefusesAStorageDriveOutsideItsEnclosures(t *testing.T) {
 	a := "/redfish/v1/Systems/A"
 	for name, mutate := range map[string]func(b *bmcStub){
