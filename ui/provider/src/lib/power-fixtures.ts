@@ -72,6 +72,8 @@ const CUSTODY: Record<string, DeviceCustody> = {
   'example-srv-a01-02': custody('example-srv-a01-02', { holder: { type: 'Allocation', allocationRef: { name: 'example-allocation' } } }),
   [busy]: custody(busy, {
     holder: { type: 'Service' },
+    // A customer had it before, and its release did not wipe it.
+    held: { allocation: 'example-allocation-earlier' },
     fence: 7,
     activeOperation: { kind: 'DevicePowerOperation', name: running.metadata.name, fence: 7, phase: 'Verifying', admittedAt: at(-MINUTE + 2_000), deadline: at(4 * MINUTE), creator: running.spec.creator },
   }),

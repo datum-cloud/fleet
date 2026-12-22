@@ -513,6 +513,12 @@ Machine reads **In use**; API phase names stay in popovers.
   with no answer, reads Unknown, never failed. The action is disabled with
   the reason when a SelfSubjectAccessReview for patching sale records is
   denied, and a project's pages do not offer it.
+- **Install settings** sets, changes or clears the disk and network port a
+  customer's operating system install uses (`spec.httpsInstall` on the sale
+  record). It is in each row menu on All servers and beside **OS installs** in
+  the Server page's Sale rows. Put up for sale, its bulk form and Reserve warn
+  when a server has none, and go on. See
+  [Install settings](../../docs/development/staff-inventory-ui.md#install-settings).
 - **Servers at fleet scale** (asset-clarity slice P1). One **Filter** button
   beside the search box, the same `FilterPanel` the Inventory toolbar uses,
   shows how many filters apply and opens a panel with one labelled datum-ui

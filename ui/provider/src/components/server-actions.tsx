@@ -5,6 +5,7 @@
 
 import { capacityMenu, type CapacityTableRow, type ReservationMode } from './capacity-table';
 import { CreateMachineDialog } from './create-machine-dialog';
+import { InstallSettingsDialog, type InstallTargetServer } from './install-settings-dialog';
 import { ReserveCapacityDialog } from './reserve-capacity-dialog';
 import { SetLocationDialog, type LocationTarget } from './set-location-dialog';
 import type { Result } from './result-note';
@@ -25,6 +26,8 @@ export interface ServerActions {
   startSetLocation: (capacity: LocationTarget) => void;
   /** Opens Put up for sale / Take off sale; absent where the page does not offer it. */
   startSale?: (target: SaleTarget) => void;
+  /** Opens Install settings; offered wherever the sale actions are. */
+  startInstall?: (server: InstallTargetServer) => void;
   /** Why this staff user cannot change sale settings, or undefined when they can. */
   saleBlocked?: string;
   /** Opens Qualify; absent where the page does not offer it. */
@@ -47,6 +50,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   const [selling, setSelling] = useState<SaleTarget>();
   const [qualifying, setQualifying] = useState<QualifyTarget>();
   const qualifyBlocked = useQualifyDenied(qualify);
+  const [installing, setInstalling] = useState<InstallTargetServer>();
   const saleBlocked = useSalePermission('default', sale);
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
@@ -67,6 +71,10 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     clear();
     setQualifying(target);
   }, [clear]);
+  const startInstall = useCallback((server: InstallTargetServer) => {
+    clear();
+    setInstalling(server);
+  }, [clear]);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
   // A reservation whose Machine failed says so, with Deliver a machine to try again.
@@ -85,13 +93,14 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     startReserve,
     startCreate,
     startSetLocation,
-    ...(sale && { startSale, saleBlocked }),
+    ...(sale && { startSale, startInstall, saleBlocked }),
     ...(qualify && { startQualify, qualifyBlocked }),
     dialogs: (
       <>
         <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
         <CreateMachineDialog target={creating?.target} auto={creating?.auto} onClose={() => setCreating(undefined)} onDone={created} />
         <SetLocationDialog capacity={locating} onClose={() => setLocating(undefined)} onDone={created} />
+        <InstallSettingsDialog server={installing} onClose={() => setInstalling(undefined)} onDone={created} />
         <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
         <QualifyDialog target={qualifying} onClose={() => setQualifying(undefined)} onDone={created} />
       </>

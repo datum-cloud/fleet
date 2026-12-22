@@ -5,7 +5,9 @@ import { ControlledFormSelect } from './form-select';
 import { keepOpen, RevalidateAfterSubmit } from './offering-dialog';
 import { PLUGIN_ID, PROVIDER_PROJECT, useMachineOfferings, useMachineProfiles } from '../lib/api';
 import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef } from '../lib/capacity-state';
+import { lacksInstall } from '../lib/install-settings';
 import { profilesHref } from '../lib/links';
+import { INSTALL_SETTINGS_WORDS } from '../../../shared/wording';
 import { reservedOfferingStep, stepOffering, type ReservedOfferingStep } from '../lib/reserved-offering';
 import { useMachineAllocations } from '../lib/machines';
 import { customerProjects, fetchCapacity, ReservationError, useProjectLabelState, useReserveCapacity, withBinding } from '../lib/reservation';
@@ -556,6 +558,9 @@ export function ReserveCapacityDialog({
                       </ControlledFormSelect>
                     </ProjectChoice>
                   </Form.Field>
+                )}
+                {(mode === 'reserve' || moving) && live.data && !blocked && lacksInstall(live.data) && (
+                  <Alert variant="warning" data-testid="fleet-plugin-reserve-no-install"><AlertDescription>{INSTALL_SETTINGS_WORDS.warning}</AlertDescription></Alert>
                 )}
                 {bindingError && (
                   <Alert variant="destructive" data-testid="fleet-plugin-reserve-binding-error">

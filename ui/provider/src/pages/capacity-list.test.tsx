@@ -15,7 +15,7 @@ import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
-import { SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
 
 /** The release choice's switch: on takes the server back when the reservation ends. */
 const TAKE_BACK_SWITCH = 'Take the server back when the reservation ends';
@@ -94,8 +94,8 @@ async function rowAction(name: string, action: string) {
 /** The actions a row's menu lists, a disabled one followed by "(disabled)"; the menu is closed again. */
 async function menuActions(name: string): Promise<string[]> {
   const menu = await openMenu(name);
-  // Put up for sale / Take off sale leads every menu; its own tests are in sale-dialog.test.tsx and below.
-  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`).filter((action) => !/^(Put up for sale|Take off sale)…/.test(action));
+  // Put up for sale / Take off sale and Install settings lead every menu; their tests are in sale-dialog.test.tsx and below.
+  const actions = within(menu).getAllByRole('menuitem').map((item) => `${item.firstElementChild?.textContent ?? ''}${item.getAttribute('aria-disabled') === 'true' ? ' (disabled)' : ''}`).filter((action) => !/^(Put up for sale|Take off sale|Install settings)…/.test(action));
   fireEvent.keyDown(menu, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   return actions;
@@ -793,6 +793,8 @@ describe('CapacityList names', () => {
     const trigger = within(dialog).getByRole('combobox');
     // Projects are listed only once their labels and the live capacity have answered.
     await waitFor(() => expect(trigger).not.toBeDisabled());
+    // No install settings on this server: said before the reservation, and no block.
+    expect(within(dialog).getByTestId('fleet-plugin-reserve-no-install')).toHaveTextContent(INSTALL_SETTINGS_WORDS.warning);
     // One sentence, with no class or offering name, and no line for what else the write adds.
     expect(within(dialog).getByTestId('fleet-plugin-reserve-consequence')).toHaveTextContent(/^Only the chosen project can use this server, and gets a Machine on it\.$/);
     expect(within(dialog).queryByTestId('fleet-plugin-reserve-writes')).toBeNull();

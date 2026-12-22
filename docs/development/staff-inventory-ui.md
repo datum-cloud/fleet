@@ -1086,6 +1086,10 @@ provider project, same queries and 10-second refresh), matched to the Device by
 - **Location.** The server's `spec.locationRef`, with **Change** beside it
   (the Servers tab's Set Location dialog). A server without one reads "None",
   its reason in a popover, with **Set**: no new Machine is given it.
+- **OS installs.** Whether the sale record has an install disk and port: "Set
+  up", "Set up, not usable" when the hardware as last read no longer has them,
+  or "Not set up", with **Install settings** beside it. See
+  [Install settings](#install-settings).
 - **Pool, Reserved for, Machine, Offerings.** The pool links to the Servers
   tab narrowed to it; the reserved project and the bound Machine link to the
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
@@ -1134,6 +1138,51 @@ not capacity, a03-04 has a BMC but no serial or system UUID, and the leaf, PDU
 and patch panel are not servers. `device-capacity.test.ts` and
 `device-usage.test.tsx` cover the mapping, the checklist, the strip, the column,
 the filter and the unreadable states.
+
+### Install settings
+
+**Implemented in the UI; tested with synthetic records.** A customer can
+install an operating system only on a server whose sale record names an install
+disk and a boot port (`spec.httpsInstall`). A server without them is assigned
+allocation-only. **Install settings** sets, changes or clears both
+(`components/install-settings-dialog.tsx`, `lib/install-settings.ts`).
+
+- **Where.** In each row menu on All servers and beside **OS installs** in the
+  Server page's Sale rows. It needs the same `patch` permission on sale records
+  as Put up for sale. A planned server has neither, because admission refuses
+  the field until a Device is attached; see
+  [the field rules](inventory-capacity-registration.md).
+- **Disks** are the drives Fleet observed on the Device's own system, shown
+  with model, size and serial number. Empty bays and the BMC's virtual media are
+  left out. A drive the allocator would refuse is listed, disabled, with the
+  reason. When one drive keeps the whole server from being wiped, the dialog
+  says so.
+- **Ports** are the interfaces on the Device record, with their MAC addresses,
+  because the allocator looks the boot port up there by name. A port only the
+  BMC reports is listed, disabled, until it is on the record.
+- **What the UI cannot check.** Whether the cleaning policy has a method for
+  each drive. Admission checks neither value against the hardware, so a setting
+  that is wrong for another reason fails when the server is assigned.
+- **The write** is one merge patch guarded by the `resourceVersion` read. A
+  conflict reads the record again and waits for a new click. Settings can be
+  cleared even when the Device cannot be read.
+- **A server in use** keeps the disk and port its allocation pinned. The dialog
+  names the machine and says the change applies from the next assignment. An
+  allocation still pending may be withdrawn and made again with the new values.
+- **A server with no verified wipe.** Fleet assigns a server with these
+  settings only when a verified wipe is its latest result. An allocation-only
+  release runs no wipe, and nothing staff can run counts as one. A server that
+  nobody has held is accepted without one only where the manager runs with
+  [`--physical-unverified-handoff`](../../config/README.md#unverified-handoff),
+  which only lab roots may set and the UI cannot read. So setting them on any
+  free server with no current wipe can take it out of supply, although a server
+  nobody held still reads `Available`. The dialog says so and asks for a
+  confirm. Clearing them offers it again as bare hardware, to a project it is
+  reserved for. The allocator also checks the wipe against the server's current
+  drives and cleaning policy, so it can still refuse a wipe the dialog accepts.
+- **Warnings that never block.** Put up for sale, its bulk form and Reserve say
+  that customers won't be able to install an operating system when the settings
+  are empty. Bare hardware is a real choice. A planned server gets no warning.
 
 ### Server page (implemented in the UI)
 
