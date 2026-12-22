@@ -15,6 +15,7 @@ import { isServerDevice } from '../lib/server-page';
 import { rackUnitCounts } from '../lib/rack-units';
 import { RACK_WORDS } from '../../../shared/wording';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type Placement } from '../lib/device-placement';
+import { zeroUInRack } from '../lib/device-depth';
 import { claimCatalog, deviceCatalog } from '../lib/hardware-catalog';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
 import { feedCapacity, formatPower, loadLevel, LOAD_WORDS } from '../lib/power-capacity';
@@ -151,16 +152,17 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
   const racksIn = (namespace: string | undefined, facilities: Set<string>) => inventory.issues?.Rack || inventory.issues?.Facility ? undefined
     : inventory.physical.filter(item => item.kind === 'Rack' && item.metadata.namespace === namespace && facilities.has(item.spec.facilityRef?.name ?? '')).length;
 
-  /** Rack, units and face of a placement, shared by Devices and Installation plans. */
-  const where = (placement: Placement, namespace: string | undefined): Record<string, Cell> => {
+  /** Rack, units and face of a placement, shared by Devices and Installation plans. Zero-U equipment takes no units and has no face. */
+  const where = (placement: Placement, namespace: string | undefined, zeroU = false): Record<string, Cell> => {
     const facility = placementFacility(placement, namespace, inventory);
     return {
       Facility: inventory.issues?.Facility ? unknown('Facility records unavailable') : link('Facility', namespace, facility),
       Rack: link('Rack', namespace, placement.rackRef?.name),
       U: placement.mount ? { text: placement.mount, title: 'Non-rack-unit mount' }
         : placement.position !== undefined ? { text: units(placement.position, placement.height), numeric: true }
-          : placement.rackRef ? unknown('Position not recorded', 'unavailable') : NONE,
-      Face: placement.face ? { text: placement.face } : placement.scope === 'RackUnits' ? unknown('Face not recorded') : NONE,
+          : zeroU ? { text: '0U', title: 'Zero-U: in the rack, outside the rack units' }
+            : placement.rackRef ? unknown('Position not recorded', 'unavailable') : NONE,
+      Face: placement.face ? { text: placement.face } : placement.scope === 'RackUnits' && !zeroU ? unknown('Face not recorded') : NONE,
     };
   };
   const top = (placement: Placement) => placement.position === undefined ? -1 : placement.position + (placement.height ?? 1) - 1;
@@ -198,8 +200,10 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
         const projected = devicePlacement(device, inventory);
         const catalog = deviceCatalog(device, inventory);
         if (projected) {
-          Object.assign(row.cells, where(projected.placement, namespace));
-          if (projected.basis === 'Planned-slot fallback') flag('unavailable', 'Planned location from the planned slot; no placement reported');
+          const zeroU = zeroUInRack(projected, inventory);
+          Object.assign(row.cells, where(projected.placement, namespace, zeroU));
+          // A zero-U plan already says all a report could: the rack.
+          if (projected.basis === 'Planned-slot fallback' && !zeroU) flag('unavailable', 'Planned location from the planned slot; no placement reported');
           if (projected.multipleRegistrations) flag('conflict', 'Multiple devices recorded; the active device is unknown');
         } else {
           const reason = inventory.issues?.DeviceClaim ? 'Planned slots unavailable and no placement reported' : 'Planned slot not found and no placement reported';
@@ -220,7 +224,7 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
       case 'DeviceClaim': {
         const claim = entry.record as DeviceClaim;
         const slot = inventory.slots.find(item => item.key === slotKey(namespace, claim.metadata.name));
-        Object.assign(row.cells, where(claim.spec.placement, namespace));
+        Object.assign(row.cells, where(claim.spec.placement, namespace, zeroUInRack({ key: `DeviceClaim/${slotKey(namespace, claim.metadata.name)}`, kind: 'DeviceClaim', record: claim, placement: claim.spec.placement, basis: 'Planned-slot fallback', devices: slot?.devices ?? [] }, inventory)));
         if (claim.spec.placement.scope === 'RackUnits' && claim.spec.placement.position === undefined) row.cells.U = unknown('Position not recorded', 'unavailable');
         const catalog = claimCatalog(claim, inventory);
         row.cells.Model = { text: catalog ? label('DeviceType', catalog.model) : claim.spec.deviceTypeRef?.name ?? '' };

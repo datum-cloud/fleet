@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { slotKey, type Inventory, type InventorySlot } from '../inventory';
 import type { Device, PhysicalRecord, RackFace as RackFaceName } from '../../../shared/fleet-api';
-import { depthLabel } from '../lib/device-depth';
+import { depthLabel, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
@@ -134,7 +134,7 @@ const facilityOnly = (facility: PhysicalRecord, inventory: Inventory) => equipme
 function rackAttention(rack: PhysicalRecord, slots: EquipmentPlacement[], inventory: Inventory): { attention?: 'conflict' | 'unavailable'; note?: string } {
   const occupants = rackOccupants(slots.filter(slot => equipmentGeometry(slot, rack)), rack, inventory);
   if (RACK_FACES.some(side => faceOccupancy(occupants, side).some(occupant => occupant.conflicts.length))) return { attention: 'conflict', note: 'Placements disagree: overlapping units on a face' };
-  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount').length;
+  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount' && !zeroUInRack(slot, inventory)).length;
   return unpositioned ? { attention: 'unavailable', note: `${unpositioned} without a usable unit position` } : {};
 }
 
@@ -236,10 +236,11 @@ function locationOf(device: Device, inventory: Inventory, withFacility: boolean)
   if (withFacility || !placement.rackRef) parts.push(facility ? named('Facility', facility) : { node: 'Facility unknown', label: '~' });
   if (placement.rackRef) parts.push(named('Rack', placement.rackRef.name));
   const height = placement.height ?? 1;
-  const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}` : placement.rackRef ? 'U?' : undefined;
+  const zeroU = zeroUInRack(entry, inventory);
+  const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}` : zeroU ? '0U' : placement.rackRef ? 'U?' : undefined;
   const notes = [
-    entry.basis === 'Planned-slot fallback' ? "Planned: no placement report; this is the planned slot's location" : undefined,
-    placement.rackRef && placement.position === undefined && !placement.mount ? 'Position in the rack not recorded' : undefined,
+    entry.basis === 'Planned-slot fallback' && !zeroU ? "Planned: no placement report; this is the planned slot's location" : undefined,
+    placement.rackRef && placement.position === undefined && !placement.mount && !zeroU ? 'Position in the rack not recorded' : undefined,
   ].filter(Boolean);
   return {
     text: <>{parts.map((part, index) => <span key={index}>{index > 0 && ' · '}{part.node}</span>)}{units && <>{parts.length > 0 && ' · '}{units}</>}</>,

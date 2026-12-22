@@ -3,6 +3,8 @@ import { toInventory } from '../inventory';
 import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords } from './fixtures';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, reportedPlacementLabel } from './device-placement';
 import type { ReportedPlacement } from '../../../shared/fleet-api';
+import { zeroUInRack } from './device-depth';
+import { FIXTURE_NAMES, fixtureInventory } from './inventory-fixtures';
 
 const report: ReportedPlacement = { revision: 1, observedAt: '2026-11-21T00:00:00Z', reason: 'Synthetic survey', reference: 'ticket/synthetic', rackRef: { name: 'rack-01' }, position: 12, height: 4, face: 'rear', fullDepth: true };
 const device = { ...fixturePhysicalDevices[0], spec: { ...fixturePhysicalDevices[0].spec, reportedPlacement: report } };
@@ -57,5 +59,21 @@ describe('Device observational placement projection', () => {
   ])('does not draw unknown, non-integral or out-of-range geometry: %j', fields => {
     const entry = devicePlacement({ ...device, spec: { ...device.spec, reportedPlacement: { ...report, ...fields } } }, inventory)!;
     expect(equipmentGeometry(entry, fixturePhysicalRecords[1])).toBeUndefined();
+  });
+});
+
+describe('zero-U equipment in a rack', () => {
+  const base = fixtureInventory();
+  const pdu = [...base.slots.flatMap(slot => slot.devices), ...base.unboundDevices].find(item => item.metadata.name === FIXTURE_NAMES.pdu)!;
+  const withReport = (placement: Partial<ReportedPlacement>) => ({ ...pdu, spec: { ...pdu.spec, reportedPlacement: { revision: 1, observedAt: '2026-11-21T00:00:00Z', reason: 'Synthetic survey', reference: 'ticket/synthetic', rackRef: { name: 'example-rack-a01' }, ...placement } } });
+  it('reads a rack-only report on a zero-U model as Zero-U', () => {
+    const entry = devicePlacement(withReport({}), base)!;
+    expect(zeroUInRack(entry, base)).toBe(true);
+    expect(reportedPlacementLabel(entry, base)).toContain('Zero-U');
+  });
+  it('keeps a reported height or face that contradicts the zero-U model visible', () => {
+    const entry = devicePlacement(withReport({ height: 2, face: 'front' }), base)!;
+    expect(zeroUInRack(entry, base)).toBe(false);
+    expect(reportedPlacementLabel(entry, base)).toMatch(/Position not recorded · 2U · front/);
   });
 });

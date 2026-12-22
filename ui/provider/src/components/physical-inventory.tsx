@@ -44,6 +44,7 @@ import { directoryColumns, directoryRows, rowText, type Cell, type CellExplain, 
 import { InventoryListTable, type InventoryListColumn } from './inventory-list-table';
 import { IssueBanners, RECORD_TAB_PARAM, RecordFooter, RecordSummary, RecordTabs, SummaryParts } from './inventory-record-layout';
 import { cableDetail, claimDetail, deviceDetail, deviceTypeDetail, facilityDetail, powerFeedDetail, type DetailHelpers, type DetailView } from './inventory-record-detail';
+import { zeroUPlan } from '../lib/device-depth';
 import { useTelemetry } from './power-telemetry';
 import { StatusBadge } from './status-badge';
 import { deviceUsage, matchesUsage, usageOf, useDeviceCapacity, USAGE_FILTERS } from '../lib/device-capacity';
@@ -136,7 +137,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       inventory.issues?.Rack ? 'Rack unavailable' : rack ? recordName(rack) : location.rackRef?.name,
     ];
     if (location.scope === 'Facility') parts.push('Rack not recorded');
-    if (location.scope === 'RackMembership') parts.push('Position not recorded');
+    if (location.scope === 'RackMembership') parts.push(zeroUPlan(claim, inventory.slots.find(slot => slot.key === slotKey(claim.metadata.namespace, claim.metadata.name))?.devices ?? [], inventory) ? 'Zero-U' : 'Position not recorded');
     if (location.scope === 'NonRackUnitMount') parts.push(`Mount: ${location.mount ?? 'Not recorded'}`);
     if (location.scope === 'RackUnits')
       parts.push(

@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { PhysicalInventory } from './physical-inventory';
 import { FIXTURE_NAMES, fixtureInventory } from '../lib/inventory-fixtures';
-import type { Inventory } from '../inventory';
+import { toInventory, type Inventory, type RawDevice, type RawDeviceClaim } from '../inventory';
 
 function Url() {
   const { search } = useLocation();
@@ -13,6 +13,14 @@ function Url() {
 
 function show(query: string, inventory: Inventory = fixtureInventory()) {
   return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[`/inventory${query}`]}><Url /><PhysicalInventory inventory={inventory} /></MemoryRouter></QueryClientProvider>);
+}
+/** As an import records a vertical PDU: a rack-only plan, no placement report, and a zero-U model. `device` overrides the PDU's spec. */
+function zeroUInventory(device: Partial<RawDevice['spec']> = {}): Inventory {
+  const base = fixtureInventory();
+  const devices = [...base.slots.flatMap(slot => slot.devices), ...base.unboundDevices].map(item => item.metadata.name !== FIXTURE_NAMES.pdu ? item : { ...item, spec: { ...item.spec, reportedPlacement: undefined, ...device } });
+  const pdu = devices.find(item => item.metadata.name === FIXTURE_NAMES.pdu)!;
+  const plan: RawDeviceClaim = { kind: 'DeviceClaim', metadata: { name: pdu.spec.claimRef.name, namespace: pdu.metadata.namespace }, spec: { lifecycle: 'Installation', deviceTypeRef: { name: 'example-pdu-8' }, placement: { scope: 'RackMembership', rackRef: { name: 'example-rack-a01' } } } };
+  return toInventory([...base.slots.map(slot => slot.claim).filter(claim => claim.metadata.name !== plan.metadata.name), plan], devices, base.physical);
 }
 const record = (kind: string, name: string, extra = '') => `?kind=${kind}&record=${name}&namespace=default${extra}`;
 const url = () => new URLSearchParams(screen.getByTestId('url').textContent ?? '');
@@ -280,6 +288,48 @@ describe('search-first lists', () => {
     expect(names.at(-1)).toBe('Compute unplaced-01');
     expect(names.indexOf('Leaf a01')).toBeLessThan(names.indexOf('Compute a01-01'));
     expect(within(table).queryByText(/· position unknown|claim-derived|Claim record not found/)).toBeNull();
+  });
+
+  it('shows a zero-U device planned only to a rack as 0U, with no "?" or amber edge', () => {
+    show('?kind=Device', zeroUInventory());
+    const row = screen.getByRole('link', { name: /PDU a01/ }).closest('tr')!;
+    expect(row).not.toHaveAttribute('data-attention');
+    const [, rack, position, face] = within(row).getAllByRole('cell');
+    expect(rack).toHaveTextContent('Rack A01');
+    expect(position).toHaveTextContent(/^0U$/);
+    expect(face).toHaveTextContent('—');
+  });
+
+  it('still flags a 2U device registered against a zero-U plan', () => {
+    show('?kind=Device', zeroUInventory({ deviceTypeRef: { name: 'example-server-2u' }, modelShape: undefined }));
+    const row = screen.getByRole('link', { name: /PDU a01/ }).closest('tr')!;
+    expect(row).toHaveAttribute('data-attention', 'unavailable');
+    expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('?Position not recorded');
+  });
+
+  it('raises no position issue on the zero-U device page, and the rack lists it as Zero-U', () => {
+    const inventory = zeroUInventory();
+    const { unmount } = show(record('Device', FIXTURE_NAMES.pdu), inventory);
+    expect(screen.queryByText('Position in the rack is unknown.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/position unknown/)).not.toBeInTheDocument();
+    const location = screen.getByTestId('fleet-plugin-device-location');
+    expect(location).toHaveTextContent('Zero-U');
+    expect(location).not.toHaveTextContent('Not recorded');
+    unmount();
+    const plan = show(record('DeviceClaim', inventory.slots.find(slot => slot.devices.some(item => item.metadata.name === FIXTURE_NAMES.pdu))!.claim.metadata.name), inventory);
+    expect(screen.getAllByText(/Zero-U/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/position unknown|Position not recorded/)).not.toBeInTheDocument();
+    plan.unmount();
+    const model = show(record('DeviceType', 'example-pdu-8'), inventory);
+    const typed = screen.getAllByRole('link', { name: /PDU a01/ }).map(link => link.closest('tr')).find(Boolean)!;
+    expect(typed).toHaveTextContent('0U');
+    expect(typed).not.toHaveTextContent(/U\?|not recorded/);
+    model.unmount();
+    show(record('Rack', 'example-rack-a01', '&tab=equipment'), inventory);
+    expect(screen.queryByText(/without a usable unit position/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /without a position/ })).not.toBeInTheDocument();
+    const pdu = screen.getAllByRole('link', { name: /PDU a01/ }).map(link => link.closest('tr')).find(Boolean)!;
+    expect(pdu).toHaveTextContent('Zero-U');
   });
 
   it('shows a non-Active lifecycle as a muted word after the name', () => {
