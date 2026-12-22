@@ -51,6 +51,9 @@ type Site interface {
 	// ReleaseWipe returns what the site says its release wipe erases for a
 	// "<namespace>/<name>" Device. A site that does not say erases nothing.
 	ReleaseWipe(ctx context.Context, device string) (custody.WipeCapability, error)
+	// BurnInDigest returns the digest of the burn-in image the site serves,
+	// which a plan pins, or "" when the site serves none or does not say.
+	BurnInDigest(ctx context.Context, device string) (string, error)
 }
 
 const (
@@ -349,6 +352,16 @@ func (s *Sites) ReleaseWipe(ctx context.Context, name string, device *inventory.
 		return custody.WipeCapability{}, nil
 	}
 	return remote.ReleaseWipe(ctx, device.Namespace+"/"+device.Name)
+}
+
+// BurnInDigest returns the digest of the burn-in image that the site serving
+// the Device reports, or "" when no site serves it or its site reports none.
+func (s *Sites) BurnInDigest(ctx context.Context, device *inventory.Device) (string, error) {
+	remote, ok := s.Sites[s.siteOf(device.Name)]
+	if !ok {
+		return "", nil
+	}
+	return remote.BurnInDigest(ctx, device.Namespace+"/"+device.Name)
 }
 
 var (

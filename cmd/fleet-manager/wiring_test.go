@@ -61,6 +61,9 @@ func TestTheStatusAsksForAWipeWhereTheAllocatorDoes(t *testing.T) {
 		if wipes := loop.Capacity.(*capacity.Projector).PhysicalHTTPS; wipes != test.wipes || (allocator != nil) != test.allocates || (allocator != nil && allocator.PhysicalHTTPS != wipes) {
 			t.Errorf("%s: the status asks for a wipe %v, allocator %+v", name, wipes, allocator)
 		}
+		if loop.ServerStatus.(*serverstatus.Projector).BurnInDigest == nil {
+			t.Errorf("%s: the summaries do not ask the sites for their burn-in image", name)
+		}
 		served := loop.ServerStatus.(*serverstatus.Projector).Customers
 		if served == nil {
 			t.Errorf("%s: the summaries do not get the customers", name)

@@ -360,3 +360,29 @@ func TestTheRelayEndpointComesFromTheServingSite(t *testing.T) {
 		t.Fatalf("an unrouted Device: %q, %v, %v", endpoint, reported, err)
 	}
 }
+
+type burning struct {
+	siteWith
+	digest string
+}
+
+func (s burning) BurnInDigest(_ context.Context, device string) (string, error) {
+	return s.digest + " for " + device, nil
+}
+
+// TestTheBurnInDigestComesFromTheServingSite asks the site that serves the
+// Device. A Device no site serves has no digest.
+func TestTheBurnInDigestComesFromTheServingSite(t *testing.T) {
+	sites := NewSites()
+	for site, device := range map[string]string{"a": "server-example-001", "b": "server-example-002"} {
+		if err := sites.Attach(site, burning{digest: site}, device); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"server-example-001": "a for default/server-example-001", "server-example-002": "b for default/server-example-002", "server-example-009": ""} {
+		device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+		if got, err := sites.BurnInDigest(context.Background(), device); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, want)
+		}
+	}
+}

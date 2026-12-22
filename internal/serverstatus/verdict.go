@@ -70,6 +70,9 @@ type Inputs struct {
 	// Duplicate is true when another Device shares one of the Device's
 	// identity aliases.
 	Duplicate bool
+	// BurnInImageDigest is the digest of the burn-in image the server's site
+	// reports that it serves, or "".
+	BurnInImageDigest string
 	// DiscoveryMaxAge is how old discovery may be to count as current.
 	DiscoveryMaxAge time.Duration
 	Now             time.Time
@@ -798,7 +801,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		in.DiscoveryMaxAge = custody.DefaultDiscoveryMaxAge
 	}
 	device := in.Device
-	out := ops.ServerStatusStatus{DisplayName: in.Name, ComputedAt: metav1.NewTime(in.Now), HeldBy: ops.ServerHolder{Type: ops.HeldByNoOne, Summary: "No one"}}
+	out := ops.ServerStatusStatus{DisplayName: in.Name, ComputedAt: metav1.NewTime(in.Now), HeldBy: ops.ServerHolder{Type: ops.HeldByNoOne, Summary: "No one"}, BurnInImageDigest: in.BurnInImageDigest}
 	if device != nil {
 		out.DeviceRef = &ops.ServerDeviceReference{Name: device.Name, UID: string(device.UID)}
 		if device.Spec.DisplayName != "" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,9 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 	}
 	ctx := context.Background()
 	clock := time.Now().UTC().Truncate(time.Second)
-	projector := &Projector{Reader: api, Writer: api, Namespace: namespace, Now: func() time.Time { return clock }}
+	burnIn := "sha256:" + strings.Repeat("a", 64)
+	projector := &Projector{Reader: api, Writer: api, Namespace: namespace, Now: func() time.Time { return clock },
+		BurnInDigest: func(context.Context, *inventory.Device) (string, error) { return burnIn, nil }}
 
 	// A racked, discovered server registered for sale; a discovered server
 	// not registered; a switch with no BMC; and a sale record whose Device
@@ -165,6 +168,9 @@ func TestProjectorOnTheAPIServer(t *testing.T) {
 	first := expect("example-server-a", ops.StageOffered, ops.HealthOK, "Available")
 	if first.Status.DisplayName != "example-server-a.rk01.example" || first.Status.DeviceRef.UID != string(offered.UID) || first.Status.StageSince == nil || !first.Status.StageSince.Time.Equal(clock) || !first.Status.ForSale {
 		t.Fatalf("offered summary = %+v", first.Status)
+	}
+	if first.Status.BurnInImageDigest != burnIn {
+		t.Fatalf("the API server kept burn-in digest %q", first.Status.BurnInImageDigest)
 	}
 	expect("example-server-b", ops.StageReachable, ops.HealthOK, "NotRegistered")
 	ghost := expect("example-server-ghost", ops.StagePlanned, ops.HealthNeedsAction, "Available")

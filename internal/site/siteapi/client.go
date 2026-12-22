@@ -154,6 +154,10 @@ func (c *Client) ReleaseWipe(ctx context.Context, _ string) (custody.WipeCapabil
 	return *report.ReleaseWipe, nil
 }
 
+// BurnInDigest reports none: the simulator site boots no burn-in image, so it
+// has no digest that a plan could pin.
+func (c *Client) BurnInDigest(context.Context, string) (string, error) { return "", nil }
+
 func (c *Client) Results(ctx context.Context) ([]site.Stored, error) {
 	var held []site.Stored
 	return held, c.do(ctx, http.MethodGet, "/v1/results", nil, &held)

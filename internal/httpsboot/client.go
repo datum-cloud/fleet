@@ -343,6 +343,19 @@ func (c *EvidenceClient) Deliveries(ctx context.Context) (Snapshot, error) {
 	return snapshot, nil
 }
 
+// BurnInDigest reads the digest of the burn-in image the process that answers
+// serves as its own, or "" when it has none or is too old to say.
+func (c *EvidenceClient) BurnInDigest(ctx context.Context) (string, error) {
+	snapshot, err := c.Deliveries(ctx)
+	if err != nil {
+		return "", err
+	}
+	if digest := snapshot.BurnInSHA256SUMS; digest != "" && !validDigest(digest) {
+		return "", errors.New("httpsboot: the endpoint's burn-in digest is not sha256:<hex>")
+	}
+	return snapshot.BurnInSHA256SUMS, nil
+}
+
 // LoaderDigest fetches the loader the service serves and returns its
 // "sha256:<hex>" digest.
 func (c *EvidenceClient) LoaderDigest(ctx context.Context) (string, error) {
