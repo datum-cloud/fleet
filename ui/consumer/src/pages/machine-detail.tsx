@@ -26,7 +26,7 @@ import {
 import { EmptyContent } from '@datum-cloud/datum-ui/empty-content';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { EllipsisIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState, type Ref } from 'react';
 import { useParams } from 'react-router';
 
 const WORDS = MACHINE_PAGE_WORDS;
@@ -35,7 +35,7 @@ const WORDS = MACHINE_PAGE_WORDS;
 // is only its last change, so it counts only while Bound is True.
 function Subline({ machine }: { machine: MachineDetailModel }) {
   const bound = machine.conditions.find((c) => c.type === 'Bound');
-  const since = bound?.status === 'True' ? bound.lastTransitionTime : undefined;
+  const since = bound?.status === 'True' && !serverGone(machine) ? bound.lastTransitionTime : undefined;
   const date = machine.deletingSince ?? since;
   return (
     <span className="text-muted-foreground text-sm">
@@ -50,10 +50,10 @@ function Subline({ machine }: { machine: MachineDetailModel }) {
   );
 }
 
-function MoreMenu({ onRelease }: { onRelease: () => void }) {
+function MoreMenu({ buttonRef, onRelease }: { buttonRef: Ref<HTMLButtonElement>; onRelease: () => void }) {
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger ref={buttonRef} asChild>
         <Button
           type="quaternary"
           theme="outline"
@@ -92,6 +92,8 @@ export default function MachineDetail() {
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
   const [restarting, setRestarting] = useState(false);
+  const powerButton = useRef<HTMLButtonElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const notFound = error instanceof ApiError && error.status === 404;
   const restricted = error instanceof ApiError && error.status === 403;
   // A failed refresh keeps the last read. A 403 or 404 is an answer, not a failed read.
@@ -145,11 +147,12 @@ export default function MachineDetail() {
               <PowerMenu
                 machine={machine}
                 installing={installing}
+                buttonRef={powerButton}
                 onPower={setPowering}
                 onRestart={() => setRestarting(true)}
               />
             )}
-            <MoreMenu onRelease={() => setReleasing(true)} />
+            <MoreMenu buttonRef={moreButton} onRelease={() => setReleasing(true)} />
           </div>
         )
       }>
@@ -190,7 +193,7 @@ export default function MachineDetail() {
             }}
           />
           <Readings machine={machine} />
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid items-start gap-4 lg:grid-cols-2">
             <Details machine={machine} />
             <History
               events={machineHistory(machine, installs, images)}
@@ -204,13 +207,15 @@ export default function MachineDetail() {
       <ReleaseDialog
         name={releasing ? machine?.name : undefined}
         installRunning={installRunning}
+        returnFocus={moreButton}
         onOpenChange={setReleasing}
       />
-      <RestartDialog name={restarting ? machine?.name : undefined} onOpenChange={setRestarting} />
+      <RestartDialog name={restarting ? machine?.name : undefined} returnFocus={powerButton} onOpenChange={setRestarting} />
       <PowerDialog
         name={powering ? machine?.name : undefined}
         state={powering ?? 'On'}
         power={machine}
+        returnFocus={powerButton}
         onOpenChange={(open) => !open && setPowering(undefined)}
       />
     </MachinesPage>

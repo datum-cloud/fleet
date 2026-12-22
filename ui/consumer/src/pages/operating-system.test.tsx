@@ -109,6 +109,16 @@ async function card() {
   await waitFor(() => expect(client.isFetching()).toBe(0));
   return screen.getByTestId('fleet-plugin-os-card');
 }
+/** The page of a machine without a server, where the server card says so and the slot is gone. */
+async function expectNoServer() {
+  const client = await open();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(/No server assigned|Your server is on its way/);
+  expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
+  expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+  expect(document.body).not.toHaveTextContent(/not installed|ssh /i);
+  cleanup();
+}
 const buttons = (element: HTMLElement) =>
   within(element).queryAllByRole('button').map((b) => b.textContent).filter(Boolean);
 
@@ -325,8 +335,8 @@ describe('the Operating system slot', () => {
   it('hides the button when the server was assigned without an install disk', async () => {
     server.machine = withReasons('', 'AllocationOnly');
     const os = await card();
-    expect(os).toHaveTextContent("Fleet doesn't install operating systems on this server.");
-    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Ready');
+    expect(os).toHaveTextContent("Operating system installs aren't set up for this server yet. Contact support.");
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Assigned · on');
     expect(document.body).not.toHaveTextContent(/ready for an operating system|first boot/i);
     expect(buttons(os)).toEqual([]);
   });
@@ -359,23 +369,15 @@ describe('the Operating system slot', () => {
     server.machine = gone();
     for (const installs of [[], [A], [install('a', 60, STATUS.failed('StepFailed', ago(40)))]]) {
       server.installs = installs;
-      const os = await card();
-      expect(buttons(os)).toEqual([]);
-      expect(os).not.toHaveTextContent('ssh');
-      cleanup();
+      await expectNoServer();
     }
   });
 
-  it.each(['AwaitingDelivery', 'CustodyLost', 'ReclaimedByProvider'])('says no server is assigned while not bound (%s), and offers nothing', async (reason) => {
+  it.each(['AwaitingDelivery', 'CustodyLost', 'ReclaimedByProvider'])('leaves it to the server card to say there is no server (%s), and offers nothing', async (reason) => {
     server.machine = withReasons(reason);
     for (const installs of [[], [A]]) {
       server.installs = installs;
-      const os = await card();
-      expect(os).toHaveTextContent('No server assigned');
-      expect(os).not.toHaveTextContent('Not installed');
-      expect(os).not.toHaveTextContent('ssh');
-      expect(buttons(os)).toEqual([]);
-      cleanup();
+      await expectNoServer();
     }
   });
 
@@ -448,8 +450,23 @@ describe('the Operating system slot', () => {
     expect(buttons(os)).toEqual(['Retry']);
     // Nor does the page still call for an install it does not offer.
     expect(document.body).not.toHaveTextContent(INSTALL_WORDS.start);
-    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Ready');
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Assigned · on');
     expect(screen.getByTestId('fleet-plugin-machine-status')).not.toHaveTextContent('operating system');
+  });
+
+  it.each([
+    ['power', 'Power off', 'Escape'],
+    ['power', 'Restart', 'Cancel'],
+    ['more', /^Release/, 'Cancel'],
+    ['more', /^Release/, 'Escape'],
+  ] as const)('gives the focus back to the %s menu after %s is closed with %s', async (menu, item, how) => {
+    await card();
+    fireEvent.click(await menuItem(menu, item));
+    const dialog = await screen.findByRole('dialog');
+    if (how === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' });
+    else fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId(`fleet-plugin-${menu}-menu`)).toHaveFocus());
   });
 
   it("never shows Fleet's messages or names", async () => {

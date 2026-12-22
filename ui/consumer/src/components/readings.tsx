@@ -37,16 +37,16 @@ function ReadingCard({ reading, range }: { reading: MachineReading; range: Range
           <div className="flex flex-col gap-1">
             <span className="text-muted-foreground text-xs">{name}</span>
             <span className="flex items-baseline gap-1.5">
-              <span className="text-2xl font-semibold tabular-nums">{now}</span>
+              <span className="text-2xl font-semibold">{now}</span>
               <span className="text-muted-foreground text-sm">{reading.unit}</span>
             </span>
           </div>
           <span className="text-muted-foreground flex gap-4 text-xs">
             <span>
-              {WORDS.average} <span className="text-foreground tabular-nums">{average}</span>
+              {WORDS.average} <span className="text-foreground">{average}</span>
             </span>
             <span>
-              {WORDS.peak} <span className="text-foreground tabular-nums">{peak}</span>
+              {WORDS.peak} <span className="text-foreground">{peak}</span>
             </span>
           </span>
         </div>
@@ -71,7 +71,7 @@ export function Readings({ machine }: { machine: MachineDetail }) {
           <div className="flex items-center gap-3">
             <h2 id="fleet-readings-title" className="text-base font-semibold">{WORDS.title}</h2>
             {readings.some(({ sample }) => sample) && (
-              <Badge type="muted" theme="light" data-testid="fleet-plugin-sample-data">{WORDS.sample}</Badge>
+              <Badge type="muted" theme="light" className="fleet-chip font-normal" data-tone="quiet" data-testid="fleet-plugin-sample-data">{WORDS.sample}</Badge>
             )}
           </div>
           <TabsList aria-label={WORDS.range}>

@@ -15,7 +15,7 @@ import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { ChevronDownIcon, PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
-import { useId } from 'react';
+import { useId, type Ref, type RefObject } from 'react';
 import { useParams } from 'react-router';
 
 const MENUS = MACHINE_PAGE_WORDS.menus;
@@ -52,11 +52,14 @@ const DESCRIPTION: Record<PowerState, string> = {
 export function PowerMenu({
   machine,
   installing,
+  buttonRef,
   onPower,
   onRestart,
 }: {
   machine: PowerInput;
   installing?: boolean;
+  /** Gets the menu's button, for the dialogs to return the focus to. */
+  buttonRef?: Ref<HTMLButtonElement>;
   onPower: (state: PowerState) => void;
   onRestart: () => void;
 }) {
@@ -64,16 +67,16 @@ export function PowerMenu({
   const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger ref={buttonRef} asChild>
         <Button
           type="quaternary"
           theme="outline"
           size="small"
           htmlType="button"
           data-testid="fleet-plugin-power-menu"
-          icon={<Icon icon={ChevronDownIcon} size={14} />}
-          iconPosition="right">
+          icon={<Icon icon={PowerIcon} size={14} />}>
           {MENUS.power}
+          <Icon icon={ChevronDownIcon} size={14} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" aria-describedby={installing ? noteId : undefined}>
@@ -127,6 +130,7 @@ export function PowerDialog({
   name,
   state,
   power,
+  returnFocus,
   onOpenChange,
 }: {
   /** The machine to power on or off; the dialog is closed when absent. */
@@ -134,6 +138,7 @@ export function PowerDialog({
   state: PowerState;
   /** The machine's requested and reported power, to say where a request stands. */
   power?: PowerInput;
+  returnFocus?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -164,6 +169,7 @@ export function PowerDialog({
       confirmLabel={`Power ${word}`}
       confirmValue={name ?? ''}
       confirmType={state === 'Off' ? 'danger' : 'primary'}
+      returnFocus={returnFocus}
       onConfirm={confirm}
     />
   );
@@ -173,10 +179,12 @@ export function PowerDialog({
 // Errors go to a toast, without the API's text, and the dialog stays open.
 export function RestartDialog({
   name,
+  returnFocus,
   onOpenChange,
 }: {
   /** The machine to restart; the dialog is closed when absent. */
   name: string | undefined;
+  returnFocus?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -206,6 +214,7 @@ export function RestartDialog({
       confirmLabel="Restart"
       confirmValue={name ?? ''}
       confirmType="danger"
+      returnFocus={returnFocus}
       onConfirm={confirm}
     />
   );

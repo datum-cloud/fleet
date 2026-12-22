@@ -11,13 +11,16 @@ import type {
 import { toServerHardware, type ServerHardware } from './hardware';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
+  ADOPTED_REASONS,
   CUSTODY_LOST_REASON,
+  MACHINE_PAGE_WORDS,
   MACHINE_STEP_WORDS,
   type PowerRequestKey,
   MACHINE_WORDS,
   REASON_WORDS,
   STEP_STATE_WORDS,
   machineWordKey,
+  reclaimedCondition,
   type MachineWordKey,
 } from '../../shared/wording';
 
@@ -291,6 +294,8 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
 
 // ---- Why a Machine is not ready ----
 
+const HOLD = MACHINE_PAGE_WORDS.hold;
+
 export interface MachineHold {
   /** A customer word for what it waits for, or why it was refused. */
   word: string;
@@ -303,22 +308,51 @@ export interface MachineHold {
  * Absent once it is ready, handed over or being released. Messages are never
  * shown (see reasonText).
  */
-export function machineHold({ word: status, conditions }: Pick<MachineDetail, 'word' | 'conditions'>): MachineHold | undefined {
-  if (!['pending', 'waiting', 'awaiting-delivery', 'preparing', 'reclaimed', 'rejected'].includes(status)) return undefined;
-  const type = MACHINE_CONDITIONS.find((t) => conditions.find((c) => c.type === t)?.status !== 'True');
+export function machineHold(machine: Pick<MachineDetail, 'word' | 'conditions'>): MachineHold | undefined {
+  const { word: status, conditions } = machine;
+  if (isCustodyLost(conditions)) return { word: HOLD.custodyLost };
+  if (!serverGone(machine)) {
+    // Nothing is being prepared on a server that Fleet took over as it was.
+    if (isExistingSystem(machine)) {
+      return findCondition(conditions, 'NetworkReady')?.status === 'False' ? { word: HOLD.networkNotAttached } : undefined;
+    }
+    if (!['pending', 'waiting', 'awaiting-delivery', 'preparing'].includes(status)) return undefined;
+  } else if (reclaimedCondition(conditions)) return { word: HOLD.reclaimed };
+  const type = MACHINE_CONDITIONS.find((t) => findCondition(conditions, t)?.status !== 'True');
   if (!type) return undefined;
-  const state = status === 'rejected' ? 'failed' : 'current';
-  const { word, tooltip } = reasonText(conditions.find((c) => c.type === type)?.reason, STEP_STATE_WORDS[state].customer);
+  const state = serverGone(machine) ? 'failed' : 'current';
+  const { word, tooltip } = reasonText(findCondition(conditions, type)?.reason, STEP_STATE_WORDS[state].customer);
   return { word: type === 'NetworkReady' ? `${MACHINE_STEP_WORDS[type].customer}: ${word}` : word, tooltip };
 }
 
-/** Whether a server is still to come. One taken back, refused or lost is not replaced. */
-export const serverComing = ({ word, conditions }: Pick<MachineDetail, 'word' | 'conditions'>) =>
-  ['pending', 'waiting', 'awaiting-delivery'].includes(word) && findCondition(conditions, 'Bound')?.reason !== CUSTODY_LOST_REASON;
+type Conditions = Pick<MachineDetail, 'conditions'>;
 
-/** Whether the Machine was refused, or lost its server. What was reported of that server is no longer its own. */
-export const serverGone = (machine: Pick<MachineDetail, 'word' | 'conditions'>) =>
-  machine.word === 'reclaimed' || machine.word === 'rejected' || (machine.word === 'waiting' && !serverComing(machine));
+const isCustodyLost = (conditions: MachineCondition[]) =>
+  ['Bound', 'Ready'].some((type) => {
+    const condition = findCondition(conditions, type);
+    return condition?.status !== 'True' && condition?.reason === CUSTODY_LOST_REASON;
+  });
+
+/** The server ran a workload before Fleet took it over, and an install would erase it. */
+export const isExistingSystem = ({ conditions }: Conditions) =>
+  ADOPTED_REASONS.has(findCondition(conditions, 'Ready')?.reason ?? '');
+
+/**
+ * Whether the Machine was refused, or lost its server, also while it is being
+ * released. What was reported of that server is no longer its own. These
+ * reasons also replace the one that marks an existing system, so nothing may
+ * then be said of a disk.
+ */
+export const serverGone = ({ conditions }: Conditions) =>
+  !!reclaimedCondition(conditions) || findCondition(conditions, 'Accepted')?.status === 'False' || isCustodyLost(conditions);
+
+/** Whether a server is still to come. One taken back, refused or lost is not replaced. */
+export const serverComing = (machine: Pick<MachineDetail, 'word' | 'conditions'>) =>
+  ['pending', 'waiting', 'awaiting-delivery'].includes(machine.word) && !serverGone(machine);
+
+/** Whether the Machine has a server now. When it has none, the server card says so. */
+export const hasServer = (machine: Pick<MachineDetail, 'word' | 'conditions' | 'assigned'>) =>
+  !serverGone(machine) && !serverComing(machine) && (machine.assigned || isConditionTrue(machine.conditions, 'Bound'));
 
 /**
  * How long the Machine has been getting ready: from its creation to `now`.

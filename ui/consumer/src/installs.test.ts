@@ -1,7 +1,7 @@
-import { canCancel, canInstall, hasRunningJob, installsChanging, isExistingSystem, osView, toImage, toInstall, type OsState } from './installs';
+import { canCancel, canInstall, hasRunningJob, installsChanging, osView, toImage, toInstall, type OsState } from './installs';
 import { FIXTURE_MACHINES, fixtureInstalls, fixtureMachines } from './lib/fixtures';
 import { FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
-import { toMachineDetail, type RawMachine } from './types';
+import { isExistingSystem, toMachineDetail, type RawMachine } from './types';
 import type { Installation } from '../../shared/installation-api';
 import { INSTALL_FAILURE_WORDS, INSTALL_WAIT_WORDS } from '../../shared/wording';
 import { describe, expect, it, vi } from 'vitest';

@@ -1,10 +1,11 @@
 import type { MachineReading, Range } from '../lib/readings';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { ChartContainer, ChartTooltip, type ChartConfig } from '@datum-cloud/datum-ui/chart';
-import { Area, AreaChart, ReferenceLine, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 
 const WORDS = MACHINE_PAGE_WORDS.readings;
-const COLOR = { power: 'var(--btn-primary)', fan: 'var(--info)' };
+// The fan's is the theme's blue, greyed to sit beside the power's.
+const COLOR = { power: 'var(--btn-primary)', fan: 'color-mix(in srgb, var(--info) 35%, var(--muted-foreground))' };
 const number = (value: number) => value.toLocaleString('en-US');
 
 /** Three round lines around the values, never below zero. */
@@ -84,9 +85,8 @@ export default function ReadingChart({ reading, range, label }: { reading: Machi
             </text>
           )}
         />
-        {lines.map((line) => (
-          <ReferenceLine key={line} y={line} stroke="var(--border)" />
-        ))}
+        {/* The grid is drawn first. Reference lines would be drawn over the area. */}
+        <CartesianGrid vertical={false} stroke="var(--border)" />
         <ChartTooltip isAnimationActive={false} content={<Reading unit={reading.unit} />} />
         <Area
           dataKey="value"

@@ -259,8 +259,9 @@ describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s o
   it('shows the customer word from the shared table', () => {
     mockResult({ data: toMachineDetail(fixtureMachine(key)) });
     renderPage(`m-${key}`);
-    // A machine ready for its first install says so in place of Ready.
-    const word = key === 'ready' ? PAGE.readyForSystem : MACHINE_WORDS[key].customer;
+    // Ready says too little here: the page says what the customer can do, or only that the server is theirs.
+    const own: Partial<Record<string, string>> = { ready: PAGE.readyForSystem, allocated: PAGE.assigned.Unknown };
+    const word = own[key] ?? MACHINE_WORDS[key].customer;
     expect(screen.getByTestId('fleet-plugin-machine-status').textContent).toBe(word);
   });
 });
@@ -336,7 +337,8 @@ describe('MachineDetail', () => {
     expect(screen.getByTestId('fleet-plugin-figure-storage')).toHaveTextContent('Not reported');
     const details = screen.getByTestId('fleet-plugin-machine-details');
     expect(details).toHaveTextContent('Classstandard-metal');
-    expect(details).toHaveTextContent('2 sockets · 24 cores · 48 threads · amd64');
+    // The figures above already say these.
+    expect(details).not.toHaveTextContent(/Processor|Ports|cores/);
     expect(details).toHaveTextContent('Locationus-central-1');
     expect(screen.queryByTestId('fleet-plugin-machine-hold')).toBeNull();
   });

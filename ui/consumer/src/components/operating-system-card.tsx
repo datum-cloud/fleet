@@ -5,7 +5,7 @@ import {
   imageLabel,
   installAction,
   isAllocationOnly,
-  isExistingSystem,
+  isReleaseUnproven,
   osView,
   predecessorOf,
   saysNothingInstalled,
@@ -18,7 +18,7 @@ import {
 } from '../installs';
 import { ApiError, useCancelInstall } from '../lib/api';
 import { useNow } from '../lib/use-now';
-import { formatElapsed, type MachineDetail } from '../types';
+import { formatElapsed, hasServer, isExistingSystem, type MachineDetail } from '../types';
 import type { InstallRequest } from './install-dialog';
 import { dayFormat } from './machine-facts';
 import { INSTALL_WORDS } from '../../../shared/wording';
@@ -30,7 +30,7 @@ import { useCopyToClipboard } from '@datum-cloud/datum-ui/hooks';
 import { Icon, SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
 import { toast } from '@datum-cloud/datum-ui/toast';
-import { CheckIcon, CopyIcon, DownloadIcon } from 'lucide-react';
+import { CheckIcon, CopyIcon, DownloadIcon, RotateCcwIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 
@@ -48,23 +48,26 @@ function Row({ children }: { children: ReactNode }) {
   return <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{children}</div>;
 }
 
-function Command({ command }: { command: string }) {
+function Command({ command, note }: { command: string; note: string }) {
   const [copied, copy] = useCopyToClipboard();
   return (
-    <span className="bg-background border-border flex max-w-full min-w-0 items-center gap-3 rounded-md border px-3 py-2">
-      <code className="min-w-0 font-mono text-xs break-all select-all">{command}</code>
-      <Button
-        type="quaternary"
-        theme="borderless"
-        size="xs"
-        htmlType="button"
-        className="shrink-0"
-        aria-label={copied ? WORDS.copied : WORDS.copy(command)}
-        icon={<Icon icon={copied ? CheckIcon : CopyIcon} size={12} />}
-        onClick={() => void copy(command)}>
-        {copied ? WORDS.copied : WORDS.copyShort}
-      </Button>
-    </span>
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="bg-background flex min-w-0 items-center justify-between gap-3 rounded-md px-3 py-2">
+        <code className="min-w-0 font-mono text-xs wrap-anywhere sm:text-sm select-all">{command}</code>
+        <Button
+          type="quaternary"
+          theme="outline"
+          size="xs"
+          htmlType="button"
+          className="bg-card shrink-0"
+          aria-label={copied ? WORDS.copied : WORDS.copy(command)}
+          icon={<Icon icon={copied ? CheckIcon : CopyIcon} size={12} />}
+          onClick={() => void copy(command)}>
+          {copied ? WORDS.copied : WORDS.copyShort}
+        </Button>
+      </span>
+      <span className="text-muted-foreground text-xs">{note}</span>
+    </div>
   );
 }
 
@@ -72,17 +75,9 @@ function Command({ command }: { command: string }) {
 // an IP address.
 function LoginLines({ login, reinstalled }: { login: Login; reinstalled: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="fleet-plugin-os-login">
-      <Row>
-        <Command command={`ssh ${login.user}@${login.address}`} />
-        <span className="text-muted-foreground text-xs">{WORDS.addressNote}</span>
-      </Row>
-      {reinstalled && (
-        <Row>
-          <Command command={`ssh-keygen -R ${login.address}`} />
-          <span className="text-muted-foreground text-xs">{WORDS.hostKeyNote}</span>
-        </Row>
-      )}
+    <div className="fleet-slot-login flex min-w-0 flex-col gap-3" data-testid="fleet-plugin-os-login">
+      <Command command={`ssh ${login.user}@${login.address}`} note={WORDS.addressNote} />
+      {reinstalled && <Command command={`ssh-keygen -R ${login.address}`} note={WORDS.hostKeyNote} />}
     </div>
   );
 }
@@ -100,6 +95,14 @@ function diskWords({ install, reinstall, touched }: Extract<OsState, { kind: 'fa
   const disk = touched ? (quiet ? WORDS.diskChangedEarlier : WORDS.diskChanged) : quiet ? '' : WORDS.diskUnchanged;
   const previous = reinstall ? (touched ? WORDS.previousGone : WORDS.previousKept) : '';
   return [disk, previous].filter(Boolean).join(' ');
+}
+
+// What a slot without installs says. Only a server that Fleet installs on, and
+// that ran nothing before, is "Not installed".
+function noneWords(machine: MachineDetail): string {
+  if (isAllocationOnly(machine)) return WORDS.unavailable;
+  if (isReleaseUnproven(machine)) return WORDS.releaseUnproven;
+  return isExistingSystem(machine) ? WORDS.existing : WORDS.none;
 }
 
 function State({ view, machine, images, offersInstall }: {
@@ -123,7 +126,7 @@ function State({ view, machine, images, offersInstall }: {
       return (
         <>
           <Heading>{WORDS.title}</Heading>
-          <Muted>{isAllocationOnly(machine) ? WORDS.unavailable : isExistingSystem(machine) ? WORDS.existing : WORDS.none}</Muted>
+          <Muted>{noneWords(machine)}</Muted>
         </>
       );
     case 'no-server':
@@ -182,7 +185,7 @@ function State({ view, machine, images, offersInstall }: {
       return (
         <>
           <Row>
-            <Badge type="danger" theme="light">
+            <Badge type="danger" theme="light" className="fleet-chip" data-tone="danger">
               {state.reinstall ? WORDS.reinstallFailed : WORDS.failed}
             </Badge>
             <span className="min-w-0 text-sm">{failureReason(state.install)}</span>
@@ -259,7 +262,7 @@ function Action({
       theme={first ? 'solid' : 'outline'}
       size="small"
       htmlType="button"
-      icon={first ? <Icon icon={DownloadIcon} size={14} /> : undefined}
+      icon={<Icon icon={first ? DownloadIcon : RotateCcwIcon} size={14} />}
       onClick={() => onInstall(requestFor(machine, view))}>
       {WORDS.actions[action]}
     </Button>
@@ -291,6 +294,9 @@ export function OperatingSystemSlot({
   const view = installs && osView(machine, installs);
   const offersInstall = !!view && !failed && installAction(machine, view) === 'install';
   const ran = view?.state.kind === 'installed' ? view.state.install : view?.state.kind === 'failed' ? view.state.previous : undefined;
+  // The server card says that there is no server, so the slot does not.
+  const noServer = !hasServer(machine) && (!view || view.state.kind === 'no-server');
+  if (noServer && !failed) return null;
   return (
     <Card
       size="sm"
@@ -302,13 +308,13 @@ export function OperatingSystemSlot({
       <CardContent className="flex flex-col gap-3">
         {view ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-              <div className="flex min-w-0 flex-col gap-1">
+            {!noServer && <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+              <div className="fleet-slot-state flex min-w-0 flex-col gap-1" data-login={ran?.login ? view.state.kind : undefined}>
                 <State view={view} machine={machine} images={images} offersInstall={offersInstall} />
               </div>
               {ran?.login && <LoginLines login={ran.login} reinstalled={!!ran.replaces} />}
               {!failed && <Action machine={machine} view={view} onInstall={onInstall} />}
-            </div>
+            </div>}
             {view.second && (
               <span className="text-muted-foreground text-xs" data-testid="fleet-plugin-os-second">
                 {view.second === 'waiting' ? WORDS.secondWaiting : WORDS.secondRefused}

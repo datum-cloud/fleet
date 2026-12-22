@@ -110,6 +110,9 @@ export const AWAITING_DELIVERY_REASON = 'AwaitingDelivery';
 /** The reason Fleet writes on Ready when it binds a server without installing or powering it. */
 export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 
+/** The reason Fleet writes on Ready when it cannot show that nothing ran on an allocation-only server being released. */
+export const RELEASE_UNPROVEN_REASON = 'ReleaseUnproven';
+
 /** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
 export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
 
@@ -139,7 +142,7 @@ export function reclaimedCondition(conditions: Condition[]): Condition | undefin
  */
 export function machineWordKey(conditions: Condition[], deleting = false): MachineWordKey {
   const ready = findCondition(conditions, 'Ready');
-  if (deleting) return ready?.reason === 'ReleaseUnproven' ? 'release-unproven' : 'releasing';
+  if (deleting) return ready?.reason === RELEASE_UNPROVEN_REASON ? 'release-unproven' : 'releasing';
   // Final: a Machine whose server was taken back is never bound again.
   if (reclaimedCondition(conditions)) return 'reclaimed';
   const accepted = findCondition(conditions, 'Accepted');
@@ -188,12 +191,12 @@ export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
   unknown: {
     staff: 'Power state unknown',
     customer: 'Power state unknown',
-    sentence: "Fleet can't read the server's power right now, so it can't say whether the server is on or off.",
+    sentence: "The server's power can't be read right now, so it isn't known whether the server is on or off.",
   },
   failed: {
     staff: 'Power request failed',
     customer: 'Power request failed',
-    sentence: "The last power request failed, and Fleet doesn't repeat it. Choose Power on or Power off to ask again.",
+    sentence: "The last power request failed and won't be repeated. Choose Power on or Power off to ask again.",
   },
 };
 
@@ -302,7 +305,7 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
 
 // ---- The customer's machine page ----
 
-/** Every word of the page outside the operating system slot. Status words are in MACHINE_WORDS. */
+/** Every word of the page outside the operating system slot. Customer words never name Fleet, which is an internal service. Status words are in MACHINE_WORDS. */
 export const MACHINE_PAGE_WORDS = {
   dedicatedSince: 'Dedicated to you since',
   releasingSince: 'Releasing since',
@@ -310,6 +313,8 @@ export const MACHINE_PAGE_WORDS = {
   running: 'Running',
   /** The page offers a first install. */
   readyForSystem: 'Ready for an operating system',
+  /** The customer holds the server, and nothing is known to run on it. Power is said only when it was observed. */
+  assigned: { On: 'Assigned · on', Off: 'Assigned · off', Unknown: 'Assigned' },
   menus: { power: 'Power', more: 'More', restart: 'Restart', release: 'Release', turn: { On: 'Power on', Off: 'Power off' } },
   server: {
     title: 'Server',
@@ -340,6 +345,9 @@ export const MACHINE_PAGE_WORDS = {
     waiting: 'No free server matches this machine type yet. One is assigned as soon as capacity frees up.',
     'awaiting-delivery': "The server reserved for you hasn't been delivered yet.",
     custodyLost: 'This machine no longer holds its server.',
+    reclaimed: 'The provider took this server back.',
+    /** Fleet attaches no network to a server that ran a workload before Fleet took it over. */
+    networkNotAttached: "Network: the requested interfaces aren't attached on this server",
     hint: (name: string) => `Release this machine, or contact support with its name, ${name}.`,
   },
   readings: {
@@ -362,13 +370,9 @@ export const MACHINE_PAGE_WORDS = {
     type: 'Machine type',
     typeDiffers: (requested: string) => `Differs from the requested ${requested}`,
     class: 'Class',
-    processor: 'Processor',
     gpus: 'GPUs',
     drives: 'Drives',
-    ports: 'Ports',
     interfaces: 'Interfaces',
-    sockets: (count: number) => (count === 1 ? '1 socket' : `${count} sockets`),
-    threads: (count: number) => (count === 1 ? '1 thread' : `${count} threads`),
     power: 'Power',
     powerReported: 'Power reported',
     location: 'Location',
@@ -412,7 +416,9 @@ export const INSTALL_WORDS = {
   start: 'Install an operating system to start using it',
   startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
   /** Fleet does not install on this server (AllocationOnly). */
-  unavailable: "Fleet doesn't install operating systems on this server.",
+  unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
+  /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
+  releaseUnproven: "This machine is still being released, so nothing can be installed on it.",
   /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
   existing: 'Existing system',
   /** The Machine holds no server, so nothing can be said of a disk. */
@@ -503,13 +509,13 @@ export const INSTALL_WAIT_WORDS: Record<string, string> = {
 export const INSTALL_WAIT_DEFAULT = 'To start';
 
 const FAILED = {
-  prepared: "Fleet's checks for this install didn't pass. Contact support.",
-  network: "Fleet couldn't set up the network an install needs. Contact support.",
+  prepared: "The checks for this install didn't pass. Contact support.",
+  network: "The network an install needs couldn't be set up. Contact support.",
   target: "This server can't be installed right now. Contact support.",
-  connection: "Fleet couldn't make a trusted connection to the server. Contact support.",
-  controller: "Fleet couldn't reach the server's management controller.",
-  delivery: 'Fleet has no working way to install on this server. Contact support.',
-  keys: "Fleet couldn't use the first-boot data for this install.",
+  connection: "A trusted connection to the server couldn't be made. Contact support.",
+  controller: "The server's management controller couldn't be reached.",
+  delivery: "There's no working way to install on this server. Contact support.",
+  keys: "The first-boot data for this install couldn't be used.",
   image: "This image can't be installed on this server. Choose another image.",
   imageGone: "This image isn't available to the project any more. Choose another image.",
   replaced: 'The machine this install was for was replaced.',
@@ -521,10 +527,10 @@ const FAILED = {
  * here reads as INSTALL_FAILURE_DEFAULT.
  */
 export const INSTALL_FAILURE_WORDS: Record<string, string> = {
-  StepFailed: 'Fleet could not finish the installation.',
+  StepFailed: "The installation couldn't be finished.",
   DeadlineExceeded: "The installation didn't finish in the time allowed.",
-  InvalidEvidence: "Fleet couldn't confirm the result of the installation.",
-  Withdrawn: 'Fleet withdrew the installation before it reached the server.',
+  InvalidEvidence: "The result of the installation couldn't be confirmed.",
+  Withdrawn: 'The installation was withdrawn before it reached the server.',
   Stale: 'The time for the installation ran out.',
   Expired: "The installation didn't start in time.",
   Superseded: 'Newer work on the server replaced this installation.',
@@ -532,11 +538,11 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   OlderWorkerRunning: "Earlier work on the server didn't stop in time.",
   DeviceUnplaced: 'No site was ready to run the installation.',
   OperationInProgress: 'Other work was running on the server.',
-  HolderMismatch: "Fleet couldn't confirm that this machine holds its server. Contact support.",
+  HolderMismatch: "It couldn't be confirmed that this machine holds its server. Contact support.",
   AdoptedDevice: 'The server is protected because it may run an existing workload. Contact support.',
   DeviceNotActive: "The server isn't in service. Contact support.",
-  DeviceIdentityMismatch: "Fleet couldn't confirm the server's identity. Contact support.",
-  TargetDisksUnknown: "Fleet couldn't confirm that the server's disks are ready. Contact support.",
+  DeviceIdentityMismatch: "The server's identity couldn't be confirmed. Contact support.",
+  TargetDisksUnknown: "The server's disks couldn't be confirmed as ready. Contact support.",
   InstallDownloadUnpinned: FAILED.image,
   ImageIncompatible: FAILED.image,
   ImageNotFound: FAILED.imageGone,
@@ -545,7 +551,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   TargetUnsupported: FAILED.target,
   UnsupportedKind: FAILED.target,
   UnsupportedInstallation: FAILED.target,
-  AllocationOnly: "Fleet doesn't install on this machine's server.",
+  AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
   CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
   MachineReplaced: FAILED.replaced,
   MachineConflict: FAILED.replaced,
@@ -575,9 +581,9 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   DeliveryMethodMismatch: FAILED.delivery,
   VirtualMediaTLSUnverified: FAILED.delivery,
   MediaWindowRefused: FAILED.delivery,
-  SSHKeyInvalid: "Fleet couldn't use one of the SSH keys. Try again with another key.",
+  SSHKeyInvalid: "One of the SSH keys couldn't be used. Try again with another key.",
   SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
-  BootstrapUnsupported: "Fleet can't deliver SSH keys to this server yet.",
+  BootstrapUnsupported: "SSH keys can't be delivered to this server yet.",
   BootstrapUnavailable: FAILED.keys,
   BootstrapUnverified: FAILED.keys,
   BootstrapNotFound: FAILED.keys,

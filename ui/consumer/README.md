@@ -52,9 +52,10 @@ From the top:
    with points from `measured()`. The charts load on demand. They use the plugin's own
    recharts, so `datum-ui/chart` must not be added to `shared` in
    `vite.config.ts`: the host does not share recharts.
-5. **Details** and **History.** Details has the interfaces with their
-   addresses, and marks one that isn't ready, an accepted profile that differs
-   from the request, and the observed power (the requested power follows in
+5. **Details** and **History.** Details has the machine type, class, drives,
+   power, location and creation time. It adds an accepted profile that differs
+   from the request, GPUs, and the interfaces that have an address or aren't
+   ready. The processor and ports are only in the server card. Power is the observed power (the requested power follows in
    amber when it differs). History lists only recorded times: the Machine's
    creation, its Accepted and Bound conditions while True, its own installs and
    its release. A condition's time is only its last change. Nothing records who
@@ -64,13 +65,17 @@ From the top:
 The chip says **Running** only when the server is observed on and an operating
 system that Fleet installed is on it, **Ready for an operating system** only
 when the page offers a first install, **Installing** while one runs, and
-otherwise the Machine's status word.
+**Preparing** while Fleet prepares the server. Any other Machine with a server
+reads **Assigned · on** or **Assigned · off**, from the observed power, or
+**Assigned** when no power is reported. The page never says Ready there, because
+nothing may be able to run on the server. A Machine without a server, or being
+released, keeps its status word, or **No server assigned** when Fleet lost it.
 
 Status words come from the shared staff and customer wording table in
 `ui/shared/wording.ts`, so a Machine reads the same here as the customer word
 on the staff Machines page: Pending, Waiting for capacity, Preparing, Ready,
 Releasing, Taken back or Rejected. A Machine Fleet bound without installing
-it (allocation-only) reads Ready. Power words come from the same table. The one shared test,
+it (allocation-only) reads Ready in the list. Power words come from the same table. The one shared test,
 `ui/provider/src/wording.test.tsx`, renders this plugin's status for every
 fixture in `ui/shared/wording-fixtures.ts` next to the staff Machines page's
 word; it lives in `ui/provider`, whose vitest config dedupes React so it can
@@ -81,6 +86,9 @@ unusable class. Ready is drawn in a neutral colour. Only Running, which needs
 an observation that the server is on, and the drawing's lights are green.
 
 ### What a customer never sees
+
+The name Fleet: it is an internal service. `src/customer-words.test.ts` checks
+the customer words and the plugin's own text for it.
 
 Fleet's condition messages are written for operators and can describe other
 tenants' capacity, so the plugin never renders them: `toMachineDetail` drops
@@ -162,6 +170,8 @@ cleanup finishes; then it disappears and the page shows it as not found.
 Release is hidden on a Machine that is already releasing. It stays offered
 during an install. While a server job is queued or running, the dialog adds that
 the release waits until the install ends, on the Machine's page and in the list.
+When a dialog opened from the Power or More menu closes, the focus returns to
+that menu's button.
 Fleet waits until every install on the server has ended, then wipes the server
 (`internal/allocation/release.go`).
 In fixture mode a released Machine stays Releasing until the page reloads.
@@ -173,9 +183,10 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 
 | State | The slot shows | Button |
 | --- | --- | --- |
-| No server | "No server assigned" | None |
+| No server | No slot: the server card says there is none, or that one is on its way | None |
 | Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
-| Allocation-only | "Fleet doesn't install operating systems on this server." | None |
+| Allocation-only | "Operating system installs aren't set up for this server yet. Contact support." | None |
+| Release not confirmed | "This machine is still being released, so nothing can be installed on it." | None |
 | Existing system | "Existing system" | None |
 | Disk changed | "The disk may have been changed." | Install operating system |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
@@ -196,7 +207,7 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   bits, and a line with a second key is refused, as Fleet does.
 - **When an install is offered.** Install, Reinstall and Try again show only
   while the Machine's Bound condition is True, and never on one that is
-  releasing, allocation-only or an existing system. An open dialog closes when
+  releasing, allocation-only, an existing system or without its server. An open dialog closes when
   that changes. Cancel shows on an install that waits, bound or not, unless the
   Machine is releasing. While the installs can't be read, only Retry shows.
 - **Existing system.** Fleet took the server over with a workload it did not
@@ -204,8 +215,15 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   `Adopted`, `AdoptedUnobserved` and `AdoptedNetworkNotAttached`, but only once
   the server is bound. That is why nothing is offered before.
 - **No server.** Without a binding the slot shows no earlier install or login,
-  only one that waits or runs. A Machine being released keeps its last state,
-  unless its server was taken back.
+  only one that waits or runs. With neither, the slot is hidden, unless the
+  installs can't be read, which it says with Retry. A Machine being released keeps its last state,
+  unless its server was taken back. `CustodyLost`, a rejection and a take-back
+  replace the Ready reason that marked an existing system, so the page then says
+  nothing of the disk without an Installation record.
+- **Release not confirmed.** Fleet gives the Ready reason `ReleaseUnproven` while
+  it releases an allocation-only server and can't show that nothing ran on it.
+  The reason replaces `AllocationOnly`, so nothing is offered and the slot never
+  says "Not installed". An install that is on record still shows, with its login.
 - **Disk changed.** Only a refused second install is left, and the run before it
   may have changed the disk. The slot never says "Not installed" then.
 - After a reinstall the slot adds `ssh-keygen -R <address>`, because the

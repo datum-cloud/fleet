@@ -2,7 +2,26 @@ import { Button } from '@datum-cloud/datum-ui/button';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Input } from '@datum-cloud/datum-ui/input';
 import { Label } from '@datum-cloud/datum-ui/label';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+
+/**
+ * Inside the dialog's content. Radix returns focus only to a Dialog.Trigger,
+ * and datum-ui's Dialog.Content passes no onCloseAutoFocus, so a dialog opened
+ * from a menu would leave the focus on the page. Runs once the content is gone.
+ */
+function ReturnFocus({ to }: { to: RefObject<HTMLElement | null> }) {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    clearTimeout(timer.current);
+    return () => {
+      timer.current = setTimeout(() => {
+        // Not when the user has already moved on.
+        if (!document.activeElement || document.activeElement === document.body) to.current?.focus();
+      });
+    };
+  }, [to]);
+  return null;
+}
 
 export function ConfirmDeleteDialog({
   trigger,
@@ -13,6 +32,7 @@ export function ConfirmDeleteDialog({
   confirmLabel = 'Delete',
   confirmValue = 'DELETE',
   confirmType = 'danger',
+  returnFocus,
   onConfirm,
 }: {
   trigger?: React.ReactNode;
@@ -25,6 +45,8 @@ export function ConfirmDeleteDialog({
   confirmValue?: string;
   /** The confirm button's colour: danger for destructive actions, primary otherwise. */
   confirmType?: 'danger' | 'primary';
+  /** What gets the focus once the dialog has closed, when no `trigger` opened it. */
+  returnFocus?: RefObject<HTMLElement | null>;
   onConfirm: () => Promise<void>;
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -58,6 +80,7 @@ export function ConfirmDeleteDialog({
     <Dialog open={open} onOpenChange={(next) => !isPending && setOpen(next)}>
       {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
       <Dialog.Content>
+        {returnFocus && <ReturnFocus to={returnFocus} />}
         <Dialog.Header
           title={title}
           description={description}

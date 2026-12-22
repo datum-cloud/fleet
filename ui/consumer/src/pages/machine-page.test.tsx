@@ -11,7 +11,7 @@ import { FIXTURE_IMAGES, fixtureInstallList } from '../lib/install-fixtures';
 import * as readings from '../lib/readings';
 import { toImage, toInstall } from '../installs';
 import { toCatalog, toMachineDetail } from '../types';
-import { MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -59,11 +59,11 @@ describe('the status chip', () => {
     ['os-disk-changed', PAGE.readyForSystem],
     ['os-installed', PAGE.running],
     ['os-reinstall-failed', PAGE.running],
-    ['os-waiting', 'Ready'],
-    ['os-failed', 'Ready'],
-    ['os-reinstall-lost', 'Ready'],
-    ['os-allocation-only', 'Ready'],
-    ['os-existing-system', 'Ready'],
+    ['os-waiting', PAGE.assigned.On],
+    ['os-failed', PAGE.assigned.On],
+    ['os-reinstall-lost', PAGE.assigned.On],
+    ['os-allocation-only', PAGE.assigned.Off],
+    ['os-existing-system', PAGE.assigned.On],
     ['os-taken-back', 'Taken back'],
     ['os-releasing', 'Releasing'],
     ['custody-lost', 'No server assigned'],
@@ -75,16 +75,73 @@ describe('the status chip', () => {
 
   it.each(['Off', 'Unknown', undefined] as const)('does not say Running with power observed %s', (powerObserved) => {
     open('os-installed', { powerObserved });
-    expect(chip()).toBe('Ready');
+    expect(chip()).toBe(PAGE.assigned[powerObserved ?? 'Unknown']);
   });
 
   it('calls for no install while the installs are not known', () => {
     for (const answer of [{ data: undefined, error: null }, { data: [], error: new ApiError(500, 'x') }]) {
       vi.mocked(api.useInstalls).mockReturnValue(answer as never);
       const { unmount } = open('os-none');
-      expect(chip()).toBe('Ready');
+      expect(chip()).toBe(PAGE.assigned.On);
       unmount();
     }
+  });
+});
+
+// Each of these reasons replaces the one that said nothing may be installed, or
+// that the server ran a workload before. None has an Installation record.
+describe('a machine that lost its server', () => {
+  it.each([
+    ['custody-lost', PAGE.hold.custodyLost],
+    ['custody-lost-releasing', PAGE.hold.custodyLost],
+    ['rejected', 'Over quota'],
+    ['os-taken-back', PAGE.hold.reclaimed],
+  ])('%s says so once, in the server card, and offers and claims nothing else', (name, why) => {
+    open(name);
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.server.none);
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(why);
+    expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
+    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+    expect(document.body).not.toHaveTextContent(/not installed|dedicated to you|disk/i);
+  });
+
+  it('shows the slot again when the installs could not be read', () => {
+    vi.mocked(api.useInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
+    open('custody-lost');
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent("Couldn't load the operating system");
+    expect(screen.getByTestId('fleet-plugin-os-card')).not.toHaveTextContent(PAGE.server.none);
+  });
+});
+
+describe('a release Fleet cannot prove clean', () => {
+  it('says only that the release goes on', () => {
+    open('release-unproven');
+    expect(chip()).toBe('Releasing');
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releaseUnproven);
+    expect(document.body).not.toHaveTextContent(/not installed/i);
+    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+  });
+
+  it('keeps the login that an install record supports', () => {
+    open('release-unproven-installed');
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent('ssh debian@203.0.113.7');
+    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+  });
+});
+
+describe('a server that ran a workload before', () => {
+  it.each(['AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('is not being prepared (%s)', (reason) => {
+    open('os-existing-system', {
+      word: 'preparing',
+      conditions: [
+        { type: 'Accepted', status: 'True' },
+        { type: 'Bound', status: 'True' },
+        { type: 'NetworkReady', status: reason === 'AdoptedNetworkNotAttached' ? 'False' : 'True', reason },
+        { type: 'Ready', status: 'Unknown', reason },
+      ],
+    });
+    expect(chip()).toBe(PAGE.assigned.On);
+    expect(document.body).not.toHaveTextContent(/preparing|in progress|so far|not installed/i);
   });
 });
 

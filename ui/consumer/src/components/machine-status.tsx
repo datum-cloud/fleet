@@ -80,7 +80,8 @@ export function MachineStatusChip({ chip }: { chip: MachineChip }) {
       <Badge
         type={CHIP_TYPE[tone]}
         theme="light"
-        className="shrink-0 cursor-default gap-1.5 rounded-full whitespace-nowrap"
+        className="fleet-chip shrink-0 cursor-default gap-1.5 rounded-full whitespace-nowrap"
+        data-tone={tone}
         data-testid="fleet-plugin-machine-status"
         aria-label={reason ? `${label}: ${reason}` : undefined}>
         {moving ? <SpinnerIcon size="xs" aria-hidden /> : <Dot tone={tone} />}

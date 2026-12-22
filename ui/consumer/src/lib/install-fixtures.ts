@@ -135,6 +135,7 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('MachineNotBound', ago(25))),
     fixtureInstall('os-queued', 'os-queued-a1', ago(4), STATUS.queued(ago(3))),
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
+    fixtureInstall('release-unproven-installed', 'release-unproven-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), loginFor('ubuntu-24-04')), {
@@ -168,6 +169,7 @@ export function fixtureInstallList(): Installation[] {
 
 const CURRENT: Record<string, string> = {
   'os-installed': 'os-installed-a1',
+  'release-unproven-installed': 'release-unproven-installed-a1',
   'os-no-login': 'os-no-login-a1',
   'os-reinstalled': 'os-reinstalled-a2',
   'os-reinstall-failed': 'os-reinstall-failed-a1',
@@ -242,7 +244,10 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('drives-12', {}, withDrives(...many(12, 'large'))),
     machine('drives-24', {}, withDrives(...many(24, 'large'))),
     machine('custody-lost', {}, withoutServer('CustodyLost')),
+    machine('custody-lost-releasing', { deletionTimestamp: ago(3) }, withoutServer('CustodyLost')),
     machine('awaiting-delivery', {}, withoutServer('AwaitingDelivery')),
+    machine('release-unproven', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
+    machine('release-unproven-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('rejected', {}, {
       allocatedHardware: undefined,
       power: undefined,

@@ -11,15 +11,15 @@ import {
   type MachineImage,
 } from '../../shared/installation-api';
 import {
-  ADOPTED_REASONS,
   ALLOCATION_ONLY_REASON,
   INSTALL_FAILURE_DEFAULT,
   INSTALL_FAILURE_WORDS,
   INSTALL_WAIT_DEFAULT,
   INSTALL_WAIT_WORDS,
+  RELEASE_UNPROVEN_REASON,
   reclaimedCondition,
 } from '../../shared/wording';
-import type { Machine, MachineDetail } from './types';
+import { isExistingSystem, serverGone, type Machine, type MachineDetail } from './types';
 
 export interface Login {
   user: string;
@@ -176,9 +176,12 @@ const hasNoFuture = (machine: Pick<MachineDetail, 'conditions'>) =>
 export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
   findCondition(machine.conditions, 'Ready')?.reason === ALLOCATION_ONLY_REASON;
 
-/** The server ran a workload before Fleet took it over, and an install would erase it. */
-export const isExistingSystem = (machine: Pick<MachineDetail, 'conditions'>) =>
-  ADOPTED_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
+/**
+ * Fleet can't show that nothing ran on an allocation-only server that is being
+ * released. The reason replaces AllocationOnly, so it is handled like it.
+ */
+export const isReleaseUnproven = (machine: Pick<MachineDetail, 'conditions'>) =>
+  findCondition(machine.conditions, 'Ready')?.reason === RELEASE_UNPROVEN_REASON;
 
 export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
 
@@ -188,7 +191,12 @@ export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondi
  * so none is offered until then.
  */
 export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deletingSince'>) =>
-  !machine.deletingSince && isBound(machine) && !isAllocationOnly(machine) && !isExistingSystem(machine);
+  !machine.deletingSince &&
+  isBound(machine) &&
+  !serverGone(machine) &&
+  !isAllocationOnly(machine) &&
+  !isReleaseUnproven(machine) &&
+  !isExistingSystem(machine);
 
 export function osView(machine: OsMachine, installs: Install[]): OsView {
   const mine = installs.filter((install) => belongsTo(machine, install));
@@ -210,7 +218,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
 
   // The server is gone, and may be someone else's now: its login must not show.
   // A Machine being released keeps its last state, unless its server was taken back.
-  if (hasNoFuture(machine) || (!isBound(machine) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
+  if (hasNoFuture(machine) || ((!isBound(machine) || serverGone(machine)) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
 
   // Oldest first. The refused second ends after the one that ran, so it comes last on a tie.
   const ended = mine
@@ -261,7 +269,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
       settling,
     };
   }
-  return { state: { kind: touched ? 'disk-changed' : isBound(machine) ? 'none' : 'no-server' }, second, settling };
+  return { state: { kind: touched ? 'disk-changed' : isBound(machine) && !serverGone(machine) ? 'none' : 'no-server' }, second, settling };
 }
 
 /** The one install the page offers now, if any. */

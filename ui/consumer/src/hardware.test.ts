@@ -58,7 +58,7 @@ describe('NVMe', () => {
 });
 
 describe('ports', () => {
-  it('are counted and named, with no speed unless one is reported', () => {
-    expect(toServerHardware({ interfaces: [{ name: 'port-1' }, { name: 'port-2', speed: '25G' }] })?.ports).toEqual(['port-1', 'port-2 · 25G']);
+  it('are counted', () => {
+    expect(toServerHardware({ interfaces: [{ name: 'port-1' }, { name: 'port-2', speed: '25G' }] })?.ports).toBe(2);
   });
 });

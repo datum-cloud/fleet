@@ -166,7 +166,7 @@ describe('toMachineDetail', () => {
     const detail = toMachineDetail(FIXTURE_MACHINES[0]);
     expect(detail.placement).toBe('us-central-1');
     expect(detail.acceptedProfile).toBe('general-purpose-24c-128g');
-    expect(detail.hardware).toMatchObject({ sockets: 2, cores: 24, threads: 48, architecture: 'amd64', memory: '128 GiB' });
+    expect(detail.hardware).toMatchObject({ cores: 24, architecture: 'amd64', memory: '128 GiB' });
     expect(detail.conditions.map((c) => [c.type, c.status])).toEqual([
       ['Accepted', 'True'],
       ['Bound', 'True'],
@@ -389,20 +389,18 @@ describe('a Machine whose status is partly written', () => {
     expect(read({ ...full.status, allocatedHardware: undefined })).toMatchObject({ assigned: false, hardware: undefined });
   });
 
-  it('leaves out null CPU counts and the names of unnamed parts', () => {
+  it('leaves out null CPU fields and the names of unnamed parts', () => {
     const hardware = {
-      cpu: { sockets: null, cores: 24, threads: null },
+      cpu: { sockets: null, cores: 24, threads: null, model: null },
       gpus: [{ model: 'example' }],
       disks: [{ capacity: '1Ti' }, { name: 'data' }],
       interfaces: [{ speed: '25G' }],
     };
     expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toMatchObject({
-      sockets: undefined,
       cores: 24,
-      threads: undefined,
       gpus: ['1 × example'],
       drives: [{ bytes: 2 ** 40 }, { bytes: undefined }],
-      ports: ['25G'],
+      ports: 1,
     });
   });
 

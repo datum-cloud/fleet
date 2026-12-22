@@ -12,8 +12,6 @@ export interface Drive {
 
 export interface ServerHardware {
   cores?: number;
-  sockets?: number;
-  threads?: number;
   architecture?: string;
   /** Such as "AMD EPYC 9745". */
   cpuModel?: string;
@@ -23,8 +21,8 @@ export interface ServerHardware {
   gpus: string[];
   drives: Drive[];
   nvme: boolean;
-  /** One text per network port, its name and what was reported of it. */
-  ports: string[];
+  /** How many network ports were reported. */
+  ports: number;
 }
 
 const UNITS: Record<string, number> = {
@@ -81,18 +79,16 @@ export function toServerHardware(hw: Hardware | undefined): ServerHardware | und
   }
   const hardware: ServerHardware = {
     cores: count(cpu?.cores),
-    sockets: count(cpu?.sockets),
-    threads: count(cpu?.threads),
     architecture: cpu?.architecture || undefined,
     cpuModel: cpuName(cpu?.model),
     memory: formatMemorySize(memory?.capacity),
     gpus: [...gpus].map(([text, number]) => `${number} × ${text}`),
     drives: disks.map(({ capacity, media, interface: bus }) => ({ bytes: parseBytes(capacity), media: media || undefined, interface: bus || undefined })),
     nvme: disks.length > 0 && disks.every(saysNvme),
-    ports: (hw.interfaces ?? []).map(({ name, type, speed }) => [name, type, speed].filter(Boolean).join(' · ') || '—'),
+    ports: hw.interfaces?.length ?? 0,
   };
-  const known = [cpu?.cores, cpu?.sockets, cpu?.threads, hardware.cpuModel, hardware.architecture, hardware.memory];
-  return known.some(Boolean) || hardware.gpus.length + hardware.drives.length + hardware.ports.length > 0 ? hardware : undefined;
+  const known = [hardware.cores, hardware.cpuModel, hardware.architecture, hardware.memory];
+  return known.some(Boolean) || hardware.gpus.length + hardware.drives.length + hardware.ports > 0 ? hardware : undefined;
 }
 
 /** The size of all drives together, or nothing when one of them has none. */
