@@ -466,25 +466,36 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 
 `storage` lists every Drive under each System's Storage collection, read once
 even when two Storage resources link it. A drive's `id` is its path under the
-System, because controllers reuse document IDs. `inVolume` marks a drive that a
-Volume with a RAID type links, under any Storage, so the host does not address
-it directly. Some BMCs link Storage resources that list no drives and list the
-drives only under the Chassis `Drives` collection. When a System's Storage
-yields no drive, discovery reads the `Drives` collection of each Chassis the
-System links in `Links.Chassis` or, when it links none, of each Chassis whose
-`Links.ComputerSystems` names it. Such a drive's `id` is its path under the
-service root, such as `Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is
-skipped. A Storage drive whose `Status.State` is `Absent` is recorded with
-`absent: true`. A System whose Storage lists any drive is recorded from Storage alone,
-so no drive is recorded twice. Storage is never truncated: a System with more
-than 8 Storage resources or linked Chassis, 32 drives or 32 volumes fails the
-whole inventory. A System whose storage cannot be read is recorded with no
-`storage`, as [One unreadable document](#one-unreadable-document) describes.
-A System that links no Storage collection has no `storage` at all, which means unknown, not a
+System, because controllers reuse document IDs.
+
+Some BMCs, Supermicro's among them, link a Storage's drives under a Chassis
+the Storage names in `Links.Enclosures`, such as
+`Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0`. Discovery
+reads each such enclosure and accepts it only when its
+`Links.ComputerSystems` names the System, so a shared enclosure or another
+node's adds no drive. Such a drive's `id` is its path under the service root.
+A Storage drive under neither the System nor one of its Storage's enclosures
+fails the read.
+
+`inVolume` marks a drive that a Volume with a RAID type links, under any
+Storage, so the host does not address it directly. Some BMCs link Storage
+resources that list no drives and list the drives only under the Chassis
+`Drives` collection. When a System's Storage yields no drive, discovery reads
+the `Drives` collection of each Chassis the System links in `Links.Chassis` or,
+when it links none, of each Chassis whose `Links.ComputerSystems` names it.
+Such a drive's `id` is its path under the service root, such as
+`Chassis/1/Drives/M.2-1`, and a bay reported `Absent` is skipped. A Storage
+drive whose `Status.State` is `Absent` is recorded with `absent: true`. A
+System whose Storage lists any drive is recorded from Storage alone, so no
+drive is recorded twice. Storage is never truncated: a System with more than 8
+Storage resources or linked Chassis, 32 drives or 32 volumes fails the whole
+inventory. A System whose storage cannot be read is recorded with no `storage`,
+as [One unreadable document](#one-unreadable-document) describes. A System that
+links no Storage collection has no `storage` at all, which means unknown, not a
 verified empty list. A capacity that is not a positive integer is omitted,
-which means unknown. The serial number is an identity claim to
-match, not proof, and `encryptionStatus` cannot tell always-on encryption from
-encryption a customer enabled. Nothing allocates on drives yet; the [cleaning
+which means unknown. The serial number is an identity claim to match, not
+proof, and `encryptionStatus` cannot tell always-on encryption from encryption
+a customer enabled. Nothing allocates on drives yet; the [cleaning
 proposal](https://github.com/datum-cloud/fleet/pull/183) uses them for the
 drive manifest.
 
