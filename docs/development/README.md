@@ -79,8 +79,11 @@ that the release controller decides from live reads, wipes with its own
 stopped, that is held for an ended allocation, whose custody was lost while
 its release was asked for, or whose project departed. A late claim is undone
 from watches when custody shows nothing ran since it. A server bound
-allocation-only is not covered. No portal creates recoveries yet, and no run on
-a physical site has verified one.
+allocation-only is not covered. The [Redfish lab acceptance](../operations/redfish-lab.md#acceptance-phases)
+keeps the ordinary release wipe, and on a later cycle of the same server
+strands a release with `WipeFailed`, refuses a recovery with a stale fence,
+and recovers the server; no run of it has passed yet. No portal creates recoveries
+yet, and no run on a physical site has verified one.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
