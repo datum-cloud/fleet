@@ -147,8 +147,9 @@ go run ./hack/commissioning-request burnin-plan \
   --cores 64 --memory 512Gi --disks 2 --min-disk 400Gi --interfaces 2 | kubectl create -f -
 ```
 
-`--supersedes` takes one plan; repeat it for more, up to 16. Name the plans
-the old plan supersedes too, or they apply again once it is deleted. Without it the
+`--supersedes` takes one plan; repeat it for more, up to 16. Also name
+every plan the old one supersedes, directly or through another, or it applies
+again once the old one is deleted. Without `--supersedes` the
 old and the new plan both apply, and no server can be qualified under either.
 `--take-off-sale` takes a comma-separated list and can be repeated. The tool
 contacts no API server, so leave the flag out to see the servers in the
