@@ -202,6 +202,11 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   a new Installation. `spec.expectedPredecessor` names the Machine's
   `status.currentInstallationRef`, or is `None`, as read when the dialog
   opened, so Fleet refuses the request if another install finished since.
+- An Installation names its Machine and can't name its UID. So the dialog reads
+  the Machine again just before it sends the request, and sends nothing when
+  another Machine has taken the name, when the read fails, or when the dialog
+  was closed meanwhile. A Machine recreated between that read and the request
+  is still not noticed.
 - The dialog offers only images that are Available, list `NoCloud` in
   `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
   stays off.

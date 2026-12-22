@@ -193,6 +193,16 @@ export function useMachine(
   });
 }
 
+/** Reads a machine from the API now, never from the cache, and shows the page what it found. */
+export function useReadMachine(projectId: string | undefined): (name: string) => Promise<MachineDetail> {
+  const queryClient = useQueryClient();
+  return async (name) => {
+    const machine = await fetchMachine(projectId as string, name);
+    queryClient.setQueryData(machineKey(projectId, name), machine);
+    return machine;
+  };
+}
+
 export interface CreateMachineInput {
   name: string;
   machineClass: string;

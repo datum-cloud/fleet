@@ -1,5 +1,5 @@
 import type { OsImage } from '../installs';
-import { ApiError, useCreateInstall, useImages } from '../lib/api';
+import { ApiError, useCreateInstall, useImages, useReadMachine } from '../lib/api';
 import { parseSshKeys, reusableKeys } from '../lib/ssh-keys';
 import type { ExpectedPredecessor } from '../../../shared/installation-api';
 import { INSTALL_WORDS } from '../../../shared/wording';
@@ -12,7 +12,7 @@ import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { TriangleAlertIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { z } from 'zod';
 
@@ -61,12 +61,15 @@ function SubmitButton({ machineName, ready }: { machineName: string; ready: bool
 
 function InstallForm({
   request,
+  open,
   images,
   imagesFailed,
   onRetryImages,
   onClose,
 }: {
   request: InstallRequest;
+  /** False while the dialog closes, when the form is still there. */
+  open: boolean;
   /** The images that can be installed. */
   images: OsImage[];
   imagesFailed: boolean;
@@ -76,7 +79,15 @@ function InstallForm({
   const { projectId } = useParams<{ projectId: string }>();
   const { machineName } = request;
   const mutation = useCreateInstall(projectId);
+  const readMachine = useReadMachine(projectId);
   const [error, setError] = useState<string>();
+  const stillOpen = useRef(open);
+  useEffect(() => {
+    stillOpen.current = open;
+    return () => {
+      stillOpen.current = false;
+    };
+  }, [open]);
   const [schema] = useState(() => formSchema(machineName));
   const [defaultValues] = useState(() => ({
     image: images.find(({ name }) => name === request.image)?.name ?? (images.length === 1 ? images[0].name : undefined),
@@ -93,6 +104,18 @@ function InstallForm({
     // Withdrawn while the dialog was open.
     if (!image) return setError(WORDS.chooseImage);
     setError(undefined);
+    // The request names the machine and can't name its UID, and the page reads
+    // the machine only every few seconds. So it is read once more here: another
+    // machine may have taken the name, and this would erase its disk.
+    const machineUID = await readMachine(machineName).then(({ uid }) => uid, () => undefined);
+    // Closed during the read, so the customer no longer asks for this.
+    if (!stillOpen.current) return;
+    if (!machineUID || !request.machineUID) return setError(ERRORS.unchecked);
+    if (machineUID !== request.machineUID) {
+      // Not in the dialog, which closes: what it was opened for is gone.
+      toast.error(ERRORS.replaced(machineName));
+      return onClose();
+    }
     try {
       await mutation.mutateAsync({ machineName, image: name, keys, predecessor: request.predecessor });
       toast.success(WORDS.requested(image.label, machineName));
@@ -194,6 +217,7 @@ export function InstallDialog({
             <InstallForm
               key={request.id}
               request={request}
+              open={open}
               images={(data ?? []).filter((image) => image.offered)}
               imagesFailed={!!error && !data}
               onRetryImages={() => void refetch()}

@@ -31,6 +31,8 @@ const server = {
   installsAnswer: undefined as (() => Response) | undefined,
   imagesAnswer: undefined as (() => Response) | undefined,
   write: () => Response.json({}),
+  /** An answer for the read of the machine, in place of it. */
+  machineAnswer: undefined as (() => Response | Promise<Response>) | undefined,
   writes: [] as { method: string; url: string; body: unknown }[],
   reads: 0,
   machineReads: 0,
@@ -59,7 +61,7 @@ const A = install('a', 200, STATUS.installed(ago(180), LOGIN));
 
 beforeEach(() => {
   Object.assign(server, {
-    machine: machine(), installs: [], images: FIXTURE_IMAGES, installsAnswer: undefined, imagesAnswer: undefined,
+    machine: machine(), installs: [], images: FIXTURE_IMAGES, installsAnswer: undefined, imagesAnswer: undefined, machineAnswer: undefined,
     write: () => Response.json({}), writes: [], reads: 0, machineReads: 0,
   });
   vi.mocked(toast.success).mockClear();
@@ -80,7 +82,7 @@ beforeEach(() => {
     if (path === '/machineprofiles') return Response.json({ items: FIXTURE_PROFILES });
     if (path.endsWith('/machines')) return Response.json({ items: [server.machine] });
     server.machineReads++;
-    return Response.json(server.machine);
+    return server.machineAnswer?.() ?? Response.json(server.machine);
   });
 });
 afterEach(() => {
@@ -658,6 +660,64 @@ describe('the install dialog', () => {
     server.machine = machine({}, { uid: 'uid-new' });
     await act(() => client.refetchQueries());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  describe('checks the machine once more before it asks', () => {
+    async function filled() {
+      onlyImage();
+      const dialog = await openDialog();
+      type(field(dialog, /SSH public keys/), FIXTURE_KEY);
+      return dialog;
+    }
+
+    it('requests nothing on a machine recreated under the same name while the dialog was open', async () => {
+      const dialog = await filled();
+      server.machine = machine({}, { uid: 'uid-new' });
+      // The page has not read the new machine, so the dialog is still open.
+      await submit(dialog);
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('m was released, and a new machine has its name. Nothing was requested.'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(server.writes).toEqual([]);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['fails', () => Response.json({ message: SECRET }, { status: 500 })],
+      ['gets no answer', () => { throw new TypeError(SECRET); }],
+      ['gives no UID', () => Response.json(machine({}, { uid: undefined }))],
+    ])('requests nothing when that read %s', async (_, answer) => {
+      const dialog = await filled();
+      server.machineAnswer = answer;
+      await submit(dialog);
+      await waitFor(() => expect(document.body).toHaveTextContent(INSTALL_WORDS.errors.unchecked));
+      expect(server.writes).toEqual([]);
+      expect(document.documentElement.outerHTML).not.toContain(SECRET);
+    });
+
+    it('requests it after a read that failed once', async () => {
+      const dialog = await filled();
+      server.machineAnswer = () => Response.json({}, { status: 503 });
+      await submit(dialog);
+      expect(await screen.findByTestId('fleet-plugin-install-error')).toHaveTextContent(INSTALL_WORDS.errors.unchecked);
+      server.machineAnswer = undefined;
+      await waitFor(() => expect(submitButton(dialog)).toBeEnabled());
+      fireEvent.click(submitButton(dialog));
+      await waitFor(() => expect(server.writes).toHaveLength(1));
+    });
+
+    it('requests nothing when the dialog is closed during that read', async () => {
+      const dialog = await filled();
+      let answer = (_: Response) => {};
+      server.machineAnswer = () => new Promise<Response>((resolve) => (answer = resolve));
+      const reads = server.machineReads;
+      await submit(dialog);
+      await waitFor(() => expect(server.machineReads).toBe(reads + 1));
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await act(async () => answer(Response.json(server.machine)));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(server.writes).toEqual([]);
+    });
   });
 
   it.each([

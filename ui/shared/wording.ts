@@ -483,6 +483,8 @@ export const INSTALL_WORDS = {
     keysUnsupported: "Installs with SSH keys aren't available here yet. Nothing was requested.",
     forbidden: "You don't have permission to install on this machine.",
     refused: "The install wasn't accepted. Nothing was requested.",
+    replaced: (machine: string) => `${machine} was released, and a new machine has its name. Nothing was requested.`,
+    unchecked: "This machine couldn't be checked. Nothing was requested. Try again.",
     unconfirmed: "The install couldn't be confirmed. Check the machine's page before you try again.",
   },
   cancel: {
