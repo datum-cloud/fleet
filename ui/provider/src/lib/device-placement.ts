@@ -1,6 +1,7 @@
 import type { Device, DeviceClaim, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
 import { slotKey, type Inventory } from '../inventory';
 import { depthLabel, equipmentDepth, zeroUInRack } from './device-depth';
+import { displayLabel, labelWithModel } from './display-names';
 
 export type Placement = DeviceClaim['spec']['placement'] & { fullDepth?: boolean };
 export interface EquipmentPlacement {
@@ -24,6 +25,23 @@ export function devicePlacement(device: Device, inventory: Inventory): Equipment
   if (device.spec.reportedPlacement) return { key: `Device/${slotKey(device.metadata.namespace, device.metadata.name)}`, kind: 'Device', record: device, placement: reportedPlacement(device.spec.reportedPlacement), basis: 'Reported placement', devices: [device], claim: slot?.claim, multipleRegistrations: !!slot && slot.devices.length > 1 };
   if (!slot) return undefined;
   return { key: `DeviceClaim/${slot.key}`, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Planned-slot fallback', devices: slot.devices.filter(candidate => !candidate.spec.reportedPlacement), claim: slot.claim, multipleRegistrations: slot.devices.length > 1 };
+}
+
+/** The Device a placement draws: the Device itself, or a planned slot's one registered Device. */
+export function placementDevice(entry: EquipmentPlacement): Device | undefined {
+  if (entry.kind === 'Device') return entry.record as Device;
+  return entry.devices.length === 1 ? entry.devices[0] : undefined;
+}
+
+/**
+ * What a drawn placement is called: its Device, named with its model when it
+ * is known only by its ID. A planned slot's own name is used only when no
+ * single Device is recorded against it, so a slot's name never stands in for
+ * the Device installed there.
+ */
+export function equipmentLabel(entry: EquipmentPlacement): string {
+  const device = placementDevice(entry);
+  return device ? labelWithModel(device) : displayLabel(entry.record);
 }
 
 export function equipmentPlacements(inventory: Inventory): EquipmentPlacement[] {

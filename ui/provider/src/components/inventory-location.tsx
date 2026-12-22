@@ -8,7 +8,7 @@ import { slotKey, type Inventory, type InventorySlot } from '../inventory';
 import type { Device, PhysicalRecord, RackFace as RackFaceName } from '../../../shared/fleet-api';
 import { depthLabel, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
-import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
+import { devicePlacement, equipmentGeometry, equipmentLabel, equipmentPlacements, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { RackSlotDevice } from './rack-slot-device';
 import { EquipmentTable } from './equipment-table';
@@ -75,7 +75,7 @@ function RackFace({ occupants, height, side, selection, inventory, unit, marks }
         const top = plan.position + plan.height - 1;
         const overlap = plan.conflicts.length > 0;
         const record = plan.entry.record;
-        const recordName = record.spec.displayName || record.metadata.name;
+        const recordName = equipmentLabel(plan.entry);
         // The far face of a full-depth (or unknown-depth) device shows its
         // chassis rear, whichever rack face it is mounted on.
         const name = plan.far ? `Rear of ${recordName}` : recordName;

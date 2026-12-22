@@ -21,7 +21,7 @@ import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-
 import { slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
 import { lanesOverlap } from '../lib/cable-ends';
-import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
+import { equipmentGeometry, equipmentLabel, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel, labelWithModel } from '../lib/display-names';
 import { depthLabel, equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
@@ -77,9 +77,7 @@ function unitsLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: I
   return `U${placement.position} recorded · incomplete or outside the rack`;
 }
 
-function slotName(slot: EquipmentPlacement) {
-  return displayLabel(slot.record);
-}
+const slotName = equipmentLabel;
 
 export interface RackIssue { kind: 'overlap' | 'unpositioned'; text: string; slots: EquipmentPlacement[] }
 
