@@ -2410,7 +2410,9 @@ verification. A rule that names `Full` is erased and read back as before.
   from this build refuses at the bind, with `DrivesNotErasable`, a server
   with a drive whose rule names `Canary`, and sends that site no Canary plan.
   A manager from an earlier build ignores the `canaryMethods` a site from
-  this build reports on its report handoff.
+  this build reports on its report handoff. The interim HTTP site API's
+  `/v1/release-wipe` read is strict, so an earlier manager on that path
+  fails the read, and every wipe at that site stops until the manager rolls.
 - **An endpoint or installer from an earlier build refuses a Canary disk.**
   Both decode the erase config strictly. An earlier endpoint refuses the
   site's open of the window, and an earlier installer stops before it posts
