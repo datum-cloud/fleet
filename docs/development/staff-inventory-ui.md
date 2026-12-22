@@ -1484,8 +1484,8 @@ records that Device's UID and the Device read has it. Labels can repeat: where t
 registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
-confirmation is typed as the label and shows the resource name once as the
-record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
+confirmation is typed as the label, without the model a bare ID is shown with,
+and shows the resource name once as the record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
 annotation through `displayLabel()`, which the offering form sets, with its
 resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
 display name; their resource names are chosen by people and shown as they are.
@@ -2036,8 +2036,8 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | Stage | Health | Where | Hardware |
-Operation | Customer | Offering | Next step, with Location after Offering
+**Servers** columns are Server | Stage | Health | Where | Serial |
+Hardware | Operation | Customer | Offering | Next step, with Location after Offering
 only while no server's facility is known and the servers span Locations. The
 row menu sits beside the name, so at phone width name, menu and stage come
 first, and the Customer column is headed Project. The checkbox (where the

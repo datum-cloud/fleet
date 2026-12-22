@@ -13,7 +13,7 @@ import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { DISCOVERY_MAX_AGE_MS, comparedSystem, staleReason } from './device-discovery';
 import { canCorrectPlacement } from './device-placement-edit';
-import { displayLabel } from './display-names';
+import { labelWithModel } from './display-names';
 import { readFailure } from './failure';
 import { fetchInstallDevice } from './install-settings';
 import { canonicalMac, unusableMac } from './mac-address';
@@ -107,8 +107,8 @@ export async function checkMacFree(device: Device, mac: string): Promise<true> {
   });
   const taken = devicesWithMac(devices, device, mac);
   const active = taken.filter((other) => other.spec.lifecycle !== 'Retired');
-  if (active.length) throw new PortCheckError(A.taken(active.map(displayLabel).join(', ')));
-  if (taken.length) throw new PortCheckError(A.takenRetired(taken.map(displayLabel).join(', ')));
+  if (active.length) throw new PortCheckError(A.taken(active.map(labelWithModel).join(', ')));
+  if (taken.length) throw new PortCheckError(A.takenRetired(taken.map(labelWithModel).join(', ')));
   return true;
 }
 

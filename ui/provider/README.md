@@ -538,8 +538,8 @@ Machine reads **In use**; API phase names stay in popovers.
   each group headed by its server and stage counts; groups over 200 servers
   start closed. Ungrouped, the table pages 50 rows at a time. Columns: Server,
   Stage, Health (with the reason's short word), Where (Site or Facility · Rack
-  · U), Operation, Customer, Offering, Model, Next step (a link to the Device
-  page where the step is done). Everything lives in the URL: `view`, `group`,
+  · U), Serial, Hardware, Operation, Customer, Offering, Next step (a link to
+  the Device page where the step is done). Everything lives in the URL: `view`, `group`,
   and one repeated parameter per facet value (`stage`, `health`, `reason`,
   `facility`, `rack`, `model`, `offering`, `held`, `customer`), so **Copy
   link** reproduces the list. The verdict comes from one function,
