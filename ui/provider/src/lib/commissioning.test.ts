@@ -132,6 +132,7 @@ describe('where it is offered', () => {
     for (const stage of ['Reachable', 'Qualified', 'Offered'] as const) expect(qualifyUnavailable({ stage, heldBy: 'None' })).toBeUndefined();
     // No current summary: the dialog reads the live records.
     expect(qualifyUnavailable({ reasonCode: 'SummaryMissing' })).toBeUndefined();
+    expect(qualifyUnavailable({ stage: 'Racked', heldBy: 'None', reasonCode: 'SummaryStale' })).toBeUndefined();
   });
   it('leaves a stale reading to the dialog, and gives Fleet\'s own reason for the others', () => {
     for (const stage of ['Received', 'Racked'] as const) expect(qualifyUnavailable({ stage, heldBy: 'None', reasonCode: 'DiscoveryStale', reason: 'Read two days ago.' })).toBeUndefined();

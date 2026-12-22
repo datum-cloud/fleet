@@ -285,8 +285,8 @@ export const planDuration = (plan: CommissioningPlan) => durationWords((planSeco
 
 // ---- Where the action is offered ----
 
-/** Fleet's reason codes whose next step is to qualify the server or to give it one plan, and a stale reading, which Fleet judges after sending. */
-const QUALIFY_REASONS = new Set(['NotCommissioned', 'CommissioningFailed', 'PlanChanged', 'Adopted', 'IdentityChanged', 'NotRegistered', 'NoCurrentPlan', 'PlanAmbiguous', 'DiscoveryStale']);
+/** Fleet's reason codes whose next step is to qualify the server or to give it one plan, and a stale reading or summary, which settle nothing. */
+const QUALIFY_REASONS = new Set(['NotCommissioned', 'CommissioningFailed', 'PlanChanged', 'Adopted', 'IdentityChanged', 'NotRegistered', 'NoCurrentPlan', 'PlanAmbiguous', 'DiscoveryStale', 'SummaryStale']);
 
 export interface QualifyUnavailable {
   /** A held, retired or unread server is not offered the action; one that is only busy lists it disabled. */
