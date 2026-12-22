@@ -49,9 +49,15 @@ step partition-readiness 900
 step heal 1200
 ph install 900 "$host" install --config "$state/acceptance.json"
 ph install-repeat 900 "$host" install --config "$state/acceptance.json"
+# The libvirt sequence's release scenarios, with consumer A's ordinary release
+# wipe checked as soon as it ends. Then a later cycle of the same server:
+# consumer B's new Machine is allocated and installed, its release is stranded
+# by wipes the site refuses, and a staff DeviceReleaseRecovery wipes and
+# releases the server (recovery_steps.py).
 if runs release; then
  ph reflection-faults 900 python3 hack/multiplane/reflection-faults.py "$state"
  ph release 2400 "$host" release --config "$state/acceptance.json"
+ ph release-wiped 300 python3 hack/multiplane/recovery_steps.py released "$state"
  step release-status-a 120
  ph reuse 900 "$host" reuse --config "$state/acceptance.json"
  step reuse-status 120
@@ -64,6 +70,13 @@ if runs release; then
  step release-status-b 120
  step wrong-location 300
  step boot-denials 300
+ ph recycle-machine 300 python3 hack/multiplane/recovery_steps.py machine "$state"
+ ph reallocate-b 900 "$host" reallocate-b --config "$state/acceptance.json"
+ ph install-b 900 "$host" install-b --config "$state/acceptance.json"
+ ph release-strand 1800 python3 hack/multiplane/recovery_steps.py strand "$state"
+ ph release-recovery-stale 300 python3 hack/multiplane/recovery_steps.py stale "$state"
+ ph release-recovery 2400 python3 hack/multiplane/recovery_steps.py recover "$state"
+ ph release-recovered 600 "$host" release-b --config "$state/acceptance.json"
 fi
 # Synchronized lab DHCP (run.sh --synced-dhcp): every boot of the release group
 # took its reservation from its own IPAM claim, and Kea served it only while the

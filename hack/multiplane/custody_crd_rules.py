@@ -18,9 +18,10 @@ config = state / 'provider' / 'bootstrap-project.json'
 # controller to finish deleting one.
 namespace = 'fleet-rules'
 objects = (('devicecustody', 'server-example-001'), ('devicecommissioning', 'rules-commissioning'),
-           ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'))
+           ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'),
+           ('devicereleaserecovery', 'rules-recovery'))
 names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicecommissionings', 'devicecommissioningplans',
-         'devicecommissioningplanapprovals', 'devicediskwipes', 'devicebmcresets', 'devicemanagementsessions')
+         'devicecommissioningplanapprovals', 'devicediskwipes', 'devicebmcresets', 'devicemanagementsessions', 'devicereleaserecoveries')
 DIGEST = 'sha256:' + '0' * 64
 
 
@@ -125,6 +126,18 @@ try:
         raise SystemExit('custody-crd-rules: ending a commissioning Failed was refused')
     refused('an ended phase is final', '-n', namespace, 'patch', 'devicecommissioning', 'rules-commissioning', '--subresource=status',
             '--type=merge', '-p', json.dumps({'status': {'phase': 'Succeeded'}}))
+
+    # A staff recovery request. The recoverer reads only the coordinator's
+    # namespace, so nothing decides this one.
+    recovery = {'apiVersion': 'fleet.datumapis.com/v1alpha1', 'kind': 'DeviceReleaseRecovery',
+                'metadata': {'name': 'rules-recovery', 'namespace': namespace},
+                'spec': dict(envelope, expectedSystemUUID='00000000-0000-4000-8000-0000000000a1', allocationRef={'name': 'alloc-example'},
+                             expectedHolder='Release', expectedFence=5)}
+    apply(recovery)
+    refused('a recovery spec is immutable after create', '-n', namespace, 'patch', 'devicereleaserecovery', 'rules-recovery',
+            '--type=merge', '-p', json.dumps({'spec': {'expectedFence': 6}}))
+    refused('a recovery is a staff service request', 'create', '-f', '-',
+            stdin=json.dumps(copy(recovery, 'rules-recovery-allocation', authority={'allocationRef': {'name': 'alloc-example'}})))
 finally:
     # The rule-check custody carries no finalizer: nothing reconciles this
     # namespace, so it is deleted at once.

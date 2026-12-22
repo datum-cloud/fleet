@@ -350,22 +350,34 @@ def discovery_faults(s):
     print('redfish-discovery-faults: real emulator discovery selected each enrolled System exactly; wrong credential, swapped or unknown identity and an unadvertised ResetType were refused with GETs only; a TLS key other than the pin reached no request')
 
 
-def isolation(s):
-    base = json.loads((s / 'redfish-baseline.json').read_text())
-    entries = audit(s)
+def zero_sha():
+    """The SHA-256 of a lab target disk that holds only zeroes."""
     zero = hashlib.sha256()
     block = bytes(1 << 20)
     for _ in range(DISK_BYTES >> 20):
         zero.update(block)
-    record = {'observedAt': now(),
-              'targetB': {'diskSHA256Before': base['targetB']['diskSHA256'], 'diskSHA256After': disk_sha(s, TARGET_B['disk']), 'qemuStarts': qemu_starts(s, TARGET_B['domain']),
-                          'consoleLines': len(console_lines(s, 'target-b.log')), 'mutatingRedfishRequests': mutating(entries, TARGET_B['system'])},
-              'targetA': {'diskSHA256': disk_sha(s, TARGET_A['disk']), 'zeroDiskSHA256': zero.hexdigest(), 'qemuStarts': qemu_starts(s, TARGET_A['domain']),
-                          'mutatingRedfishRequests': [{k: e.get(k) for k in ('method', 'path', 'status', 'resetType', 'boot', 'effect', 'fault')} for e in mutating(entries, TARGET_A['system'])]},
-              'runningDomains': running(s), 'auditEntries': len(entries)}
-    b, a = record['targetB'], record['targetA']
+    return zero.hexdigest()
+
+
+def target_b_untouched(s, entries):
+    """Target B as the baseline recorded it, and its audit effects. Dies when
+    target B was touched."""
+    base = json.loads((s / 'redfish-baseline.json').read_text())
+    b = {'diskSHA256Before': base['targetB']['diskSHA256'], 'diskSHA256After': disk_sha(s, TARGET_B['disk']), 'qemuStarts': qemu_starts(s, TARGET_B['domain']),
+         'consoleLines': len(console_lines(s, 'target-b.log')), 'mutatingRedfishRequests': mutating(entries, TARGET_B['system'])}
     if b['diskSHA256Before'] != b['diskSHA256After'] or b['qemuStarts'] or b['consoleLines'] != base['targetB']['consoleLines'] or b['mutatingRedfishRequests']:
         die('target B was touched: %s' % b)
+    return b
+
+
+def isolation(s):
+    entries = audit(s)
+    record = {'observedAt': now(),
+              'targetB': target_b_untouched(s, entries),
+              'targetA': {'diskSHA256': disk_sha(s, TARGET_A['disk']), 'zeroDiskSHA256': zero_sha(), 'qemuStarts': qemu_starts(s, TARGET_A['domain']),
+                          'mutatingRedfishRequests': [{k: e.get(k) for k in ('method', 'path', 'status', 'resetType', 'boot', 'effect', 'fault')} for e in mutating(entries, TARGET_A['system'])]},
+              'runningDomains': running(s), 'auditEntries': len(entries)}
+    a = record['targetA']
     # The flux group runs no release, so target A keeps its installed disk and
     # its disk boot; only the groups that wipe it can require it zeroed and off.
     released = harness.GROUP != 'flux'

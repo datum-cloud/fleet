@@ -97,11 +97,13 @@ func run() error {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
+		// The recoverer runs on a controller-runtime manager.
+		ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
 		fmt.Println("coordinator: custody coordinator running")
 		return multiplane.Coordinate(ctx, config, options, func(err error) {
 			fmt.Fprintf(os.Stderr, "%s coordinator: pass incomplete: %v\n", time.Now().UTC().Format(time.RFC3339), err)
 		})
-	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-unreported", "media-install-download", "media-install-lost", "media-install":
+	case "seed", "commission", "allocate", "install", "admit-install", "admit-install-b", "release", "release-b", "reuse", "reallocate-b", "install-b", "tenant-isolation", "media-not-offered", "media-offered", "media-unpinned", "media-install-unreported", "media-install-download", "media-install-lost", "media-install":
 		return phase(os.Args[1], *configPath, *once)
 	case "redfish-probe":
 		return probe(*endpoint, *credentials, *system, *uuid, *pin, *clientID)
@@ -241,7 +243,7 @@ func phase(name, configPath string, once bool) error {
 	action := map[string]func(context.Context) error{
 		"commission": r.Commission, "allocate": r.Allocate, "admit-install": r.AdmitInstall, "install": r.Install,
 		"release": r.Release, "release-b": r.ReleaseSecond, "reuse": r.Reuse,
-		"admit-install-b": r.AdmitInstallSecond, "tenant-isolation": r.TenantIsolation,
+		"admit-install-b": r.AdmitInstallSecond, "reallocate-b": r.ReallocateSecond, "install-b": r.InstallSecond, "tenant-isolation": r.TenantIsolation,
 		"media-not-offered": r.MediaNotOffered, "media-offered": r.MediaOffered, "media-unpinned": r.MediaUnpinned, "media-install-unreported": r.MediaInstallUnreported, "media-install-download": r.MediaInstallDownload, "media-install-lost": r.MediaInstallLost, "media-install": r.MediaInstall,
 	}[name]
 	last := ""
