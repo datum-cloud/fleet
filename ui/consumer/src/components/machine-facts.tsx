@@ -1,6 +1,6 @@
 import { driveSummary } from '../hardware';
 import type { HistoryEvent } from '../history';
-import { serverGone, type MachineDetail } from '../types';
+import { hasServer, type MachineDetail } from '../types';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Power } from './machine-status';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
@@ -30,9 +30,9 @@ const Note = ({ children, warn }: { children: ReactNode; warn?: boolean }) => (
 
 export function Details({ machine }: { machine: MachineDetail }) {
   const { acceptedProfile, machineProfile, createdAt, interfaces } = machine;
-  // As on the server card, hardware of a server that was taken back is not shown.
-  const gone = serverGone(machine);
-  const hardware = gone ? undefined : machine.hardware;
+  // As on the server card, only a server the Machine has now is described.
+  const held = hasServer(machine);
+  const hardware = held ? machine.hardware : undefined;
   // One with no address that is ready says nothing the customer can use.
   const shown = interfaces.filter(({ addresses, ready }) => addresses.length > 0 || ready !== 'True');
   return (
@@ -61,7 +61,7 @@ export function Details({ machine }: { machine: MachineDetail }) {
               ))}
             </Row>
           )}
-          {!gone && machine.powerObserved && (
+          {held && machine.powerObserved && (
             <Row label={WORDS.power}>
               <Power machine={machine} />
               {machine.hardwareObservedAt && (

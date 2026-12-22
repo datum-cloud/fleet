@@ -236,10 +236,32 @@ describe('the readings', () => {
     expect(await within(section).findByRole('img', { name: /^Fan speed, last 7 days, sample data\. Now [\d,]+ RPM/ })).toBeInTheDocument();
   });
 
-  it.each(['os-allocation-only', 'build-runner', 'rejected'])('show on %s too', (name) => {
+  it.each(['os-allocation-only', 'os-existing-system', 'os-releasing'])('show on %s too, which has a server', (name) => {
     open(name);
     expect(screen.getByTestId('fleet-plugin-reading-power')).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-reading-fan')).toBeInTheDocument();
+    expect(screen.getByTestId('fleet-plugin-sample-data')).toBeInTheDocument();
+  });
+
+  // Power is set here as if Fleet still reported it, so each card has to leave it out.
+  it.each(['build-runner', 'awaiting-delivery', 'os-taken-back', 'os-server-taken-back', 'custody-lost', 'custody-lost-releasing', 'rejected'])(
+    'are hidden on %s, which has no server, and no card shows its power',
+    (name) => {
+      open(name, { powerObserved: 'On', powerIntent: 'Off' });
+      expect(screen.queryByTestId('fleet-plugin-readings')).toBeNull();
+      expect(document.body).not.toHaveTextContent(/power|sample data|fan speed/i);
+      expect(screen.queryByTestId('fleet-plugin-power')).toBeNull();
+      expect(screen.queryByTestId('fleet-plugin-power-menu')).toBeNull();
+      expect(screen.getByTestId('fleet-plugin-machine-server').querySelector('[data-lit]')).toBeNull();
+      expect(screen.getByTestId('fleet-plugin-machine-details')).toBeInTheDocument();
+    }
+  );
+
+  it('do not read a power state from a Machine without a server, in the list either', () => {
+    const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === 'os-taken-back');
+    expect(raw?.status?.power?.state).toBe('On');
+    expect(machineOf('os-taken-back').powerObserved).toBeUndefined();
+    expect(machineOf('os-none').powerObserved).toBe('On');
   });
 
   it('take the sample mark from the readings, so it goes only when none is a sample', () => {

@@ -40,7 +40,7 @@ export interface Machine {
   /** Requested power state (spec). */
   // powerIntent is absent when the Machine leaves its power unmanaged.
   powerIntent?: 'On' | 'Off';
-  /** Observed power state (status); absent until reported. */
+  /** Observed power state (status); absent until reported, and without a server. */
   powerObserved?: 'On' | 'Off' | 'Unknown';
   /**
    * True when Fleet reports the last power request failed. Nothing sets it
@@ -155,7 +155,8 @@ export function toMachine(raw: RawMachine): Machine {
     machineProfile: raw.spec.machineProfileRef.name,
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
-    powerObserved: raw.status?.power?.state,
+    // What was last read of a server says nothing once the Machine has none.
+    powerObserved: hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) ? raw.status?.power?.state : undefined,
     cpu: cpu.filter(Boolean).join(' · ') || undefined,
     memory: requested?.memory?.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),

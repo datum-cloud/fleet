@@ -203,6 +203,15 @@ describe('the Operating system slot', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it.each(['Power off', 'Restart'])('closes an open %s dialog when the server is taken back', async (action) => {
+    const client = await open();
+    fireEvent.click(await menuItem('power', action));
+    await screen.findByRole('dialog');
+    server.machine = withReasons('RecoveredByStaff');
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('leaves Power and Restart on otherwise', async () => {
     await card();
     expect(await menuItem('power', 'Power off')).not.toHaveAttribute('aria-disabled');

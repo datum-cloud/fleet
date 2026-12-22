@@ -12,7 +12,7 @@ import { machineHistory } from '../history';
 import { canInstall, hasRunningJob, installAction, loginOf, osView } from '../installs';
 import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
 import { machineChip } from '../machine-chip';
-import { serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
+import { hasServer, serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -77,7 +77,7 @@ function MoreMenu({ buttonRef, onRelease }: { buttonRef: Ref<HTMLButtonElement>;
 // Power shows only for a machine Fleet has given a server, in a class that
 // allows power control, and not while it is being released.
 function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | undefined): boolean {
-  if (machine.deletingSince || !machine.assigned || serverGone(machine)) return false;
+  if (machine.deletingSince || !machine.assigned || !hasServer(machine)) return false;
   return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
@@ -120,8 +120,9 @@ export default function MachineDetail() {
   const requestStands = !!machine && canInstall(machine) && request?.machineName === machine.name && request.machineUID === machine.uid;
   // Closed for good, so none comes back by itself when the machine changes again.
   if (requestOpen && !requestStands) setRequestOpen(false);
-  if (installing && restarting) setRestarting(false);
-  if (installing && powering) setPowering(undefined);
+  const noPower = installing || (!!machine && !hasServer(machine));
+  if (noPower && restarting) setRestarting(false);
+  if (noPower && powering) setPowering(undefined);
 
   return (
     <MachinesPage
@@ -133,7 +134,7 @@ export default function MachineDetail() {
         machine && (
           <>
             <Subline machine={machine} />
-            {!serverGone(machine) && <PowerRequestNote machine={machine} />}
+            {hasServer(machine) && <PowerRequestNote machine={machine} />}
           </>
         )
       }
@@ -192,7 +193,7 @@ export default function MachineDetail() {
               setRequestOpen(true);
             }}
           />
-          <Readings machine={machine} />
+          {hasServer(machine) && <Readings machine={machine} />}
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <Details machine={machine} />
             <History
