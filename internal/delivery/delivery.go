@@ -58,6 +58,9 @@ type Site interface {
 	// user-data to a "<namespace>/<name>" Device. A site that does not say
 	// reports false.
 	PublicUserData(ctx context.Context, device string) (bool, error)
+	// InternetSSH reports whether the site says that SSH from the internet to
+	// its servers was tested. A site that does not say reports false.
+	InternetSSH(ctx context.Context, device string) (bool, error)
 }
 
 const (
@@ -376,6 +379,16 @@ func (s *Sites) PublicUserData(ctx context.Context, name string, device *invento
 		return false, nil
 	}
 	return remote.PublicUserData(ctx, device.Namespace+"/"+device.Name)
+}
+
+// InternetSSH reports whether the site says that SSH from the internet to its
+// servers was tested. A site that is not configured reports false.
+func (s *Sites) InternetSSH(ctx context.Context, name string, device *inventory.Device) (bool, error) {
+	remote, ok := s.Sites[name]
+	if !ok {
+		return false, nil
+	}
+	return remote.InternetSSH(ctx, device.Namespace+"/"+device.Name)
 }
 
 var (

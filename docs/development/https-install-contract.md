@@ -567,7 +567,9 @@ Two constraints bind the later steps:
 allocation's HTTPS install writes to the installed OS's seed. It holds public
 data only, such as SSH public keys: it is plain text in the installation, in
 the site's assignment and in the site's handoff. Fleet does not check that it
-is public. Nothing sets it yet, and an `Installation` has no field for it.
+is public. The manager sets it from an Installation's
+[SSH public keys](machine-images.md#ssh-public-keys), which customers cannot set
+yet: the `Installation` CRD does not have the field.
 
 The coordinator and the site each derive the same three values from the
 admitted operation, with `sealed.PublicUserData`, so no Secret and no

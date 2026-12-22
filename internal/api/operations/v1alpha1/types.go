@@ -142,6 +142,12 @@ const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
 // after that Installation is deleted.
 const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 
+// AnnotationLoginUser records, on a DeviceInstallation that carries a
+// customer's SSH keys, the login user of the image it installs. The
+// Installation reports it on success, even if the image is withdrawn or
+// deleted by then. The site does not read it.
+const AnnotationLoginUser = "fleet.datumapis.com/login-user"
+
 type LocalReference struct {
 	Name string `json:"name"`
 }

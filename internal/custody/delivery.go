@@ -217,6 +217,19 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 // the Device, reports false: nothing then says that the installer honours the
 // field, and one that does not would drop the data and still install.
 func PublicUserDataCarried(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	return everySiteSays(ctx, sites, device, Sites.PublicUserData)
+}
+
+// InternetSSHTested reports whether every site serving the Device reports that
+// staff tested SSH from the internet to its servers. No Sites at all reports
+// false.
+func InternetSSHTested(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	return everySiteSays(ctx, sites, device, Sites.InternetSSH)
+}
+
+// everySiteSays reports whether every site serving the Device answers yes. No
+// site to ask is a no.
+func everySiteSays(ctx context.Context, sites Sites, device *inventory.Device, ask func(Sites, context.Context, string, *inventory.Device) (bool, error)) (bool, error) {
 	if sites == nil || device == nil {
 		return false, nil
 	}
@@ -225,7 +238,7 @@ func PublicUserDataCarried(ctx context.Context, sites Sites, device *inventory.D
 		return false, nil
 	}
 	for _, site := range serving {
-		if carries, err := sites.PublicUserData(ctx, site, device); err != nil || !carries {
+		if yes, err := ask(sites, ctx, site, device); err != nil || !yes {
 			return false, err
 		}
 	}

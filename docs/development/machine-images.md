@@ -55,7 +55,8 @@ proposal's API names are provisional. Each piece below is marked
   the allocator’s hardware snapshot. Catalog publication never writes capacity
   status. Admission refuses an image whose architecture differs, whose
   firmware modes do not include the server's, or which takes no bootstrap data
-  when the Installation has some. An unknown firmware mode installs nothing.
+  when the Installation has some. One with SSH keys also needs the image's
+  [login user](#ssh-public-keys). An unknown firmware mode installs nothing.
 - **Retention.** The DeviceInstallation keeps the image name, digest and
   firmware modes, so later catalog changes never change an admitted install.
   The Installation reports `status.resolvedImage`.
@@ -100,6 +101,83 @@ The release digest never covered the installer. It identifies the image's
 artifact manifest and is chosen by the release owner; an operation carries it
 as `spec.image.digest` and the Installation reports it as
 `status.resolvedImage.digest`.
+
+## SSH public keys
+
+Status: **implemented in the manager, and not offered to customers yet**. No
+install with keys has run on hardware.
+
+An Installation's `spec.sshAuthorizedKeys` lists at most five OpenSSH public
+keys. The field is in the Go type only. **The CRD does not have it, on
+purpose:** a manager that does not know the field would ignore it, erase the
+disk and install an OS nobody can log in to. The CRD gets the field last; see
+[the rollout order](#rollout-order).
+
+- **The keys.** `internal/sshkeys` checks them. Each entry is one Ed25519, ECDSA,
+  security-key or RSA public key on one line. Line breaks, options, a second key,
+  certificates, DSA keys and RSA keys under 2048 or over 16384 bits are refused.
+  The key is written again from what was parsed, so the comment is dropped. A
+  refusal is `SSHKeyInvalid`. It names the entry by its position and never quotes
+  it.
+- **What is installed.** The keys become a cloud-config file with only
+  `ssh_authorized_keys`, in the operation's
+  [`spec.publicUserData`](https-install-contract.md#public-user-data). It is at
+  most 8192 characters. The same keys always give the same file.
+- **The image.** `spec.definition.loginUser` names the image's default cloud-init
+  user, such as `debian`: a Linux user name of at most 32 characters. It is
+  optional, and existing images stay valid. An image without it, or without
+  `bootstrapFormats`, is refused `ImageIncompatible` when the Installation has
+  keys. A definition cannot change, so such an image needs a new MachineImage.
+  Resolution reads the definition from the provider image itself, so the field
+  needs no change to publication records.
+- **The site.** Every site serving the server must report that it carries public
+  user-data, or the refusal is `BootstrapUnsupported`, and that
+  [SSH from the internet was tested](../operations/site-execution.md#ssh-from-the-internet),
+  or it is `SSHLoginUnavailable`. A site that cannot be asked, or has not
+  reported, makes the Installation wait.
+- **Nothing is left behind.** All of this is checked before a boot address is
+  claimed or a DeviceInstallation is created. An operation that exists is
+  reported even if a site's report has changed since.
+
+### What the Installation reports
+
+`status.login` and `status.disk` are written in the same update as the result,
+because a final phase is never handled again.
+
+- **`login`** has `user` and `address`. Only an Installation that succeeded and
+  had keys has it. The user is recorded on the DeviceInstallation when it is
+  created, as the annotation `fleet.datumapis.com/login-user`, so an image that
+  is withdrawn or deleted during the install changes nothing. An annotation needs
+  no change to what a site receives. The address is the one in the verified
+  first-boot evidence. It is not updated later, and it is wrong if something
+  between the server and Fleet rewrites addresses.
+- **`disk`** is what this Installation did to the install disk: `Unchanged`,
+  `MayHaveChanged` or `Installed`. Every final result has it, with or without
+  keys. It comes from the same decision as the sentence about the disks in the
+  message. Whatever Fleet cannot prove is `MayHaveChanged`.
+
+### Rollout order
+
+1. The CRDs: `status.login`, `status.disk` and the image's `loginUser`, and
+   [`publicUserData`](device-custody.md#public-user-data) on the
+   DeviceInstallation. An API server without them drops them with no error, and a
+   login missing from a final status is lost.
+2. The sites and the manager, in one change, as
+   [release wipes](../operations/site-execution.md#release-wipes) need: a gap
+   between them withholds servers. Each site reports what it can do.
+3. The first SSH test at each site that will offer keys. Staff install with a
+   bootstrap Secret, so this needs `--bootstrap-payloads` on both the manager and
+   the site, and a
+   [digest key](device-custody.md#resolving-a-bootstrap-secret) on the manager.
+   Follow [the steps](../operations/site-execution.md#ssh-from-the-internet), then
+   set the site to `Tested`. Until then an Installation with keys fails there and
+   nothing is installed.
+4. In a later change, `sshAuthorizedKeys` in the Installation CRD, once no older
+   manager runs.
+
+To roll the manager back, remove `sshAuthorizedKeys` from the CRD first. Then let
+every installation with keys end, as
+[device custody](device-custody.md#public-user-data) explains.
 
 ## Publish an approved release to one Milo project
 
@@ -217,10 +295,8 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
   Where that webhook does not run, the manager fails it with
   `BootstrapUnsupported`. Neither reads the Secret, whatever
   `--bootstrap-payloads` is set to. That flag covers staff installations. The
-  sealed store above is reached only through the standalone smoke. A
-  `DeviceInstallation` can also carry
-  [public user-data](device-custody.md#public-user-data), such as SSH public
-  keys, in plain text. No customer field sets it yet.
+  sealed store above is reached only through the standalone smoke. SSH public
+  keys take [another way](#ssh-public-keys) and need no Secret.
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.

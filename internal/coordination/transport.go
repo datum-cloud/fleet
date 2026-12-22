@@ -114,6 +114,10 @@ type Observation struct {
 	// installs that write an installation's public user-data to the disk.
 	// False, or a site that never says, means it would drop the data.
 	PublicUserData bool `json:"publicUserData,omitempty"`
+	// InternetSSH is true, on a report handoff, when the site's settings say
+	// that staff tested SSH from the internet to its servers. False, or a
+	// site that never says, means nobody did.
+	InternetSSH bool `json:"internetSSH,omitempty"`
 }
 
 // RelayDeclaration is where a management session's client reaches the
@@ -478,6 +482,21 @@ func (h *Hub) PublicUserData(ctx context.Context, device string) (bool, error) {
 		return false, nil
 	}
 	return observation.PublicUserData, nil
+}
+
+// InternetSSH reports whether the site says, on the Device's report handoff,
+// that SSH from the internet to its servers was tested. A missing or foreign
+// report says no.
+func (h *Hub) InternetSSH(ctx context.Context, device string) (bool, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
+		return false, nil
+	}
+	return observation.InternetSSH, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result
