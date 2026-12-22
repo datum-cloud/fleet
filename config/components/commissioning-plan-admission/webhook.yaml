@@ -1,6 +1,7 @@
-# Opt-in: no root includes this component. Grant the registration service's
-# project identity the list permissions the guard needs before registering it,
-# or every plan create and delete is refused. See
+# Opt-in: no root includes this component. Bind the Role
+# fleet.datumapis.com-commissioning-plan-guard to the registration service's
+# project identity on every provider project before registering it, or every
+# plan create and delete is refused. See
 # docs/development/inventory-capacity-registration.md#commissioning-plans.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration

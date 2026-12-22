@@ -26,7 +26,9 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -417,6 +419,81 @@ func TestPlanGuardChecksTheRequest(t *testing.T) {
 		handler := &Handler{Projects: []string{"provider"}, Resolve: func(context.Context, string) (Project, error) { return Project{}, errors.New("unavailable") }}
 		checkPlanAnswer(t, handler.guardCommissioningPlan(context.Background(), planRequest(t, admissionv1.Create, testPlan(t, "plan-new", modelX))), "lifetime is unavailable")
 	})
+}
+
+// planGuardRules are the shipped guard Role's permissions as Kubernetes rules.
+func planGuardRules(t *testing.T) []rbacv1.PolicyRule {
+	t.Helper()
+	data, err := os.ReadFile("../../config/components/device-operations/roles/commissioning-plan-guard.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role iam.Role
+	if err := yaml.UnmarshalStrict(data, &role); err != nil {
+		t.Fatal(err)
+	}
+	if role.Name != "fleet.datumapis.com-commissioning-plan-guard" || len(role.Spec.IncludedPermissions) == 0 || len(role.Spec.InheritedRoles) != 0 {
+		t.Fatalf("role = %+v", role)
+	}
+	var rules []rbacv1.PolicyRule
+	for _, permission := range role.Spec.IncludedPermissions {
+		group, access, _ := strings.Cut(permission, "/")
+		resource, verb, ok := strings.Cut(access, ".")
+		if !ok {
+			t.Fatalf("permission %q", permission)
+		}
+		if group == "core.miloapis.com" {
+			group = ""
+		}
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{resource}, Verbs: []string{verb}})
+	}
+	return rules
+}
+
+// TestThePlanGuardRoleIsExact fails when the guard reads something its shipped
+// Role does not grant, or the Role grants something the guard never reads.
+func TestThePlanGuardRoleIsExact(t *testing.T) {
+	granted := map[string]bool{}
+	for _, rule := range planGuardRules(t) {
+		granted[rule.Verbs[0]+" "+schema.GroupResource{Group: rule.APIGroups[0], Resource: rule.Resources[0]}.String()] = true
+	}
+	read := map[string]bool{}
+	check := func(api client.WithWatch, verb string, object runtime.Object) error {
+		kind, err := api.GroupVersionKindFor(object)
+		if err != nil {
+			return err
+		}
+		kind.Kind = strings.TrimSuffix(kind.Kind, "List")
+		plural, _ := meta.UnsafeGuessKindToResource(kind)
+		access := verb + " " + plural.GroupResource().String()
+		read[access] = true
+		if !granted[access] {
+			t.Errorf("the guard needs %s, which its Role does not grant", access)
+		}
+		return nil
+	}
+	device, plan := planDevice("server-a", modelX), storedPlan(testPlan(t, "plan-x", modelX))
+	handler, _ := planHandler(t, interceptor.Funcs{
+		Get: func(ctx context.Context, api client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if err := check(api, "get", object); err != nil {
+				return err
+			}
+			return api.Get(ctx, key, object, options...)
+		},
+		List: func(ctx context.Context, api client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if err := check(api, "list", list); err != nil {
+				return err
+			}
+			return api.List(ctx, list, options...)
+		},
+	}, device, plan, passedCommissioning(t, device, plan))
+	checkPlanAnswer(t, handler.guardCommissioningPlan(context.Background(), planRequest(t, admissionv1.Create, testPlan(t, "plan-new", modelX))), "server-a")
+	checkPlanAnswer(t, handler.guardCommissioningPlan(context.Background(), planRequest(t, admissionv1.Delete, plan)), "server-a")
+	for access := range granted {
+		if !read[access] {
+			t.Errorf("the Role grants %s, which the guard never reads", access)
+		}
+	}
 }
 
 const planComponent = "../../config/components/commissioning-plan-admission"

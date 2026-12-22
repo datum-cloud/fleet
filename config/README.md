@@ -98,8 +98,8 @@ legacy management-cluster install and will be removed. See
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, `AssetNote`, their ProtectedResources, the
-coordinator, requester, viewer, power operator, cleaning policy admin and note
-viewer, author and admin roles, and the creator, cleaning policy and note author
+coordinator, requester, viewer, power operator, cleaning policy admin, plan
+guard and note viewer, author and admin roles, and the creator, cleaning policy and note author
 webhooks. `config/milo` includes all of it, and the `fleet-registration` server
 serves the webhooks at `/validate-operation-creator`,
 `/validate-cleaning-policy`, `/mutate-asset-note-author` and
@@ -125,10 +125,12 @@ completer. No root includes them. See
 
 `config/components/commissioning-plan-admission` registers the guard that
 refuses a `DeviceCommissioningPlan` create or delete which would take a
-qualified server off sale. It is opt-in, and no root includes it. Grant the
-registration service's project identity its list permissions first, then
-register the webhook with the service's serving CA and the API server's client
-credentials; otherwise every plan create and delete is refused. The standalone
+qualified server off sale. It is opt-in, and no root includes it. First bind
+the Role `fleet.datumapis.com-commissioning-plan-guard`, which
+`config/components/device-operations` ships, to the registration service's
+project identity on every provider project. Then register the webhook with the
+service's serving CA and the API server's client credentials. Otherwise every
+plan create and delete is refused. The standalone
 and multi-plane setups do not run `fleet-registration`, so plans there are not
 guarded. See
 [commissioning plans](../docs/development/inventory-capacity-registration.md#commissioning-plans).

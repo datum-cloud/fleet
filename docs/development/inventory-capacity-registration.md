@@ -343,8 +343,9 @@ by accident. [Device custody](device-custody.md#commissioning) has the rules.
 The webhook is **opt-in**: `config/components/commissioning-plan-admission`
 registers it, and no root includes that component.
 
-Grant first, then register. The guard reads with the service's own project
-identity, which needs these in every provider project:
+Bind first, then register. The guard reads with the service's own project
+identity, and `config/components/device-operations` ships everything it reads
+as one Role, `fleet.datumapis.com-commissioning-plan-guard`:
 
 | Resource | Verb |
 | --- | --- |
@@ -354,11 +355,29 @@ identity, which needs these in every provider project:
 | `machineallocations.metal.datumapis.com` | `list` |
 | `namespaces` | `get` |
 
+1. Bind the Role to the identity on every project in `--provider-projects`.
+   `config/milo` installs the Role, and nothing binds it: the binding names an
+   environment's own identity and project.
+2. Then register the webhook. It is a component of its own so that the binding
+   can come first.
+
+A new provider project does not get the Role by itself. Bind it there before you
+add the project to `--provider-projects`. Until then, every plan create and
+delete in that project is refused. A binding on all projects would also cover
+customers' projects, which the guard never reads.
+
+An identity that Milo's IAM cannot bind, such as a certificate with no
+ServiceAccount UID, needs the same verbs from Kubernetes RBAC instead.
+
+The Role is separate from the service's other reads
+([environment-owned inputs](#production-packaging-and-rollout)), which no Role
+here covers. An environment without the guard therefore grants nothing for it.
+
 While a `list` is missing, every plan create is refused, and every delete
 outside a namespace that is being deleted. A missing `namespaces` `get`
 refuses only deletes. The refusal and the service's log both name the missing
-permission. The webhook fails closed, so an unreachable service refuses every plan create and
-delete.
+permission. The webhook fails closed, so an unreachable service refuses every
+plan create and delete.
 
 ## Physical identity and duplicates
 
@@ -748,8 +767,9 @@ Environment-owned inputs, none of which this repository supplies:
    across the complete provider scope, DeviceClaim, DeviceType,
    MachineProfile, CleaningPolicy and Namespace get, and SubjectAccessReview
    create). Without DeviceType get, every DeviceClaim create is refused. The
-   opt-in [plan guard](#commissioning-plans) needs more list permissions. It
-   needs no public writes, allocation writes or provider credentials.
+   opt-in [plan guard](#commissioning-plans) needs its own Role bound to the
+   project identity as well. The service needs no public writes, allocation
+   writes or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
    API-server client certificate signed by that CA, patch the webhook URL for
