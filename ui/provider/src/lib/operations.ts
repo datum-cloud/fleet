@@ -42,7 +42,7 @@ export interface RawOperation {
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; burnIn?: { result?: string } } };
+  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
 
 /** One operation, by kind, with the times the page reads. */

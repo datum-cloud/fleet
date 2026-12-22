@@ -10,7 +10,7 @@ import { FIXTURE_NAMES, inventoryFixture } from './inventory-fixtures';
 import type { RawOperation } from './operations';
 import type { AllocationRecord } from './reservation';
 
-const SCENARIOS = ['ready', 'waiting', 'no-plan', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
+const SCENARIOS = ['ready', 'waiting', 'no-plan', 'no-image', 'ambiguous', 'blocked', 'not-active', 'old-plan', 'no-interface', 'adopted', 'unreadable', 'running', 'passed', 'failed', 'refused'] as const;
 export type QualifyScenario = (typeof SCENARIOS)[number];
 
 /** The Qualify state the address asks the preview for. */
@@ -20,6 +20,8 @@ export function qualifyScenario(): QualifyScenario | undefined {
 }
 
 const MODEL_LABEL = 'fleet.datumapis.com/hardware-model';
+/** The importer's labels, which together name one record. */
+const IMPORTED = { 'netbox.miloapis.com/source': 'example-source', 'netbox.miloapis.com/type': 'dcim.device', 'netbox.miloapis.com/id': '1013' };
 const KEY = 'ab'.repeat(32);
 const plan = (name: string, method: string | undefined = 'HTTPSBootBurnIn', labels: Record<string, string> = { [MODEL_LABEL]: 'example-r1' }): CommissioningPlan => ({
   metadata: { name, namespace: 'default', uid: `synthetic-plan-${name}`, generation: 1 },
@@ -35,6 +37,8 @@ const plan = (name: string, method: string | undefined = 'HTTPSBootBurnIn', labe
 
 /** What this page asked for; it stays in memory. */
 const created: RawOperation[] = [];
+const plansCreated: CommissioningPlan[] = [];
+export const addFixturePlan = (item: CommissioningPlan) => { plansCreated.push(item); };
 const MIN = 60_000;
 const at = (now: number, minutesAgo: number) => new Date(now - minutesAgo * MIN).toISOString();
 
@@ -73,7 +77,7 @@ function discovered(device: Device): Device {
   const observedAt = new Date().toISOString();
   return {
     ...device,
-    metadata: { ...device.metadata, generation: 1, labels: { ...device.metadata.labels, [MODEL_LABEL]: 'example-r1' } },
+    metadata: { ...device.metadata, generation: 1, labels: { ...device.metadata.labels, [MODEL_LABEL]: 'example-r1', ...IMPORTED } },
     spec: { ...device.spec, bmc: { endpoint }, identity: { ...device.spec.identity, systemUUID } },
     status: {
       conditions: [{ type: 'IdentityMatched', status: 'True', observedGeneration: 1, reason: 'Matched', message: '' }] as NonNullable<Device['status']>['conditions'],
@@ -89,7 +93,9 @@ export async function fixtureQualifyFacts(name: string): Promise<QualifyFacts> {
   const scenario = qualifyScenario();
   const listed = inventoryFixture.devices.find(device => device.metadata.name === name) ?? null;
   const custody = await (await import('./operation-fixtures')).fixtureCustodyWithOperation(name);
+  const digest = `sha256:${'1'.repeat(64)}`;
   const facts: QualifyFacts = {
+    summary: { value: listed && { metadata: { name, namespace: 'default' }, status: { stage: 'Reachable', health: 'NeedsAction', heldBy: { type: 'None' }, deviceRef: { name, uid: listed.metadata.uid }, computedAt: new Date().toISOString(), ...(scenario !== 'no-image' && { burnInImageDigest: digest }) } } },
     device: { value: listed },
     custody: { value: custody },
     requests: { value: fixtureCommissionings(Date.now()).filter(item => item.spec.deviceRef.name === name) },
@@ -101,13 +107,15 @@ export async function fixtureQualifyFacts(name: string): Promise<QualifyFacts> {
   if (!scenario || !listed) return facts;
   const device = discovered(listed);
   facts.device = { value: device };
+  facts.devices = { value: inventoryFixture.devices.map(item => (item.metadata.name === name ? device : item)) };
   switch (scenario) {
     case 'waiting': return { ...facts, device: { value: { ...device, status: undefined } }, devices: { error: 'Permission denied (403)' }, capacities: { error: 'Read failed (503)' } };
-    case 'no-plan': return { ...facts, plans: { value: [] } };
-    case 'ambiguous': return { ...facts, plans: { value: [plan('example-r1-burnin-v1'), plan('example-r1-burnin-v2')] } };
+    case 'no-image':
+    case 'no-plan': return { ...facts, plans: { value: plansCreated }, capacities: { value: [] } };
+    case 'ambiguous': return { ...facts, plans: { value: [plan('example-r1-burnin-v1'), plan('example-r1-burnin-v2'), ...plansCreated] }, capacities: { value: [] } };
     case 'not-active': return { ...facts, device: { value: { ...device, spec: { ...device.spec, lifecycle: 'Decommissioning' } } } };
     // A plan of the removed method counts only for the Device its target label names.
-    case 'old-plan': return { ...facts, plans: { value: [plan('example-r1-ssh-v1', 'RunningHostSSH', { 'fleet.datumapis.com/burnin-target': device.metadata.uid! })] }, device: { value: { ...device, metadata: { ...device.metadata, labels: { ...device.metadata.labels, 'fleet.datumapis.com/burnin-target': device.metadata.uid! } } } } };
+    case 'old-plan': return { ...facts, capacities: { value: [] }, plans: { value: [plan('example-r1-ssh-v1', 'RunningHostSSH', { 'fleet.datumapis.com/burnin-target': device.metadata.uid! }), ...plansCreated] }, device: { value: { ...device, metadata: { ...device.metadata, labels: { ...device.metadata.labels, 'fleet.datumapis.com/burnin-target': device.metadata.uid! } } } } };
     // Only a plan that names no method boots from the primary interface.
     case 'no-interface': return { ...facts, plans: { value: [plan('example-r1-network-v1', '')] }, device: { value: { ...device, spec: { ...device.spec, interfaces: [] } } } };
     case 'adopted': return { ...facts, capacities: { value: FIXTURE_INVENTORY_CAPACITIES.map(item => item.spec.deviceRef?.name === name ? { ...item, spec: { ...item.spec, adoption: { hardware: {} } } } : item) } };

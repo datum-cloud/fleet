@@ -38,7 +38,7 @@ const plan = (name = 'p', { selector = { matchLabels: { model: 'r1' } }, superse
   spec: { creator: { username: 'a@example.com' }, deviceSelector: selector, supersedes, content: { inspection: { cpu: { architecture: 'amd64', cores: 1 }, memory: { capacity: '1Gi' }, disks: { count: 1, minCapacity: '1Gi' }, interfaces: { count: 1 } }, burnIn: { ...(method && { method }), image: { name: 'i', digest: 'sha256:0' }, duration } } },
 });
 const custody = (holder: string, active?: string): DeviceCustody => ({ metadata: { name: 'srv-1' }, spec: { deviceRef: { name: 'srv-1' }, holder: { type: holder as 'None' }, fence: 1, ...(active && { activeOperation: { kind: active, name: 'op-1', fence: 1, phase: 'Dispatched' as const, admittedAt: '', deadline: '', creator: { username: 'x' } } }) } });
-const facts = (over: Partial<QualifyFacts> = {}): QualifyFacts => ({ device: { value: device() }, custody: { value: custody('None') }, plans: { value: [plan()] }, requests: { value: [] }, devices: { value: [device()] }, capacities: { value: [] }, allocations: { value: [] }, ...over });
+const facts = (over: Partial<QualifyFacts> = {}): QualifyFacts => ({ device: { value: device() }, custody: { value: custody('None') }, plans: { value: [plan()] }, requests: { value: [] }, devices: { value: [device()] }, capacities: { value: [] }, allocations: { value: [] }, summary: { value: null }, ...over });
 const keys = (over: Partial<QualifyFacts> = {}, target: { uid?: string } = { uid: 'uid-1' }) => { const found = checkQualify(target, facts(over)); return { blockers: found.blockers.map(item => item.key), waits: found.waits.map(item => item.key), unread: found.unread.map(item => item.key) }; };
 const CLEAR = { blockers: [], waits: [], unread: [] };
 

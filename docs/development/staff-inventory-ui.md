@@ -1268,8 +1268,63 @@ words.
 - **No plan.** The dialog says what the server is: its model, serial and
   hardware, never its label keys. It counts a disk as Fleet's inspection does,
   only when it is present and has a capacity, as some BMCs also list empty USB
-  entries. It writes no plan; see
-  [Writing the plan](../operations/https-burnin.md#writing-the-plan).
+  entries. From here staff can create a plan.
+
+### Server page: Create plan
+
+**Implemented in the UI.** The Qualify dialog offers **Create plan** when the
+only thing in the way is the plan: none selects the server, several do, or the
+current one uses a removed burn-in method. It creates one
+`DeviceCommissioningPlan`. It sends nothing to the server and requests no
+qualification: staff do that next, in the same dialog, with its own
+confirmation. `components/create-plan.tsx` is the form,
+`lib/commissioning-plan.ts` the rules, and `PLAN_WORDS` the words.
+
+- **One plan per server.** `planSelector` alone chooses the labels: the three
+  the NetBox importer writes (`source`, `type` and `id`), which together name
+  one record. A Device without all three cannot get a plan here, and neither
+  can one that shares them with another Device. A server imported again under
+  the same ID matches its old plan.
+- **Not while qualified.** A new plan ends the server's qualification and
+  takes it off sale, so the page refuses while the sale record's `Prepared` is
+  True. Without a definite answer there, it refuses while the latest result is
+  a pass under the current plan (`qualifiedNow`).
+- **The burn-in image** is the digest the server's site reports in
+  `ServerStatus.status.burnInImageDigest`; see
+  [server status](server-status.md). A manager or site from before that field
+  reports none. Without one, or without a current summary, the button is
+  disabled and says why. The form calls it the site's current image and shows
+  the digest, because the image has no version of its own: its build is
+  reproducible, and one burn-in image can ship in several releases. Each site
+  image's labels name its burn-in digest, but the page has no way to look a
+  digest up. Once the site moves to another image, a plan still runs the one it
+  pins while the boot endpoint carries it.
+- **The values** come from discovery: cores, memory, the disks that inspection
+  counts, and network interfaces. Cores and memory must match exactly what
+  inspection adds up, and discovery reads the BMC's own totals, which some BMCs
+  round. So the latest inspection of the server fills those two in when there is
+  one, and the page says when the BMC now reports another value. Memory is
+  written in Mi when it is not whole Gi. Discovery reads no architecture, so
+  that comes from an earlier inspection or is left for staff to choose.
+  Staff confirm all the values with one checkbox, and changing a value clears
+  it.
+- **Older plans.** The new plan supersedes every plan that selects the server
+  now, for this server only, so those plans stay current for their other
+  servers. The API allows 16. Past that it names only the ones still in force.
+- **Sending.** The page reads the records again and stops if the offer changed.
+  Before it sends, it checks by `CurrentPlan`'s rule that the new plan would be
+  the server's only one. The name is chosen when the page opens, so trying
+  again after a lost answer cannot create a second plan. Two people creating at
+  once leaves two current plans, and the dialog then offers a plan that
+  replaces both.
+- **No second approval.** One person can create the plan and then qualify the
+  server, as with the command-line tool. Fleet requires no separate approval of
+  a plan ([#300](https://github.com/datum-cloud/fleet/pull/300)).
+- **Permission.** Creating `devicecommissioningplans`, which
+  `fleet.datumapis.com-device-commissioning-plan-author` grants.
+
+`burnin-plan-vector.json` holds one plan that this page and
+`hack/commissioning-request burnin-plan` both write; a test in each reads it.
 
 ### Device page cards (implemented in the UI)
 

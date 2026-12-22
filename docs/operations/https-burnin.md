@@ -63,7 +63,9 @@ the address that fetched the loader. A staff install has the same exposure.
 
 ## Writing the plan
 
-`commissioning-request` prints the plan, so nobody writes it by hand. It
+Staff can create a plan for one server from the portal's Qualify dialog; see
+[Create plan](../development/staff-inventory-ui.md#server-page-create-plan).
+For any other plan, `commissioning-request` prints it, so nobody writes it by hand. It
 refuses a duration outside 1 minute to 30 minutes and an image digest that is
 not a SHA-256.
 

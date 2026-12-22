@@ -20,9 +20,11 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { InventoryOperation } from './inventory-operation';
 import { durationWords, type RawOperation } from './operations';
 import { allocationRecords, capacityDevices, type AllocationRecord } from './reservation';
-import type { ServerStateView } from './server-status';
+import type { RawServerStatus, ServerStateView } from './server-status';
 
 const API = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}`;
+/** Where DeviceCommissioningPlans are listed and created. */
+export const PLANS_PATH = `${API}/devicecommissioningplans`;
 const METAL_API = '/apis/metal.datumapis.com/v1alpha1';
 /** The label a plan bound to one Device selects it by (runningHostTargetLabel). */
 const TARGET_LABEL = 'fleet.datumapis.com/burnin-target';
@@ -153,14 +155,19 @@ function usableSelector({ matchLabels = {}, matchExpressions = [] }: LabelSelect
 
 export type CurrentPlan = { plan: CommissioningPlan } | { reason: 'none' } | { reason: 'ambiguous'; names: string[] };
 
-/** The Device's current plan, by CurrentPlan's rule (internal/custody/commissioning.go). */
-export function currentPlan(device: Device, plans: CommissioningPlan[]): CurrentPlan {
+/** The stored plans that select the Device, superseded or not. */
+export function selectingPlans(device: Device, plans: CommissioningPlan[]): CommissioningPlan[] {
   const labels = device.metadata.labels ?? {};
-  const selecting = plans.filter(({ metadata, spec }) => {
+  return plans.filter(({ metadata, spec }) => {
     if (metadata.deletionTimestamp || !metadata.uid || !metadata.generation || !spec.creator?.username) return false;
     if (runningHostBound(spec.content.burnIn.method) && (!device.metadata.uid || spec.deviceSelector.matchLabels?.[TARGET_LABEL] !== device.metadata.uid)) return false;
     return usableSelector(spec.deviceSelector) && selectorMatches(spec.deviceSelector, labels);
   });
+}
+
+/** The Device's current plan, by CurrentPlan's rule (internal/custody/commissioning.go). */
+export function currentPlan(device: Device, plans: CommissioningPlan[]): CurrentPlan {
+  const selecting = selectingPlans(device, plans);
   const superseded = new Set(selecting.flatMap(plan => (plan.spec.supersedes ?? []).filter(name => name !== plan.metadata.name)));
   const matching = selecting.filter(plan => !superseded.has(plan.metadata.name));
   if (matching.length === 1) return { plan: matching[0] };
@@ -182,6 +189,8 @@ export interface QualifyFacts {
   devices: Read<Device[]>;
   capacities: Read<RawMachineCapacity[]>;
   allocations: Read<AllocationRecord[]>;
+  /** Fleet's summary, which carries the burn-in image the server's site reports; null when there is none. */
+  summary: Read<RawServerStatus | null>;
 }
 
 export interface Finding { key: string; text: string }
@@ -323,20 +332,22 @@ async function attempt<Value>(read: Promise<Value>): Promise<Read<Value>> {
 /** Everything the dialog checks, read together; each read that fails says why instead of hiding the others. */
 export async function fetchQualifyFacts(name: string): Promise<QualifyFacts> {
   if (USE_FIXTURES) return (await import('./commissioning-fixtures')).fixtureQualifyFacts(name);
-  const device = await attempt(proxyFetch<Device>(PROVIDER_PROJECT, `${API}/devices/${encodeURIComponent(name)}`).catch(error => {
+  const one = <Value,>(plural: string) => attempt(proxyFetch<Value>(PROVIDER_PROJECT, `${API}/${plural}/${encodeURIComponent(name)}`).catch(error => {
     if (error instanceof ApiError && error.status === 404) return null;
     throw error;
   }));
+  const device = await one<Device>('devices');
   const uid = device.value?.metadata.uid;
-  const [custody, requests, plans, devices, capacities, allocations] = await Promise.all([
+  const [custody, requests, plans, devices, capacities, allocations, summary] = await Promise.all([
     attempt(device.value ? fetchCustody(device.value) : Promise.resolve(null)),
     attempt(uid ? listAllProvider<RawOperation>(`${API}/devicecommissionings?labelSelector=${encodeURIComponent(`${LABEL_DEVICE_UID}=${uid}`)}`) : Promise.resolve([])),
-    attempt(listAllProvider<CommissioningPlan>(`${API}/devicecommissioningplans`)),
+    attempt(listAllProvider<CommissioningPlan>(PLANS_PATH)),
     attempt(capacityDevices()),
     attempt(listAllProvider<RawMachineCapacity>(`${METAL_API}/namespaces/${INVENTORY_NAMESPACE}/machinecapacities`)),
     attempt(allocationRecords()),
+    one<RawServerStatus>('serverstatuses'),
   ]);
-  return { device, custody, requests, plans, devices, capacities, allocations };
+  return { device, custody, requests, plans, devices, capacities, allocations, summary };
 }
 
 export const QUALIFY_QUERY_KEY = [PLUGIN_ID, 'qualify', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
