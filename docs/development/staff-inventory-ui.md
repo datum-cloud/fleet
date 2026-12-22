@@ -1485,10 +1485,11 @@ registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
 confirmation is typed as the label, without the model a bare ID is shown with,
-and shows the resource name once as the record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
-annotation through `displayLabel()`, which the offering form sets, with its
-resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
-display name; their resource names are chosen by people and shown as they are.
+and shows the resource name once as the record's identifier. A MachineOffering
+is named by its `kubernetes.io/display-name` annotation through
+`displayLabel()`, which the offering form sets, with its resource name as the
+tooltip. MachineProfiles, capacity pools and Machines have no display name;
+their resource names are chosen by people and shown as they are.
 
 ### Port tiles
 
