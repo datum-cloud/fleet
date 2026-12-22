@@ -838,9 +838,32 @@ installer reads every byte back as the value the namespace says an erased
 block holds. `writtenBytes` then counts how much of the disk the sanitize
 covered. An endpoint or installer from before the method refuses the config.
 
-Each disk the installer posts names the method its config gave it, and leaves
-`method` out for an overwrite. The first post fixes it, as it fixes the serial
-number and size. Before it authorizes the erase, and on each read after, the
+A block erased disk may also name `"verify": "Canary"` and `"samples"`, 16
+to 1024, in place of a check of every byte:
+
+```json
+{"serial": "<serial>", "sizeBytes": 3840755982336, "method": "BlockErase", "verify": "Canary", "samples": 64}
+```
+
+Before the sanitize the installer writes a random marker to `samples` ranges
+of 1 MiB, cut from the disk's first byte, the last one shorter when the size
+is not a multiple of 1 MiB, always among them the first and the last range.
+After the sanitize it reads back exactly those ranges and requires every byte
+to be the erased value. A disk with fewer ranges than `samples` is refused,
+and so are `verify` on an overwrite, `samples` without `verify`, and any other
+value of `verify`. Without `verify` the check reads every byte, as before;
+the field is left out rather than named `Full`, so a config of full checks is
+the same bytes an earlier installer took. An endpoint or installer from before
+`verify` decodes strictly, so it refuses a Canary config, and the erase fails
+with no disk written rather than run another check.
+
+Each disk the installer posts names the method, `verify` and `samples` its
+config gave it, and leaves `method` out for an overwrite and `verify` and
+`samples` out for a check of every byte. The first post fixes them, as it
+fixes the serial number and size. `verifiedBytes` counts what the check read
+back: every byte for a full check, and the sampled ranges for a Canary one,
+whose most is `(samples - 1) × 1 MiB` plus the last range. The site also
+requires each disk's `verify` and `samples` to be exactly the ones it planned. Before it authorizes the erase, and on each read after, the
 site requires each disk's method to be one the drive's plan lists and the
 wipe's admission accepts. A site process that opened the window also requires
 the method it asked for. One that took the erase over cannot know which an
@@ -867,12 +890,12 @@ of the installer, and the first post fixes it for the window:
 | State | Meaning | The endpoint answers |
 |---|---|---|
 | `ready` | Every planned disk was found and no other, and nothing was written | 202 until the site authorizes the erase, then 204 |
-| `erasing` | Posted every minute and before each disk | 204 only when authorized |
-| `erased` | Every byte of every disk was written and read back. Final | 204 only when authorized |
+| `erasing` | Posted every minute while the disks are erased, all at once | 204 only when authorized |
+| `erased` | Every byte of every disk was erased, and each disk's check read back all it reads. Final | 204 only when authorized |
 | `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
 
 Anything else changes nothing and is answered 409: a post from another run,
-other disks, sizes or methods than before, less progress than before, and a
+other disks, sizes, methods, checks or samples than before, less progress than before, and a
 post after a final one. Once the window closed, every post is answered 404. The installer
 stops at either.
 
@@ -884,7 +907,8 @@ installer is `ready`.
 
 | Limit | Value |
 |---|---|
-| Disks in one erase | 1 to 16, each serial once, each with a size |
+| Disks in one erase | 1 to 16, each serial once, each with a size, all erased at once |
+| Canary samples of one disk | 16 to 1024 ranges of 1 MiB |
 | Config and status body | 8 KiB |
 | Longest erase window | 8 days |
 | Time between the installer's limit and the window's end | 10 minutes |
@@ -902,7 +926,15 @@ erase whose ready post lacks the method it asked for, before any disk is
 written. If it read the method before the API server dropped it, the
 installer's next post for that disk is answered 409, which ends the erase
 after that disk was erased. An endpoint from before the method answers the
-installer's first post with 400, before any disk is written. An earlier
+installer's first post with 400, before any disk is written. A CRD from before
+`verify` drops a disk's `verify` and `samples` in the same way; the site then
+refuses the erase's ready post for the check it lacks, and a finished Canary
+erase fails the CRD's rule that a finished erase read every byte back, so the
+status is not stored and the erase does not end `erased`. The CRD rejects a
+Canary check of anything but a block erase, `samples` without `verify`, and an
+`erased` status whose Canary disk did not read back exactly its samples. An
+endpoint from before `verify` refuses the site's open of a window with a
+Canary disk, so nothing is sent to the server. An earlier
 endpoint cannot read a window of this kind, so do not roll it back while one
 is open.
 

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sync"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -76,8 +77,14 @@ type writtenDisk struct {
 	image  stagedImage
 }
 
+// logMu serializes the log, which the erases of a release wipe's disks
+// write at once.
+var logMu sync.Mutex
+
 func (in *Installer) logf(format string, args ...any) {
 	if in.Log != nil {
+		logMu.Lock()
+		defer logMu.Unlock()
 		fmt.Fprintf(in.Log, "fleet-install: "+format+"\n", args...)
 	}
 }

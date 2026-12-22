@@ -89,9 +89,10 @@ func TestEraseAcceptsADriveThatIsOneNamespace(t *testing.T) {
 	}
 }
 
-// TestEraseStopsWhenANamespaceAppearsBetweenDisks refuses to go on to the
-// next disk when its drive gains a namespace after the erase began.
-func TestEraseStopsWhenANamespaceAppearsBetweenDisks(t *testing.T) {
+// TestEraseStopsWhenANamespaceAppearsDuringTheErase fails the erase when a
+// planned drive gains a namespace after the erase began, which the check
+// once every disk's erase ended finds.
+func TestEraseStopsWhenANamespaceAppearsDuringTheErase(t *testing.T) {
 	l := newEraseLab(t)
 	drive := healthyDrive()
 	l.host.drives = map[string]*fakeDrive{controllerDev("nvme1n1"): drive}
@@ -103,8 +104,8 @@ func TestEraseStopsWhenANamespaceAppearsBetweenDisks(t *testing.T) {
 	if err := l.install(); RefusalCode(err) != CodeEraseNamespaces {
 		t.Fatalf("a namespace that appeared: %v", err)
 	}
-	if !l.untouched(l.second) || l.last().State != httpsboot.InstallerFailed || !l.last().Disks[0].Complete() {
-		t.Fatalf("the erase went on to the next disk: %+v", l.last())
+	if last := l.last(); last.State != httpsboot.InstallerFailed || last.Code != CodeEraseNamespaces {
+		t.Fatalf("the erase did not fail: %+v", last)
 	}
 }
 

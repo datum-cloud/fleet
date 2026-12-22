@@ -775,8 +775,9 @@ How it works and what it checks is in
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 
 **Off, the site's servers are not given out.** The site reports to the manager
-what its release wipe erases: NVMe drives, by overwrite or block erase, up to
-16 in one wipe. It reports this only with the setting on and its HTTPS boot
+what its release wipe erases: NVMe drives, by overwrite or block erase read
+back in full, or by block erase checked by Canary samples, up to 16 in one
+wipe, all erased at once. It reports this only with the setting on and its HTTPS boot
 settings in place, and reports nothing otherwise. Every release wipes its
 server, unless nothing could have run on it: capacity bound allocation-only.
 So the manager gives no Machine a server whose release would wipe it at a site
@@ -789,8 +790,8 @@ its Machine.
 manager plans each server's drives as its release would, and checks them
 against what the site reports, by the same check the site's wipe makes. A
 server with a SATA or SAS drive, a drive whose cleaning policy plans no
-method the site runs with a full read-back, a drive with no serial number or
-size, more than 16 drives, two drives that share a serial number, or a serial
+method the site runs with the check its rule names, a full read-back or
+Canary samples of a block erase, a drive with no serial number or size, more than 16 drives, two drives that share a serial number, or a serial
 number the installer cannot take, such as one with a space, reads
 `Available=False` with `DrivesNotErasable`.
 The message names the drive and why. Replace the drive, or change the cleaning
@@ -950,7 +951,12 @@ See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes
 drive in its plan is refused before anything is sent, and stays held. An
 overwrite reaches only the one namespace each drive exposes, not the blocks the
 drive has retired or keeps in reserve. A block erase reaches those too, and is
-used for a drive whose cleaning plan lists `BlockErase` first; see
+used for a drive whose cleaning plan lists `BlockErase` first. A block erase
+is read back in full, unless the drive's rule names `Canary` verification:
+then the installer marks sampled 1 MiB ranges before the erase and reads only
+those back, which takes minutes where a full read of a large drive takes
+hours. The drives of a server are erased at once. Neither has run on hardware
+yet; see
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 A drive with capacity outside that
 namespace, or with another namespace, is refused before anything is written,

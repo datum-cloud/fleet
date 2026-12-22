@@ -64,16 +64,28 @@ type EraseConfig struct {
 	TrustPEM     string        `json:"trustPEM"`
 }
 
-// EraseDisk is one planned disk, and how to erase it.
+// EraseDisk is one planned disk, and how to erase it and check the erase.
 type EraseDisk struct {
 	Serial    string `json:"serial"`
 	SizeBytes int64  `json:"sizeBytes"`
 	// Method is EraseOverwrite when empty: the installer writes a random
 	// pattern over every byte and reads it back. EraseBlockErase has the
 	// drive sanitize itself with a block erase, which also reaches the
-	// flash the host cannot address, and the installer then reads every
-	// byte back as the value the drive says an erased block holds.
+	// flash the host cannot address.
 	Method string `json:"method,omitempty"`
+	// Verify is EraseVerifyFull when empty: the installer reads every byte
+	// back, as the pattern it wrote or as the value the drive says an
+	// erased block holds. EraseVerifyCanary applies to a block erase only:
+	// before the sanitize the installer writes random markers to Samples
+	// ranges of CanaryRangeBytes, the first and last range of the disk
+	// among them, and after it reads exactly those ranges back as the
+	// erased value. An installer from before Verify existed decodes its
+	// config strictly, so it refuses a Canary disk rather than run it
+	// another way.
+	Verify string `json:"verify,omitempty"`
+	// Samples is how many ranges a Canary check samples. It is zero for a
+	// Full check.
+	Samples int32 `json:"samples,omitempty"`
 }
 
 // Erase methods an EraseDisk names.
@@ -82,22 +94,85 @@ const (
 	EraseBlockErase = "BlockErase"
 )
 
-// ErasedDisk is how far the erase of one planned disk has come. Method is
-// how the installer erases it, as its config named: EraseBlockErase, or
-// empty for an overwrite. For a block erase, WrittenBytes is how much of the
-// disk the drive's sanitize covered.
+// Erase checks an EraseDisk names.
+const (
+	EraseVerifyFull   = ""
+	EraseVerifyCanary = "Canary"
+)
+
+// Bounds of a Canary check. The sample bounds are those a CleaningPolicy
+// allows. CanaryRangeBytes is the size of each sampled range: the disk is
+// cut into ranges of that size from its first byte, the last one shorter
+// when the size is not a multiple of it, and the check samples whole
+// ranges. One MiB is a multiple of every logical block size a drive
+// reports, small enough that the largest check, 1024 ranges, writes and
+// reads 1 GiB per disk, and large enough that a marker spans many erase
+// units of the flash translation layer.
+const (
+	MinCanarySamples = 16
+	MaxCanarySamples = 1024
+	CanaryRangeBytes = 1 << 20
+)
+
+// CanaryRanges is how many ranges of CanaryRangeBytes a disk of size bytes
+// is cut into.
+func CanaryRanges(size int64) int64 {
+	if size <= 0 {
+		return 0
+	}
+	return (size + CanaryRangeBytes - 1) / CanaryRangeBytes
+}
+
+// CanaryRange returns the offset and length of range index of a disk of
+// size bytes.
+func CanaryRange(size, index int64) (int64, int64) {
+	offset := index * CanaryRangeBytes
+	return offset, min(int64(CanaryRangeBytes), size-offset)
+}
+
+// CanarySampleBytes is how many bytes a Canary check of samples ranges reads
+// back on a disk of size bytes: every sampled range is whole and the last
+// range of the disk is always sampled, so it is samples-1 full ranges and
+// the last range. It is zero for a disk that has fewer ranges than samples,
+// which no check can sample.
+func CanarySampleBytes(size int64, samples int32) int64 {
+	ranges := CanaryRanges(size)
+	if samples < 2 || ranges < int64(samples) {
+		return 0
+	}
+	_, last := CanaryRange(size, ranges-1)
+	return int64(samples-1)*CanaryRangeBytes + last
+}
+
+// ErasedDisk is how far the erase of one planned disk has come. Method,
+// Verify and Samples are how the installer erases and checks it, as its
+// config named. For a block erase, WrittenBytes is how much of the disk the
+// drive's sanitize covered. VerifiedBytes is how much was read back: of the
+// whole disk for a Full check, and of the sampled ranges for a Canary one.
 type ErasedDisk struct {
 	Serial        string `json:"serial"`
 	SizeBytes     int64  `json:"sizeBytes"`
 	Method        string `json:"method,omitempty"`
+	Verify        string `json:"verify,omitempty"`
+	Samples       int32  `json:"samples,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
 }
 
-// Complete reports whether every byte of the disk was overwritten and read
-// back.
+// VerifyBytes is how many bytes the disk's check reads back: all of them
+// for a Full check, and the sampled ranges for a Canary one.
+func (d ErasedDisk) VerifyBytes() int64 {
+	if d.Verify == EraseVerifyCanary {
+		return CanarySampleBytes(d.SizeBytes, d.Samples)
+	}
+	return d.SizeBytes
+}
+
+// Complete reports whether every byte of the disk was erased and the disk's
+// check read back all it reads: every byte for a Full check, every sampled
+// range for a Canary one.
 func (d ErasedDisk) Complete() bool {
-	return d.SizeBytes > 0 && d.WrittenBytes == d.SizeBytes && d.VerifiedBytes == d.SizeBytes
+	return d.SizeBytes > 0 && d.WrittenBytes == d.SizeBytes && d.VerifyBytes() > 0 && d.VerifiedBytes == d.VerifyBytes()
 }
 
 // ErasePost is the body the installer posts to an erase window's status URL.
@@ -137,6 +212,23 @@ func (d EraseDisk) validate() error {
 		return errors.New("httpsboot: an erased disk has no size")
 	case d.Method != EraseOverwrite && d.Method != EraseBlockErase:
 		return fmt.Errorf("httpsboot: erase method %q is not %s or empty", d.Method, EraseBlockErase)
+	}
+	switch d.Verify {
+	case EraseVerifyFull:
+		if d.Samples != 0 {
+			return errors.New("httpsboot: samples apply only to a Canary check")
+		}
+	case EraseVerifyCanary:
+		switch {
+		case d.Method != EraseBlockErase:
+			return errors.New("httpsboot: a Canary check applies only to a block erase")
+		case d.Samples < MinCanarySamples || d.Samples > MaxCanarySamples:
+			return fmt.Errorf("httpsboot: a Canary check takes %d to %d samples", MinCanarySamples, MaxCanarySamples)
+		case CanaryRanges(d.SizeBytes) < int64(d.Samples):
+			return fmt.Errorf("httpsboot: a disk of %d bytes has fewer than %d ranges of %d bytes to sample", d.SizeBytes, d.Samples, CanaryRangeBytes)
+		}
+	default:
+		return fmt.Errorf("httpsboot: erase check %q is not %s or empty", d.Verify, EraseVerifyCanary)
 	}
 	return nil
 }
@@ -272,16 +364,18 @@ func (p ErasePost) Validate() error {
 	}
 	planned := make([]EraseDisk, 0, len(p.Disks))
 	for _, disk := range p.Disks {
-		planned = append(planned, EraseDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Method: disk.Method})
+		planned = append(planned, EraseDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Method: disk.Method, Verify: disk.Verify, Samples: disk.Samples})
 		switch {
 		case disk.WrittenBytes < 0 || disk.WrittenBytes > disk.SizeBytes || disk.VerifiedBytes < 0 || disk.VerifiedBytes > disk.WrittenBytes:
 			return errors.New("httpsboot: an erased disk verified more than it wrote, or wrote more than its size")
+		case disk.VerifiedBytes > disk.VerifyBytes():
+			return errors.New("httpsboot: an erased disk verified more than its check reads")
 		case disk.VerifiedBytes > 0 && disk.WrittenBytes != disk.SizeBytes:
 			return errors.New("httpsboot: an erased disk is read back only once all of it is written")
 		case p.State == EraseReady && disk.WrittenBytes != 0:
 			return errors.New("httpsboot: a ready erase has written nothing")
 		case p.State == EraseDone && !disk.Complete():
-			return errors.New("httpsboot: a finished erase wrote and read back every byte of every disk")
+			return errors.New("httpsboot: a finished erase erased every byte of every disk and read back all its check reads")
 		}
 	}
 	if len(planned) == 0 {
@@ -310,7 +404,7 @@ func NewEraseRun() (string, error) {
 
 func sameEraseDisks(a, b []ErasedDisk) bool {
 	return slices.EqualFunc(a, b, func(a, b ErasedDisk) bool {
-		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Method == b.Method
+		return a.Serial == b.Serial && a.SizeBytes == b.SizeBytes && a.Method == b.Method && a.Verify == b.Verify && a.Samples == b.Samples
 	})
 }
 
@@ -348,7 +442,7 @@ func decideEraseStatus(found *Window, body []byte, readErr error, now time.Time)
 	case final:
 		return conflict("the erase's state is final")
 	case erase.State != "" && len(post.Disks) > 0 && (!sameEraseDisks(erase.Disks, post.Disks) || !eraseAdvances(erase.Disks, post.Disks)):
-		return conflict("the erase names other disks or methods than it was ready for, or lost progress")
+		return conflict("the erase names other disks, methods or checks than it was ready for, or lost progress")
 	case post.State == EraseReady && erase.State == EraseRunning:
 		return conflict("the erase is already running")
 	case post.State == EraseReady && erase.State == EraseReady && erase.AuthorizedAt == nil:

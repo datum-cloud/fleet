@@ -1093,11 +1093,11 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 | `erase-namespaces-hidden` | A planned drive has a namespace the erase does not cover: allocated and not attached, or attached with no disk the server shows | As above |
 | `erase-drive-unreadable` | The installer could not read a planned drive's namespaces and capacity from its controller | As above |
 | `erase-sanitize-unsupported` | A drive planned for a block erase does not support one | As above |
-| `erase-sanitize-unverifiable` | A drive planned for a block erase does not say what its erased blocks read as, so a read back could not prove the erase | As above |
+| `erase-sanitize-unverifiable` | A drive planned for a block erase does not say what its erased blocks read as, so a read back could not prove the erase, or a drive planned for a Canary check has fewer 1 MiB ranges than samples | As above |
 | `erase-sanitize-failed` | The drive refused or failed its block erase, or its sanitize status could not be read. A failed sanitize leaves the drive refusing reads and writes until another sanitize succeeds | Perhaps |
 | `erase-not-authorized` | The site did not let the installer write | No |
 | `erase-failed` | A disk could not be written, flushed or read | Yes |
-| `erase-readback-mismatch` | A disk did not read back what was written. Replace it | Yes |
+| `erase-readback-mismatch` | A disk did not read back what was written, a block erased disk read back a byte that is not the erased value, a Canary marker survived the block erase, or a Canary marker did not read back before it. Replace the drive | Yes |
 | `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
 | `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
 | `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
@@ -2388,6 +2388,39 @@ erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
   fails with no drive erased. Create it again once the endpoint has rolled.
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe may block erase a drive, and the earlier manager refuses its evidence.
+
+### Rolling onto the build that checks block erases by Canary samples
+
+This build erases a release wipe's drives at once, and checks a block erase
+by Canary samples when the drive's cleaning rule names `Canary`
+verification. A rule that names `Full` is erased and read back as before.
+
+- **Apply the `BootWindow` CRD first,** then roll the manager, the boot
+  endpoint and the sites. An old CRD drops a disk's `verify` and `samples`.
+  A site then refuses the ready post that lacks them before any drive is
+  written, and a finished Canary erase is refused by the old CRD's rule that
+  every byte was read back, so the wipe fails and the server stays held.
+- **Roll the manager before the sites.** A manager from this build sets
+  `wipeEvidenceCanary: accepted` in a release wipe's admitted snapshot, and a
+  site from this build plans a Canary check only under it. A wipe an earlier
+  manager admitted for a Canary drive is refused before anything is sent.
+  An earlier manager also refuses Canary evidence, and its bind refuses a
+  Canary drive at any site.
+- **A site from an earlier build reports no Canary method,** so a manager
+  from this build refuses at the bind, with `DrivesNotErasable`, a server
+  with a drive whose rule names `Canary`, and sends that site no Canary plan.
+  A manager from an earlier build ignores the `canaryMethods` a site from
+  this build reports on its report handoff. The interim HTTP site API's
+  `/v1/release-wipe` read is strict, so an earlier manager on that path
+  fails the read, and every wipe at that site stops until the manager rolls.
+- **An endpoint or installer from an earlier build refuses a Canary disk.**
+  Both decode the erase config strictly. An earlier endpoint refuses the
+  site's open of the window, and an earlier installer stops before it posts
+  anything, so the site hears nothing and fails the wipe. No drive is
+  written. Create the wipe again once they have rolled.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe may check a drive by Canary samples, and the earlier manager refuses
+  its evidence.
 
 ### Rolling onto the build that records a wipe's boot root
 

@@ -518,7 +518,8 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 		t.Fatal(err)
 	}
 	same(t, "an erase window", w, erase)
-	planned := []httpsboot.ErasedDisk{{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 42}, {Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 42, Method: httpsboot.EraseBlockErase}}
+	planned := []httpsboot.ErasedDisk{{Serial: "SERIAL-EXAMPLE-2", SizeBytes: 1 << 42}, {Serial: "SERIAL-EXAMPLE-3", SizeBytes: 1 << 42, Method: httpsboot.EraseBlockErase},
+		{Serial: "SERIAL-EXAMPLE-4", SizeBytes: 1<<42 + 4096, Method: httpsboot.EraseBlockErase, Verify: httpsboot.EraseVerifyCanary, Samples: 64}}
 	*w.Erase = httpsboot.EraseStatus{Run: "0011223344556677", State: httpsboot.EraseReady, Disks: slices.Clone(planned), LastStatusAt: stamp(Now.Add(time.Minute))}
 	w = update(w)
 	w.Erase.AuthorizedAt = stamp(Now.Add(2 * time.Minute))
@@ -527,7 +528,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 	w.Erase.State, w.Erase.Disks, w.Erase.LastStatusAt = httpsboot.EraseRunning, slices.Clone(planned), stamp(Now.Add(3*time.Minute))
 	w = update(w)
 	for index := range planned {
-		planned[index].WrittenBytes, planned[index].VerifiedBytes = planned[index].SizeBytes, planned[index].SizeBytes
+		planned[index].WrittenBytes, planned[index].VerifiedBytes = planned[index].SizeBytes, planned[index].VerifyBytes()
 	}
 	w.Erase.State, w.Erase.Disks, w.Erase.LastStatusAt = httpsboot.EraseDone, slices.Clone(planned), stamp(Now.Add(90*time.Hour))
 	update(w)

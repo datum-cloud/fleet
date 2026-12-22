@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
@@ -27,15 +28,45 @@ const (
 	erasePostWithin = 15 * time.Second
 )
 
+// eraseRun is one start of the installer in an erase window. The planned
+// disks are erased at once, one goroutine each, so its progress and the
+// times of its posts are shared between them.
 type eraseRun struct {
-	in       *Installer
-	client   *http.Client
-	config   httpsboot.EraseConfig
-	run      string
-	stopAt   time.Time
+	in     *Installer
+	client *http.Client
+	config httpsboot.EraseConfig
+	run    string
+	stopAt time.Time
+
+	// lease serializes the lease check and the progress post it makes, so
+	// the disks' erases post one at a time and each one goes on only once
+	// it has seen what the endpoint last accepted.
+	lease sync.Mutex
+	// mu guards accepted, posted and disks.
+	mu       sync.Mutex
 	accepted time.Time
 	posted   time.Time
 	disks    []httpsboot.ErasedDisk
+}
+
+// progress changes the progress of one disk.
+func (e *eraseRun) progress(index int, change func(*httpsboot.ErasedDisk)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	change(&e.disks[index])
+}
+
+// reported is a copy of every disk's progress.
+func (e *eraseRun) reported() []httpsboot.ErasedDisk {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.disks)
+}
+
+func (e *eraseRun) postTimes() (accepted, posted time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.accepted, e.posted
 }
 
 func (in *Installer) runErase(ctx context.Context, client *http.Client, configURL string, body []byte, asked time.Time) error {
@@ -56,55 +87,57 @@ func (in *Installer) runErase(ctx context.Context, client *http.Client, configUR
 		code := RefusalCode(err)
 		in.logf("operation %s: erase failed %s: %v", config.Operation, code, err)
 		if code != CodeEraseRevoked {
-			if postErr := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.InstallerFailed, Code: code, Disks: e.disks}); postErr != nil {
+			if postErr := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.InstallerFailed, Code: code, Disks: e.reported()}); postErr != nil {
 				in.logf("post failed erase: %v", postErr)
 			}
 		}
 		return err
 	}
-	if err := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseDone, Disks: e.disks}); err != nil {
+	if err := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseDone, Disks: e.reported()}); err != nil {
 		return refuse(CodeWrittenUnreachable, err)
 	}
 	in.logf("operation %s: erased; powering off", config.Operation)
 	return in.Host.PowerOff()
 }
 
+// erase checks the planned disks, waits for the site's authorization, checks
+// them again, and then erases every one at once. It checks the disks a last
+// time once every erase ended. The first erase to fail stops the others, and
+// its refusal is the erase's.
 func (e *eraseRun) erase(ctx context.Context) error {
 	in := e.in
 	if err := sameRoot(in.BootRoot, e.config.TrustPEM); err != nil {
 		return refuse(CodeTrustMismatch, err)
 	}
-	checked, err := e.plannedDisks(ctx)
+	checked, _, err := e.plannedDisks(ctx)
 	if err != nil {
 		return err
 	}
+	disks := make([]httpsboot.ErasedDisk, 0, len(checked))
 	for index, named := range checked {
-		e.disks = append(e.disks, httpsboot.ErasedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Method: e.config.Disks[index].Method})
+		planned := e.config.Disks[index]
+		disks = append(disks, httpsboot.ErasedDisk{Serial: named.Serial, SizeBytes: named.SizeBytes, Method: planned.Method, Verify: planned.Verify, Samples: planned.Samples})
 	}
+	e.mu.Lock()
+	e.disks = disks
+	e.mu.Unlock()
 	if err := e.awaitAuthorization(ctx); err != nil {
 		return err
 	}
-	for index, named := range checked {
-		again, err := e.plannedDisks(ctx)
-		if err != nil {
-			return err
-		}
-		if !slices.Equal(again, checked) {
-			return refuse(CodeWipeDiskChanged, fmt.Errorf("the disks changed from %+v to %+v before disk %s was erased", checked, again, named.Serial))
-		}
-		if err := e.within(ctx, 0); err != nil {
-			return err
-		}
-		wipe := e.eraseDisk
-		if e.config.Disks[index].Method == httpsboot.EraseBlockErase {
-			wipe = e.blockErase
-		}
-		if err := wipe(ctx, index, named); err != nil {
-			return err
-		}
-		in.logf("erased and read back %s, serial %s, %d bytes", named.Path(), named.Serial, named.SizeBytes)
+	again, drives, err := e.plannedDisks(ctx)
+	if err != nil {
+		return err
 	}
-	after, err := e.plannedDisks(ctx)
+	if !slices.Equal(again, checked) {
+		return refuse(CodeWipeDiskChanged, fmt.Errorf("the disks changed from %+v to %+v before the erase", checked, again))
+	}
+	if err := e.within(ctx, 0); err != nil {
+		return err
+	}
+	if err := e.eraseAll(ctx, checked, drives); err != nil {
+		return err
+	}
+	after, _, err := e.plannedDisks(ctx)
 	if err != nil {
 		return err
 	}
@@ -114,42 +147,77 @@ func (e *eraseRun) erase(ctx context.Context) error {
 	return nil
 }
 
-func (e *eraseRun) plannedDisks(ctx context.Context) ([]disk, error) {
+// eraseAll erases every checked disk in its own goroutine and returns once
+// all of them ended. The first refusal cancels the others and is returned;
+// what they report after it is only their stop.
+func (e *eraseRun) eraseAll(ctx context.Context, checked []disk, drives []blockErasable) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wait  sync.WaitGroup
+		once  sync.Once
+		first error
+	)
+	for index, named := range checked {
+		wipe := e.eraseDisk
+		if e.config.Disks[index].Method == httpsboot.EraseBlockErase {
+			wipe = e.blockErase
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if err := wipe(ctx, index, named, drives[index]); err != nil {
+				once.Do(func() { first = err; cancel() })
+				return
+			}
+			e.in.logf("erased and checked %s, serial %s, %d bytes", named.Path(), named.Serial, named.SizeBytes)
+		}()
+	}
+	wait.Wait()
+	return first
+}
+
+// plannedDisks checks that this server is the planned one and holds the
+// planned disks and no other, and returns each with, for a block erase, what
+// its drive answered.
+func (e *eraseRun) plannedDisks(ctx context.Context) ([]disk, []blockErasable, error) {
 	in := e.in
 	uuid, err := systemUUID(in.Sys)
 	if err != nil {
-		return nil, refuse(CodeSystemUUID, err)
+		return nil, nil, refuse(CodeSystemUUID, err)
 	}
 	if uuid != e.config.SystemUUID {
-		return nil, refuse(CodeWrongServer, fmt.Errorf("this server is %s, not %s", uuid, e.config.SystemUUID))
+		return nil, nil, refuse(CodeWrongServer, fmt.Errorf("this server is %s, not %s", uuid, e.config.SystemUUID))
 	}
 	planned := map[string]int64{}
 	for _, wanted := range e.config.Disks {
 		planned[wanted.Serial] = wanted.SizeBytes
 	}
 	if err := onlyPlanned(in.Sys, planned); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	found := make([]disk, 0, len(e.config.Disks))
+	drives := make([]blockErasable, 0, len(e.config.Disks))
 	for _, wanted := range e.config.Disks {
 		named, err := in.wipeDisk(ctx, wanted.Serial, disk{})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if named.SizeBytes != wanted.SizeBytes {
-			return nil, refuse(CodeEraseDiskSize, fmt.Errorf("disk %s holds %d bytes; the plan says %d", wanted.Serial, named.SizeBytes, wanted.SizeBytes))
+			return nil, nil, refuse(CodeEraseDiskSize, fmt.Errorf("disk %s holds %d bytes; the plan says %d", wanted.Serial, named.SizeBytes, wanted.SizeBytes))
 		}
 		if err := in.checkWholeDrive(named); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		var drive blockErasable
 		if wanted.Method == httpsboot.EraseBlockErase {
-			if _, err := in.checkBlockErase(named); err != nil {
-				return nil, err
+			if drive, err = in.checkBlockErase(named); err != nil {
+				return nil, nil, err
 			}
 		}
-		found = append(found, named)
+		found, drives = append(found, named), append(drives, drive)
 	}
-	return found, nil
+	return found, drives, nil
 }
 
 var virtualBlock = regexp.MustCompile(`^(loop|ram|zram|dm-|md|nbd|sr|fd)[0-9]`)
@@ -201,10 +269,12 @@ func (e *eraseRun) awaitAuthorization(ctx context.Context) error {
 	until := e.in.now().Add(httpsboot.EraseSilence)
 	for {
 		sent := e.in.now()
-		code, err := e.send(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseReady, Disks: e.disks})
+		code, err := e.send(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseReady, Disks: e.reported()})
 		switch {
 		case err == nil && code == http.StatusNoContent:
+			e.mu.Lock()
 			e.accepted, e.posted = sent, time.Time{}
+			e.mu.Unlock()
 			return nil
 		case err == nil && code != http.StatusAccepted && refusedForGood(code):
 			return refuse(CodeEraseRevoked, fmt.Errorf("the endpoint answered %d before the erase was authorized", code))
@@ -232,13 +302,19 @@ func (e *eraseRun) send(ctx context.Context, post httpsboot.ErasePost) (int, err
 	return postOnce(ctx, e.client, e.config.Status.URL, body, erasePostWithin)
 }
 
+// post sends the progress of every disk. Only within calls it, holding the
+// lease, so posts never overlap.
 func (e *eraseRun) post(ctx context.Context) error {
 	sent := e.in.now()
-	code, err := e.send(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseRunning, Disks: slices.Clone(e.disks)})
+	code, err := e.send(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseRunning, Disks: e.reported()})
+	e.mu.Lock()
 	e.posted = sent
+	if err == nil && code == http.StatusNoContent {
+		e.accepted = sent
+	}
+	e.mu.Unlock()
 	switch {
 	case err == nil && code == http.StatusNoContent:
-		e.accepted = sent
 	case err == nil && refusedForGood(code):
 		return refuse(CodeEraseRevoked, fmt.Errorf("the endpoint answered %d, so this erase no longer holds the server", code))
 	case err != nil:
@@ -253,7 +329,15 @@ func (e *eraseRun) mayContinue(ctx context.Context) error {
 	return e.within(ctx, httpsboot.EraseLease)
 }
 
+// within returns once the erase may go on: before its time limit, and
+// within lease of the endpoint's last accepted post, posting the progress
+// when a heartbeat is due. A zero lease posts and waits for that post to be
+// accepted. The disks' erases call it at once; the lease mutex lets one of
+// them post or wait at a time, and each that follows sees the post the one
+// before it made.
 func (e *eraseRun) within(ctx context.Context, lease time.Duration) error {
+	e.lease.Lock()
+	defer e.lease.Unlock()
 	asked := e.in.now()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -263,11 +347,12 @@ func (e *eraseRun) within(ctx context.Context, lease time.Duration) error {
 		if !now.Before(e.stopAt) {
 			return refuse(CodeEraseLimit, errors.New("the erase reached its time limit"))
 		}
-		silent := now.Sub(e.accepted)
+		accepted, posted := e.postTimes()
+		silent := now.Sub(accepted)
 		if silent >= httpsboot.EraseSilence {
 			return refuse(CodeEraseSilent, fmt.Errorf("the endpoint accepted no post for %s", httpsboot.EraseSilence))
 		}
-		due := lease == 0 || (silent >= httpsboot.EraseHeartbeat && now.Sub(e.posted) >= erasePoll)
+		due := lease == 0 || (silent >= httpsboot.EraseHeartbeat && now.Sub(posted) >= erasePoll)
 		if silent < lease && !due {
 			return nil
 		}
@@ -275,7 +360,8 @@ func (e *eraseRun) within(ctx context.Context, lease time.Duration) error {
 			if err := e.post(ctx); err != nil {
 				return err
 			}
-			if (lease == 0 && !e.accepted.Before(asked)) || e.in.now().Sub(e.accepted) < lease {
+			accepted, _ = e.postTimes()
+			if (lease == 0 && !accepted.Before(asked)) || e.in.now().Sub(accepted) < lease {
 				return nil
 			}
 		}
@@ -303,8 +389,10 @@ func (p erasePattern) fill(buffer []byte, offset int64) {
 	cipher.NewCTR(p.block, counter[:]).XORKeyStream(buffer, buffer)
 }
 
-func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk) (err error) {
-	in, progress := e.in, &e.disks[index]
+// eraseDisk overwrites every byte of the disk with a random pattern and
+// reads every byte back.
+func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk, _ blockErasable) (err error) {
+	in := e.in
 	pattern, err := newErasePattern()
 	if err != nil {
 		return refuse(CodeEraseFailed, err)
@@ -329,7 +417,7 @@ func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk) (err er
 			return refuse(CodeEraseFailed, fmt.Errorf("write disk %s at %d: %d of %d bytes: %v", named.Serial, offset, n, len(chunk), err))
 		}
 		offset += int64(len(chunk))
-		progress.WrittenBytes = min(offset, named.SizeBytes-1)
+		e.progress(index, func(d *httpsboot.ErasedDisk) { d.WrittenBytes = min(offset, named.SizeBytes-1) })
 	}
 	if err := device.Sync(); err != nil {
 		return refuse(CodeEraseFailed, err)
@@ -337,7 +425,7 @@ func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk) (err er
 	if err := device.FlushBuffers(); err != nil {
 		return refuse(CodeEraseFailed, err)
 	}
-	progress.WrittenBytes = named.SizeBytes
+	e.progress(index, func(d *httpsboot.ErasedDisk) { d.WrittenBytes = named.SizeBytes })
 	for offset := int64(0); offset < named.SizeBytes; {
 		if err := e.mayContinue(ctx); err != nil {
 			return err
@@ -351,7 +439,7 @@ func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk) (err er
 			return refuse(CodeEraseReadback, fmt.Errorf("disk %s does not read back what was written at %d", named.Serial, offset))
 		}
 		offset += size
-		progress.VerifiedBytes = offset
+		e.progress(index, func(d *httpsboot.ErasedDisk) { d.VerifiedBytes = offset })
 	}
 	if err := device.RereadPartitions(); err != nil {
 		in.logf("reread the partitions of %s: %v", named.Path(), err)

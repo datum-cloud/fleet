@@ -63,7 +63,9 @@ const (
 	// VerifyFull reads every block back and compares it with the pattern.
 	VerifyFull VerifyMode = "Full"
 	// VerifyCanary writes random markers to sampled ranges before the erase
-	// and requires that none remain after it.
+	// and requires that none remain after it: every byte of each sampled
+	// range must read back as the value the drive says an erased block
+	// holds. Sites run it only for BlockErase.
 	VerifyCanary VerifyMode = "Canary"
 )
 
@@ -193,7 +195,19 @@ func (in *DeviceWipeSpec) OverwriteDrives() ([]string, bool) {
 // returns false for a drive that is Missing or Uncovered, or whose plan holds
 // none of them.
 func (d PlannedDrive) FullMethod(runs ...CleaningMethod) (CleaningMethod, bool) {
-	if d.State != "" || d.Verify == nil || d.Verify.Mode != VerifyFull {
+	return d.methodVerifiedBy(VerifyFull, runs)
+}
+
+// CanaryMethod returns the first of the drive's planned methods, in the
+// rule's order, that is one of runs and is checked with Canary verification.
+// It returns false for a drive that is Missing or Uncovered, whose plan is
+// not checked by Canary verification, or whose plan holds none of them.
+func (d PlannedDrive) CanaryMethod(runs ...CleaningMethod) (CleaningMethod, bool) {
+	return d.methodVerifiedBy(VerifyCanary, runs)
+}
+
+func (d PlannedDrive) methodVerifiedBy(mode VerifyMode, runs []CleaningMethod) (CleaningMethod, bool) {
+	if d.State != "" || d.Verify == nil || d.Verify.Mode != mode {
 		return "", false
 	}
 	for _, m := range d.Methods {

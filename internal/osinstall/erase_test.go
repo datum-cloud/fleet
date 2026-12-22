@@ -8,6 +8,9 @@ import (
 	"io/fs"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -18,10 +21,28 @@ import (
 type eraseLab struct {
 	*fixture
 	first, second *memTarget
-	clock         time.Time
-	posts         []httpsboot.ErasePost
-	readyFor      int
-	answer        func(post httpsboot.ErasePost) int
+	// mu guards clock, which the disks' erases read and the tests' hooks
+	// move at once.
+	mu       sync.Mutex
+	clock    time.Time
+	posts    []httpsboot.ErasePost
+	readyFor int
+	answer   func(post httpsboot.ErasePost) int
+}
+
+func (l *eraseLab) now() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.clock
+}
+
+// advance moves the clock on by d and returns the time before.
+func (l *eraseLab) advance(d time.Duration) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	before := l.clock
+	l.clock = l.clock.Add(d)
+	return before
 }
 
 const eraseDiskBytes = 10<<20 + 4096
@@ -72,8 +93,8 @@ func (l *eraseLab) serve(w http.ResponseWriter, body []byte) {
 
 func (l *eraseLab) install() error {
 	in := l.installer()
-	in.Now = func() time.Time { return l.clock }
-	in.Sleep = func(_ context.Context, d time.Duration) error { l.clock = l.clock.Add(d); return nil }
+	in.Now = l.now
+	in.Sleep = func(_ context.Context, d time.Duration) error { l.advance(d); return nil }
 	return in.Install(context.Background(), l.cmdline())
 }
 
@@ -86,7 +107,7 @@ func (l *eraseLab) last() httpsboot.ErasePost { return l.posts[len(l.posts)-1] }
 func TestEraseOverwritesAndReadsBackEveryPlannedDisk(t *testing.T) {
 	l := newEraseLab(t)
 	for _, target := range []*memTarget{l.first, l.second} {
-		target.onWrite = func(int64) { l.clock = l.clock.Add(20 * time.Second) }
+		target.onWrite = func(int64) { l.advance(20 * time.Second) }
 	}
 	if err := l.install(); err != nil {
 		t.Fatalf("erase: %v\n%s", err, l.log.String())
@@ -221,8 +242,10 @@ func TestEraseReportsNoDiskThatDoesNotReadBack(t *testing.T) {
 			if err := l.install(); RefusalCode(err) != test.code || !MayHaveWritten(test.code) {
 				t.Fatalf("erase: %v; want %s", err, test.code)
 			}
+			// The first disk's erase runs at the same time and stops
+			// with the failure, wherever it had come to.
 			last := l.last()
-			if last.State != httpsboot.InstallerFailed || last.Code != test.code || !last.Disks[0].Complete() || last.Disks[1].Complete() {
+			if last.State != httpsboot.InstallerFailed || last.Code != test.code || last.Disks[1].Complete() {
 				t.Fatalf("last post %+v", last)
 			}
 			if l.host.poweroff != 0 {
@@ -232,12 +255,20 @@ func TestEraseReportsNoDiskThatDoesNotReadBack(t *testing.T) {
 	}
 }
 
+// TestEraseStopsWhenTheEndpointRefusesIt stops every disk's erase once the
+// endpoint refuses a progress post: each disk takes at most the one write it
+// had already begun.
 func TestEraseStopsWhenTheEndpointRefusesIt(t *testing.T) {
 	for _, code := range []int{http.StatusConflict, http.StatusNotFound} {
 		l := newEraseLab(t)
-		l.first.onWrite = func(int64) { l.clock = l.clock.Add(30 * time.Second) }
+		l.first.onWrite = func(int64) { l.advance(30 * time.Second) }
+		l.second.onWrite = l.first.onWrite
+		refusedAt := []int{-1, -1}
 		l.answer = func(post httpsboot.ErasePost) int {
 			if post.State == httpsboot.EraseRunning && post.Disks[0].WrittenBytes > 0 {
+				if refusedAt[0] < 0 {
+					refusedAt = []int{l.first.writeCount(), l.second.writeCount()}
+				}
 				return code
 			}
 			return 0
@@ -245,46 +276,60 @@ func TestEraseStopsWhenTheEndpointRefusesIt(t *testing.T) {
 		if err := l.install(); RefusalCode(err) != CodeEraseRevoked {
 			t.Fatalf("%d: %v", code, err)
 		}
-		if !l.untouched(l.second) || l.first.writes > 3 || l.last().State != httpsboot.EraseRunning {
-			t.Fatalf("%d: the erase went on after the refusal: %d writes, last post %+v", code, l.first.writes, l.last())
+		if refusedAt[0] < 0 || l.first.writes > refusedAt[0]+1 || l.second.writes > refusedAt[1]+1 || l.last().State != httpsboot.EraseRunning {
+			t.Fatalf("%d: the erase went on after the refusal: %d and %d writes after %v, last post %+v", code, l.first.writes, l.second.writes, refusedAt, l.last())
+		}
+		if l.last().Disks[0].Complete() || l.last().Disks[1].Complete() {
+			t.Fatalf("%d: a disk finished after the refusal: %+v", code, l.last())
 		}
 	}
 }
 
 func TestErasePausesWhileTheEndpointIsSilentAndGoesOnAfter(t *testing.T) {
 	l := newEraseLab(t)
-	var silentFrom, accepted time.Time
-	late := 0
-	l.first.onWrite = func(int64) {
-		if l.clock.Sub(accepted) >= httpsboot.EraseLease {
+	var (
+		mu                   sync.Mutex
+		silentFrom, accepted time.Time
+		late                 int
+	)
+	write := func(int64) {
+		mu.Lock()
+		if l.now().Sub(accepted) >= httpsboot.EraseLease {
 			late++
 		}
-		l.clock = l.clock.Add(3 * time.Minute)
+		mu.Unlock()
+		l.advance(3 * time.Minute)
 	}
+	l.first.onWrite, l.second.onWrite = write, write
 	l.answer = func(post httpsboot.ErasePost) int {
+		mu.Lock()
+		defer mu.Unlock()
 		if post.State == httpsboot.EraseRunning && post.Disks[0].WrittenBytes > 0 && silentFrom.IsZero() {
-			silentFrom = l.clock
+			silentFrom = l.now()
 		}
-		if !silentFrom.IsZero() && l.clock.Sub(silentFrom) < 20*time.Minute {
+		if !silentFrom.IsZero() && l.now().Sub(silentFrom) < 20*time.Minute {
 			return http.StatusServiceUnavailable
 		}
-		accepted = l.clock
+		accepted = l.now()
 		return 0
 	}
 	if err := l.install(); err != nil {
 		t.Fatalf("erase after a lost connection: %v\n%s", err, l.log.String())
 	}
-	if silentFrom.IsZero() || late != 0 {
+	// A write that began within the lease may end after it, so each disk
+	// may take the one write it had begun.
+	if silentFrom.IsZero() || late > 2 {
 		t.Fatalf("the erase wrote %d times after its lease ran out", late)
 	}
-	if l.clock.Sub(silentFrom) < 20*time.Minute || !l.last().Disks[1].Complete() {
+	if l.now().Sub(silentFrom) < 20*time.Minute || !l.last().Disks[0].Complete() || !l.last().Disks[1].Complete() {
 		t.Fatalf("the erase did not wait for the endpoint: %+v", l.last())
 	}
 }
 
 func TestEraseGivesUpOnASilentEndpointAndAtItsTimeLimit(t *testing.T) {
 	l := newEraseLab(t)
-	l.first.onWrite = func(int64) { l.clock = l.clock.Add(61 * time.Second) }
+	l.first.onWrite = func(int64) { l.advance(3 * time.Minute) }
+	l.second.onWrite = l.first.onWrite
 	l.answer = func(post httpsboot.ErasePost) int {
 		if post.State == httpsboot.EraseRunning && post.Disks[0].WrittenBytes > 0 || post.State == httpsboot.InstallerFailed {
 			return http.StatusBadGateway
@@ -294,17 +339,17 @@ func TestEraseGivesUpOnASilentEndpointAndAtItsTimeLimit(t *testing.T) {
 	if err := l.install(); RefusalCode(err) != CodeEraseSilent {
 		t.Fatalf("a silent endpoint: %v", err)
 	}
-	if !l.untouched(l.second) {
-		t.Fatal("the second disk was written after the endpoint went silent")
+	if l.first.writes > 2 || l.second.writes > 2 || l.last().Disks[0].Complete() || l.last().Disks[1].Complete() {
+		t.Fatalf("the disks were written after the endpoint went silent: %d and %d writes, last post %+v", l.first.writes, l.second.writes, l.last())
 	}
 
 	l = newEraseLab(t)
-	l.first.onWrite = func(int64) { l.clock = l.clock.Add(25 * time.Minute) }
+	l.first.onWrite = func(int64) { l.advance(25 * time.Minute) }
 	if err := l.install(); RefusalCode(err) != CodeEraseLimit {
 		t.Fatalf("past the time limit: %v", err)
 	}
-	if !l.untouched(l.second) || l.last().Code != CodeEraseLimit {
-		t.Fatalf("the erase went on past its time limit: %+v", l.last())
+	if last := l.last(); last.Code != CodeEraseLimit || last.Disks[0].Complete() || l.first.writes != 3 {
+		t.Fatalf("the erase went on past its time limit: %+v", last)
 	}
 }
 
@@ -316,9 +361,10 @@ func TestEraseCountsItsTimeFromWhenItAskedForTheConfig(t *testing.T) {
 	l.clock = time.Date(2003, 1, 1, 0, 0, 0, 0, time.UTC)
 	l.refusedConfigs = 1
 	var asked, wrote time.Time
-	l.onConfig = func() { asked, l.clock = l.clock, l.clock.Add(answerTakes) }
-	l.first.onWrite = func(int64) { wrote, l.clock = l.clock, l.clock.Add(writeTakes) }
-	l.second.onWrite = l.first.onWrite
+	l.onConfig = func() { asked = l.advance(answerTakes) }
+	// Only the first disk's writes take time, so the clock shows how long
+	// one disk's erase ran.
+	l.first.onWrite = func(int64) { wrote = l.advance(writeTakes) }
 	l.plan(httpsboot.EraseDisk{Serial: targetSerial, SizeBytes: eraseDiskBytes}, httpsboot.EraseDisk{Serial: otherSerial, SizeBytes: eraseDiskBytes})
 	var config httpsboot.EraseConfig
 	if err := json.Unmarshal(l.rawConfig, &config); err != nil {
@@ -334,32 +380,111 @@ func TestEraseCountsItsTimeFromWhenItAskedForTheConfig(t *testing.T) {
 	}
 }
 
-func TestEraseStopsWhenTheServersDisksChange(t *testing.T) {
-	l := newEraseLab(t)
-	l.first.onWrite = func(offset int64) {
-		if offset > 0 {
-			nvme(l.sys, "nvme2n1", "S5XXNA0R777777", eraseDiskBytes/512, 512)
-		}
-	}
-	if err := l.install(); RefusalCode(err) != CodeEraseUnplanned {
-		t.Fatalf("a disk that appeared: %v", err)
-	}
-	if !l.untouched(l.second) || l.last().State != httpsboot.InstallerFailed {
-		t.Fatalf("the erase went on to the next disk: %+v", l.last())
+// TestEraseRefusesWhenTheServersDisksChangeDuringTheErase checks the disks
+// once every erase ended, whichever disk's erase was running when another
+// disk appeared, and fails the erase.
+func TestEraseRefusesWhenTheServersDisksChangeDuringTheErase(t *testing.T) {
+	for name, during := range map[string]func(*eraseLab) **memTarget{
+		"during the first disk":  func(l *eraseLab) **memTarget { return &l.first },
+		"during the second disk": func(l *eraseLab) **memTarget { return &l.second },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newEraseLab(t)
+			(*during(l)).onWrite = func(offset int64) {
+				if offset > 0 {
+					nvme(l.sys, "nvme2n1", "S5XXNA0R777777", eraseDiskBytes/512, 512)
+				}
+			}
+			if err := l.install(); RefusalCode(err) != CodeEraseUnplanned {
+				t.Fatalf("a disk that appeared: %v", err)
+			}
+			if last := l.last(); last.State != httpsboot.InstallerFailed || last.Code != CodeEraseUnplanned {
+				t.Fatalf("last post %+v", last)
+			}
+			if l.host.poweroff != 0 {
+				t.Fatal("an erase whose disks changed powered the server off")
+			}
+		})
 	}
 }
 
-func TestEraseReportsNothingErasedWhenADiskAppearsDuringTheLastOne(t *testing.T) {
+// TestEraseRefusesADiskThatChangedBeforeItBegan swaps a planned disk for
+// another device with the same serial while the installer waits for the
+// authorization, and checks that no disk is written.
+func TestEraseRefusesADiskThatChangedBeforeItBegan(t *testing.T) {
 	l := newEraseLab(t)
-	l.second.onWrite = func(offset int64) {
-		if offset > 0 {
-			nvme(l.sys, "nvme2n1", "S5XXNA0R777777", eraseDiskBytes/512, 512)
+	l.answer = func(post httpsboot.ErasePost) int {
+		if post.State == httpsboot.EraseReady && l.readyFor == 0 {
+			l.sys["sys/block/nvme1n1/dev"] = &fstest.MapFile{Data: []byte("259:77\n")}
+			l.second.dev = "259:77"
+		}
+		return 0
+	}
+	if err := l.install(); RefusalCode(err) != CodeWipeDiskChanged {
+		t.Fatalf("a disk that changed before the erase: %v", err)
+	}
+	if !l.untouched(l.first) || !l.untouched(l.second) {
+		t.Fatal("an erase whose disks changed before it began wrote to a disk")
+	}
+}
+
+// TestEraseRunsEveryDiskAtOnce holds each disk's first write until the other
+// disk's erase has begun as well, which only erases that run at once can do.
+func TestEraseRunsEveryDiskAtOnce(t *testing.T) {
+	l := newEraseLab(t)
+	started := map[*memTarget]chan struct{}{l.first: make(chan struct{}), l.second: make(chan struct{})}
+	var serial atomic.Bool
+	for target, other := range map[*memTarget]*memTarget{l.first: l.second, l.second: l.first} {
+		target.onWrite = func(offset int64) {
+			if offset != 0 {
+				return
+			}
+			close(started[target])
+			select {
+			case <-started[other]:
+			case <-time.After(10 * time.Second):
+				serial.Store(true)
+			}
 		}
 	}
-	if err := l.install(); RefusalCode(err) != CodeEraseUnplanned {
-		t.Fatalf("a disk that appeared: %v", err)
+	if err := l.install(); err != nil {
+		t.Fatalf("erase: %v\n%s", err, l.log.String())
 	}
-	if last := l.last(); last.State != httpsboot.InstallerFailed || !last.Disks[1].Complete() {
+	if serial.Load() {
+		t.Fatal("one disk's erase did not begin until the other's ended")
+	}
+	if done := l.last(); done.State != httpsboot.EraseDone || !done.Disks[0].Complete() || !done.Disks[1].Complete() {
+		t.Fatalf("final post %+v", done)
+	}
+}
+
+// TestTheFirstFailedDiskStopsTheOthers fails the second disk's first write
+// while the first disk's erase runs, and checks that the first disk's erase
+// stops and the refusal is the failed disk's.
+func TestTheFirstFailedDiskStopsTheOthers(t *testing.T) {
+	l := newEraseLab(t)
+	failed := make(chan struct{})
+	l.second.writeErr = io.ErrShortWrite
+	l.second.onWrite = func(int64) { close(failed) }
+	l.first.onWrite = func(offset int64) {
+		if offset == 0 {
+			<-failed
+			// The failure reaches the other erases through the
+			// context; give it time to.
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if err := l.install(); RefusalCode(err) != CodeEraseFailed {
+		t.Fatalf("erase: %v; want %s", err, CodeEraseFailed)
+	}
+	last := l.last()
+	if last.State != httpsboot.InstallerFailed || last.Code != CodeEraseFailed || last.Disks[0].Complete() || last.Disks[1].Complete() {
 		t.Fatalf("last post %+v", last)
+	}
+	if l.first.writes != 1 {
+		t.Fatalf("the first disk took %d writes after the second failed", l.first.writes)
+	}
+	if !strings.Contains(l.log.String(), "write disk "+otherSerial) {
+		t.Fatalf("the erase did not report the second disk's failure:\n%s", l.log.String())
 	}
 }

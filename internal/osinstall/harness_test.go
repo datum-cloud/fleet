@@ -185,12 +185,23 @@ type memTarget struct {
 	writeErr   error
 	onReread   func()
 	onWrite    func(offset int64)
+	onRead     func(offset int64)
 	dropWrites bool
+}
+
+// writeCount is how many writes the disk took so far.
+func (m *memTarget) writeCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writes
 }
 
 func (m *memTarget) ReadAt(p []byte, off int64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.onRead != nil {
+		m.onRead(off)
+	}
 	if off >= int64(len(m.data)) {
 		return 0, io.EOF
 	}
@@ -240,6 +251,9 @@ func (m *memTarget) RereadPartitions() error {
 func (m *memTarget) Close() error { m.closed = true; return nil }
 
 type fakeHost struct {
+	// mu serializes the host's calls, which a release wipe's disks make
+	// at once.
+	mu sync.Mutex
 	// drives answers NVMe Identify by controller device number. A
 	// controller it does not name is one healthy drive: namespace
 	// management, no unallocated capacity, and namespace 1 alone.
@@ -257,6 +271,8 @@ type fakeHost struct {
 }
 
 func (h *fakeHost) OpenTarget(path string) (Target, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.opened = append(h.opened, path)
 	if h.beforeOpen != nil {
 		h.beforeOpen(path)
@@ -278,6 +294,8 @@ func (h *fakeHost) OpenTarget(path string) (Target, error) {
 	return h.target, nil
 }
 func (h *fakeHost) BlockNode(dev string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.nodes = append(h.nodes, dev)
 	return "/dev/block/" + dev, nil
 }
@@ -303,6 +321,9 @@ type fakeDrive struct {
 	sanitizeErr  error
 	sanitized    int
 	target       *memTarget
+	// afterErase, when set, changes the target once the sanitize filled
+	// it, given what it held before.
+	afterErase func(before, after []byte)
 }
 
 func healthyDrive() *fakeDrive {
@@ -344,9 +365,15 @@ func (d *fakeDrive) readLog() []byte {
 				d.log.State = sanitizeFailed
 			} else if d.target != nil && !d.keepData {
 				value, _ := erasedValue(d.page(IdentifyNamespace))
+				d.target.mu.Lock()
+				before := slices.Clone(d.target.data)
 				for i := range d.target.data {
 					d.target.data[i] = value
 				}
+				if d.afterErase != nil {
+					d.afterErase(before, d.target.data)
+				}
+				d.target.mu.Unlock()
 			}
 		} else {
 			d.log.Progress += 0x4000
@@ -373,6 +400,8 @@ func (h *fakeHost) drive(dev string) *fakeDrive {
 }
 
 func (h *fakeHost) NVMeAdmin(dev string, command AdminCommand) ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	drive := h.drive(dev)
 	switch command.Opcode {
 	case nvmeOpcodeIdentify:
@@ -401,8 +430,18 @@ func (h *fakeHost) NVMeAdmin(dev string, command AdminCommand) ([]byte, error) {
 	return nil, &NVMeStatusError{Status: 0x1}
 }
 
-func (h *fakeHost) Sync()           { h.synced++ }
-func (h *fakeHost) PowerOff() error { h.poweroff++; return nil }
+func (h *fakeHost) Sync() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.synced++
+}
+
+func (h *fakeHost) PowerOff() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.poweroff++
+	return nil
+}
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {

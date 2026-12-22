@@ -2,12 +2,14 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/httpsboot"
 )
 
@@ -97,6 +99,99 @@ func TestPlanEraseRefusesEachDriveASiteCannotErase(t *testing.T) {
 	}
 }
 
+// canaryWipe is what an HTTPS site that runs Canary checks erases.
+var canaryWipe = WipeCapability{
+	Protocols:     nvmeWipe.Protocols,
+	Methods:       nvmeWipe.Methods,
+	CanaryMethods: []ops.CleaningMethod{ops.MethodBlockErase},
+	MaxDrives:     httpsboot.MaxEraseDisks,
+	Installer:     true,
+}
+
+func canaryDrive(name, serial string, samples int32, methods ...ops.CleaningMethod) ops.PlannedDrive {
+	drive := plannedDrive(name, serial, ops.ProtocolNVMe, methods...)
+	drive.Verify = &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: samples}
+	return drive
+}
+
+// TestPlanEraseNamesEachDrivesCheck plans a Canary check for a drive whose
+// plan names one, at a site that runs it, beside a full read-back for a drive
+// whose plan names that, and refuses a Canary plan every other way.
+func TestPlanEraseNamesEachDrivesCheck(t *testing.T) {
+	full := plannedDrive("disk-0", "SN-0", ops.ProtocolNVMe, ops.MethodBlockErase, ops.MethodOverwrite)
+	canary := canaryDrive("disk-1", "SN-1", 64, ops.MethodCryptographicErase, ops.MethodBlockErase)
+	disks, err := PlanErase(canaryWipe, []ops.PlannedDrive{full, canary})
+	if err != nil {
+		t.Fatalf("plan = %v", err)
+	}
+	want := []httpsboot.EraseDisk{{Serial: "SN-0", SizeBytes: 1 << 30, Method: httpsboot.EraseBlockErase},
+		{Serial: "SN-1", SizeBytes: 1 << 30, Method: httpsboot.EraseBlockErase, Verify: httpsboot.EraseVerifyCanary, Samples: 64}}
+	if len(disks) != 2 || disks[0] != want[0] || disks[1] != want[1] {
+		t.Fatalf("disks = %+v, want %+v", disks, want)
+	}
+
+	overwriteCanary := canaryWipe.Clone()
+	overwriteCanary.CanaryMethods = []ops.CleaningMethod{ops.MethodSanitizeOverwrite}
+	small := canaryDrive("disk-1", "SN-1", 64, ops.MethodBlockErase)
+	small.CapacityBytes = 63 << 20
+	for name, test := range map[string]struct {
+		capability WipeCapability
+		drive      ops.PlannedDrive
+		want       string
+	}{
+		"a site that runs no Canary check": {nvmeWipe, canary, "drive disk-1 (serial SN-1) has no method in its cleaning plan that the site runs with a Canary check ()"},
+		"a site that does not block erase": {canaryWipe.Accepting(ops.MethodOverwrite), canary, "drive disk-1 (serial SN-1) has no method in its cleaning plan that the site runs with a Canary check"},
+		"a Canary check of another method": {overwriteCanary, canaryDrive("disk-1", "SN-1", 64, ops.MethodSanitizeOverwrite), "drive disk-1 (serial SN-1) would be checked by Canary verification after SanitizeOverwrite"},
+		"too few samples":                  {canaryWipe, canaryDrive("disk-1", "SN-1", 8, ops.MethodBlockErase), "drive disk-1 (serial SN-1) plans 8 Canary samples"},
+		"too many samples":                 {canaryWipe, canaryDrive("disk-1", "SN-1", 2048, ops.MethodBlockErase), "drive disk-1 (serial SN-1) plans 2048 Canary samples"},
+		"a drive too small to sample":      {canaryWipe, small, "drive disk-1 (serial SN-1) holds fewer than 64 ranges"},
+		"a Canary site's full methods":     {canaryWipe.AcceptingCanary(), canary, "drive disk-1 (serial SN-1) has no method in its cleaning plan that the site runs with a Canary check"},
+	} {
+		disks, err := PlanErase(test.capability, []ops.PlannedDrive{full, test.drive})
+		if err == nil || !strings.HasPrefix(err.Error(), test.want) || disks != nil {
+			t.Errorf("%s: %v, %v; want %q", name, disks, err, test.want)
+		}
+	}
+}
+
+// TestABindRefusesACanaryPlanAtASiteThatReportsNoCanaryCheck stands in for a
+// site from before Canary checks: it reports only full read-backs, so a
+// drive planned for a Canary check is not erasable there, and the bind
+// refuses it with DrivesNotErasable rather than send it a plan it would run
+// another way.
+func TestABindRefusesACanaryPlanAtASiteThatReportsNoCanaryCheck(t *testing.T) {
+	drives := []ops.PlannedDrive{canaryDrive("disk-0", "SN-0", 64, ops.MethodBlockErase)}
+	var refused *NotErasable
+	if err := ErasableBy([]WipeCapability{nvmeWipe}, drives); !errors.As(err, &refused) || !errors.Is(err, ErrDrivesNotErasable) || !strings.Contains(refused.Why, "runs with a Canary check") {
+		t.Fatalf("erasable at a site with full read-backs only = %v", err)
+	}
+	if err := ErasableBy([]WipeCapability{canaryWipe, nvmeWipe}, drives); !errors.Is(err, ErrDrivesNotErasable) {
+		t.Fatalf("erasable at one of two sites = %v", err)
+	}
+	if err := ErasableBy([]WipeCapability{canaryWipe}, drives); err != nil {
+		t.Fatalf("erasable at a site that runs Canary checks = %v", err)
+	}
+	// A site that says it runs a Canary check of a method this manager takes
+	// no Canary evidence for does not make the drive erasable.
+	overwrite := canaryWipe.Clone()
+	overwrite.CanaryMethods = []ops.CleaningMethod{ops.MethodOverwrite}
+	if err := ErasableBy([]WipeCapability{overwrite}, []ops.PlannedDrive{canaryDrive("disk-0", "SN-0", 64, ops.MethodOverwrite)}); !errors.Is(err, ErrDrivesNotErasable) {
+		t.Fatalf("erasable by a Canary overwrite = %v", err)
+	}
+	// The capability a site reports carries its Canary methods, and an
+	// older site's report, without them, decodes to none.
+	if got := canaryWipe.Clone(); len(got.CanaryMethods) != 1 || !got.Wipes() {
+		t.Fatalf("clone = %+v", got)
+	}
+	var old WipeCapability
+	if err := json.Unmarshal([]byte(`{"protocols":["NVMe"],"methods":["Overwrite","BlockErase"],"maxDrives":16,"installer":true}`), &old); err != nil || len(old.CanaryMethods) != 0 {
+		t.Fatalf("an older report = %+v, %v", old, err)
+	}
+	if err := ErasableBy([]WipeCapability{old}, drives); !errors.Is(err, ErrDrivesNotErasable) {
+		t.Fatalf("erasable at an older site = %v", err)
+	}
+}
+
 // TestOnlyTheInstallerLimitsASerialNumber erases a drive by any non-empty
 // serial number at a site that does not hand its drives to the installer,
 // and refuses the same serials at one that does.
@@ -174,5 +269,14 @@ func TestReleaseWipeCapabilitiesFailClosed(t *testing.T) {
 		if len(capabilities) != test.want || (err != nil) != test.fails || (test.err != nil && !errors.Is(err, test.err)) || (test.err == nil && errors.Is(err, ErrNoReleaseWipe)) {
 			t.Errorf("%s: %v, %v", name, capabilities, err)
 		}
+	}
+}
+
+// TestTheInstallerTakesEverySampleCountAPolicyAllows keeps the installer's
+// Canary bounds those of a CleaningPolicy, so no valid policy plans a check
+// the installer would refuse, and none the installer would run is refused.
+func TestTheInstallerTakesEverySampleCountAPolicyAllows(t *testing.T) {
+	if httpsboot.MinCanarySamples != cleaning.MinSamples || httpsboot.MaxCanarySamples != cleaning.MaxSamples {
+		t.Fatalf("the installer takes %d to %d samples, a policy %d to %d", httpsboot.MinCanarySamples, httpsboot.MaxCanarySamples, cleaning.MinSamples, cleaning.MaxSamples)
 	}
 }

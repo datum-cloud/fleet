@@ -55,10 +55,24 @@ func TestTheBindAndTheReleaseWipeAgreeOnEveryDriveSet(t *testing.T) {
 			d[1].Methods = []ops.CleaningMethod{ops.MethodCryptographicErase}
 			return d
 		}, false, false},
-		"a canary check": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
-			d[1].Verify = &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 8}
+		"a canary check of too few samples": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
+			d[1].Methods, d[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 8}
 			return d
 		}, false, false},
+		"a canary check of a block erase": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
+			d[1].Methods, d[1].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+			return d
+		}, true, false},
+		"a canary check of an overwrite": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
+			d[1].Verify = &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+			return d
+		}, false, false},
+		"every drive block erased and checked by canaries": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
+			for i := range d {
+				d[i].Methods, d[i].Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 1024}
+			}
+			return d
+		}, true, false},
 		"a missing drive":                         {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveMissing; return d }, false, false},
 		"an uncovered drive":                      {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveUncovered; return d }, false, false},
 		"two drives share a serial":               {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = d[0].SerialNumber; return d }, false, false},

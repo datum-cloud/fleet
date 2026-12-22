@@ -14,6 +14,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 func plannedNVMe(name string, capacity int64, perTiB time.Duration) ops.PlannedDrive {
@@ -124,12 +125,74 @@ func TestABlockEraseProvesADriveOnlyAsItsPlanAllows(t *testing.T) {
 	}
 }
 
+// TestACanaryCheckProvesABlockEraseOnlyAsPlanned plans disk-1 for a block
+// erase checked by 64 Canary samples, beside disk-0 overwritten and read
+// back in full, and changes one thing at a time in evidence that proves it.
+func TestACanaryCheckProvesABlockEraseOnlyAsPlanned(t *testing.T) {
+	const size = 1<<40 + 4096
+	canary := plannedNVMe("disk-1", size, time.Hour)
+	canary.Methods, canary.Verify = []ops.CleaningMethod{ops.MethodBlockErase}, &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 64}
+	samples := httpsboot.CanarySampleBytes(size, 64)
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Digest: "sha256:pinned"}, Drives: []ops.PlannedDrive{plannedNVMe("disk-0", 4096, time.Hour), canary}}}
+	// fallback is the same plan with an overwrite listed after the block
+	// erase, which no valid policy allows with Canary verification.
+	fallback := wipe.DeepCopyObject().(*ops.DeviceWipe)
+	fallback.Spec.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase, ops.MethodOverwrite}
+	for name, test := range map[string]struct {
+		wipe   *ops.DeviceWipe
+		change func(*ops.WipeEvidence)
+		ok     bool
+	}{
+		"every planned sample read back": {wipe, func(*ops.WipeEvidence) {}, true},
+		"a sample left unread":           {wipe, func(e *ops.WipeEvidence) { e.Drives[1].VerifiedBytes-- }, false},
+		"no sample read back":            {wipe, func(e *ops.WipeEvidence) { e.Drives[1].VerifiedBytes = 0 }, false},
+		"a drive not all erased":         {wipe, func(e *ops.WipeEvidence) { e.Drives[1].OverwrittenBytes-- }, false},
+		"fewer samples than planned": {wipe, func(e *ops.WipeEvidence) {
+			e.Drives[1].Samples, e.Drives[1].VerifiedBytes = 32, httpsboot.CanarySampleBytes(size, 32)
+		}, false},
+		"more samples than planned": {wipe, func(e *ops.WipeEvidence) {
+			e.Drives[1].Samples, e.Drives[1].VerifiedBytes = 128, httpsboot.CanarySampleBytes(size, 128)
+		}, false},
+		"no samples":                        {wipe, func(e *ops.WipeEvidence) { e.Drives[1].Samples = 0 }, false},
+		"a Canary overwrite":                {wipe, func(e *ops.WipeEvidence) { e.Drives[1].Method = ops.MethodOverwrite }, false},
+		"a Canary overwrite the plan lists": {fallback, func(e *ops.WipeEvidence) { e.Drives[1].Method = ops.MethodOverwrite }, false},
+		"a method no site proves":           {wipe, func(e *ops.WipeEvidence) { e.Drives[1].Method = ops.MethodCryptographicErase }, false},
+		"a full read back of a Canary plan": {wipe, func(e *ops.WipeEvidence) {
+			e.Drives[1].Verify, e.Drives[1].Samples, e.Drives[1].VerifiedBytes = ops.VerifyFull, 0, size
+		}, false},
+		"Canary evidence of a drive planned for a full read back": {wipe, func(e *ops.WipeEvidence) {
+			e.Drives[0].Method, e.Drives[0].Verify, e.Drives[0].Samples = ops.MethodBlockErase, ops.VerifyCanary, 64
+		}, false},
+		"samples beside a full read back": {wipe, func(e *ops.WipeEvidence) { e.Drives[0].Samples = 64 }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "erased", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-0", "disk-1"}, PolicyDigest: "sha256:pinned"}
+			evidence.Drives = append(evidence.Drives, erasedDrive(test.wipe.Spec.Drives[0]))
+			evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: "disk-1", SerialNumber: canary.SerialNumber, CapacityBytes: size, Method: ops.MethodBlockErase,
+				Verify: ops.VerifyCanary, Samples: 64, OverwrittenBytes: size, VerifiedBytes: samples})
+			test.change(&evidence)
+			raw := []byte(encode(t, evidence))
+			if err := PhysicalWipeProven(test.wipe, &runtime.RawExtension{Raw: raw}); (err == nil) != test.ok {
+				t.Fatalf("proven = %v, want %v", err, test.ok)
+			}
+			if canonical, err := DeviceWipeKind().Evidence(test.wipe, raw); err == nil {
+				if err := DeviceWipeKind().ProvesSuccess(test.wipe, canonical); (err == nil) != test.ok {
+					t.Fatalf("the coordinator takes it as %v, want %v", err, test.ok)
+				}
+			} else if test.ok {
+				t.Fatalf("evidence = %v", err)
+			}
+		})
+	}
+}
+
 // TestAWipeSnapshotSaysTheManagerReadsDriveEvidence checks the fields a site
 // worker needs before it erases anything.
 func TestAWipeSnapshotSaysTheManagerReadsDriveEvidence(t *testing.T) {
 	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1"}}}
 	extra := DeviceWipeKind().SnapshotExtra(&Admission{Device: device})
-	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
+	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotWipeCanary] != WipeCanaryAccepted ||
+		extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
 		t.Fatalf("snapshot fields = %v", extra)
 	}
 }

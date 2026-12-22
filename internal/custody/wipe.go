@@ -9,6 +9,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/httpsboot"
 )
 
 const (
@@ -37,6 +38,13 @@ const (
 	// were erased.
 	SnapshotWipeBlockErase = "wipeEvidenceBlockErase"
 	WipeBlockEraseAccepted = "accepted"
+	// SnapshotWipeCanary is the snapshot field a manager that takes a
+	// block erase's Canary evidence as proof sets to WipeCanaryAccepted. A
+	// site worker plans no Canary check without it, so a manager from
+	// before it never receives evidence it would refuse after the drives
+	// were erased.
+	SnapshotWipeCanary = "wipeEvidenceCanary"
+	WipeCanaryAccepted = "accepted"
 
 	wipeEvidenceLimit = 16 << 10
 )
@@ -74,7 +82,7 @@ func checkWipeTime(wipe *ops.DeviceWipe) *Refusal {
 }
 
 func wipeSnapshot(admission *Admission) map[string]string {
-	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted, SnapshotWipeBlockErase: WipeBlockEraseAccepted}
+	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted, SnapshotWipeBlockErase: WipeBlockEraseAccepted, SnapshotWipeCanary: WipeCanaryAccepted}
 	optional := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 	if system := discoveredSystem(admission.Device); system != nil {
 		optional[SnapshotSystemID] = system.ID
@@ -95,15 +103,21 @@ func validateWipeEvidence(_ ops.Operation, evidence *ops.WipeEvidence) error {
 		if drive.Name == "" || drive.SerialNumber == "" || drive.CapacityBytes <= 0 || drive.OverwrittenBytes < 0 || drive.VerifiedBytes < 0 {
 			return errors.New("a wiped drive's evidence names it, its serial number and its capacity")
 		}
+		if drive.Samples != 0 && (drive.Verify != ops.VerifyCanary || drive.Samples < cleaning.MinSamples || drive.Samples > cleaning.MaxSamples) {
+			return fmt.Errorf("a wiped drive's evidence names %d to %d samples only for a Canary check", cleaning.MinSamples, cleaning.MaxSamples)
+		}
 	}
 	return validateSteps(evidence.Steps)
 }
 
 // WipeProvesDrives reports why a wipe's evidence does not show that each
 // planned drive, named by its serial number, was erased by Overwrite or
-// BlockErase, as its plan allows, and read back from its first byte to its
-// last, or nil when it does. A wipe of a physical server counts only with
-// this.
+// BlockErase, as its plan allows, over its whole capacity, and checked as
+// its plan says, or nil when it does. A drive planned with Full verification
+// is read back from its first byte to its last. A drive planned with Canary
+// verification was block erased and every one of its planned samples read
+// back, which is the only Canary evidence counted. A wipe of a physical
+// server counts only with this.
 func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 	proven := map[string]ops.DriveWipeEvidence{}
 	for _, drive := range evidence.Drives {
@@ -120,10 +134,27 @@ func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 		switch {
 		case !ok || drive.Name != planned.Name || drive.CapacityBytes != planned.CapacityBytes:
 			return fmt.Errorf("the wipe's evidence does not name planned drive %s by its serial number and size", planned.Name)
-		case !slices.Contains(ProvenMethods, drive.Method) || !slices.Contains(planned.Methods, drive.Method) || drive.Verify != ops.VerifyFull:
+		case !slices.Contains(ProvenMethods, drive.Method) || !slices.Contains(planned.Methods, drive.Method) || planned.Verify == nil || drive.Verify != planned.Verify.Mode:
 			return fmt.Errorf("the wipe's evidence shows drive %s cleaned another way than planned", planned.Name)
-		case drive.OverwrittenBytes != planned.CapacityBytes || drive.VerifiedBytes != planned.CapacityBytes:
-			return fmt.Errorf("the wipe's evidence does not show every byte of drive %s erased and read back", planned.Name)
+		case drive.OverwrittenBytes != planned.CapacityBytes:
+			return fmt.Errorf("the wipe's evidence does not show every byte of drive %s erased", planned.Name)
+		}
+		switch drive.Verify {
+		case ops.VerifyFull:
+			if drive.Samples != 0 || drive.VerifiedBytes != planned.CapacityBytes {
+				return fmt.Errorf("the wipe's evidence does not show every byte of drive %s erased and read back", planned.Name)
+			}
+		case ops.VerifyCanary:
+			switch {
+			case !slices.Contains(ProvenCanaryMethods, drive.Method):
+				return fmt.Errorf("the wipe's evidence shows drive %s checked by Canary verification after %s, which only a block erase is", planned.Name, drive.Method)
+			case drive.Samples != planned.Verify.Samples:
+				return fmt.Errorf("the wipe's evidence shows drive %s checked at %d samples, not the %d planned", planned.Name, drive.Samples, planned.Verify.Samples)
+			case drive.VerifiedBytes <= 0 || drive.VerifiedBytes != httpsboot.CanarySampleBytes(planned.CapacityBytes, planned.Verify.Samples):
+				return fmt.Errorf("the wipe's evidence does not show every planned sample of drive %s read back", planned.Name)
+			}
+		default:
+			return fmt.Errorf("the wipe's evidence shows drive %s checked another way than planned", planned.Name)
 		}
 	}
 	return nil
