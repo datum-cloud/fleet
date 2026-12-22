@@ -99,7 +99,7 @@ spec:
                     - Facility
                     - RackMembership
                     - RackUnits
-                    - NonRackUnitMount
+                    - ZeroU
                   facilityRef: &id001
                     type: object
                     properties:
@@ -110,18 +110,20 @@ spec:
                     required:
                     - name
                   rackRef: *id001
-                  mount:
+                  side:
                     type: string
-                    minLength: 1
-                    maxLength: 253
+                    enum:
+                    - left
+                    - right
                 x-kubernetes-validations:
                 - rule: 'self.scope == ''Facility'' ? (has(self.facilityRef) && !has(self.rackRef)) : (has(self.rackRef)
                     && !has(self.facilityRef))'
                   message: typed placement requires exactly the reference appropriate to its scope
-                - rule: 'self.scope == ''RackUnits'' ? (has(self.position) && has(self.height) && has(self.face) && !has(self.mount))
-                    : (!has(self.position) && !has(self.height) && !has(self.face) && (self.scope == ''NonRackUnitMount''
-                    ? has(self.mount) : !has(self.mount)))'
-                  message: partial placement cannot assert rack units; non-unit mounts require a mount identifier
+                - rule: 'self.scope == ''RackUnits'' ? (has(self.position) && has(self.height) && has(self.face))
+                    : (!has(self.position) && !has(self.height) && (self.scope == ''ZeroU'' || !has(self.face)))'
+                  message: partial placement cannot assert rack units
+                - rule: '!has(self.side) || (self.scope == ''ZeroU'' && has(self.face))'
+                  message: only a zero-U placement records a side, and a side needs the face it is seen from
               lifecycle:
                 type: string
                 enum:
@@ -288,10 +290,10 @@ spec:
                 type: object
                 required: [revision, observedAt, reason, reference]
                 x-kubernetes-validations:
-                - rule: '(!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth) && !has(self.mount)) || has(self.rackRef)'
+                - rule: '(!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth) && !has(self.side)) || has(self.rackRef)'
                   message: rack geometry requires a reported rack
-                - rule: '!has(self.mount) || (!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth))'
-                  message: non-unit mounts cannot also report unit geometry
+                - rule: '!has(self.side) || (has(self.face) && !has(self.position) && !has(self.height) && !has(self.fullDepth))'
+                  message: a zero-U side needs the face it is seen from and cannot also report unit geometry
                 - rule: '!has(self.position) || !has(self.height) || self.position + self.height <= 101.0'
                   message: reported geometry exceeds supported rack bounds
                 properties:
@@ -342,10 +344,9 @@ spec:
                     enum: [front, rear]
                   fullDepth:
                     type: boolean
-                  mount:
+                  side:
                     type: string
-                    minLength: 1
-                    maxLength: 253
+                    enum: [left, right]
               claimRef:
                 type: object
                 required:

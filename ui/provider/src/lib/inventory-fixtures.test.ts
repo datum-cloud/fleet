@@ -51,7 +51,7 @@ describe('preview inventory fixture', () => {
     const entry = (name: string) => entries.find(item => item.record.metadata.name === name)!;
     expect(entry(FIXTURE_NAMES.leaf).placement).toMatchObject({ face: 'rear', fullDepth: true });
     expect(entry(FIXTURE_NAMES.patchPanel).placement).toMatchObject({ face: 'rear', fullDepth: false });
-    expect(entry(FIXTURE_NAMES.pdu).placement.scope).toBe('NonRackUnitMount');
+    expect(entry(FIXTURE_NAMES.pdu).placement).toMatchObject({ scope: 'ZeroU', face: 'rear', side: 'left' });
     const rack = (name: string) => physical('Rack').find(item => item.metadata.name === name)!;
     expect(equipmentGeometry(entry('example-srv-a03-01'), rack('example-rack-a03'))).toBeUndefined();
     expect(entry('example-srv-a03-01').placement.rackRef?.name).toBe('example-rack-a03');

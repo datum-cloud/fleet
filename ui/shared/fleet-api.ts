@@ -313,7 +313,8 @@ export interface DeviceClaim {
     lifecycle: 'Installation';
     displayName?: string;
     cableRefs?: LocalReference[];
-    placement: { scope: 'Facility' | 'RackMembership' | 'RackUnits' | 'NonRackUnitMount'; facilityRef?: LocalReference; rackRef?: LocalReference; position?: number; height?: number; face?: RackFace; mount?: string };
+    // ZeroU takes no rack units: it may record the face and, with it, the side seen from that face.
+    placement: { scope: 'Facility' | 'RackMembership' | 'RackUnits' | 'ZeroU'; facilityRef?: LocalReference; rackRef?: LocalReference; position?: number; height?: number; face?: RackFace; side?: RackSide };
   };
 }
 
@@ -474,7 +475,8 @@ export interface ReportedPlacement {
   height?: number;
   face?: RackFace;
   fullDepth?: boolean;
-  mount?: string;
+  // A zero-U side, seen from face. It needs rackRef and face and excludes unit geometry.
+  side?: RackSide;
 }
 
 export interface ExternalReference { system: string; type: string; id: string }
@@ -490,6 +492,8 @@ export interface PhysicalComponent {
 }
 // The mounted rack face: the rack face the chassis front points toward.
 export type RackFace = 'front' | 'rear';
+// A side of the rack, left or right as seen from a rack face.
+export type RackSide = 'left' | 'right';
 // A side of the chassis itself, never of the rack. Unset means unknown.
 export type ChassisFace = 'Front' | 'Rear';
 // A DeviceType component template. A Device component inherits its face from

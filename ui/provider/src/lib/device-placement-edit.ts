@@ -13,7 +13,8 @@ export interface PlacementFields {
   height: string;
   face: string;
   fullDepth: string;
-  mount: string;
+  /** A zero-U side, left or right as seen from `face`; blank when not zero-U or unknown. */
+  side: string;
   observedAt: string;
   reason: string;
   reference: string;
@@ -26,7 +27,7 @@ export function canCorrectPlacement(device: Device): boolean {
 }
 
 export function placementFields(report?: ReportedPlacement): PlacementFields {
-  return { facility: report?.facilityRef?.name ?? '', rack: report?.rackRef?.name ?? '', position: report?.position?.toString() ?? '', height: report?.height?.toString() ?? '', face: report?.face ?? '', fullDepth: report?.fullDepth?.toString() ?? '', mount: report?.mount ?? '', observedAt: new Date().toISOString(), reason: '', reference: '' };
+  return { facility: report?.facilityRef?.name ?? '', rack: report?.rackRef?.name ?? '', position: report?.position?.toString() ?? '', height: report?.height?.toString() ?? '', face: report?.face ?? '', fullDepth: report?.fullDepth?.toString() ?? '', side: report?.side ?? '', observedAt: new Date().toISOString(), reason: '', reference: '' };
 }
 
 export function placementPayload(original: Device, fields: PlacementFields, now = new Date().toISOString()): ReportedPlacement {
@@ -53,13 +54,14 @@ export function placementPayload(original: Device, fields: PlacementFields, now 
     if (!['true', 'false'].includes(fields.fullDepth)) invalid('Choose full depth, partial depth, or unknown.');
     report.fullDepth = fields.fullDepth === 'true';
   }
-  if (fields.mount.trim()) {
-    if (fields.mount.trim().length > 253) invalid('Mount is too long.');
-    report.mount = fields.mount.trim();
+  if (fields.side) {
+    if (fields.side !== 'left' && fields.side !== 'right') invalid('Choose left, right, or not zero-U.');
+    report.side = fields.side as 'left' | 'right';
   }
-  const units = report.position !== undefined || report.height !== undefined || report.face !== undefined || report.fullDepth !== undefined;
-  if ((units || report.mount) && !report.rackRef) invalid('Geometry requires a rack.');
-  if (units && report.mount) invalid('Non-unit mount and unit geometry cannot be combined.');
+  const units = report.position !== undefined || report.height !== undefined || report.fullDepth !== undefined;
+  if ((units || report.face || report.side) && !report.rackRef) invalid('Geometry requires a rack.');
+  if (report.side && !report.face) invalid('A zero-U side needs the face it is seen from.');
+  if (report.side && units) invalid('Zero-U equipment takes no position, height or depth.');
   if (report.position !== undefined && report.height !== undefined && report.position + report.height > 101) invalid('Geometry exceeds supported rack bounds.');
   return report;
 }

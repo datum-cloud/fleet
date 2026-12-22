@@ -9,25 +9,26 @@ import type { Inventory } from '../inventory';
 import { deviceConnections, portTiles, type LinkState } from '../lib/device-connections';
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
 import { equipmentGeometry, equipmentLabel, placementDevice, type EquipmentPlacement } from '../lib/device-placement';
+import { RACK_WORDS } from '../../../shared/wording';
 import { displayLabel } from '../lib/display-names';
 import { equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { inventoryHref } from './inventory-location';
 
-/** Where a row sits: "U40", "U20–U21", the mount name, Zero-U, or no position. */
+/** Where a row sits: "U40", "U20–U21", "0U left" for zero-U, or no position. */
 function positionLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: Inventory) {
   const geometry = equipmentGeometry(slot, rack);
   if (geometry) return geometry.height === 1 ? `U${geometry.position}` : `U${geometry.position}–U${geometry.position + geometry.height - 1}`;
-  if (slot.placement.scope === 'NonRackUnitMount') return slot.placement.mount ?? 'Mount not recorded';
-  if (zeroUInRack(slot, inventory)) return 'Zero-U';
+  // The Face column carries the face, so this keeps the side only.
+  if (zeroUInRack(slot, inventory)) return RACK_WORDS.zeroU.label(undefined, slot.placement.face && slot.placement.side);
   return 'No position';
 }
 
-/** Top of rack first, then equipment without a usable position, then non-unit mounts and zero-U equipment. */
+/** Top of rack first, then equipment without a usable position, then zero-U equipment. */
 function rowOrder(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: Inventory) {
   const geometry = equipmentGeometry(slot, rack);
   if (geometry) return geometry.position + geometry.height - 1;
-  return slot.placement.scope === 'NonRackUnitMount' || zeroUInRack(slot, inventory) ? -2 : -1;
+  return zeroUInRack(slot, inventory) ? -2 : -1;
 }
 
 /** A device's ports: cabled of total, and how many disagree or reach an unreadable record. */

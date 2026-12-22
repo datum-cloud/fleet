@@ -420,8 +420,11 @@ pixel identity or completed authenticated staging acceptance.
   Namespaced detail links, typed references and historical registrations remain.
 - Rack elevation renders only complete, in-range RackUnits plans with a known
   front/rear face and known rack height. Blank units are unverified, never free
-  capacity. Unknown placement stays in the explicit unpositioned section;
-  NonRackUnitMount remains separate. Multiple registrations do not select an
+  capacity. Unknown placement stays in the explicit unpositioned section.
+  Zero-U equipment is a full-height strip on its recorded side of its
+  recorded face; without both it sits in a "zero-U, side not recorded" tray
+  under the rack, and two on one strip are flagged like overlapping units.
+  Multiple registrations do not select an
   active device. Overlapping plans are labeled for review, not resolved silently.
   Multi-unit plans render as one continuous block spanning their recorded unit
   range, with one detail link; overlapping plans occupy separate visual columns.
@@ -887,7 +890,7 @@ physically verified", with the reason and evidence on a small second line;
 any recorded size. **Correct location** (or **Add reported location**) sits
 on the Placement row and stays behind its permission check, with the reason
 as its tooltip. Its dialog is two columns: Facility | Rack, Position |
-Height, Face | Depth, then Mount, then Observed at | Evidence and the
+Height, Face | Depth, Zero-U side, then Observed at | Evidence and the
 reason. Observed at is a date-time picker (see [Form controls](#form-controls-implemented)). Choosing a rack sets its facility; changing the facility clears a
 rack outside it. Hardware & management groups its
 facts into the installed hardware and physical drives sections described above,

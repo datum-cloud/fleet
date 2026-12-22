@@ -102,6 +102,7 @@ export const PAGES: CapturePage[] = [
   { name: 'offering-reserved-only', path: '/plugins/metal-datumapis-com/offerings', ready: '[data-testid="fleet-plugin-offering-reserved-only"]', click: '[data-testid="fleet-plugin-offering-reserved-only"]', viewports: ['desktop-light', 'phone'] },
   { name: 'rack-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-layout' },
   { name: 'rack-overlap', path: record('Rack', 'example-rack-a02'), ready: '.inventory-rack-layout' },
+  { name: 'rack-zero-u-tray', path: record('Rack', 'example-rack-a03'), ready: '[data-testid="rack-zero-u-tray"]' },
   { name: 'rack-page-elevation', path: record('Rack', 'example-rack-a01'), ready: '.inventory-rack-stage' },
   { name: 'rack-page-selected', path: record('Rack', 'example-rack-a01', '&selectedKind=Device&selected=example-leaf-a01'), ready: '.inventory-rack-panel[data-variant="side"] .inventory-faceplate', viewports: ['desktop-light', 'desktop-dark'] },
   { name: 'rack-page-equipment', path: record('Rack', 'example-rack-a01', '&tab=equipment'), ready: '.inventory-rack-tab[data-tab="equipment"] table' },

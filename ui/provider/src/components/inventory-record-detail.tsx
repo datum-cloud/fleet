@@ -9,7 +9,7 @@ import { Link } from 'react-router';
 import { modelLabel, slotKey, type Inventory, type InventorySlot, type RawDevice, type RawDeviceClaim } from '../inventory';
 import type { CableEndpoint, PhysicalRecord } from '../../../shared/fleet-api';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
-import { devicePlacement, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
+import { devicePlacement, placementFacility, zeroUText, type EquipmentPlacement } from '../lib/device-placement';
 import { claimCatalog, claimModelLabel, deviceCatalog, deviceModelLabel, FUNCTION_LABEL, listedTypes } from '../lib/hardware-catalog';
 import { depthLabel, deviceDepth, zeroUInRack, zeroUPlan } from '../lib/device-depth';
 import { interfaceAddresses, typeTitle } from '../lib/device-connections';
@@ -63,9 +63,9 @@ const recordLabel = displayLabel;
 function PlacementLinks({ placement, namespace, helpers, omitFacility, zeroU }: { placement: EquipmentPlacement['placement']; namespace?: string; helpers: DetailHelpers; omitFacility?: boolean; zeroU?: boolean }) {
   const { inventory, reference } = helpers;
   const facility = placementFacility(placement, namespace, inventory);
-  const position = placement.mount ? `Mount: ${placement.mount}`
+  const position = zeroU ? zeroUText(placement)
     : placement.position !== undefined ? `U${placement.position}${(placement.height ?? 1) > 1 ? `–U${placement.position + (placement.height ?? 1) - 1}` : ''}${placement.face ? ` ${placement.face}` : ''}`
-      : zeroU ? 'Zero-U' : placement.rackRef ? 'position unknown' : 'rack unknown';
+      : placement.rackRef ? 'position unknown' : 'rack unknown';
   const parts: ReactNode[] = [
     !omitFacility && (inventory.issues?.Facility ? 'Facility unavailable' : facility ? reference('Facility', namespace, facility) : 'Facility unknown'),
     placement.rackRef && (inventory.issues?.Rack ? 'Rack unavailable' : reference('Rack', namespace, placement.rackRef.name)),
@@ -101,7 +101,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   // Connection problems are not banners: the picture, the table's rows and its count line show them.
   if (inventory.issues?.DeviceClaim) issues.push({ id: 'claim', text: 'Planned slot details unavailable; location may be incomplete.', tab: 'location' });
   else if (!projected) issues.push({ id: 'location', text: slot ? 'Location unknown: no reported placement or planned location.' : 'Location unknown: no reported placement, and the planned slot was not found.', tab: 'location' });
-  else if (projected.placement.rackRef && projected.placement.position === undefined && !projected.placement.mount && !zeroUInRack(projected, inventory)) issues.push({ id: 'position', text: 'Position in the rack is unknown.', tab: 'location' });
+  else if (projected.placement.rackRef && projected.placement.position === undefined && !zeroUInRack(projected, inventory)) issues.push({ id: 'position', text: 'Position in the rack is unknown.', tab: 'location' });
   if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this planned slot. All are kept; the active device and its placement are unknown.', tab: 'location' });
   if (device.spec.deviceTypeRef && !catalog) issues.push({ id: 'catalog', text: 'Hardware models unavailable · showing recorded observation.' });
 
@@ -141,9 +141,11 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const where = projected?.placement;
   const placementFact = projected?.basis === 'Reported placement' && where ? [
     'Reported',
-    where.mount ? `Mount: ${where.mount}` : where.position === undefined ? 'Position not recorded' : `U${where.position}`,
-    where.height === undefined ? 'Height unknown' : `${where.height}U`,
-    where.face ?? 'Face unknown',
+    ...(projected && zeroUInRack(projected, inventory) ? [zeroUText(where)] : [
+      where.position === undefined ? 'Position not recorded' : `U${where.position}`,
+      where.height === undefined ? 'Height unknown' : `${where.height}U`,
+      where.face ?? 'Face unknown',
+    ]),
     projected.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined,
   ].filter(Boolean).join(' · ') : helpers.placement({ kind: 'Device', record: device });
 

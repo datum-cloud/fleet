@@ -1,5 +1,6 @@
 import type { Device, DeviceClaim, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
 import { slotKey, type Inventory } from '../inventory';
+import { RACK_WORDS } from '../../../shared/wording';
 import { depthLabel, equipmentDepth, zeroUInRack } from './device-depth';
 import { displayLabel, labelWithModel } from './display-names';
 
@@ -16,7 +17,17 @@ export interface EquipmentPlacement {
 }
 
 function reportedPlacement(report: ReportedPlacement): Placement {
-  return { ...report, scope: report.mount ? 'NonRackUnitMount' : report.rackRef ? 'RackUnits' : 'Facility' };
+  return { ...report, scope: report.side ? 'ZeroU' : report.rackRef ? 'RackUnits' : 'Facility' };
+}
+
+/** A zero-U placement as the records give it: "0U rear left", "0U rear" or "0U". */
+export function zeroULabel(placement: Pick<Placement, 'face' | 'side'>): string {
+  return RACK_WORDS.zeroU.label(placement.face, placement.face && placement.side);
+}
+
+/** The record pages' words for zero-U: "Zero-U · rear left" once face and side are recorded, else "Zero-U". */
+export function zeroUText(placement?: Pick<Placement, 'face' | 'side'>): string {
+  return placement?.face && placement.side ? `Zero-U · ${placement.face} ${placement.side}` : 'Zero-U';
 }
 
 export function devicePlacement(device: Device, inventory: Inventory): EquipmentPlacement | undefined {
@@ -69,8 +80,8 @@ export function reportedPlacementLabel(entry: EquipmentPlacement, inventory: Inv
   const { placement, record } = entry;
   const facilityName = placementFacility(placement, record.metadata.namespace, inventory);
   const display = (kind: 'Facility' | 'Rack', name?: string) => inventory.issues?.[kind] ? `${kind} unavailable` : inventory.physical.find(item => item.kind === kind && item.metadata.namespace === record.metadata.namespace && item.metadata.name === name)?.spec.displayName || name;
-  if (zeroUInRack(entry, inventory)) return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), 'Zero-U', entry.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined].filter(Boolean).join(' · ');
-  return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), placement.mount ? `Mount: ${placement.mount}` : placement.position === undefined ? 'Position not recorded' : `U${placement.position}`, placement.height === undefined ? 'Height unknown' : `${placement.height}U`, placement.face ?? 'Face unknown', depthLabel(equipmentDepth(entry, inventory)), entry.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined].filter(Boolean).join(' · ');
+  if (zeroUInRack(entry, inventory)) return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), zeroULabel(placement), placement.face && placement.side ? undefined : RACK_WORDS.zeroU.unsided, entry.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined].filter(Boolean).join(' · ');
+  return [entry.basis, display('Facility', facilityName), display('Rack', placement.rackRef?.name), placement.position === undefined ? 'Position not recorded' : `U${placement.position}`, placement.height === undefined ? 'Height unknown' : `${placement.height}U`, placement.face ?? 'Face unknown', depthLabel(equipmentDepth(entry, inventory)), entry.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined].filter(Boolean).join(' · ');
 }
 
 export function equipmentGeometry(entry: EquipmentPlacement, rack: PhysicalRecord) {

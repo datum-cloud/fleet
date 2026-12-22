@@ -9,13 +9,15 @@
 // Placement is reported, never verified. Overlaps are shown as records that
 // disagree, never blocked, and unknown depth is never shown as clearance.
 
-import type { ChassisFace, Device, PhysicalRecord, RackFace } from '../../../shared/fleet-api';
+import type { ChassisFace, Device, PhysicalRecord, RackFace, RackSide } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import { deviceCatalog } from './hardware-catalog';
-import { equipmentDepth, type Depth } from './device-depth';
+import { equipmentDepth, zeroUInRack, type Depth } from './device-depth';
 import { devicePlacement, equipmentGeometry, type EquipmentPlacement } from './device-placement';
 
 export const RACK_FACES: readonly RackFace[] = ['front', 'rear'];
+/** Rack sides, left and right as seen from the face being drawn. */
+export const RACK_SIDES: readonly RackSide[] = ['left', 'right'];
 
 export function oppositeFace(face: RackFace): RackFace {
   return face === 'front' ? 'rear' : 'front';
@@ -73,9 +75,42 @@ export function faceOccupancy(occupants: RackOccupant[], side: RackFace): FaceOc
   }));
 }
 
-/** The mounted rack face of a Device, from the same placement the elevation draws. */
+/** Zero-U equipment on one side strip of one rack face. */
+export interface ZeroUStrip {
+  entry: EquipmentPlacement;
+  face: RackFace;
+  side: RackSide;
+  /** Keys of other zero-U equipment recorded on the same strip. */
+  conflicts: string[];
+}
+
+/**
+ * Zero-U equipment in a rack, split by what the records say. Equipment with a
+ * recorded face and side sits on that strip; two on one strip disagree.
+ * Equipment without both goes to `unsided`: no side is ever invented.
+ */
+export function zeroUPlacements(entries: EquipmentPlacement[], inventory: Inventory): { strips: ZeroUStrip[]; unsided: EquipmentPlacement[] } {
+  const strips: ZeroUStrip[] = [];
+  const unsided: EquipmentPlacement[] = [];
+  for (const entry of entries) {
+    if (!zeroUInRack(entry, inventory)) continue;
+    const { face, side } = entry.placement;
+    if ((face === 'front' || face === 'rear') && (side === 'left' || side === 'right')) strips.push({ entry, face, side, conflicts: [] });
+    else unsided.push(entry);
+  }
+  for (const strip of strips) strip.conflicts = strips.filter(other => other !== strip && other.face === strip.face && other.side === strip.side).map(other => other.entry.key);
+  return { strips, unsided };
+}
+
+/**
+ * The mounted rack face of a Device, from the same placement the elevation
+ * draws. A zero-U face names the side channel that holds the equipment, not
+ * the way its chassis points, so it maps no component to a rack face.
+ */
 export function deviceMountedFace(device: Device, inventory: Inventory): RackFace | undefined {
-  const face = devicePlacement(device, inventory)?.placement.face;
+  const placement = devicePlacement(device, inventory)?.placement;
+  if (placement?.scope === 'ZeroU') return undefined;
+  const face = placement?.face;
   return face === 'front' || face === 'rear' ? face : undefined;
 }
 

@@ -307,7 +307,7 @@ describe('search-first lists', () => {
     expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('?Position not recorded');
   });
 
-  it('raises no position issue on the zero-U device page, and the rack lists it as Zero-U', () => {
+  it('raises no position issue on the zero-U device page, and the rack lists it as 0U', () => {
     const inventory = zeroUInventory();
     const { unmount } = show(record('Device', FIXTURE_NAMES.pdu), inventory);
     expect(screen.queryByText('Position in the rack is unknown.')).not.toBeInTheDocument();
@@ -329,7 +329,15 @@ describe('search-first lists', () => {
     expect(screen.queryByText(/without a usable unit position/)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /without a position/ })).not.toBeInTheDocument();
     const pdu = screen.getAllByRole('link', { name: /PDU a01/ }).map(link => link.closest('tr')).find(Boolean)!;
-    expect(pdu).toHaveTextContent('Zero-U');
+    expect(within(pdu).getAllByRole('cell')[0]).toHaveTextContent(/^0U$/);
+  });
+
+  it('names the recorded face and side of a zero-U device on its page', () => {
+    show(record('Device', FIXTURE_NAMES.pdu));
+    const location = screen.getByTestId('fleet-plugin-device-location');
+    expect(location).toHaveTextContent('Zero-U · rear left');
+    expect(location).not.toHaveTextContent(/Not recorded|position unknown/);
+    expect(screen.queryByText('Position in the rack is unknown.')).not.toBeInTheDocument();
   });
 
   it('shows a non-Active lifecycle as a muted word after the name', () => {

@@ -52,26 +52,45 @@ export function depthLabel(depth: Depth): string {
 const deviceHeight = (device: Device, inventory: Inventory) => device.spec.modelShape?.heightUnits ?? deviceCatalog(device, inventory)?.model.spec.modelShape?.heightUnits;
 
 /**
- * A rack-only plan for zero-U equipment: RackMembership, a zero-U DeviceType,
- * and no registered device of a known non-zero or unknown height. One
- * registered device that is not zero-U makes the position genuinely missing.
+/** Zero or not recorded: a height that does not contradict an explicit zero-U placement. */
+const notTaller = (height: number | undefined) => height === undefined || height === 0;
+
+/**
+ * A plan for zero-U equipment. A ZeroU plan qualifies unless its DeviceType
+ * or a registered device records a height above zero. A RackMembership plan
+ * qualifies only with a zero-U DeviceType and every registered device known
+ * zero-U. One registered device that is not zero-U makes the position
+ * genuinely missing.
  */
 export function zeroUPlan(claim: DeviceClaim, devices: Device[], inventory: Inventory): boolean {
   const { placement } = claim.spec;
-  if (placement.scope !== 'RackMembership' || !placement.rackRef) return false;
-  if (claimCatalog(claim, inventory)?.model.spec.modelShape?.heightUnits !== 0) return false;
+  if (!placement.rackRef) return false;
+  const model = claimCatalog(claim, inventory)?.model.spec.modelShape?.heightUnits;
+  if (placement.scope === 'ZeroU') return notTaller(model) && devices.every(device => notTaller(deviceHeight(device, inventory)));
+  if (placement.scope !== 'RackMembership' || model !== 0) return false;
   return devices.every(device => deviceHeight(device, inventory) === 0);
 }
 
 /**
- * Zero-U equipment, such as a vertical PDU, that the records place in a rack
- * with no unit position. It takes no rack units, so no position is missing.
- * A placement report qualifies only when it names the rack and nothing else:
- * a reported height or face that contradicts the zero-U model stays visible.
+ * Zero-U equipment, such as a vertical PDU, in a rack. It takes no rack units,
+ * so no position is missing. A placement report with a side reports zero-U
+ * and qualifies unless the device records a height above zero. A report with
+ * no side qualifies only when it records no unit position or height above
+ * zero, and either the device records a height of 0, or it fills a ZeroU plan
+ * and records no height above zero. A reported unit position or height
+ * stays visible.
  */
 export function zeroUInRack(entry: EquipmentPlacement, inventory: Inventory): boolean {
   const { placement } = entry;
   if (entry.kind === 'DeviceClaim') return zeroUPlan(entry.record as DeviceClaim, entry.devices, inventory);
-  if (!placement.rackRef || placement.position !== undefined || placement.mount || placement.face || (placement.height !== undefined && placement.height !== 0)) return false;
-  return deviceHeight(entry.record as Device, inventory) === 0;
+  if (!placement.rackRef) return false;
+  const height = deviceHeight(entry.record as Device, inventory);
+  if (placement.scope === 'ZeroU') return notTaller(height);
+  // A report with unit geometry is not zero-U, whatever the model says.
+  if (placement.position !== undefined || (placement.height !== undefined && placement.height !== 0)) return false;
+  // A report naming the rack, and perhaps a face, but no side or units: zero-U
+  // when the Device is known zero-U, or when it fills a ZeroU plan and nothing
+  // records a height above zero, as that plan alone would be.
+  if (entry.claim?.spec.placement.scope === 'ZeroU') return notTaller(height);
+  return height === 0;
 }

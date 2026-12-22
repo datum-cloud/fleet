@@ -2,7 +2,8 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Link } from 'react-router';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { slotKey, type Inventory } from '../inventory';
-import { devicePlacement, placementFacility } from '../lib/device-placement';
+import { devicePlacement, placementFacility, zeroULabel } from '../lib/device-placement';
+import { zeroUPlan } from '../lib/device-depth';
 import { displayLabel } from '../lib/display-names';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { siteFacilities } from '../lib/site-membership';
@@ -89,7 +90,7 @@ export function SiteOverview({ site, inventory }: { site: PhysicalRecord; invent
         <TableHeader><TableRow><TableHead>Planned slot</TableHead><TableHead>Planned location</TableHead><TableHead>Expected model</TableHead><TableHead>Device</TableHead></TableRow></TableHeader>
         <TableBody>{plans.map(({ slot, rack, placement }) => {
           const height = placement.height ?? 1;
-          const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}${placement.face ? ` ${placement.face}` : ''}` : undefined;
+          const units = zeroUPlan(slot.claim, slot.devices, readable) ? zeroULabel(placement) : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}${placement.face ? ` ${placement.face}` : ''}` : undefined;
           const facility = placementFacility(placement, slot.claim.metadata.namespace, readable);
           const facilityRecord = facilities.find(item => item.metadata.name === facility);
           return <TableRow key={slot.key}>

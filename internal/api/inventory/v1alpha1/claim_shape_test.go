@@ -58,6 +58,8 @@ func TestClaimFitsModel(t *testing.T) {
 	}
 	membership := syntheticClaim()
 	membership.Spec.Placement = Placement{Scope: "RackMembership", RackRef: &LocalReference{Name: "rack-01"}}
+	zeroU := syntheticClaim()
+	zeroU.Spec.Placement = Placement{Scope: "ZeroU", RackRef: &LocalReference{Name: "rack-01"}, Face: "rear", Side: RackSideLeft}
 	for name, test := range map[string]struct {
 		claim *DeviceClaim
 		model *DeviceType
@@ -71,6 +73,9 @@ func TestClaimFitsModel(t *testing.T) {
 		"no recorded shape":           {units(4), &DeviceType{}, true},
 		"shape without a height":      {units(4), &DeviceType{Spec: DeviceTypeSpec{ModelShape: &ModelShape{}}}, true},
 		"rack membership has no span": {&membership, height(2), true},
+		"zero-U on a zero-U model":    {&zeroU, height(0), true},
+		"zero-U on a 1U model":        {&zeroU, height(1), false},
+		"zero-U with no shape":        {&zeroU, &DeviceType{}, true},
 	} {
 		err := ClaimFitsModel(test.claim, test.model)
 		if (err == nil) != test.fits {
