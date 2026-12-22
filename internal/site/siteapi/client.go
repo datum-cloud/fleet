@@ -172,6 +172,20 @@ func (c *Client) PublicUserData(ctx context.Context, _ string) (bool, error) {
 	return report.PublicUserData, nil
 }
 
+// InternetSSH reads whether SSH from the internet to the site's servers was
+// tested. A site built before the report answers 404, which says it was not.
+func (c *Client) InternetSSH(ctx context.Context, _ string) (bool, error) {
+	var report InternetSSHReport
+	if err := c.do(ctx, http.MethodGet, "/v1/internet-ssh", nil, &report); err != nil {
+		var refused *StatusError
+		if errors.As(err, &refused) && refused.Code == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return report.InternetSSH, nil
+}
+
 func (c *Client) Results(ctx context.Context) ([]site.Stored, error) {
 	var held []site.Stored
 	return held, c.do(ctx, http.MethodGet, "/v1/results", nil, &held)

@@ -80,6 +80,12 @@ func (r Report) PublicUserData(context.Context, string, *inventory.Device) (bool
 	return false, nil
 }
 
+// InternetSSH reports that SSH from the internet was not tested: whether it was
+// reaches the coordinator only through the cell's report handoff.
+func (r Report) InternetSSH(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
+
 func (r Report) Serving(device *inventory.Device) []string {
 	if _, ok := r.Targets[device.Namespace+"/"+device.Name]; ok {
 		return []string{r.Site}

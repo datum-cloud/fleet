@@ -102,6 +102,12 @@ type UserDataReport struct {
 	PublicUserData bool `json:"publicUserData"`
 }
 
+// InternetSSHReport says whether SSH from the internet to the site's servers
+// was tested.
+type InternetSSHReport struct {
+	InternetSSH bool `json:"internetSSH"`
+}
+
 // Handler serves the site API behind a bearer token. methods is the site's
 // enrollment of delivery methods, in its order of preference, and relay is
 // the endpoint where a management session's client reaches the site's
@@ -127,6 +133,9 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 	})
 	mux.HandleFunc("GET /v1/public-user-data", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, UserDataReport{PublicUserData: dispatcher != nil && dispatcher.Runner != nil && dispatcher.Runner.CarriesPublicUserData()})
+	})
+	mux.HandleFunc("GET /v1/internet-ssh", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, InternetSSHReport{InternetSSH: dispatcher != nil && dispatcher.Runner != nil && dispatcher.Runner.InternetSSH})
 	})
 	mux.HandleFunc("PUT /v1/assignments", func(w http.ResponseWriter, r *http.Request) {
 		var delivery Delivery

@@ -46,6 +46,9 @@ type Sites interface {
 	// installation's public user-data to the Device. A site that has not
 	// said does not carry it.
 	PublicUserData(ctx context.Context, site string, device *inventory.Device) (bool, error)
+	// InternetSSH reports whether the site says that staff tested SSH from
+	// the internet to its servers. A site that has not said was not tested.
+	InternetSSH(ctx context.Context, site string, device *inventory.Device) (bool, error)
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site

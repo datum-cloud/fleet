@@ -14,6 +14,7 @@ import { isCapacityRead } from '../test/power-reads';
 import { SERVER_STATUS_QUERY_KEY } from '../lib/server-status';
 import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import { summary } from '../test/server-status';
+import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS } from '../../../shared/wording';
 
 const BASE = '/plugins/metal/inventory';
 const record = (name: string) => `?kind=Device&record=${name}&namespace=default`;
@@ -124,6 +125,27 @@ describe('Device page: capacity strip', () => {
     expect(fact('Location')).toHaveTextContent(/^example-location/);
     fireEvent.click(within(fact('Location')).getByRole('button', { name: 'Change Location' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent(/Change Location of/);
+  });
+
+  it('says whether a customer can install an operating system, and opens Install settings', async () => {
+    const [set] = FIXTURE_INVENTORY_CAPACITIES;
+    const target = set.spec.httpsInstall!;
+    const installs = () => screen.getByTestId('fleet-plugin-device-installs');
+    const only = (httpsInstall?: typeof target) => [{ ...set, spec: { ...set.spec, httpsInstall } }];
+    const first = show(record(FIXTURE_NAMES.server));
+    expect(fact(I.row)).toHaveTextContent(I.setUp);
+    expect(installs()).toHaveAttribute('data-state', 'set');
+    first.unmount();
+    const second = show(record(FIXTURE_NAMES.server), undefined, undefined, only({ ...target, targetDiskSerial: 'SYNTH-OLD' }));
+    expect(installs()).toHaveAttribute('data-state', 'unusable');
+    second.unmount();
+    vi.stubGlobal('fetch', vi.fn());
+    show(record(FIXTURE_NAMES.server), undefined, undefined, only());
+    expect(installs()).toHaveAttribute('data-state', 'empty');
+    // The permission check fails here, so the action stays off with the reason.
+    const action = screen.getByTestId('fleet-plugin-device-install-edit');
+    await waitFor(() => expect(action).toHaveAttribute('title', SALE_WORDS.permissionUnknown));
+    expect(action).toBeDisabled();
   });
 
   it('shows a server without a Location as None, with the reason and Set', () => {

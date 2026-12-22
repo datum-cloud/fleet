@@ -102,6 +102,9 @@ spec:
             - name: FLEET_DEVICE_WIPE
               valueFrom:
                 configMapKeyRef: {name: fleet-site-device-wipe, key: mode, optional: true}
+            - name: FLEET_INTERNET_SSH
+              valueFrom:
+                configMapKeyRef: {name: fleet-site-internet-ssh, key: mode, optional: true}
           # The HTTPS install's settings. Absent, the site registers no
           # installation worker. Every key becomes a variable, so this
           # ConfigMap holds nothing else.

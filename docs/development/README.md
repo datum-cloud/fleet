@@ -88,7 +88,9 @@ yet, and no run on a physical site has verified one.
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
-server's architecture and firmware mode. The simulator uses the sealed bootstrap store. Federation and guest seed
+server's architecture and firmware mode. The manager can install a customer's
+[SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
+the Installation CRD does not take keys yet. The simulator uses the sealed bootstrap store. Federation and guest seed
 delivery are exercised only by isolated tests, not enabled in deployments.
 
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
@@ -735,7 +737,10 @@ before delivery. `Stale` does not count, because an older site can lack the
 record that it began. An installer code that comes before the first write says
 that this installation did not write the install disk, and a few codes, such as a
 checksum mismatch, have their own sentence. A reason or code that the manager
-does not know gets a general sentence. A test fails when a reason has none. An
+does not know gets a general sentence. A test fails when a reason has none.
+`status.disk` says the same of the install disk in one word: `Unchanged`,
+`MayHaveChanged` or `Installed`. See
+[what the Installation reports](machine-images.md#what-the-installation-reports). An
 Installation that failed under an earlier manager keeps its old text. Staff
 [read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
 

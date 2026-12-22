@@ -406,6 +406,67 @@ func TestAWipeWorkerThatArrivesLateStartsNoWipeByItself(t *testing.T) {
 	env.requireReleaseStillOpen(device, first)
 }
 
+// TestCommissioningEndsTheHandoffAWipeProved commissions a server whose
+// release wiped it. The wipe is no longer custody's current result once the
+// commissioning is admitted, so no install Machine gets the server, with or
+// without the unverified handoff setting: a server that was wiped was held.
+func TestCommissioningEndsTheHandoffAWipeProved(t *testing.T) {
+	env := startEnv(t)
+	device := env.server(1)
+	cleaning.StorageOf(device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := env.admin.Status().Update(env.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := env.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: cleaning.StorageOf(device).Drives[0].SerialNumber}
+	if err := env.admin.Update(env.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	env.runner.Kinds["DeviceWipe"] = provenWipe{}
+	previous, err := env.allocator.Allocate(env.ctx, env.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.release(previous, machine(1))
+	env.allocator.PhysicalHTTPS = true
+	if handoff, err := env.allocator.cleanHandoff(env.ctx, env.device(device.Name), previous.Spec.CleaningPolicy, previous.Spec.Drives); err != nil || handoff == nil {
+		t.Fatalf("the release's wipe proves no handoff, so nothing is tested: %+v, %v", handoff, err)
+	}
+
+	commissioning, err := custody.NewCommissioning(env.device(device.Name), env.plan, ops.Creator{Username: "staff@example.com", UID: "staff-uid"}, "qualify a wiped server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.admin.Create(env.ctx, commissioning); err != nil {
+		t.Fatal(err)
+	}
+	for env.custody(device.Name).Spec.ActiveOperation == nil {
+		if outcome, err := env.loop.Coordinator.Reconcile(env.ctx, device.Name); err != nil || !outcome.Changed {
+			t.Fatalf("the commissioning was not admitted: %+v, %v", outcome, err)
+		}
+	}
+	if state := env.custody(device.Name).Spec; custody.CurrentResult(&state) != nil {
+		t.Fatalf("the wipe is still current once the commissioning is admitted: %+v", state)
+	}
+	for pass := 0; !Free(env.custody(device.Name), env.device(device.Name)); pass++ {
+		if pass == 50 {
+			t.Fatalf("the commissioning did not finish: %+v", env.custody(device.Name).Spec)
+		}
+		if err := env.loop.Pass(env.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last := env.custody(device.Name).Spec.LastResult; last == nil || last.Kind != "DeviceCommissioning" || last.Phase != ops.PhaseSucceeded {
+		t.Fatalf("the latest result = %+v, want a finished commissioning", last)
+	}
+	for _, unverified := range []bool{false, true} {
+		env.allocator.UnverifiedHandoff = unverified
+		if next, err := env.allocator.Allocate(env.ctx, env.request(2)); !errors.Is(err, ErrPhysicalInputs) || !strings.Contains(err.Error(), "no current successful wipe") {
+			t.Errorf("unverified handoff %v: the next Machine's request = %+v, %v", unverified, next, err)
+		}
+	}
+}
+
 // TestPhysicalUnverifiedHandoffNeverReachesAServerThatWasHeld frees a server
 // by hand, with no wipe, as staff with write access to custody could. The
 // setting must not let another project have it, at the bind or at the claim.

@@ -140,6 +140,12 @@ func (s simulatorOffer) PublicUserData(context.Context, string, *inventory.Devic
 	return false, nil
 }
 
+// InternetSSH reports that the simulator site's servers cannot be reached: they
+// are not real.
+func (s simulatorOffer) InternetSSH(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
+
 func (s simulatorOffer) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {
 	return custody.NetworkBootOnly, true, nil
 }

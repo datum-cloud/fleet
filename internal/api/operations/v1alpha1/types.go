@@ -147,6 +147,12 @@ const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 // plan that takes any other qualified Device off sale.
 const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
 
+// AnnotationLoginUser records, on a DeviceInstallation that carries a
+// customer's SSH keys, the login user of the image it installs. The
+// Installation reports it on success, even if the image is withdrawn or
+// deleted by then. The site does not read it.
+const AnnotationLoginUser = "fleet.datumapis.com/login-user"
+
 type LocalReference struct {
 	Name string `json:"name"`
 }
@@ -379,10 +385,12 @@ type DeviceInstallationSpec struct {
 	// Bootstrap and BootstrapSecretRef.
 	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
 	// PublicUserData is cloud-init user-data for the installed OS, 1 to
-	// 8192 characters. It holds public data only, such as SSH public keys:
-	// anyone who can read the installation can read it. Only an allocation's
-	// HTTPS installation sets it, and never beside Bootstrap or
-	// BootstrapSecretRef.
+	// 8192 characters. Fleet checks its size and not what it says: any
+	// cloud-init text passes, commands that run as root included. The whole
+	// spec is at most 16 KiB as JSON. The text is not sealed, and
+	// anyone who can read the installation can read it, so it must hold no
+	// secret. Only an allocation's HTTPS installation sets it, and never
+	// beside Bootstrap or BootstrapSecretRef.
 	PublicUserData string `json:"publicUserData,omitempty"`
 	// Hostname is the installed OS's default hostname, which bootstrap data
 	// can override. An allocation's installation carries its Machine's name,

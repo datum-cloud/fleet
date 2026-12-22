@@ -8,6 +8,7 @@ import { projectRef, sameConsumer, type BindingPhase, type ConsumerRef, type Mac
 import type {
   AssignmentState,
   Hardware,
+  HTTPSInstallTarget,
   LabelSelector,
   List,
   LocalReference,
@@ -110,6 +111,8 @@ export interface MachineCapacity {
   memory?: string;
   /** The observed hardware, which a profile must fit; for an adopted server without any, the declared hardware. */
   hardware?: Hardware;
+  /** `spec.httpsInstall`: the port and disk a customer's install uses. Unset, no operating system can be installed on the server. */
+  installTarget?: HTTPSInstallTarget;
   /** `spec.adoption` is set: the server already runs its project's workload. */
   adopted?: boolean;
   prepared: ConditionSummary;
@@ -164,6 +167,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
       ...(sameConsumer(raw.spec.reservedFor, projectRef(raw.spec.reservedFor.name)) && { reservedFor: raw.spec.reservedFor.name }),
     }),
     ...(raw.spec.reservationReleasePolicy === 'Reclaim' && { reclaimOnRelease: true }),
+    ...(raw.spec.httpsInstall && { installTarget: raw.spec.httpsInstall }),
     ...(raw.spec.adoption && { adopted: true }),
     resourceVersion: raw.metadata.resourceVersion,
     ...(raw.metadata.deletionTimestamp && { deleting: true }),

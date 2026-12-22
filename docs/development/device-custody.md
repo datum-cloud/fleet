@@ -1207,10 +1207,14 @@ unless it sets [public user-data](#public-user-data).
 ### Public user-data
 
 A customer's HTTPS `DeviceInstallation` may carry cloud-init text in
-`spec.publicUserData`, 1 to 8192 characters, for public data only. No Secret
-or sealed payload is involved. How it reaches the disk is in the
-[install contract](https-install-contract.md#public-user-data). Nothing sets it
-yet. Admission refuses:
+`spec.publicUserData`, 1 to 8192 characters. Admission does not look at what the
+text says: any cloud-config passes, `runcmd` included. No Secret or sealed
+payload is involved, and anyone who can read the installation can read the text,
+so it must hold no secret. How it reaches the disk is in the
+[install contract](https-install-contract.md#public-user-data). The manager sets
+it from an Installation's [SSH public keys](machine-images.md#ssh-public-keys),
+after it has made the site check below itself, so a refusal normally leaves no
+operation. Admission refuses:
 
 | Condition | Reason |
 | --- | --- |
@@ -1253,10 +1257,15 @@ yet. Admission refuses:
   Without this check the server would be held for the hour until the deadline.
 - **Proof.** Evidence of any phase may carry the text's digest or none. A
   success needs the digest.
-- **Rollout.** Update the CRD first, then roll out the sites and the manager in
-  one change, as [release wipes](../operations/site-execution.md#release-wipes)
-  need: a gap between them withholds servers. An API
-  server with the older CRD drops the field. A site can be rolled back: it
+- **SSH from the internet is not checked here.** Only the manager asks for it,
+  before it creates the operation. The site reports `internetSSH` beside
+  `publicUserData`, from a
+  [setting](../operations/site-execution.md#ssh-from-the-internet).
+- **Rollout.** Update the CRD first, then the sites and the manager. This field
+  needs no order between those two: a site that does not report it does not carry
+  it, and an older manager ignores the report. See
+  [the whole order](machine-images.md#rollout-order). An API server with the
+  older CRD drops the field. A site can be rolled back: it
   refuses these installations, as above, even while its report still says
   `true`. Before rolling the manager back, let every installation with public
   user-data end, including one that is still `Pending`: an older manager could

@@ -497,6 +497,10 @@ type Runner struct {
 	// Payloads holds delivered bootstrap payloads. A site without it
 	// refuses any operation that carries bootstrap data.
 	Payloads Payloads
+	// InternetSSH is the site's setting that staff tested SSH from the
+	// internet to its servers. The runner does not use it; the site reports
+	// it.
+	InternetSSH bool
 	// Poll is how often a worker checks for a newer fence and for the run
 	// lock. It defaults to one second.
 	Poll time.Duration
