@@ -1,5 +1,5 @@
 {
-  "_": "A plan the portal's Create plan and `hack/commissioning-request burnin-plan` both write for one server. commissioning-plan.test.ts and burnin_vector_test.go read it.",
+  "_": "A plan the portal's Create plan and `hack/commissioning-request burnin-plan` both write for one server. `inspected` is the evidence an inspection of that server leaves. commissioning-plan.test.ts and burnin_vector_test.go read it.",
   "name": "srv-1-burnin-0a1b2c3d",
   "creator": {
     "username": "staff@example.com",
@@ -13,6 +13,14 @@
     "minDisk": "894Gi",
     "interfaces": "4",
     "minutes": "10"
+  },
+  "inspected": {
+    "cpu": {
+      "architecture": "amd64",
+      "sockets": 2,
+      "cores": 128
+    },
+    "memory": "1152Gi"
   },
   "plan": {
     "apiVersion": "fleet.datumapis.com/v1alpha1",

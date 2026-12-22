@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"os"
@@ -22,10 +23,19 @@ func TestThePortalWritesTheSamePlan(t *testing.T) {
 	var vector struct {
 		Creator ops.Creator
 		Form    struct{ Architecture, Cores, Memory, Disks, MinDisk, Interfaces, Minutes string }
-		Plan    ops.DeviceCommissioningPlan
+		// Inspected is decoded strictly: the portal reads it as Fleet writes it.
+		Inspected ops.InspectedHardware
+		Plan      ops.DeviceCommissioningPlan
+		Name      string
+		Note      string `json:"_"`
 	}
-	if err := json.Unmarshal(data, &vector); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&vector); err != nil {
 		t.Fatal(err)
+	}
+	if want := vector.Plan.Spec.Content.Inspection; vector.Inspected.CPU.Cores != want.CPU.Cores || vector.Inspected.Memory != want.Memory.Capacity {
+		t.Fatalf("the plan wants %+v, not what the inspection found, %+v", want, vector.Inspected)
 	}
 	flags := flag.NewFlagSet("burnin-plan", flag.ContinueOnError)
 	draft := burnInPlanFlags(flags)

@@ -62,7 +62,7 @@ export interface PlanOffer {
   reason?: string;
   selector?: Record<string, string>;
   digest?: string;
-  /** Every plan that selects this server now, which the new one supersedes. */
+  /** The plans that select this server now, which the new one supersedes. */
   supersedes: string[];
 }
 
@@ -71,7 +71,10 @@ export function planOffer(facts: QualifyFacts, check: QualifyCheck, now = Date.n
   const device = facts.device.value;
   if (!device || !check.blockers.length || !check.blockers.every(item => NEEDS_PLAN.has(item.key))) return undefined;
   const plans = facts.plans.value ?? [];
-  const supersedes = selectingPlans(device, plans).map(plan => plan.metadata.name).sort();
+  const selecting = selectingPlans(device, plans).map(plan => plan.metadata.name).sort();
+  // Every one, so deleting one later brings no other back. Past the limit, only those not yet superseded: they keep the rest superseded.
+  const found = currentPlan(device, plans);
+  const supersedes = selecting.length <= MAX_SUPERSEDES ? selecting : 'plan' in found ? [found.plan.metadata.name] : found.reason === 'ambiguous' ? found.names : [];
   const refuse = (reason: string): PlanOffer => ({ reason, supersedes });
   const qualified = qualifiedNow(device, facts);
   if (qualified === undefined) return refuse(P.refused.qualifiedUnread);
@@ -102,24 +105,42 @@ const mebibytes = (value: number) => (value % 1024 === 0 ? `${value / 1024}Gi` :
 export const countedDisks = (device: Device) =>
   powerSystem(device)?.storage?.drives?.filter(drive => !drive.absent).map(drive => drive.capacityBytes ?? 0).filter(size => size > 0) ?? [];
 
-/** The form as the server's own readings fill it. A value nothing reported stays empty: staff enter it. */
-export function planForm(device: Device, facts: Pick<QualifyFacts, 'requests' | 'capacities'>): PlanForm {
+/** The hardware the latest inspection of this server recorded. The sale record keeps it only while the server is qualified, when no plan is offered. */
+function inspected(facts: Pick<QualifyFacts, 'requests'>) {
+  return (facts.requests.value ?? []).filter(request => request.status?.evidence?.hardware && request.status.finishedAt)
+    .sort((a, b) => Date.parse(b.status!.finishedAt!) - Date.parse(a.status!.finishedAt!))[0]?.status?.evidence?.hardware;
+}
+
+/**
+ * The form, filled in for staff to check. A value nothing reported stays empty.
+ * Cores and memory must match what inspection adds up from each processor and
+ * memory module. Discovery reads the BMC's own totals, which some BMCs round,
+ * so an earlier inspection comes first. `differs` holds the BMC's reading where
+ * it is not the same. Only an inspection reads the architecture.
+ */
+export function planForm(device: Device, facts: Pick<QualifyFacts, 'requests'>): { form: PlanForm; differs: Partial<Record<keyof PlanForm, string>> } {
   const system = powerSystem(device);
   const sizes = countedDisks(device);
   const smallest = sizes.length ? Math.floor(Math.min(...sizes) / 2 ** 30) : 0;
-  // Discovery does not read the architecture. Only an earlier inspection of this server did.
-  const record = facts.capacities.value?.filter(item => item.spec.deviceRef?.name === device.metadata.name) ?? [];
-  const inspected = [...(facts.requests.value ?? []).map(request => request.status?.evidence?.hardware?.cpu?.architecture), ...record.map(item => item.status?.hardware?.cpu?.architecture)];
-  const architectures = new Set(inspected.filter(value => value === 'amd64' || value === 'arm64'));
-  return {
-    architecture: architectures.size === 1 ? [...architectures][0]! : '',
-    cores: count(system?.processors?.cores), memory: system?.memoryMiB ? mebibytes(system.memoryMiB) : '',
+  const hardware = inspected(facts);
+  const architecture = hardware?.cpu?.architecture;
+  const reported = { cores: count(system?.processors?.cores), memory: system?.memoryMiB ? mebibytes(system.memoryMiB) : '' };
+  const memory = hardware?.memory;
+  const mib = memory && size(memory) ? inMebibytes(memory) : undefined;
+  const form: PlanForm = {
+    architecture: architecture === 'amd64' || architecture === 'arm64' ? architecture : '',
+    cores: count(hardware?.cpu?.cores) || reported.cores, memory: mib ? mebibytes(mib) : reported.memory,
     disks: count(sizes.length), minDisk: smallest ? `${smallest}Gi` : '', interfaces: count(system?.networkInterfaces?.length), minutes: '10',
   };
+  return { form, differs: {
+    ...(reported.cores && reported.cores !== form.cores && { cores: reported.cores }),
+    ...(reported.memory && reported.memory !== form.memory && { memory: reported.memory }),
+  } };
 }
 
 const whole = (text: string, max: number) => /^[1-9]\d*$/.test(text.trim()) && Number(text) <= max;
 const size = (text: string) => /^[1-9][0-9]{0,6}(Mi|Gi|Ti)$/.test(text.trim());
+const inMebibytes = (text: string) => Number.parseInt(text, 10) * { Mi: 1, Gi: 1024, Ti: 1024 ** 2 }[text.trim().slice(-2) as 'Mi' | 'Gi' | 'Ti'];
 
 /** What is wrong with each value, by the CRD's rules and the burn-in's 1 to 30 minutes. */
 export function planProblems(form: PlanForm): Partial<Record<keyof PlanForm, string>> {

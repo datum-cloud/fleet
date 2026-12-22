@@ -1270,6 +1270,8 @@ export const PLAN_WORDS = {
   image: 'Burn-in image',
   fields: { architecture: 'Architecture', cores: 'Cores', memory: 'Memory', disks: 'Disks, at least', minDisk: 'Smallest disk', interfaces: 'Network interfaces, at least', minutes: 'Burn-in, minutes' },
   hints: { memory: 'Must match exactly, such as 512Gi.', cores: 'Must match exactly.' },
+  /** An earlier inspection filled the value in, and the BMC's own total is another. */
+  differs: (bmc: string) => `From the last inspection. The BMC now reports ${bmc}. Must match exactly.`,
   choose: 'Choose…',
   confirm: 'I checked these values against the server',
   back: 'Back',

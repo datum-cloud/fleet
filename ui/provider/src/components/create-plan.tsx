@@ -48,7 +48,8 @@ export function CreatePlan({ target, label, device, facts, offer, caller, busy, 
   // What the page shows, and the name, stay as they were when it opened: a second try sends the same plan.
   const [shown] = useState(offer);
   const [name] = useState(() => newPlanName(device));
-  const [form, setForm] = useState<PlanForm>(() => planForm(device, facts));
+  const [filled] = useState(() => planForm(device, facts));
+  const [form, setForm] = useState<PlanForm>(filled.form);
   const [confirmed, setConfirmed] = useState(false);
   const [failure, setFailure] = useState<string>();
   useEffect(() => () => scope.current.invalidate(), []);
@@ -105,7 +106,8 @@ export function CreatePlan({ target, label, device, facts, offer, caller, busy, 
           </div>
           {NUMBERS.map(key => {
             const problem = form[key].trim() ? problems[key] : undefined;
-            const hint = problem ?? (P.hints as Partial<Record<keyof PlanForm, string>>)[key];
+            const bmc = filled.differs[key];
+            const hint = problem ?? (bmc && P.differs(bmc)) ?? (P.hints as Partial<Record<keyof PlanForm, string>>)[key];
             return <div key={key} className="space-y-1">
               <Label htmlFor={`${id}-${key}`}>{P.fields[key]}</Label>
               <Input id={`${id}-${key}`} value={form[key]} onChange={event => set(key, event.target.value)} autoComplete="off" required disabled={busy} aria-invalid={!!problem} aria-describedby={hint ? `${id}-${key}-hint` : undefined} />

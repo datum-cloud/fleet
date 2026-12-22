@@ -29,7 +29,7 @@ const plan = (name: string, over: { method?: string; supersedes?: string[]; labe
 const removed = plan('old', { method: 'RunningHostSSH', labels: { 'fleet.datumapis.com/burnin-target': 'uid-1' } });
 const targeted = () => device({ labels: { ...LABELS, 'fleet.datumapis.com/burnin-target': 'uid-1' } });
 const capacity = (status: string, reason = 'x') => ({ metadata: { name: 'c', namespace: 'default' }, spec: { deviceRef: { name: 'srv-1' } }, status: { conditions: [{ type: 'Prepared', status, reason }] } }) as unknown as RawMachineCapacity;
-const run = (result: string, finishedAt: string, name = 'old') => ({ metadata: { name: `r-${finishedAt}` }, spec: { deviceRef: { name: 'srv-1' }, plan: { name } }, status: { phase: 'Succeeded', finishedAt, evidence: { result, hardware: { cpu: { architecture: 'amd64' } } } } }) as RawOperation;
+const run = (result: string, finishedAt: string, name = 'old') => ({ metadata: { name: `r-${finishedAt}` }, spec: { deviceRef: { name: 'srv-1' }, plan: { name } }, status: { phase: 'Succeeded', finishedAt, evidence: { result, hardware: vector.inspected } } }) as RawOperation;
 const summary = (over: object = {}) => ({ metadata: { name: 'srv-1' }, status: { stage: 'Reachable', health: 'OK', heldBy: { type: 'None' }, deviceRef: { name: 'srv-1', uid: 'uid-1' }, computedAt: new Date(NOW - 30_000).toISOString(), burnInImageDigest: DIGEST, ...over } }) as RawServerStatus;
 const facts = (over: Partial<QualifyFacts> = {}): QualifyFacts => ({ device: { value: device() }, custody: { value: null }, plans: { value: [] }, requests: { value: [] }, devices: { value: [over.device?.value ?? device()] }, capacities: { value: [] }, allocations: { value: [] }, summary: { value: summary() }, ...over });
 const offer = (over: Partial<QualifyFacts> = {}) => { const read = facts(over); return planOffer(read, checkQualify({ uid: 'uid-1' }, read), NOW); };
@@ -47,6 +47,14 @@ describe('the plan', () => {
     const after = currentPlan(device(), [...before, { ...body, metadata: { ...body.metadata, uid: 'u', generation: 1 } }]);
     expect('plan' in after && after.plan.metadata.name).toBe('new');
   });
+  it('replaces only the plans still in force once more than 16 select the server', () => {
+    const chain = Array.from({ length: 20 }, (_, index) => plan(`p${index}`, index ? { supersedes: [`p${index - 1}`] } : {}));
+    const found = offer({ plans: { value: [...chain, plan('extra')] } })!;
+    expect(found).toMatchObject({ supersedes: ['extra', 'p19'] });
+    const body = planRequest('new', found, form, vector.creator);
+    const after = currentPlan(device(), [...chain, plan('extra'), { ...body, metadata: { ...body.metadata, uid: 'u', generation: 1 } }]);
+    expect('plan' in after && after.plan.metadata.name).toBe('new');
+  });
   it('has a new name each time', () => {
     expect(newPlanName(device())).toMatch(/^srv-1-burnin-[0-9a-f]{8}$/);
     expect(newPlanName(device())).not.toBe(newPlanName(device()));
@@ -55,16 +63,23 @@ describe('the plan', () => {
 });
 
 describe('the form', () => {
-  const read = (over: Partial<QualifyFacts> = {}, on = device()) => planForm(on, facts(over));
+  const read = (over: Partial<QualifyFacts> = {}, on = device()) => planForm(on, facts(over)).form;
   it('is filled in from what the server reports, with no architecture unless one was inspected', () => {
     expect(read()).toEqual({ ...form, architecture: '' });
     expect(read({ requests: { value: [run('Failed', '2025-12-01T00:00:00Z')] } })).toEqual(form);
+  });
+  it('prefers the latest inspection\'s exact cores and memory, and says what the BMC reports instead', () => {
+    const inspection = (finishedAt: string, cores: number, memory: string) => { const item = run('Failed', finishedAt); item.status!.evidence!.hardware = { ...vector.inspected, cpu: { ...vector.inspected.cpu, cores }, memory }; return item; };
+    const requests = { value: [inspection('2025-11-01T00:00:00Z', 1, '1Gi'), inspection('2025-12-01T00:00:00Z', 96, '1Ti')] };
+    const found = planForm(device(), facts({ requests }));
+    expect(found.form).toEqual({ ...form, cores: '96', memory: '1024Gi' });
+    expect(found.differs).toEqual({ cores: '128', memory: '1152Gi' });
   });
   it('never rounds memory, which must match exactly', () => {
     expect(read({}, device({ memoryMiB: 515_000 })).memory).toBe('515000Mi');
   });
   it('leaves empty what nothing reported, and an empty form cannot be sent', () => {
-    const empty = planForm({ ...device(), status: undefined }, facts());
+    const empty = planForm({ ...device(), status: undefined }, facts()).form;
     expect(empty).toEqual({ architecture: '', cores: '', memory: '', disks: '', minDisk: '', interfaces: '', minutes: '10' });
     expect(Object.keys(planProblems(empty)).sort()).toEqual(['architecture', 'cores', 'disks', 'interfaces', 'memory', 'minDisk']);
   });

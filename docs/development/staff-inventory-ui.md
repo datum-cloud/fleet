@@ -1291,22 +1291,29 @@ confirmation. `components/create-plan.tsx` is the form,
   a pass under the current plan (`qualifiedNow`).
 - **The burn-in image** is the digest the server's site reports in
   `ServerStatus.status.burnInImageDigest`; see
-  [server status](server-status.md). Without one, or without a current
-  summary, the button is disabled and says why.
+  [server status](server-status.md). A manager or site from before that field
+  reports none. Without one, or without a current summary, the button is
+  disabled and says why.
 - **The values** come from discovery: cores, memory, the disks that inspection
-  counts, and network interfaces. Memory is written in Mi when it is not whole
-  Gi, because it must match exactly. Discovery reads no architecture, so that
-  comes from an earlier inspection of the server or is left for staff to
-  choose. Staff confirm all the values with one checkbox, and changing a value
-  clears it.
+  counts, and network interfaces. Cores and memory must match exactly what
+  inspection adds up, and discovery reads the BMC's own totals, which some BMCs
+  round. So the latest inspection of the server fills those two in when there is
+  one, and the page says when the BMC now reports another value. Memory is
+  written in Mi when it is not whole Gi. Discovery reads no architecture, so
+  that comes from an earlier inspection or is left for staff to choose.
+  Staff confirm all the values with one checkbox, and changing a value clears
+  it.
 - **Older plans.** The new plan supersedes every plan that selects the server
-  now, at most 16. That leaves the others current for their other servers.
+  now, for this server only, so those plans stay current for their other
+  servers. The API allows 16. Past that it names only the ones still in force.
 - **Sending.** The page reads the records again and stops if the offer changed.
   Before it sends, it checks by `CurrentPlan`'s rule that the new plan would be
   the server's only one. The name is chosen when the page opens, so trying
   again after a lost answer cannot create a second plan. Two people creating at
   once leaves two current plans, and the dialog then offers a plan that
   replaces both.
+- **No second approval.** One person can create the plan and then qualify the
+  server, as with the command-line tool.
 - **Permission.** Creating `devicecommissioningplans`, which
   `fleet.datumapis.com-device-commissioning-plan-author` grants.
 
