@@ -119,9 +119,9 @@ type SiteReconciler struct {
 	// client reaches the site's gateway. Nil, "" or an error reports none;
 	// an endpoint that is not valid is not reported.
 	Relay func() (string, error)
-	// ReleaseWipes reports whether the site runs release wipes. Nil reports
-	// that it does not.
-	ReleaseWipes func() bool
+	// ReleaseWipe reports what the site's release wipe erases. Nil, or a
+	// capability that erases nothing, reports that it does not wipe.
+	ReleaseWipe func() custody.WipeCapability
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -727,7 +727,7 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
 	}
 	observation.Relay = relay
-	observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
+	observation.ReleaseWipe = r.releaseWipe()
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
 	}
@@ -818,7 +818,7 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 			if relay, err := r.relay(); err == nil {
 				observation.Relay = relay
 			}
-			observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
+			observation.ReleaseWipe = r.releaseWipe()
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {
@@ -1163,3 +1163,16 @@ func (s HandoffPayloads) Get(ctx context.Context, assignment site.Assignment) (*
 func (HandoffPayloads) Delete(context.Context, site.Assignment) error { return nil }
 
 func (HandoffPayloads) Prune(context.Context, string) error { return nil }
+
+// releaseWipe is the capability the report handoff carries: none for a site
+// that erases nothing.
+func (r *SiteReconciler) releaseWipe() *custody.WipeCapability {
+	if r.ReleaseWipe == nil {
+		return nil
+	}
+	capability := r.ReleaseWipe().Clone()
+	if !capability.Wipes() {
+		return nil
+	}
+	return &capability
+}

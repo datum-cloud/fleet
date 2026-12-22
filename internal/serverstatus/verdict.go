@@ -135,7 +135,8 @@ var available = map[string]finding{
 	"IdentityConflict":               {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},
 	"CleaningPolicyUnresolved":       {state: stateNotReady, message: "Its cleaning policy does not exist.", next: "Set a cleaning policy that exists"},
 	"CleaningPolicyUnknown":          {state: stateUnknown, message: "Its cleaning policy could not be checked."},
-	custody.ReasonReleaseWipeUnknown: {state: stateUnknown, message: "Its site could not be asked whether it wipes released servers."},
+	custody.ReasonReleaseWipeUnknown: {state: stateUnknown, message: "Its site could not be asked what it erases when a server is released."},
+	custody.ReasonDrivesNotErasable:  {state: stateNotReady, message: "Its site wipes released servers but would refuse this one's drives, so nobody is given it", next: "Replace the drive, or let its site erase it"},
 }
 
 // What holds a server whose Available reason is Held.
@@ -591,6 +592,13 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 		return one(finding{state: stateUnhealthy, reason: "NotHealthy", message: "Fleet reports the server is unhealthy."})
 	}
 	if f, ok := withCode(available, reason); ok {
+		if reason == custody.ReasonDrivesNotErasable {
+			// The condition names the drive and why the site would refuse it.
+			if why := strings.TrimSuffix(strings.TrimPrefix(a.Message, custody.DrivesNotErasablePrefix), "."); why != "" {
+				f.message += ": " + why
+			}
+			f.message += "."
+		}
 		return one(f)
 	}
 	if isStatus(a, metav1.ConditionFalse) {

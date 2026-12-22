@@ -69,7 +69,11 @@ var (
 	// ErrNoReleaseWipe means the server's release would need a wipe that a
 	// site serving it does not report it runs, so the release could never
 	// free it. It is not bound until the site reports that it wipes.
-	ErrNoReleaseWipe = errors.New("the site serving the server does not report that it wipes released servers")
+	ErrNoReleaseWipe = custody.ErrNoReleaseWipe
+	// ErrDrivesNotErasable means a site serving the server wipes released
+	// servers but would refuse this server's planned drives, so its release
+	// could never free it. The error names the drive and why.
+	ErrDrivesNotErasable = custody.ErrDrivesNotErasable
 	// ErrCleaningUncovered means the capacity names no CleaningPolicy, or
 	// one that does not exist or is not valid.
 	ErrCleaningUncovered = capacity.ErrUnresolved
@@ -734,13 +738,18 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 			continue
 		}
 		// Every release but an allocation-only one wipes the server, so a
-		// matching server its site cannot wipe is skipped, and said so.
+		// matching server its site cannot wipe, or whose drives it would
+		// refuse, is skipped, and said so.
 		if !a.allocationOnly(capacity) {
-			if runs, err := custody.ReleaseWipesRun(ctx, a.Sites, device); err != nil {
-				failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
+			switch err := a.releaseErasable(ctx, capacity, device); {
+			case errors.Is(err, ErrNoReleaseWipe), errors.Is(err, ErrDrivesNotErasable):
+				unwiped = fmt.Errorf("capacity %s: %w", capacity.Name, err)
 				continue
-			} else if !runs {
-				unwiped = fmt.Errorf("capacity %s: %w", capacity.Name, ErrNoReleaseWipe)
+			case errors.Is(err, ErrCleaningUncovered):
+				uncovered = err
+				continue
+			case err != nil:
+				failed = errors.Join(failed, fmt.Errorf("capacity %s: %w", capacity.Name, err))
 				continue
 			}
 		}
@@ -753,6 +762,28 @@ func (a *Allocator) candidate(ctx context.Context, request Request, tried map[st
 		return nil, nil, fleetv1.Hardware{}, fmt.Errorf("%w; skipped: %w", ErrInsufficientCapacity, skipped)
 	}
 	return nil, nil, fleetv1.Hardware{}, ErrInsufficientCapacity
+}
+
+// releaseErasable reports nil when every site serving the Device would erase
+// the drives its release would plan were it bound now, by the same check the
+// site's wipe makes. It wraps ErrNoReleaseWipe for a site that erases
+// nothing, ErrDrivesNotErasable for drives a site would refuse, and
+// ErrCleaningUncovered for a server the policy does not cover. Any other
+// error means a site or the policy could not be read.
+func (a *Allocator) releaseErasable(ctx context.Context, capacity *fleetv1.MachineCapacity, device *inventory.Device) error {
+	capabilities, err := custody.ReleaseWipeCapabilities(ctx, a.Sites, device)
+	if err != nil || len(capabilities) == 0 {
+		return err
+	}
+	policy, err := a.pinCleaning(ctx, capacity)
+	if err != nil {
+		return err
+	}
+	drives, err := cleaning.BindPlan(policy.Spec, cleaning.StorageOf(device))
+	if err != nil {
+		return fmt.Errorf("%w: capacity %s: %v", ErrCleaningUncovered, capacity.Name, err)
+	}
+	return custody.ErasableBy(capabilities, drives)
 }
 
 // inLocation reports whether the capacity names the Location. Capacity that

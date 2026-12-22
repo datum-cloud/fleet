@@ -48,9 +48,9 @@ type Site interface {
 	// reaches the site's gateway. It returns false when the site reports
 	// none, which is not an error: a site with no gateway has none.
 	RelayEndpoint(ctx context.Context, device string) (string, bool, error)
-	// ReleaseWipes reports whether the site says it runs release wipes for
-	// a "<namespace>/<name>" Device. A site that does not say reports false.
-	ReleaseWipes(ctx context.Context, device string) (bool, error)
+	// ReleaseWipe returns what the site says its release wipe erases for a
+	// "<namespace>/<name>" Device. A site that does not say erases nothing.
+	ReleaseWipe(ctx context.Context, device string) (custody.WipeCapability, error)
 }
 
 const (
@@ -341,14 +341,14 @@ func (s *Sites) relayEndpoint(ctx context.Context, name string, device *inventor
 	return endpoint, true, nil
 }
 
-// ReleaseWipes reports whether the site says it runs release wipes for the
-// Device. A site that is not configured reports false.
-func (s *Sites) ReleaseWipes(ctx context.Context, name string, device *inventory.Device) (bool, error) {
+// ReleaseWipe returns what the site says its release wipe erases for the
+// Device. A site that is not configured erases nothing.
+func (s *Sites) ReleaseWipe(ctx context.Context, name string, device *inventory.Device) (custody.WipeCapability, error) {
 	remote, ok := s.Sites[name]
 	if !ok {
-		return false, nil
+		return custody.WipeCapability{}, nil
 	}
-	return remote.ReleaseWipes(ctx, device.Namespace+"/"+device.Name)
+	return remote.ReleaseWipe(ctx, device.Namespace+"/"+device.Name)
 }
 
 var (

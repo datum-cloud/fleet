@@ -281,39 +281,41 @@ func (s relaying) RelayEndpoint(_ context.Context, device string) (string, bool,
 
 type wiping struct {
 	siteWith
-	runs  bool
-	asked *[]string
+	erases custody.WipeCapability
+	asked  *[]string
 }
 
-func (s wiping) ReleaseWipes(_ context.Context, device string) (bool, error) {
+func (s wiping) ReleaseWipe(_ context.Context, device string) (custody.WipeCapability, error) {
 	*s.asked = append(*s.asked, device)
-	return s.runs, nil
+	return s.erases, nil
 }
 
-// TestWhetherASiteWipesComesFromThatSite asks the named site for its own
-// Device, and a site that is not configured does not wipe.
-func TestWhetherASiteWipesComesFromThatSite(t *testing.T) {
+var overwrites = custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}, MaxDrives: 4}
+
+// TestWhatASiteErasesComesFromThatSite asks the named site for its own
+// Device, and a site that is not configured erases nothing.
+func TestWhatASiteErasesComesFromThatSite(t *testing.T) {
 	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}}
 	var asked, other []string
 	sites := NewSites()
-	if err := sites.Attach("a", wiping{runs: true, asked: &asked}, device.Name); err != nil {
+	if err := sites.Attach("a", wiping{erases: overwrites, asked: &asked}, device.Name); err != nil {
 		t.Fatal(err)
 	}
 	if err := sites.Attach("b", wiping{asked: &other}, "server-example-002"); err != nil {
 		t.Fatal(err)
 	}
-	if runs, err := sites.ReleaseWipes(context.Background(), "a", device); err != nil || !runs || len(asked) != 1 || asked[0] != "default/server-example-001" || len(other) != 0 {
-		t.Fatalf("site a: %v, %v, asked %v, other %v", runs, err, asked, other)
+	if erases, err := sites.ReleaseWipe(context.Background(), "a", device); err != nil || erases.MaxDrives != 4 || len(asked) != 1 || asked[0] != "default/server-example-001" || len(other) != 0 {
+		t.Fatalf("site a: %+v, %v, asked %v, other %v", erases, err, asked, other)
 	}
-	if runs, err := custody.ReleaseWipesRun(context.Background(), sites, device); err != nil || !runs {
-		t.Fatalf("the serving site wipes: %v, %v", runs, err)
+	if erases, err := custody.ReleaseWipeCapabilities(context.Background(), sites, device); err != nil || len(erases) != 1 || erases[0].MaxDrives != 4 {
+		t.Fatalf("the serving site wipes: %+v, %v", erases, err)
 	}
-	if runs, err := sites.ReleaseWipes(context.Background(), "unknown", device); err != nil || runs {
-		t.Fatalf("a site that is not configured: %v, %v", runs, err)
+	if erases, err := sites.ReleaseWipe(context.Background(), "unknown", device); err != nil || erases.Wipes() {
+		t.Fatalf("a site that is not configured: %+v, %v", erases, err)
 	}
 	unrouted := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-009", Namespace: "default"}}
-	if runs, err := custody.ReleaseWipesRun(context.Background(), sites, unrouted); err != nil || runs {
-		t.Fatalf("a Device no site serves: %v, %v", runs, err)
+	if erases, err := custody.ReleaseWipeCapabilities(context.Background(), sites, unrouted); !errors.Is(err, custody.ErrNoReleaseWipe) || len(erases) != 0 {
+		t.Fatalf("a Device no site serves: %+v, %v", erases, err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 )
 
@@ -178,16 +179,48 @@ type Switchable interface {
 // KindReleaseWipe is the kind a release wipes a server with.
 const KindReleaseWipe = "DeviceWipe"
 
-// Runs reports whether the runner has a worker for the kind that is turned
-// on. A site reports it for release wipes, so the manager binds and offers no
-// server whose release it could not wipe.
-func (r *Runner) Runs(kind string) bool {
-	worker, ok := r.Kinds[kind]
-	if !ok {
-		return false
+// WipeCapable is a release wipe worker that says what it erases. Its own
+// checks refuse exactly what custody.PlanErase refuses for that capability,
+// so the manager binds no server whose release the worker would refuse.
+type WipeCapable interface {
+	WipeCapability() custody.WipeCapability
+}
+
+// OverwriteWipe is what a release wipe erases that overwrites each planned
+// drive and reads it back, whatever the drive's protocol, as the simulator,
+// local VM and virtual media sites do.
+var OverwriteWipe = custody.WipeCapability{
+	Protocols: []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS},
+	Methods:   []ops.CleaningMethod{ops.MethodOverwrite},
+	MaxDrives: cleaning.MaxDrives,
+}
+
+// CheckErase refuses, with the reason given, a wipe whose planned drives the
+// capability cannot erase, by the same check the manager's bind makes.
+func CheckErase(capability custody.WipeCapability, drives []ops.PlannedDrive, reason string) *custody.Refusal {
+	if _, err := custody.PlanErase(capability, drives); err != nil {
+		return &custody.Refusal{Reason: reason, Message: err.Error()}
 	}
-	switchable, ok := worker.(Switchable)
-	return !ok || switchable.Enabled()
+	return nil
+}
+
+// ReleaseWipe returns what the runner's release wipe worker erases: nothing
+// when it has none, when its site setting turns it off, or when it does not
+// say what it erases. A site reports it, so the manager binds and offers no
+// server whose release it could not wipe.
+func (r *Runner) ReleaseWipe() custody.WipeCapability {
+	worker, ok := r.Kinds[KindReleaseWipe]
+	if !ok {
+		return custody.WipeCapability{}
+	}
+	if switchable, ok := worker.(Switchable); ok && !switchable.Enabled() {
+		return custody.WipeCapability{}
+	}
+	capable, ok := worker.(WipeCapable)
+	if !ok {
+		return custody.WipeCapability{}
+	}
+	return capable.WipeCapability().Clone()
 }
 
 // InputChecker is a Kind that can refuse an assignment from its admitted

@@ -1,0 +1,201 @@
+package custody
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
+)
+
+// WipeCapability is what a site's release wipe erases: the drive protocols,
+// the cleaning methods it runs with a full read-back, and the most drives
+// one wipe takes. The zero value erases nothing.
+type WipeCapability struct {
+	Protocols []ops.DriveProtocol  `json:"protocols,omitempty"`
+	Methods   []ops.CleaningMethod `json:"methods,omitempty"`
+	MaxDrives int                  `json:"maxDrives,omitempty"`
+}
+
+// Wipes reports whether the capability erases any drive at all.
+func (c WipeCapability) Wipes() bool {
+	return len(c.Protocols) > 0 && len(c.Methods) > 0 && c.MaxDrives > 0
+}
+
+// Clone returns a copy that shares no slice with c.
+func (c WipeCapability) Clone() WipeCapability {
+	return WipeCapability{Protocols: slices.Clone(c.Protocols), Methods: slices.Clone(c.Methods), MaxDrives: c.MaxDrives}
+}
+
+// Accepting keeps only the capability's methods whose evidence the manager
+// takes: a drive erased another way would not prove the wipe.
+func (c WipeCapability) Accepting(accepted ...ops.CleaningMethod) WipeCapability {
+	out := c.Clone()
+	out.Methods = slices.DeleteFunc(out.Methods, func(m ops.CleaningMethod) bool { return !slices.Contains(accepted, m) })
+	return out
+}
+
+// ProvenMethods are the methods this manager takes a drive's wipe evidence
+// for: WipeProvesDrives counts no other, and admission marks a wipe's
+// snapshot as accepting block erase evidence.
+var ProvenMethods = []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}
+
+// installerMethods is the HTTPS installer's name for each method it runs.
+var installerMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
+
+// PlanErase is the one check the bind and every site's release wipe make: it
+// returns the disks a wipe with the capability erases for the planned drives,
+// each with the first method of its plan the capability runs, or an error
+// that names the first drive it cannot erase and why. It refuses a plan with
+// no drive or more than the capability takes, a drive whose protocol it does
+// not erase, a drive with no planned method it runs with Full verification,
+// two drives that share a serial number, and a drive the installer could not
+// name by its serial number and size.
+//
+// It reads no boot MAC or system UUID: discovery gives those to the
+// admission snapshot only when the wipe is admitted, after the bind.
+func PlanErase(capability WipeCapability, drives []ops.PlannedDrive) ([]httpsboot.EraseDisk, error) {
+	if !capability.Wipes() {
+		return nil, errors.New("the site erases no drives")
+	}
+	switch {
+	case len(drives) == 0:
+		return nil, errors.New("the plan holds no drive to erase")
+	case len(drives) > capability.MaxDrives:
+		return nil, fmt.Errorf("the plan holds %d drives, and the site erases at most %d in one wipe", len(drives), capability.MaxDrives)
+	}
+	seen := map[string]string{}
+	disks := make([]httpsboot.EraseDisk, 0, len(drives))
+	for _, drive := range drives {
+		named := "drive " + drive.Name
+		if drive.SerialNumber != "" {
+			named += " (serial " + drive.SerialNumber + ")"
+		}
+		if !slices.Contains(capability.Protocols, drive.Protocol) {
+			return nil, fmt.Errorf("%s is %s, and the site erases only %s drives", named, protocolOf(drive.Protocol), joinProtocols(capability.Protocols))
+		}
+		method, ok := drive.FullMethod(capability.Methods...)
+		if !ok {
+			return nil, fmt.Errorf("%s has no method in its cleaning plan that the site runs with a full read-back (%s)", named, joinMethods(capability.Methods))
+		}
+		if other, twice := seen[drive.SerialNumber]; twice {
+			return nil, fmt.Errorf("%s shares its serial number with drive %s", named, other)
+		}
+		seen[drive.SerialNumber] = drive.Name
+		name, ok := installerMethods[method]
+		if !ok {
+			return nil, fmt.Errorf("%s would be erased by %s, which the site's installer does not run", named, method)
+		}
+		disk := httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: name}
+		if err := httpsboot.ValidateEraseDisks([]httpsboot.EraseDisk{disk}); err != nil {
+			return nil, fmt.Errorf("%s: %s", named, strings.TrimPrefix(err.Error(), "httpsboot: "))
+		}
+		disks = append(disks, disk)
+	}
+	if err := httpsboot.ValidateEraseDisks(disks); err != nil {
+		return nil, errors.New(strings.TrimPrefix(err.Error(), "httpsboot: "))
+	}
+	return disks, nil
+}
+
+func protocolOf(p ops.DriveProtocol) string {
+	if p == "" {
+		return "of no known protocol"
+	}
+	return string(p)
+}
+
+func joinProtocols(protocols []ops.DriveProtocol) string {
+	out := make([]string, len(protocols))
+	for i, p := range protocols {
+		out[i] = string(p)
+	}
+	return strings.Join(out, " or ")
+}
+
+func joinMethods(methods []ops.CleaningMethod) string {
+	out := make([]string, len(methods))
+	for i, m := range methods {
+		out[i] = string(m)
+	}
+	return strings.Join(out, " or ")
+}
+
+var (
+	// ErrNoReleaseWipe means a site serving the server does not report that
+	// it erases any drive, or no site serves it, so its release could never
+	// free it.
+	ErrNoReleaseWipe = errors.New("the site serving the server does not report that it wipes released servers")
+	// ErrDrivesNotErasable means a site serving the server wipes released
+	// servers, but not this server's planned drives.
+	ErrDrivesNotErasable = errors.New("the site serving the server cannot erase its drives")
+)
+
+// ReasonNoReleaseWipe is why a server is not bound or offered: its release
+// would need a wipe that a site serving it does not report it runs.
+const ReasonNoReleaseWipe = "NoReleaseWipe"
+
+// ReasonReleaseWipeUnknown is why a server is not offered while a site
+// serving it cannot be asked what its release wipe erases.
+const ReasonReleaseWipeUnknown = "ReleaseWipeUnknown"
+
+// ReasonDrivesNotErasable is why a server is not bound or offered: a site
+// serving it wipes released servers but would refuse this server's drives.
+const ReasonDrivesNotErasable = "DrivesNotErasable"
+
+// DrivesNotErasablePrefix begins the Available condition's message for
+// ReasonDrivesNotErasable. What the site would refuse follows it.
+const DrivesNotErasablePrefix = "its release would wipe it, and a site serving it would refuse: "
+
+// ReleaseWipeCapabilities returns what each site serving the Device reports
+// its release wipe erases. It wraps ErrNoReleaseWipe when no site serves the
+// Device or one reports that it erases nothing; any other error means a site
+// could not be asked. No Sites at all, as in a deployment whose site runs in
+// the manager's process, decides nothing and returns none.
+func ReleaseWipeCapabilities(ctx context.Context, sites Sites, device *inventory.Device) ([]WipeCapability, error) {
+	if sites == nil || device == nil {
+		return nil, nil
+	}
+	serving := sites.Serving(device)
+	if len(serving) == 0 {
+		return nil, ErrNoReleaseWipe
+	}
+	capabilities := make([]WipeCapability, 0, len(serving))
+	for _, site := range serving {
+		capability, err := sites.ReleaseWipe(ctx, site, device)
+		if err != nil {
+			return nil, err
+		}
+		if !capability.Wipes() {
+			return nil, fmt.Errorf("site %s: %w", site, ErrNoReleaseWipe)
+		}
+		capabilities = append(capabilities, capability)
+	}
+	return capabilities, nil
+}
+
+// NotErasable is why a site would refuse a server's release wipe. It wraps
+// ErrDrivesNotErasable.
+type NotErasable struct {
+	// Why is what PlanErase refused, naming the drive.
+	Why string
+}
+
+func (e *NotErasable) Error() string { return ErrDrivesNotErasable.Error() + ": " + e.Why }
+func (e *NotErasable) Unwrap() error { return ErrDrivesNotErasable }
+
+// ErasableBy reports nil when a wipe at every capability's site, counting
+// only the methods this manager proves, erases the planned drives. Otherwise
+// it returns a *NotErasable with what PlanErase refused.
+func ErasableBy(capabilities []WipeCapability, drives []ops.PlannedDrive) error {
+	for _, capability := range capabilities {
+		if _, err := PlanErase(capability.Accepting(ProvenMethods...), drives); err != nil {
+			return &NotErasable{Why: err.Error()}
+		}
+	}
+	return nil
+}

@@ -134,9 +134,14 @@ type Installation struct{ Config }
 type Wipe struct{ Config }
 
 var (
-	_ site.Kind = Installation{}
-	_ site.Kind = Wipe{}
+	_ site.Kind        = Installation{}
+	_ site.Kind        = Wipe{}
+	_ site.WipeCapable = Wipe{}
 )
+
+// WipeCapability is what the virtual media wipe erases: every planned
+// drive, overwritten and read back.
+func (Wipe) WipeCapability() custody.WipeCapability { return site.OverwriteWipe.Clone() }
 
 // conn is the Redfish connection the site prepared. Check refuses any other.
 func conn(work *site.Work) *site.RedfishConnection {
@@ -247,10 +252,10 @@ func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if refusal := k.checkBootNetwork(work, spec.BootNetwork); refusal != nil {
 		return refusal
 	}
-	names, ok := spec.OverwriteDrives()
-	if !ok {
-		return &custody.Refusal{Reason: ReasonUnsupportedTarget, Message: "this site cleans only by overwriting every planned drive and reading it back"}
+	if refusal := site.CheckErase(site.OverwriteWipe, spec.Drives, ReasonUnsupportedTarget); refusal != nil {
+		return refusal
 	}
+	names, _ := spec.OverwriteDrives()
 	return checkTarget(work, names, wipePhases)
 }
 

@@ -144,15 +144,22 @@ func TestASiteWithoutARelayReportsNone(t *testing.T) {
 	}
 }
 
-// TestASiteSaysWhetherItWipesReleasedServers reports what its runner runs,
-// and a site built before the report, which answers 404, does not wipe.
-func TestASiteSaysWhetherItWipesReleasedServers(t *testing.T) {
+// erasing is a release wipe worker that says what it erases.
+type erasing struct{ serving }
+
+func (*erasing) WipeCapability() custody.WipeCapability { return site.OverwriteWipe }
+
+// TestASiteSaysWhatItsReleaseWipeErases reports what its runner's worker
+// erases, and a site built before the report, which answers 404, erases
+// nothing.
+func TestASiteSaysWhatItsReleaseWipeErases(t *testing.T) {
 	for name, test := range map[string]struct {
 		kinds map[string]site.Kind
 		want  bool
 	}{
-		"a site with a release wipe worker": {map[string]site.Kind{site.KindReleaseWipe: &serving{}}, true},
-		"a site with none":                  {map[string]site.Kind{"DeviceManagementSession": &serving{}}, false},
+		"a site with a release wipe worker":         {map[string]site.Kind{site.KindReleaseWipe: &erasing{}}, true},
+		"a worker that does not say what it erases": {map[string]site.Kind{site.KindReleaseWipe: &serving{}}, false},
+		"a site with none":                          {map[string]site.Kind{"DeviceManagementSession": &serving{}}, false},
 	} {
 		dispatcher := &Dispatcher{Runner: &site.Runner{Kinds: test.kinds}}
 		server := httptest.NewServer(Handler(dispatcher, site.NewStore(nil), nil, custody.NetworkBootOnly, "", func() (string, error) { return token, nil }))
@@ -160,8 +167,8 @@ func TestASiteSaysWhetherItWipesReleasedServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if runs, err := remote.ReleaseWipes(context.Background(), device); err != nil || runs != test.want {
-			t.Errorf("%s: %v, %v", name, runs, err)
+		if erases, err := remote.ReleaseWipe(context.Background(), device); err != nil || erases.Wipes() != test.want || (test.want && erases.MaxDrives != site.OverwriteWipe.MaxDrives) {
+			t.Errorf("%s: %+v, %v", name, erases, err)
 		}
 		server.Close()
 	}
@@ -171,8 +178,8 @@ func TestASiteSaysWhetherItWipesReleasedServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if runs, err := remote.ReleaseWipes(context.Background(), device); runs || (err != nil) != wantErr {
-			t.Errorf("status %d: %v, %v", status, runs, err)
+		if erases, err := remote.ReleaseWipe(context.Background(), device); erases.Wipes() || (err != nil) != wantErr {
+			t.Errorf("status %d: %+v, %v", status, erases, err)
 		}
 		server.Close()
 	}

@@ -91,9 +91,10 @@ type RelayReport struct {
 	Endpoint string `json:"endpoint,omitempty"`
 }
 
-// WipeReport says whether the site runs release wipes.
+// WipeReport is what the site's release wipe erases. A report with no
+// capability, or one that erases nothing, says the site does not wipe.
 type WipeReport struct {
-	ReleaseWipes bool `json:"releaseWipes"`
+	ReleaseWipe *custody.WipeCapability `json:"releaseWipe,omitempty"`
 }
 
 // Handler serves the site API behind a bearer token. methods is the site's
@@ -110,8 +111,14 @@ func Handler(dispatcher *Dispatcher, store *site.Store, results *site.Results, m
 	mux.HandleFunc("GET /v1/relay-endpoint", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, RelayReport{Endpoint: relay})
 	})
-	mux.HandleFunc("GET /v1/release-wipes", func(w http.ResponseWriter, _ *http.Request) {
-		write(w, WipeReport{ReleaseWipes: dispatcher != nil && dispatcher.Runner != nil && dispatcher.Runner.Runs(site.KindReleaseWipe)})
+	mux.HandleFunc("GET /v1/release-wipe", func(w http.ResponseWriter, _ *http.Request) {
+		var report WipeReport
+		if dispatcher != nil && dispatcher.Runner != nil {
+			if capability := dispatcher.Runner.ReleaseWipe(); capability.Wipes() {
+				report.ReleaseWipe = &capability
+			}
+		}
+		write(w, report)
 	})
 	mux.HandleFunc("PUT /v1/assignments", func(w http.ResponseWriter, r *http.Request) {
 		var delivery Delivery

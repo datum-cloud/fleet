@@ -493,7 +493,12 @@ func TestEveryHealthReason(t *testing.T) {
 	tenant.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
 	gone.Allocations = []metal.MachineAllocation{tenant}
 	run(t, "A namespace is no project", gone, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
-	for _, reason := range []string{"StillAllocated", "WipeRequired", "NoReleaseWipe"} {
+	refused := cond(custody.ConditionAvailable, metav1.ConditionFalse, custody.ReasonDrivesNotErasable, custody.DrivesNotErasablePrefix+"drive disk-1 (serial SN-1) is SATA, and the site erases only NVMe drives")
+	named := run(t, "The drive the site would refuse is named", inputs(d(), newCapacity(preparedTrue, healthyTrue, refused)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: custody.ReasonDrivesNotErasable})
+	if message := "Its site wipes released servers but would refuse this one's drives, so nobody is given it: drive disk-1 (serial SN-1) is SATA, and the site erases only NVMe drives."; len(named.Reasons) == 0 || named.Reasons[0].Message != message {
+		t.Errorf("reasons = %+v, want the first to say %q", named.Reasons, message)
+	}
+	for _, reason := range []string{"StillAllocated", "WipeRequired", "NoReleaseWipe", "DrivesNotErasable"} {
 		run(t, reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
 	}
 
@@ -558,6 +563,8 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonNoReleaseWipe
 		case "ReasonReleaseWipeUnknown":
 			reason = custody.ReasonReleaseWipeUnknown
+		case "ReasonDrivesNotErasable":
+			reason = custody.ReasonDrivesNotErasable
 		case "ReasonNoDevice":
 			// Planned capacity has no Device and is never a server: it gets no ServerStatus.
 			continue

@@ -15,8 +15,8 @@ import (
 // unwiping is a site that does not report that it runs release wipes.
 type unwiping struct{ custody.Sites }
 
-func (unwiping) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
-	return false, nil
+func (unwiping) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
+	return custody.WipeCapability{}, nil
 }
 
 // A Machine whose only matching server is at a site that does not wipe

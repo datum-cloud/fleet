@@ -130,9 +130,14 @@ type Installation struct{ Config }
 type Wipe struct{ Config }
 
 var (
-	_ site.Kind = Installation{}
-	_ site.Kind = Wipe{}
+	_ site.Kind        = Installation{}
+	_ site.Kind        = Wipe{}
+	_ site.WipeCapable = Wipe{}
 )
+
+// WipeCapability is what the local VM's wipe erases: every planned drive,
+// overwritten and read back.
+func (Wipe) WipeCapability() custody.WipeCapability { return site.OverwriteWipe.Clone() }
 
 func enrolled(work *site.Work, disks []string) *custody.Refusal {
 	connection, _ := work.Connection.(*fixture.Connection)
@@ -522,10 +527,10 @@ func (k Wipe) Check(_ context.Context, work *site.Work) *custody.Refusal {
 	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return refusal
 	}
-	names, ok := spec.OverwriteDrives()
-	if !ok {
-		return &custody.Refusal{Reason: custody.ReasonTargetUnsupported, Message: "this site cleans only by overwriting every planned drive and reading it back"}
+	if refusal := site.CheckErase(site.OverwriteWipe, spec.Drives, custody.ReasonTargetUnsupported); refusal != nil {
+		return refusal
 	}
+	names, _ := spec.OverwriteDrives()
 	return enrolled(work, names)
 }
 

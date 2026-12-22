@@ -39,9 +39,9 @@ type Sites interface {
 	// them for the Device. It returns false when the site has not reported
 	// a current declaration: the coordinator then decides nothing on it.
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
-	// ReleaseWipes reports whether the site says it runs release wipes for
-	// the Device. A site that has not said does not run them.
-	ReleaseWipes(ctx context.Context, site string, device *inventory.Device) (bool, error)
+	// ReleaseWipe returns what the site says its release wipe erases for
+	// the Device. A site that has not said erases nothing: the zero value.
+	ReleaseWipe(ctx context.Context, site string, device *inventory.Device) (WipeCapability, error)
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site

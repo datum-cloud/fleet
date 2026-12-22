@@ -145,27 +145,18 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return releasePlan{}, refusal
 	}
-	disksUnknown := func(message string) *custody.Refusal {
-		return &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: message}
-	}
-	runs := []ops.CleaningMethod{ops.MethodOverwrite}
+	// The site runs block erase only where the manager that admitted the
+	// wipe takes its evidence.
+	accepted := []ops.CleaningMethod{ops.MethodOverwrite}
 	if assignment.Snapshot.Extra[custody.SnapshotWipeBlockErase] == custody.WipeBlockEraseAccepted {
-		runs = append(runs, ops.MethodBlockErase)
+		accepted = append(accepted, ops.MethodBlockErase)
 	}
-	plan := releasePlan{spec: spec, runs: runs}
-	for _, drive := range spec.Drives {
-		if drive.Protocol != ops.ProtocolNVMe {
-			return releasePlan{}, disksUnknown("drive " + drive.Name + " is not an NVMe drive, and this site erases no other")
-		}
-		method, ok := drive.FullMethod(runs...)
-		if !ok {
-			return releasePlan{}, disksUnknown("the plan holds drive " + drive.Name + ", which this site cannot erase and read back in full by a method the plan allows and the manager that admitted the wipe accepts")
-		}
-		plan.disks = append(plan.disks, httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: eraseMethods[method]})
+	capability := httpsEraseCapability.Accepting(accepted...)
+	disks, err := custody.PlanErase(capability, spec.Drives)
+	if err != nil {
+		return releasePlan{}, &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: err.Error()}
 	}
-	if err := httpsboot.ValidateEraseDisks(plan.disks); err != nil {
-		return releasePlan{}, disksUnknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
-	}
+	plan := releasePlan{spec: spec, runs: capability.Methods, disks: disks}
 	systemUUID := strings.ToLower(assignment.Snapshot.SystemUUID)
 	if systemUUID == "" {
 		return releasePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot names no system UUID"}
@@ -177,6 +168,24 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	plan.boot = installPlan{key: httpsboot.WindowKey(assignment.Key()), systemUUID: systemUUID, bootMAC: bootMAC}
 	return plan, nil
 }
+
+// httpsEraseCapability is what the HTTPS release wipe erases: NVMe drives,
+// by overwrite or by the drive's block erase, each read back in full, as many
+// as one erase config names.
+var httpsEraseCapability = custody.WipeCapability{
+	Protocols: []ops.DriveProtocol{ops.ProtocolNVMe},
+	Methods:   []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
+	MaxDrives: httpsboot.MaxEraseDisks,
+}
+
+// WipeCapability is what the worker erases. The site reports it while the
+// worker is Enabled, and plan refuses exactly what custody.PlanErase refuses
+// for it.
+func (k HTTPSDeviceWipe) WipeCapability() custody.WipeCapability {
+	return httpsEraseCapability.Clone()
+}
+
+var _ site.WipeCapable = HTTPSDeviceWipe{}
 
 // Enabled reports whether the worker wipes released servers: the site's
 // setting for it is on and its HTTPS boot settings are complete.

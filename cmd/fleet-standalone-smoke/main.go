@@ -33,6 +33,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
 	"go.datum.net/fleet/internal/site/fixture"
+	"go.datum.net/fleet/internal/site/simwork"
 	"go.datum.net/fleet/internal/site/siteapi"
 	"go.datum.net/fleet/internal/staging"
 	"go.datum.net/fleet/internal/standalone"
@@ -127,10 +128,10 @@ func (s simulatorOffer) Fence(context.Context, string, *inventory.Device) (custo
 	return custody.SiteFence{}, false, nil
 }
 
-// ReleaseWipes reports that the simulator site wipes: its runner has a
+// ReleaseWipe reports what the simulator site wipes: its runner has a
 // DeviceWipe worker that is always on.
-func (s simulatorOffer) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
-	return true, nil
+func (s simulatorOffer) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
+	return simwork.Wipe{}.WipeCapability(), nil
 }
 
 func (s simulatorOffer) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {

@@ -105,7 +105,6 @@ func validateWipeEvidence(_ ops.Operation, evidence *ops.WipeEvidence) error {
 // last, or nil when it does. A wipe of a physical server counts only with
 // this.
 func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
-	provable := []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}
 	proven := map[string]ops.DriveWipeEvidence{}
 	for _, drive := range evidence.Drives {
 		if _, twice := proven[drive.SerialNumber]; twice {
@@ -121,7 +120,7 @@ func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 		switch {
 		case !ok || drive.Name != planned.Name || drive.CapacityBytes != planned.CapacityBytes:
 			return fmt.Errorf("the wipe's evidence does not name planned drive %s by its serial number and size", planned.Name)
-		case !slices.Contains(provable, drive.Method) || !slices.Contains(planned.Methods, drive.Method) || drive.Verify != ops.VerifyFull:
+		case !slices.Contains(ProvenMethods, drive.Method) || !slices.Contains(planned.Methods, drive.Method) || drive.Verify != ops.VerifyFull:
 			return fmt.Errorf("the wipe's evidence shows drive %s cleaned another way than planned", planned.Name)
 		case drive.OverwrittenBytes != planned.CapacityBytes || drive.VerifiedBytes != planned.CapacityBytes:
 			return fmt.Errorf("the wipe's evidence does not show every byte of drive %s erased and read back", planned.Name)
