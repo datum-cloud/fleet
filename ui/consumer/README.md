@@ -229,8 +229,9 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   only one that waits, runs or ended because the server was taken back
   (`ServerTakenBack`). Fleet can end an install so before the Machine itself says
   `ReclaimedByProvider` or `RecoveredByStaff`, so the slot goes by the install
-  too. If that install may have changed the disk, the slot says so and never that
-  nothing was installed. With none of these, the slot is hidden, unless the
+  too. It shows the newest such install, and says nothing of earlier ones: their
+  disk is no longer this Machine's. If the one shown may have changed the disk,
+  the slot says so and never that nothing was installed. With none of these, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
   unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
   replace the Ready reason that marked an existing system, so the page then says
@@ -263,6 +264,9 @@ yet, and their names in `ui/shared/installation-api.ts` are assumed:
 
 - on an Installation, `spec.sshAuthorizedKeys`, `status.login` and `status.disk`
 - on a MachineImage, `status.resolved.loginUser`
+
+Fleet doesn't write the failure reason `ServerTakenBack` yet either. Until it does,
+an install on a Machine whose server was taken back keeps waiting.
 
 Until an image has a `loginUser`, the dialog says that no images are available.
 The plugin creates with `fieldValidation=Strict`, so today's API refuses the

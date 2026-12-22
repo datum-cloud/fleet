@@ -406,7 +406,7 @@ export const MACHINE_PAGE_WORDS = {
     notRun: (image: string) => `${image} install didn't run`,
     takenBack: (image: string) => `${image} install didn't run because the server was taken back`,
     /** No record is left of what the install did, so it may have run. */
-    takenBackUnrecorded: (image: string) => `${image} install failed. The server was taken back.`,
+    takenBackUnrecorded: (image: string) => `${image} install has no recorded result. The server was taken back.`,
     released: 'Release requested',
   },
 } as const;
