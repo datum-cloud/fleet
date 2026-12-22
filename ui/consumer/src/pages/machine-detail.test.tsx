@@ -238,7 +238,7 @@ describe('MachineDetail without a server', () => {
     expect(document.body).not.toHaveTextContent(PAGE.server.onItsWay);
   });
 
-  it.each([['ReclaimedByProvider', 'Taken back'], ['CustodyLost', 'No server assigned']])('never says one is coming after %s', (reason, chip) => {
+  it.each([['ReclaimedByProvider', 'Taken back'], ['RecoveredByStaff', 'Taken back'], ['CustodyLost', 'No server assigned']])('never says one is coming after %s', (reason, chip) => {
     mockResult({ data: toMachineDetail(withBound(reason)) });
     renderPage('m-waiting');
     expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(chip);

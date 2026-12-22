@@ -330,7 +330,7 @@ export function machineState(input: MachineStateInput): MachineState {
   }
   // Final: the Machine is never bound again, so it waits for no server and no step offers to bind it.
   const reclaimed = reclaimedCondition(machine);
-  if (reclaimed) return result({ kind: 'Reclaimed', label: MACHINE_WORDS.reclaimed.staff, attention: undefined, reason: reclaimed.message || MACHINE_REASON[RECLAIMED_REASON].reason });
+  if (reclaimed) return result({ kind: 'Reclaimed', label: MACHINE_WORDS.reclaimed.staff, attention: undefined, reason: reclaimed.message || MACHINE_REASON[reclaimed.reason ?? RECLAIMED_REASON].reason });
   if (ready?.status === 'True') return result({ kind: 'Running', label: on(MACHINE_WORDS.ready.staff) ?? MACHINE_WORDS.ready.staff, short: MACHINE_WORDS.ready.staff, attention: undefined, reason: 'Bound to its server and handed over.' });
   if (bound?.status === 'True') {
     // An allocation-only binding is complete without Ready: Fleet does not install it.

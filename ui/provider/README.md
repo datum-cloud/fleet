@@ -527,8 +527,8 @@ Machine reads **In use**; API phase names stay in popovers.
   "Waiting for capacity"), with the customer's word beside it when it
   differs, the bound server (linked to its Device) and its
   age; offering and profile are not columns. The state comes from the Machine's own conditions first (including
-  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` on Bound
-  or Ready, "Taken back" with Fleet's message in its popover, no next step and
+  `ReleaseUnproven`, "Release not confirmed", `ReclaimedByProvider` or
+  `RecoveredByStaff` on Bound or Ready, "Taken back" with Fleet's message in its popover, no next step and
   never "Waiting for capacity", and `RequestResolved`), and only
   for an unbound Machine whose own reasons say nothing more, from the provider
   side: no offering of that name, no access grant opening it to the project

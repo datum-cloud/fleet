@@ -2042,7 +2042,7 @@ warning.
   `Reclaimed` False with `ReleaseUnproven` keeps the stage In use, reads Needs
   action and adds "Taking it back was refused: Fleet cannot show that nothing
   ran on it."
-- A Machine whose Bound or Ready reason is `ReclaimedByProvider` (any status
+- A Machine whose Bound or Ready reason is `ReclaimedByProvider` or `RecoveredByStaff` (any status
   but True) reads **Taken back**, with Fleet's message in its popover, on the
   Machines tab, the project table and its page, and has no next step; it is
   never "Waiting for capacity", and its row and page carry no reservation

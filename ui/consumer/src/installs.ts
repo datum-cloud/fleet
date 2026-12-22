@@ -16,7 +16,9 @@ import {
   INSTALL_FAILURE_WORDS,
   INSTALL_WAIT_DEFAULT,
   INSTALL_WAIT_WORDS,
+  INSTALL_WORDS,
   RELEASE_UNPROVEN_REASON,
+  SERVER_TAKEN_BACK_REASON,
   reclaimedCondition,
 } from '../../shared/wording';
 import { isExistingSystem, serverGone, type Machine, type MachineDetail } from './types';
@@ -122,6 +124,8 @@ export function toInstall(raw: Installation): Install {
 export const at = (time: string | undefined) => (time ? Date.parse(time) || 0 : 0);
 const isActive = (install: Install) => install.phase === 'waiting' || install.phase === 'installing';
 export const isSecond = (install: Install) => install.phase === 'failed' && SECOND_REASONS.has(install.reason ?? '');
+/** The server was taken back before the install ran. Its Machine never gets another. */
+export const isTakenBack = (install: Install) => install.phase === 'failed' && install.reason === SERVER_TAKEN_BACK_REASON;
 
 /** Whether an install is for this Machine, not another or an earlier one of its name. */
 export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, install: Install): boolean {
@@ -138,6 +142,8 @@ export type OsState =
   /** Nothing was ever installed, as far as the records say. */
   | { kind: 'none' }
   | { kind: 'no-server' }
+  /** An install was asked for, and the server was taken back before it ran. */
+  | { kind: 'taken-back'; install: Install }
   /** Only refused seconds are left, and what ran before them may have changed the disk. */
   | { kind: 'disk-changed' }
   | { kind: 'waiting' | 'installing'; install: Install }
@@ -215,6 +221,11 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
       settling: false,
     };
   }
+
+  // The install can say so before the Machine does. It is final for both, so
+  // nothing is offered and no earlier install or login shows.
+  const [takenBack] = mine.filter(isTakenBack).sort((a, b) => at(b.createdAt) - at(a.createdAt));
+  if (takenBack) return { state: { kind: 'taken-back', install: takenBack }, settling: false };
 
   // The server is gone, and may be someone else's now: its login must not show.
   // A Machine being released keeps its last state, unless its server was lost or taken back.
@@ -316,12 +327,15 @@ export const canCancel = (install: Install) =>
 
 export const waitReason = (install: Install) => INSTALL_WAIT_WORDS[install.reason ?? ''] ?? INSTALL_WAIT_DEFAULT;
 
-// This reason's words say that nothing was installed, which can't be said of an
+// These reasons' words say that nothing was installed, which can't be said of an
 // install that may have changed the disk.
-const NOTHING_INSTALLED_REASON = 'SSHLoginUnavailable';
-export const saysNothingInstalled = ({ reason, touchedDisk }: Install) => reason === NOTHING_INSTALLED_REASON && !touchedDisk;
-export const failureReason = ({ reason = '', touchedDisk }: Install) =>
-  (reason === NOTHING_INSTALLED_REASON && touchedDisk ? undefined : INSTALL_FAILURE_WORDS[reason]) ?? INSTALL_FAILURE_DEFAULT;
+const NOTHING_INSTALLED_REASONS = new Set(['SSHLoginUnavailable', SERVER_TAKEN_BACK_REASON]);
+export const saysNothingInstalled = ({ reason = '', touchedDisk }: Install) => NOTHING_INSTALLED_REASONS.has(reason) && !touchedDisk;
+export function failureReason({ reason = '', touchedDisk }: Install): string {
+  if (touchedDisk && reason === SERVER_TAKEN_BACK_REASON) return INSTALL_WORDS.takenBackUnrecorded;
+  if (touchedDisk && NOTHING_INSTALLED_REASONS.has(reason)) return INSTALL_FAILURE_DEFAULT;
+  return INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
+}
 
 /** What a new install replaces, as the page shows it now. Fleet refuses it if that changed. */
 export const predecessorOf = (machine: Pick<MachineDetail, 'currentInstallation'>): ExpectedPredecessor =>

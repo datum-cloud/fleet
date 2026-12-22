@@ -2,7 +2,7 @@
 // customer, so this reads the times on the Machine and its Installations. A
 // condition's time is only its last change, and nothing says who asked.
 
-import { at, belongsTo, imageLabel, isSecond, type Install, type OsImage } from './installs';
+import { at, belongsTo, imageLabel, isSecond, isTakenBack, type Install, type OsImage } from './installs';
 import type { MachineDetail } from './types';
 import { MACHINE_PAGE_WORDS } from '../../shared/wording';
 
@@ -13,6 +13,11 @@ export interface HistoryEvent {
 }
 
 const WORDS = MACHINE_PAGE_WORDS.history;
+
+function failedText(install: Install, image: string): string {
+  if (isTakenBack(install)) return install.touchedDisk ? WORDS.takenBackUnrecorded(image) : WORDS.takenBack(image);
+  return isSecond(install) ? WORDS.notRun(image) : WORDS.failed(image);
+}
 
 export function machineHistory(machine: MachineDetail, installs: Install[] = [], images?: OsImage[]): HistoryEvent[] {
   // In the order they happen, which settles events of the same second.
@@ -29,9 +34,7 @@ export function machineHistory(machine: MachineDetail, installs: Install[] = [],
     // server. One it took on can still end without having run.
     events.push({ id: `${id}-accepted`, text: WORDS.installAccepted(image), time: install.startedAt });
     if (install.phase === 'installed') events.push({ id: `${id}-ended`, text: WORDS.installed(image), time: install.endedAt });
-    if (install.phase === 'failed') {
-      events.push({ id: `${id}-ended`, text: isSecond(install) ? WORDS.notRun(image) : WORDS.failed(image), time: install.endedAt });
-    }
+    if (install.phase === 'failed') events.push({ id: `${id}-ended`, text: failedText(install, image), time: install.endedAt });
   }
   events.push({ id: 'released', text: WORDS.released, time: machine.deletingSince });
   return events

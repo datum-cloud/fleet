@@ -163,6 +163,10 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('PredecessorMismatch', ago(70))),
     fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), STATUS.refused('PredecessorUnknown', ago(59))),
+    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), {
+      ...STATUS.refused('ServerTakenBack', ago(59)),
+      disk: INSTALLATION_DISK.unchanged,
+    }),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(10), STATUS.installing(ago(9))),
   ].map(acceptedEarlier);
 }
@@ -238,6 +242,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       { type: 'Bound', status: 'False', reason: 'ReclaimedByProvider' },
       { type: 'Ready', status: 'False', reason: 'ReclaimedByProvider' }
     )),
+    machine('os-server-taken-back', {}, withoutServer('RecoveredByStaff')),
     machine('os-releasing', { deletionTimestamp: ago(3) }),
     machine('drives-0', {}, withDrives()),
     machine('drives-1', {}, withDrives('large')),

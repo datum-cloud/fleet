@@ -136,6 +136,14 @@ function State({ view, machine, images, offersInstall }: {
           <Muted>{WORDS.noServer}</Muted>
         </>
       );
+    case 'taken-back':
+      return (
+        <>
+          <Heading>{WORDS.title}</Heading>
+          <span className="text-sm">{failureReason(state.install)}</span>
+          {state.install.touchedDisk && <span className="text-sm">{WORDS.diskChanged}</span>}
+        </>
+      );
     case 'disk-changed':
       return (
         <>

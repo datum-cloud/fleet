@@ -375,12 +375,22 @@ describe('the Operating system slot', () => {
     }
   });
 
-  it.each(['AwaitingDelivery', 'CustodyLost', 'ReclaimedByProvider'])('leaves it to the server card to say there is no server (%s), and offers nothing', async (reason) => {
+  it.each(['AwaitingDelivery', 'CustodyLost', 'ReclaimedByProvider', 'RecoveredByStaff'])('leaves it to the server card to say there is no server (%s), and offers nothing', async (reason) => {
     server.machine = withReasons(reason);
     for (const installs of [[], [A]]) {
       server.installs = installs;
       await expectNoServer();
     }
+  });
+
+  // Its record is gone, so it may have run.
+  it('does not say that nothing was installed when an install on a server taken back may have run', async () => {
+    server.machine = withReasons('RecoveredByStaff');
+    server.installs = [A, install('b', 30, { ...STATUS.refused('ServerTakenBack', ago(29)), disk: 'MayHaveChanged' }, replaces('a'))];
+    const os = await card();
+    expect(os).toHaveTextContent(`${INSTALL_WORDS.takenBackUnrecorded}${INSTALL_WORDS.diskChanged}`);
+    expect(os).not.toHaveTextContent(/nothing was installed|previous system|ssh /i);
+    expect(buttons(os)).toEqual([]);
   });
 
   it.each(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('says existing system on a server that ran a workload before (%s), and never offers an install', async (reason) => {

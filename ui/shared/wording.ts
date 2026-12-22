@@ -122,6 +122,11 @@ export const CUSTODY_LOST_REASON = 'CustodyLost';
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
 
+/** The same, once staff recovered the server. The customer only reads that it was taken back. */
+export const RECOVERED_REASON = 'RecoveredByStaff';
+
+const TAKEN_BACK_REASONS: ReadonlySet<string> = new Set([RECLAIMED_REASON, RECOVERED_REASON]);
+
 /**
  * The Machine's Bound or Ready condition that says its server was taken back,
  * if one does: any status but True. A Machine bound again (Bound True) is not
@@ -131,7 +136,7 @@ export function reclaimedCondition(conditions: Condition[]): Condition | undefin
   if (findCondition(conditions, 'Bound')?.status === 'True') return undefined;
   return ['Bound', 'Ready']
     .map((type) => findCondition(conditions, type))
-    .find((c) => c && c.status !== 'True' && c.reason === RECLAIMED_REASON);
+    .find((c) => c && c.status !== 'True' && TAKEN_BACK_REASONS.has(c.reason ?? ''));
 }
 
 /**
@@ -279,6 +284,10 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
     staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
     customer: MACHINE_WORDS.reclaimed.customer,
   },
+  [RECOVERED_REASON]: {
+    staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "Staff recovered this Machine's server; this Machine will not be bound again." },
+    customer: MACHINE_WORDS.reclaimed.customer,
+  },
   CleanupBlocked: { customer: 'Release delayed' },
   // Network
   NoAttachmentsRequired: { customer: 'No network requested' },
@@ -395,6 +404,9 @@ export const MACHINE_PAGE_WORDS = {
     failed: (image: string) => `${image} install failed`,
     /** The second of two installs asked for at about the same time. */
     notRun: (image: string) => `${image} install didn't run`,
+    takenBack: (image: string) => `${image} install didn't run because the server was taken back`,
+    /** No record is left of what the install did, so it may have run. */
+    takenBackUnrecorded: (image: string) => `${image} install failed. The server was taken back.`,
     released: 'Release requested',
   },
 } as const;
@@ -443,6 +455,8 @@ export const INSTALL_WORDS = {
   diskChangedEarlier: 'An earlier install may have changed the disk.',
   previousGone: 'The previous system may be gone.',
   previousKept: 'The previous system is still installed.',
+  /** The server was taken back, and the install may have run (ServerTakenBack with a changed disk). */
+  takenBackUnrecorded: "The provider took the server back, and there's no record of what this install did. To install, use another machine.",
   /** The second of two installs asked for at about the same time. */
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
@@ -525,6 +539,9 @@ const FAILED = {
   replaced: 'The machine this install was for was replaced.',
 } as const;
 
+/** The reason Fleet ends an install with when the Machine's server was taken back before it ran. */
+export const SERVER_TAKEN_BACK_REASON = 'ServerTakenBack';
+
 /**
  * What happened to a failed install, by the reason Fleet writes on it. The
  * causes follow internal/staging/installation_result.go. A reason that is not
@@ -587,6 +604,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   MediaWindowRefused: FAILED.delivery,
   SSHKeyInvalid: "One of the SSH keys couldn't be used. Try again with another key.",
   SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
+  [SERVER_TAKEN_BACK_REASON]: 'The provider took the server back before the install started. Nothing was installed. To install, use another machine.',
   BootstrapUnsupported: "SSH keys can't be delivered to this server yet.",
   BootstrapUnavailable: FAILED.keys,
   BootstrapUnverified: FAILED.keys,

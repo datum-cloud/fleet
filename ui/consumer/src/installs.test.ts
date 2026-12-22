@@ -1,4 +1,4 @@
-import { canCancel, canInstall, hasRunningJob, installsChanging, osView, toImage, toInstall, type OsState } from './installs';
+import { canCancel, canInstall, hasRunningJob, hasSystem, installAction, installsChanging, loginOf, osView, toImage, toInstall, type OsState } from './installs';
 import { FIXTURE_MACHINES, fixtureInstalls, fixtureMachines } from './lib/fixtures';
 import { FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
 import { isExistingSystem, toMachineDetail, type RawMachine } from './types';
@@ -241,12 +241,26 @@ describe('what the page offers', () => {
     for (const gone of [
       conditions(['Accepted', 'True', ''], ['Bound', 'False', 'ReclaimedByProvider']),
       conditions(['Accepted', 'True', ''], ['Ready', 'False', 'ReclaimedByProvider']),
+      conditions(['Accepted', 'True', ''], ['Bound', 'False', 'RecoveredByStaff']),
+      conditions(['Accepted', 'True', ''], ['Ready', 'False', 'RecoveredByStaff']),
       conditions(['Accepted', 'False', 'QuotaDenied']),
     ]) {
       expect(canInstall(gone)).toBe(false);
       expect(view(gone, A).state).toEqual({ kind: 'no-server' });
       // Its login stays hidden while its owner releases it.
       expect(view({ ...gone, deletingSince: T(30) }, A).state).toEqual({ kind: 'no-server' });
+    }
+  });
+
+  it('shows an install that ended because the server was taken back, whatever the machine says yet, and offers nothing', () => {
+    const refused = install('b', 30, STATUS.refused('ServerTakenBack', T(31)));
+    const recovered = conditions(['Accepted', 'True', ''], ['Bound', 'False', 'RecoveredByStaff']);
+    for (const target of [recovered, { ...recovered, deletingSince: T(40) }, machine('a')]) {
+      const shown = view(target, A, install('c', 20, STATUS.refused('ServerTakenBack', T(21))), refused);
+      expect(shown.state).toMatchObject({ kind: 'taken-back', install: { name: 'b', touchedDisk: false } });
+      expect(installAction(target, shown)).toBeUndefined();
+      expect(loginOf(shown)).toBeUndefined();
+      expect(hasSystem(shown)).toBe(false);
     }
   });
 

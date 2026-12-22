@@ -65,6 +65,7 @@ describe('the status chip', () => {
     ['os-allocation-only', PAGE.assigned.Off],
     ['os-existing-system', PAGE.assigned.On],
     ['os-taken-back', 'Taken back'],
+    ['os-server-taken-back', 'Taken back'],
     ['os-releasing', 'Releasing'],
     ['custody-lost', 'No server assigned'],
     ['rejected', 'Rejected'],
@@ -103,6 +104,18 @@ describe('a machine that lost its server', () => {
     expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
     expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
     expect(document.body).not.toHaveTextContent(/not installed|dedicated to you|disk/i);
+  });
+
+  it('says why an install on it did not run, and to use another machine', () => {
+    open('os-server-taken-back');
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.server.none);
+    expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.hold.reclaimed);
+    expect(screen.queryByTestId('fleet-plugin-machine-elapsed')).toBeNull();
+    const slot = screen.getByTestId('fleet-plugin-os-card');
+    expect(slot).toHaveTextContent('The provider took the server back before the install started. Nothing was installed. To install, use another machine.');
+    expect(slot).not.toHaveTextContent(/disk|failed/i);
+    expect(within(slot).queryByRole('button')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent("Debian 12 install didn't run because the server was taken back");
   });
 
   it('shows no login of an earlier install, also while it is released', () => {

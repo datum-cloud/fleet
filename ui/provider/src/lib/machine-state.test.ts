@@ -91,6 +91,10 @@ describe('machineState', () => {
     const unknown = state(machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'Unknown', 'ReclaimedByProvider')]), { capacities: [capacity('c-1', 'True', { reservedFor: PROJECT })] });
     expect(unknown).toMatchObject({ kind: 'Reclaimed', label: 'Taken back' });
     expect(unknown.label).not.toMatch(/Waiting/);
+    // Recovered by staff, without a message: the same state, and its own reason.
+    const recovered = machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'False', 'RecoveredByStaff'), c('Ready', 'False', 'RecoveredByStaff')]);
+    expect(state(recovered)).toMatchObject({ kind: 'Reclaimed', label: 'Taken back', reason: "Staff recovered this Machine's server; this Machine will not be bound again." });
+    expect(isReclaimed(recovered)).toBe(true);
     // Bound again: a stale Ready that still says ReclaimedByProvider does not mask it.
     const again = machine([c('Accepted', 'True', 'MachineAccepted'), c('Bound', 'True', 'MachineAllocationActive'), c('Ready', 'False', 'ReclaimedByProvider', taking)]);
     expect(isReclaimed(again)).toBe(false);

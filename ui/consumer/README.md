@@ -186,6 +186,7 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 | State | The slot shows | Button |
 | --- | --- | --- |
 | No server | No slot: the server card says there is none, or that one is on its way | None |
+| Server taken back before an install ran | "The provider took the server back before the install started. Nothing was installed. To install, use another machine." | None |
 | Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
 | Allocation-only | "Operating system installs aren't set up for this server yet. Contact support." | None |
 | Release not confirmed | "This machine is still being released, so nothing can be installed on it." | None |
@@ -225,7 +226,11 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   `Adopted`, `AdoptedUnobserved` and `AdoptedNetworkNotAttached`, but only once
   the server is bound. That is why nothing is offered before.
 - **No server.** Without a binding the slot shows no earlier install or login,
-  only one that waits or runs. With neither, the slot is hidden, unless the
+  only one that waits, runs or ended because the server was taken back
+  (`ServerTakenBack`). Fleet can end an install so before the Machine itself says
+  `ReclaimedByProvider` or `RecoveredByStaff`, so the slot goes by the install
+  too. If that install may have changed the disk, the slot says so and never that
+  nothing was installed. With none of these, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
   unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
   replace the Ready reason that marked an existing system, so the page then says

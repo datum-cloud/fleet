@@ -61,6 +61,13 @@ describe('the history', () => {
     expect(list(STATUS.refused('PredecessorMismatch', t(6)))).toEqual(["Debian 12 install didn't run", 'Debian 12 requested']);
   });
 
+  it('says that the server was taken back, and that the install did not run only when that is known', () => {
+    const ended = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine('False'), [toInstall(fixtureInstall('m', 'a', t(5), status))], images)[0];
+    const refused = STATUS.refused('ServerTakenBack', t(6));
+    expect(ended(refused)).toBe("Debian 12 install didn't run because the server was taken back");
+    expect(ended({ ...refused, disk: 'MayHaveChanged' })).toBe('Debian 12 install failed. The server was taken back.');
+  });
+
   it('leaves out an event without a time', () => {
     const plain = toMachineDetail({ ...FIXTURE_MACHINES[0], metadata: { name: 'm' }, status: { conditions: [{ type: 'Bound', status: 'True' }] } } as RawMachine);
     expect(machineHistory(plain)).toEqual([]);
