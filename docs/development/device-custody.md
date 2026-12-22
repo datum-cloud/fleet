@@ -1261,9 +1261,9 @@ operation. Admission refuses:
   before it creates the operation. The site reports `internetSSH` beside
   `publicUserData`, from a
   [setting](../operations/site-execution.md#ssh-from-the-internet).
-- **Rollout.** Update the CRD first, then the sites and the manager, in either
-  order: a site that does not report the field is one that does not carry it, and
-  an older manager ignores the report. See
+- **Rollout.** Update the CRD first, then the sites and the manager. This field
+  needs no order between those two: a site that does not report it does not carry
+  it, and an older manager ignores the report. See
   [the whole order](machine-images.md#rollout-order). An API server with the
   older CRD drops the field. A site can be rolled back: it
   refuses these installations, as above, even while its report still says

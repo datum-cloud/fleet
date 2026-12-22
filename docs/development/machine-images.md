@@ -162,8 +162,10 @@ because a final phase is never handled again.
    [`publicUserData`](device-custody.md#public-user-data) on the
    DeviceInstallation. An API server without them drops them with no error, and a
    login missing from a final status is lost.
-2. The sites and the manager, in either order. Each site reports what it can do,
-   and one that does not say gets no installation with keys.
+2. The sites and the manager. SSH keys need no order between them: each site
+   reports what it can do, and one that does not say gets no installation with
+   keys. [Release wipes](../operations/site-execution.md#release-wipes) have their
+   own rule for an upgrade from a build older than their report.
 3. The first SSH test at each site that will offer keys. Staff install with a
    bootstrap Secret, so this needs `--bootstrap-payloads` on both the manager and
    the site, and a

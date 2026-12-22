@@ -380,8 +380,9 @@ type DeviceInstallationSpec struct {
 	// Bootstrap and BootstrapSecretRef.
 	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
 	// PublicUserData is cloud-init user-data for the installed OS, 1 to
-	// 8192 characters. Fleet checks only its length: any cloud-init text
-	// passes, commands that run as root included. It is not sealed, and
+	// 8192 characters. Fleet checks its size and not what it says: any
+	// cloud-init text passes, commands that run as root included. The whole
+	// spec is at most 16 KiB as JSON. The text is not sealed, and
 	// anyone who can read the installation can read it, so it must hold no
 	// secret. Only an allocation's HTTPS installation sets it, and never
 	// beside Bootstrap or BootstrapSecretRef.
