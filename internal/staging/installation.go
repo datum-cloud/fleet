@@ -568,10 +568,11 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		status.Phase = InstallationReady
 		status.CompletedAt = operation.Status.FinishedAt
 		status.Disk = fleetv1.DiskInstalled
-		var err error
-		if status.Login, err = h.login(ctx, installation, operation); err != nil {
-			return manager.Outcome{RetryError: err}
+		login, wait, err := h.login(ctx, installation, operation)
+		if err != nil {
+			return manager.Outcome{RetryError: err, WakeAfter: wait}
 		}
+		status.Login = login
 		if operation.Spec.PublicUserData != "" && reportedLogin(operation) == nil {
 			log.FromContext(ctx).Info("the installation carried SSH keys, and its operation does not say how to log in", "namespace", installation.Namespace, "installation", installation.Name, "operation", operation.Name)
 		}
@@ -627,6 +628,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	if err := h.write(ctx, installation, status); err != nil {
 		return manager.Outcome{RetryError: err}
 	}
+	h.forgetSiteAsk(installation.UID)
 	if status.Login != nil {
 		// A release that began after login's reads found no login to remove.
 		return h.dropLostLogin(ctx, installation)

@@ -213,6 +213,80 @@ func TestAResultWaitsForTheSitesAnswer(t *testing.T) {
 	i.wantLogin(installation, &fleetv1.InstallationLogin{User: "debian", Address: loginAddress})
 }
 
+// finishedAtASilentSite is an installation whose operation has succeeded and
+// whose site does not answer. at handles it at a time after the operation
+// finished, and restart does what a manager restart does to the
+// handler: it forgets what it kept in memory.
+func finishedAtASilentSite(t *testing.T) (s *stack, i *installer, installation *fleetv1.Installation, at func(time.Duration) manager.Outcome, restart func()) {
+	t.Helper()
+	s, i, device, _ := sshStack(t)
+	i.publishSSHImage(imageName, nil)
+	_, pasted := sshKey(t)
+	installation = i.askWithKeys(i.bound("silent"), imageName, pasted)
+	i.reconcile(installation)
+	if err := s.loop.Settle(s.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the operation succeeds", func() bool { return i.operations()[0].Status.Phase == ops.PhaseSucceeded })
+	finished := i.operations()[0].Status.FinishedAt.Time
+	s.allocator.Sites = &siteAnswers{Sites: s.allocator.Sites, unreported: true}
+	at = func(after time.Duration) manager.Outcome {
+		i.handler.Now = func() time.Time { return finished.Add(after) }
+		return i.handler.ReconcileEvent(i.ctx, installationRequest(installation))
+	}
+	restart = func() {
+		images := i.handler.Images
+		i.handler = InstallationHandler{Handler: s.handlerFor(i.public, i.project), Images: images}
+	}
+	return s, i, installation, at, restart
+}
+
+// wantWait fails unless the result still waits and asks to be handled again
+// when its time runs out.
+func (i *installer) wantWait(installation *fleetv1.Installation, out manager.Outcome, left time.Duration) {
+	i.t.Helper()
+	if out.RetryError == nil || out.WakeAfter != left {
+		i.t.Fatalf("outcome = %+v, want a retry and a wake after %s", out, left)
+	}
+	if got := i.current(installation).Status; got.Phase != InstallationInstalling || got.Login != nil {
+		i.t.Fatalf("status = %+v", got)
+	}
+}
+
+func TestAResultStopsWaitingForASilentSite(t *testing.T) {
+	s, i, installation, at, restart := finishedAtASilentSite(t)
+	i.wantWait(installation, at(0), siteAnswerWithin)
+	i.wantWait(installation, at(4*time.Minute), siteAnswerWithin-4*time.Minute)
+
+	// A restart does not start the time again.
+	restart()
+	i.wantWait(installation, at(6*time.Minute), siteAnswerWithin-6*time.Minute)
+	i.wantWait(installation, at(siteAnswerWithin-time.Second), time.Second)
+	if out := at(siteAnswerWithin); out != (manager.Outcome{}) {
+		t.Fatalf("outcome = %+v", out)
+	}
+	user := &fleetv1.InstallationLogin{User: "debian"}
+	i.wantLogin(installation, user)
+
+	// The site answers after all. The address could be another server's by now.
+	s.allocator.Sites = s.allocator.Sites.(*siteAnswers).Sites
+	at(siteAnswerWithin + siteAskInterval)
+	i.wantLogin(installation, user)
+}
+
+// TestAManagerStartedLateStillAsksTheSite starts the manager after the
+// result's time ran out. It knows no site until its first pass over the
+// servers.
+func TestAManagerStartedLateStillAsksTheSite(t *testing.T) {
+	s, i, installation, at, restart := finishedAtASilentSite(t)
+	restart()
+	i.wantWait(installation, at(time.Hour), siteAnswerGrace)
+	i.wantWait(installation, at(time.Hour+siteAnswerGrace-time.Second), time.Second)
+	s.allocator.Sites = s.allocator.Sites.(*siteAnswers).Sites
+	at(time.Hour + siteAnswerGrace)
+	i.wantLogin(installation, &fleetv1.InstallationLogin{User: "debian", Address: loginAddress})
+}
+
 // TestAReleaseDuringTheResultLeavesNoLogin starts the release after the
 // handler found that the Machine holds its server and before it writes the
 // login, so the release finds none to remove.

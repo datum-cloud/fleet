@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -16,6 +17,10 @@ var ErrEventWiringUnavailable = errors.New("required event-driven integration is
 // an error and never schedules a time-based reconcile.
 type Outcome struct {
 	RetryError error
+	// WakeAfter, when positive, has an Installation handled again after that
+	// time, whichever event it was handled for. It is for a deadline, which no
+	// event announces. The coordinator names it again on every pass until then.
+	WakeAfter time.Duration
 }
 
 type InProgressError struct {

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -89,6 +91,21 @@ func reportedLogin(operation *ops.DeviceInstallation) *fleetv1.InstallationLogin
 // Installation, and the answer is not in a cache.
 const siteAskInterval = 5 * time.Minute
 
+const (
+	// siteAnswerWithin is how long after an operation finished its result
+	// waits for the site to say whether SSH from the internet was tested. The
+	// answer is missing when the read fails, when the site has not yet reported
+	// on this server, or when Fleet cannot tell which site serves it. A site
+	// reports within seconds, so ten minutes is for a failing read. It is what
+	// customersKept gives one too. A longer outage costs only the address.
+	siteAnswerWithin = 10 * time.Minute
+	// siteAnswerGrace is the least time a manager waits from its own first
+	// question. One that starts after siteAnswerWithin has not yet found out
+	// which site serves the server, which takes one pass of its delivery loop.
+	// A read of the site may take 30 seconds.
+	siteAnswerGrace = time.Minute
+)
+
 // holding is the active allocation of the Installation's Machine, or nil once
 // the Machine is being deleted or no longer holds its server, which another
 // customer may get next.
@@ -116,30 +133,53 @@ func (h InstallationHandler) holding(ctx context.Context, consumer, provider cli
 // login is the login to write with an operation's result. It has the reported
 // address only if every site serving the server says that SSH from the
 // internet was tested. A site that cannot be read, or has not reported, is an
-// error: an address that is left out is never added later.
-func (h InstallationHandler) login(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) (*fleetv1.InstallationLogin, error) {
+// error until siteAnswerLeft runs out, which the returned time says: an address
+// that is left out is never added later. After that the login has the user
+// alone.
+func (h InstallationHandler) login(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) (*fleetv1.InstallationLogin, time.Duration, error) {
 	login := reportedLogin(operation)
 	if login == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	held, err := h.holding(ctx, h.consumerReader(), h.Allocator.Provider, installation)
 	if err != nil || held == nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if login.Address == "" {
-		return login, nil
+		return login, 0, nil
 	}
 	tested, known, err := h.Allocator.InternetSSHTested(ctx, held)
-	if err != nil {
-		return nil, err
+	if err == nil && !known {
+		err = manager.InProgressError{Reason: "the site has not reported whether SSH from the internet was tested"}
 	}
-	if !known {
-		return nil, manager.InProgressError{Reason: "the site has not reported whether SSH from the internet was tested"}
+	if err != nil {
+		if left := h.siteAnswerLeft(installation.UID, operation.Status.FinishedAt); left > 0 {
+			return nil, left, err
+		}
+		log.FromContext(ctx).Info("the site did not say in time whether SSH from the internet was tested, so the login has no address", "namespace", installation.Namespace, "installation", installation.Name, "error", err.Error())
 	}
 	if !tested {
 		login.Address = ""
 	}
-	return login, nil
+	return login, 0, nil
+}
+
+// siteAnswerLeft is how much longer a result waits for the site. The time runs
+// from when the operation finished, which is stored, so that a manager restart
+// does not start it again.
+func (h InstallationHandler) siteAnswerLeft(installation types.UID, finished *metav1.Time) time.Duration {
+	now := h.now()
+	var until time.Time
+	if finished != nil {
+		until = finished.Add(siteAnswerWithin)
+	}
+	if h.siteWaits != nil {
+		first, _ := h.siteWaits.LoadOrStore(installation, now)
+		if grace := first.(time.Time).Add(siteAnswerGrace); grace.After(until) {
+			until = grace
+		}
+	}
+	return until.Sub(now)
 }
 
 // recheckLogin removes from a finished Installation what no longer stands of
@@ -220,8 +260,10 @@ func (h InstallationHandler) siteAsked(installation types.UID) {
 }
 
 func (h InstallationHandler) forgetSiteAsk(installation types.UID) {
-	if h.siteAsks != nil {
-		h.siteAsks.Delete(installation)
+	for _, times := range []*sync.Map{h.siteAsks, h.siteWaits} {
+		if times != nil {
+			times.Delete(installation)
+		}
 	}
 }
 

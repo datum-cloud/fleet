@@ -155,9 +155,21 @@ After that Fleet only removes from the login, and changes nothing else.
   Otherwise the login has the user alone, and the `Ready` message says to ask the
   provider for the address. An address is not public if it is in a private,
   shared, link-local, documentation or other special-purpose range, of IPv4 or
-  IPv6. If the site cannot be read, or has not reported since the manager
-  started, the Installation stays `Installing` until it answers. An address left
-  out of the result would never be added.
+  IPv6.
+- **A site that does not answer.** The Installation stays `Installing` for up to
+  ten minutes after the install finished, and Fleet keeps asking. Then it
+  becomes `Ready` with the user alone. The answer is missing when Fleet cannot
+  read it, when the site has not yet reported on this server, or when Fleet
+  cannot tell which site serves it. A site that only stopped has left its last
+  answer with Fleet, unless the manager asks the site directly. A site reports
+  within seconds, so the ten minutes are for a read that keeps failing. A longer
+  outage costs only the address. The time runs from the operation's
+  `status.finishedAt`, so a manager restart does not start it again. A manager
+  that starts late still asks for one minute, because it finds out which site
+  serves a server only in its first pass. The manager handles the Installation
+  again when the time runs out, without another event. An answer that comes
+  later adds no address: Fleet cannot tell that login from one whose address it
+  removed.
 - **`disk`** is what this Installation did to the install disk: `Unchanged`,
   `MayHaveChanged` or `Installed`. Every final result has it, with or without
   keys. It comes from the same decision as the sentence about the disks in the

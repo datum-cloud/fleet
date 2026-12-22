@@ -77,6 +77,10 @@ type Handler struct {
 	// siteAsks is, by Installation UID, when its site was last asked whether
 	// SSH from the internet is tested. Without it every pass asks.
 	siteAsks *sync.Map
+	// siteWaits is, by Installation UID, when its site was first asked for a
+	// finished operation whose result waits for the answer. Without it only
+	// the operation's own time counts.
+	siteWaits *sync.Map
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -868,7 +872,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits, handler.siteAsks = &sync.Map{}, &sync.Map{}
+		handler.waits, handler.siteAsks, handler.siteWaits = &sync.Map{}, &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}

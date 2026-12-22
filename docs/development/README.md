@@ -565,7 +565,11 @@ NetworkInterfaceClaim and NetworkInterface resources, Milo quota claims, and the
 reviewed ServiceEntitlement shape. External IAM, project-lifecycle, catalog, and
 site sources must provide durable cursor/replay or materialize watched state;
 a lossy channel is not sufficient. Business pending states wait for their next
-dependency event and do not return a timed requeue.
+dependency event and do not return a timed requeue. The one exception is an
+Installation whose finished result waits for its site to say
+[whether SSH was tested](machine-images.md#what-the-installation-reports): its
+coordinator names a deadline, and the Installation's own controller handles it
+again then.
 
 External replay persists the entire returned batch before committing the
 source-provided next checkpoint; event sequence identities are never treated as
