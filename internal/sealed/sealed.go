@@ -119,6 +119,22 @@ func Digest(salt, data []byte) string {
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
+// publicUserDataSalt separates the salt of public user-data from every other
+// use of an operation's name.
+const publicUserDataSalt = "fleet-public-user-data/"
+
+// PublicUserData is the salt, data and digest of an operation's public
+// user-data, in the encoding the installer takes. The coordinator and the site
+// each derive them from the admitted operation, so neither delivers a payload.
+// The salt is derived from the operation's name and hides nothing: the text is
+// public.
+func PublicUserData(operation, text string) (salt, data []byte, digest string) {
+	sum := sha256.Sum256([]byte(publicUserDataSalt + operation))
+	// Encoding a struct of strings cannot fail.
+	data, _ = json.Marshal(Payload{UserData: text})
+	return sum[:], data, Digest(sum[:], data)
+}
+
 // Name is the only name a payload may have: its operation and its digest.
 // A retry that reads changed data writes a new name, never new contents
 // under an old one.

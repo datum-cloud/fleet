@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -217,6 +218,59 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 	return checkHTTPSInstallShape(admission)
 }
 
+// MaxAssignmentInputs is the largest admitted inputs, in bytes, that a site
+// takes in an assignment.
+const MaxAssignmentInputs = 16 << 10
+
+// checkInputsSize refuses a spec too large for any site to take. Admitted, it
+// would hold the server until its deadline with nothing delivered. The bytes
+// measured are the ones SpecDigest digests, which the courier delivers as the
+// assignment's inputs. JSON escapes some characters to six bytes.
+func checkInputsSize(spec ops.DeviceInstallationSpec) *Refusal {
+	inputs, err := json.Marshal(spec)
+	if err != nil {
+		return refuse(ReasonServiceInstallInputs, "the installation's spec cannot be encoded")
+	}
+	if len(inputs) > MaxAssignmentInputs {
+		return refuse(ReasonServiceInstallInputs, "the installation's spec is %d bytes as JSON, and a site takes at most %d", len(inputs), MaxAssignmentInputs)
+	}
+	return nil
+}
+
+// checkPublicUserData admits public user-data only on an allocation's HTTPS
+// installation, as its only bootstrap data.
+func checkPublicUserData(installation *ops.DeviceInstallation) *Refusal {
+	spec := installation.Spec
+	switch {
+	case spec.PublicUserData == "":
+		return nil
+	case spec.Bootstrap != nil || spec.BootstrapSecretRef != nil:
+		return refuse(ReasonServiceInstallInputs, "an installation sets public user-data or names other bootstrap data, not both")
+	case serviceInstallation(installation):
+		return refuse(ReasonBootstrapUnsupported, "a staff installation takes no public user-data: name a cloud-init Secret in spec.bootstrapSecretRef")
+	case spec.HTTPSInstall == nil:
+		return refuse(ReasonBootstrapUnsupported, "only an HTTPS installation carries public user-data")
+	}
+	return nil
+}
+
+// checkSitesCarryPublicUserData refuses public user-data where a site serving
+// the Device does not report that it carries it: that site would install
+// without the data. A site that cannot be asked decides nothing.
+func checkSitesCarryPublicUserData(ctx context.Context, admission *Admission, installation *ops.DeviceInstallation) *Refusal {
+	if installation.Spec.PublicUserData == "" {
+		return nil
+	}
+	carried, err := PublicUserDataCarried(ctx, admission.Sites, admission.Device)
+	if err != nil {
+		return undecided(ReasonBootstrapUnsupported, "waiting: a site serving the Device could not be asked whether it carries public user-data: %v", err)
+	}
+	if !carried {
+		return refuse(ReasonBootstrapUnsupported, "a site serving the Device does not report that it carries public user-data")
+	}
+	return nil
+}
+
 func checkHTTPSInstallShape(admission *Admission) *Refusal {
 	spec := admission.Operation.(*ops.DeviceInstallation).Spec
 	switch {
@@ -323,7 +377,8 @@ func validateFirstBoot(first *ops.FirstBootEvidence) error {
 // installed OS reported from its first boot, from the admitted server, off
 // the target disk, running the admitted image in UEFI mode. One that names a
 // bootstrap Secret also needs the installer to have verified, on disk, the
-// digest custody recorded at admission. A generic provider installation's proof
+// digest custody recorded at admission, and one that sets public user-data the
+// digest of that data. A generic provider installation's proof
 // is unchanged.
 func proveInstallation(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 	installation := operation.(*ops.DeviceInstallation)
@@ -350,6 +405,11 @@ func proveInstallation(operation ops.Operation, evidence *ops.InstallationEviden
 		record := sealed.RecordFromSnapshot(snapshot)
 		if record == nil || evidence.InstallerVerifiedBootstrap != record.Digest {
 			return errors.New("the installer did not verify the admitted bootstrap data on disk")
+		}
+	}
+	if text := installation.Spec.PublicUserData; text != "" {
+		if _, _, digest := sealed.PublicUserData(installation.Name, text); evidence.InstallerVerifiedBootstrap != digest {
+			return errors.New("the installer did not verify the admitted public user-data on disk")
 		}
 	}
 	switch reported := first.ReportedAt.Time; {
@@ -415,11 +475,19 @@ var verifiedDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // disk, for every phase. An installation that names a sealed payload, or
 // none, must carry exactly that payload's digest, or none. One that names a
 // bootstrap Secret may carry none, as a failure before the installer's
-// check does; proveInstallation compares it with custody's record.
+// check does; proveInstallation compares it with custody's record. One that sets
+// public user-data may carry that data's digest or none, and
+// proveInstallation requires it for success.
 func validateVerifiedBootstrap(installation *ops.DeviceInstallation, verified string) error {
 	if installation.Spec.BootstrapSecretRef != nil {
 		if verified != "" && !verifiedDigest.MatchString(verified) {
 			return errors.New("the evidence's verified bootstrap digest is not sha256:<hex>")
+		}
+		return nil
+	}
+	if text := installation.Spec.PublicUserData; text != "" {
+		if _, _, digest := sealed.PublicUserData(installation.Name, text); verified != "" && verified != digest {
+			return errors.New("the evidence's verified bootstrap digest is not the admitted public user-data's")
 		}
 		return nil
 	}

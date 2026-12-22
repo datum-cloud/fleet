@@ -129,6 +129,11 @@ func (s *fakeSites) ReleaseWipe(context.Context, string, *inventory.Device) (Wip
 	return testWipe, nil
 }
 
+// PublicUserData reports that the site's installs carry public user-data.
+func (s *fakeSites) PublicUserData(context.Context, string, *inventory.Device) (bool, error) {
+	return true, nil
+}
+
 // Fence reports the stored fence as seen, unless a seen fence was set for
 // the Device.
 func (s *fakeSites) Fence(_ context.Context, site string, device *inventory.Device) (SiteFence, bool, error) {

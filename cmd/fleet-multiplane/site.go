@@ -330,6 +330,9 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		// could not wipe.
 		ReleaseWipe:  runner.ReleaseWipe,
 		BurnInDigest: burnInDigest(runner),
+		// Only the HTTPS install worker carries public user-data, and only
+		// while its settings let it run.
+		PublicUserData: runner.CarriesPublicUserData,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err

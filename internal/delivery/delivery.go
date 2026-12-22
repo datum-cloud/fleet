@@ -54,6 +54,10 @@ type Site interface {
 	// BurnInDigest returns the digest of the burn-in image the site serves,
 	// which a plan pins, or "" when the site serves none or does not say.
 	BurnInDigest(ctx context.Context, device string) (string, error)
+	// PublicUserData reports whether the site says its installs carry public
+	// user-data to a "<namespace>/<name>" Device. A site that does not say
+	// reports false.
+	PublicUserData(ctx context.Context, device string) (bool, error)
 }
 
 const (
@@ -364,6 +368,16 @@ func (s *Sites) BurnInDigest(ctx context.Context, device *inventory.Device) (str
 	return remote.BurnInDigest(ctx, device.Namespace+"/"+device.Name)
 }
 
+// PublicUserData reports whether the site says its installs carry public
+// user-data to the Device. A site that is not configured reports false.
+func (s *Sites) PublicUserData(ctx context.Context, name string, device *inventory.Device) (bool, error) {
+	remote, ok := s.Sites[name]
+	if !ok {
+		return false, nil
+	}
+	return remote.PublicUserData(ctx, device.Namespace+"/"+device.Name)
+}
+
 var (
 	_ custody.Sites           = (*Sites)(nil)
 	_ custody.PayloadCarriers = (*Sites)(nil)
@@ -588,11 +602,34 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		to, err = c.stopAt(ctx, assignment, serving)
 	}
 	for _, name := range to {
+		if refused := c.carriesPublicUserData(ctx, name, device, active, operation); refused != nil {
+			err = errors.Join(err, fmt.Errorf("deliver to %s: %w", name, refused))
+			continue
+		}
 		if delivered := c.Sites.Sites[name].Deliver(ctx, assignment, payload); delivered != nil {
 			err = errors.Join(err, fmt.Errorf("deliver to %s: %w", name, delivered))
 		}
 	}
 	return err
+}
+
+// carriesPublicUserData refuses to hand a run that sets public user-data to a
+// site that does not report that it carries it. Admission checked the same
+// site, but one rolled back since would install without the data and say
+// nothing. A stop installs nothing, so it is always delivered.
+func (c *Courier) carriesPublicUserData(ctx context.Context, name string, device *inventory.Device, active *ops.ActiveOperation, operation ops.Operation) error {
+	installation, ok := operation.(*ops.DeviceInstallation)
+	if !ok || installation.Spec.PublicUserData == "" || active.Stop != nil {
+		return nil
+	}
+	carries, err := c.Sites.PublicUserData(ctx, name, device)
+	if err != nil {
+		return fmt.Errorf("the site could not be asked whether it carries public user-data: %w", err)
+	}
+	if !carries {
+		return errors.New("the site does not report that it carries public user-data")
+	}
+	return nil
 }
 
 // stopAt returns the sites to stop an operation at when custody records no

@@ -110,6 +110,10 @@ type Observation struct {
 	// plan pins to run the burn-in image the site's boot endpoint serves.
 	// Empty means the site runs no burn-in or does not say.
 	BurnInImageDigest string `json:"burnInImageDigest,omitempty"`
+	// PublicUserData is true, on a report handoff, when the site runs HTTPS
+	// installs that write an installation's public user-data to the disk.
+	// False, or a site that never says, means it would drop the data.
+	PublicUserData bool `json:"publicUserData,omitempty"`
 }
 
 // RelayDeclaration is where a management session's client reaches the
@@ -459,6 +463,21 @@ func (h *Hub) BurnInDigest(ctx context.Context, device string) (string, error) {
 		return "", nil
 	}
 	return observation.BurnInImageDigest, nil
+}
+
+// PublicUserData reports whether the site says, on the Device's report
+// handoff, that its installs carry public user-data. A missing or foreign
+// report says no.
+func (h *Hub) PublicUserData(ctx context.Context, device string) (bool, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
+		return false, nil
+	}
+	return observation.PublicUserData, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

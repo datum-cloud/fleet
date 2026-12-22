@@ -465,7 +465,7 @@ func TestAssignmentValidation(t *testing.T) {
 		"name":     func(a *Assignment) { a.Operation.Name = "" },
 		"fence":    func(a *Assignment) { a.Fence = 0 },
 		"deadline": func(a *Assignment) { a.Deadline = time.Time{} },
-		"inputs":   func(a *Assignment) { a.Inputs = make(json.RawMessage, maxInputs+1) },
+		"inputs":   func(a *Assignment) { a.Inputs = make(json.RawMessage, custody.MaxAssignmentInputs+1) },
 		"snapshot": func(a *Assignment) { a.Snapshot.BMCPublicKeySHA256 = "" },
 	} {
 		assignment := valid

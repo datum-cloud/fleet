@@ -543,6 +543,13 @@ spec:
                     pattern: ^sha256:[0-9a-f]{64}$
                 required:
                 - name
+              publicUserData:
+                description: >-
+                  Cloud-init user-data for the installed OS. Public data only:
+                  anyone who can read the installation can read it.
+                type: string
+                minLength: 1
+                maxLength: 8192
               bootInterface:
                 type: string
                 minLength: 1

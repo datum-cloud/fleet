@@ -42,6 +42,10 @@ type Sites interface {
 	// ReleaseWipe returns what the site says its release wipe erases for
 	// the Device. A site that has not said erases nothing: the zero value.
 	ReleaseWipe(ctx context.Context, site string, device *inventory.Device) (WipeCapability, error)
+	// PublicUserData reports whether the site says its installs carry an
+	// installation's public user-data to the Device. A site that has not
+	// said does not carry it.
+	PublicUserData(ctx context.Context, site string, device *inventory.Device) (bool, error)
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site

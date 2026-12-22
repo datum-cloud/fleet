@@ -243,6 +243,12 @@ func DeviceInstallationKind() Kind {
 			if refusal := AbsentPartnersNeedNetworkBoot(installation.Spec); refusal != nil {
 				return refusal
 			}
+			if refusal := checkPublicUserData(installation); refusal != nil {
+				return refusal
+			}
+			if refusal := checkInputsSize(installation.Spec); refusal != nil {
+				return refusal
+			}
 			if serviceInstallation(installation) {
 				if refusal := checkServiceInstallation(ctx, admission); refusal != nil {
 					return refusal
@@ -281,6 +287,11 @@ func DeviceInstallationKind() Kind {
 				}
 			}
 			if refusal := checkDelivery(admission, &installation.Spec); refusal != nil {
+				return refusal
+			}
+			// After the delivery check, which waits for a site that has not
+			// reported yet, so a missing report is not taken for a no.
+			if refusal := checkSitesCarryPublicUserData(ctx, admission, installation); refusal != nil {
 				return refusal
 			}
 			if refusal := checkNetworkBoot(ctx, admission, "DeviceInstallation", installation.Spec.BootInterface, installation.Spec.BootNetwork); refusal != nil {

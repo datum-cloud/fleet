@@ -1201,6 +1201,42 @@ no sealed store call, no snapshot field and no status field.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
   and `sealedpayloads.create`, and no other verb on Secrets.
 
+### Public user-data
+
+A customer's HTTPS `DeviceInstallation` may carry cloud-init text in
+`spec.publicUserData`, 1 to 8192 characters, for public data only. No Secret
+or sealed payload is involved. How it reaches the disk is in the
+[install contract](https-install-contract.md#public-user-data). Nothing sets it
+yet. Admission refuses:
+
+| Condition | Reason |
+| --- | --- |
+| It is set beside `spec.bootstrap` or `spec.bootstrapSecretRef` | `ServiceInstallInputs` |
+| It is set on a staff installation, or without `spec.httpsInstall` | `BootstrapUnsupported` |
+| A site serving the Device does not report `publicUserData: true` | `BootstrapUnsupported` |
+| Any installation's spec is over 16 KiB as JSON | `ServiceInstallInputs` |
+
+- **The site's report.** A site that would ignore the field would install
+  without the data and say nothing. So each site reports whether it carries it,
+  beside `releaseWipe`, and a site that does not say does not carry it. Where
+  no site reports at all, as when the site runs in the manager's process, the
+  answer is no. The simulator and VM sites report no. While the site cannot be
+  asked, the installation waits as `Pending`.
+- **The courier asks again.** It hands the installation to no site that does
+  not report the field when it delivers. The installation then stays admitted
+  and undelivered until the site reports it or the deadline passes.
+- **The size limit.** A site takes at most 16 KiB of inputs
+  (`custody.MaxAssignmentInputs`). JSON writes some characters, such as `<`, as
+  six bytes and a line break as two, so 8192 characters can come to 48 KiB.
+  Without this check the server would be held for the hour until the deadline.
+- **Proof.** Evidence of any phase may carry the text's digest or none. A
+  success needs the digest.
+- **Rollout.** Update the CRD first, then the sites, then the manager. An API
+  server with the older CRD drops the field. Do not count on the report after
+  rolling a site back: an older build does not know the field and can leave an
+  earlier `true` in place. An install that then drops the data ends `Failed`,
+  because it has no digest, but the disk has been erased.
+
 ### Admission
 
 - **The rule table is data.** Each row names a kind, a creator class, an
