@@ -142,6 +142,7 @@ spec:
     architecture: amd64
     firmwareModes: [UEFI]         # UEFI | BIOS
     bootstrapFormats: [NoCloud]   # empty when the image takes no bootstrap data
+    loginUser: example            # the default cloud-init user; needed for SSH keys
     digest: "sha256:4f2a9c..."    # digest of the artifact manifest
   availability: Available         # Available | Withdrawn
 ```

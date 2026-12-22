@@ -307,6 +307,9 @@ func (t twoSites) ReleaseWipe(context.Context, string, *inventory.Device) (WipeC
 func (t twoSites) PublicUserData(context.Context, string, *inventory.Device) (bool, error) {
 	return false, nil
 }
+func (t twoSites) InternetSSH(context.Context, string, *inventory.Device) (bool, error) {
+	return false, nil
+}
 func (t twoSites) DeliveryMethods(_ context.Context, site string, _ *inventory.Device) ([]OfferedMethod, bool, error) {
 	methods, known := t[site]
 	return methods, known, nil

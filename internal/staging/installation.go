@@ -21,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/sshkeys"
 )
 
 // Installation phases a consumer reads.
@@ -85,6 +86,9 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	if installation.Spec.BootstrapConfigRef != nil {
 		return h.refused(ctx, &installation, custody.ReasonBootstrapUnsupported, custody.CustomerBootstrapUnsupported)
 	}
+	if _, err := sshkeys.UserData(installation.Spec.SSHAuthorizedKeys); err != nil {
+		return h.refused(ctx, &installation, sshkeys.ReasonInvalid, err.Error())
+	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
 		message := "The Machine this Installation names does not exist."
@@ -114,7 +118,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	held, err := h.Allocator.Get(ctx, h.machine(&machine))
 	if errors.Is(err, allocation.ErrConflict) {
-		return h.refused(ctx, &installation, "MachineConflict", "The Machine's allocation belongs to another Machine.")
+		return h.refused(ctx, &installation, reasonMachineConflict, "The Machine's allocation belongs to another Machine.")
 	} else if err != nil {
 		return h.retrying(ctx, &installation, err)
 	}
@@ -188,7 +192,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		case errors.Is(err, allocation.ErrInstalling):
 			return h.waiting(ctx, &installation, "InstallationInProgress", "Waiting for another installation on this Machine to end. This one runs only if that one changed nothing on the server.")
 		case errors.Is(err, allocation.ErrConflict):
-			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
+			return h.refused(ctx, &installation, reasonInstallationConflict, "Another installation exists under this Installation's name with other inputs.")
 		case allocation.IsCreatedBeforeAdoption(err):
 			return h.refused(ctx, &installation, "CreatedBeforeAdoption", "This Installation was created before the Machine was bound to its server, which runs an existing workload, so Fleet does not install it. Create a new Installation, with a new name, to install on this Machine.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
@@ -427,7 +431,7 @@ func (h InstallationHandler) admittedEarlier(ctx context.Context, installation *
 }
 
 func (h InstallationHandler) machineReplaced(ctx context.Context, installation *fleetv1.Installation) manager.Outcome {
-	return h.refused(ctx, installation, "MachineReplaced", "The Machine this Installation was for was deleted, and another now has its name. Create a new Installation to install on that Machine.")
+	return h.refused(ctx, installation, reasonMachineReplaced, "The Machine this Installation was for was deleted, and another now has its name. Create a new Installation to install on that Machine.")
 }
 
 // recordCurrent names, on the Machine, the Installation its server runs, and
@@ -475,7 +479,9 @@ func (h InstallationHandler) consumerReader() client.Reader {
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
 // can quote a failed read of the server, so the customer reads a fixed one. So
-// does the customer of one that failed: see failureMessage. A
+// does the customer of one that failed: see failureMessage. The result, the
+// login and what happened to the disk are one write, because a final phase is
+// never handled again. A
 // success that names no allocation is not reported: the Machine could not
 // record it.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
@@ -493,10 +499,16 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	case phase == ops.PhaseSucceeded:
 		status.Phase = InstallationReady
 		status.CompletedAt = operation.Status.FinishedAt
+		status.Disk = fleetv1.DiskInstalled
+		status.Login = login(operation)
+		if status.Login == nil && operation.Spec.PublicUserData != "" {
+			log.FromContext(ctx).Info("the installation carried SSH keys, and its operation does not say how to log in", "namespace", installation.Namespace, "installation", installation.Name, "operation", operation.Name)
+		}
 		ready = condition("Ready", metav1.ConditionTrue, installation.Generation, "FirstBootVerified", "The installed OS reported its first boot from the target disk.")
 	case phase.Ended():
 		status.Phase = InstallationFailed
 		status.CompletedAt = operation.Status.FinishedAt
+		status.Disk = diskAfter(operation.Status)
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, orDefault(operation.Status.Reason, "InstallationFailed"), failureMessage(operation.Status))
 	case phase == ops.PhasePending || phase == "":
 		// The coordinator may still refuse it; a refusal ends the operation.
@@ -603,9 +615,11 @@ func (h InstallationHandler) retrying(ctx context.Context, installation *fleetv1
 }
 
 // refused reports an Installation Fleet will not perform. The request is
-// immutable, so the refusal is final.
+// immutable, so the refusal is final. See diskAfterRefusal for what it says of
+// the disk.
 func (h InstallationHandler) refused(ctx context.Context, installation *fleetv1.Installation, reason, message string) manager.Outcome {
-	return manager.Outcome{RetryError: h.write(ctx, installation, fleetv1.InstallationStatus{Phase: InstallationFailed, Conditions: []metav1.Condition{
+	message, disk := diskAfterRefusal(installation, reason, message)
+	return manager.Outcome{RetryError: h.write(ctx, installation, fleetv1.InstallationStatus{Phase: InstallationFailed, Disk: disk, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionFalse, installation.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, installation.Generation, reason, message),
 	}})}
@@ -613,6 +627,12 @@ func (h InstallationHandler) refused(ctx context.Context, installation *fleetv1.
 
 func (h InstallationHandler) write(ctx context.Context, installation *fleetv1.Installation, status fleetv1.InstallationStatus) error {
 	status.MachineUID, status.PredecessorUID, status.LastRunUID = installation.Status.MachineUID, installation.Status.PredecessorUID, installation.Status.LastRunUID
+	if status.Disk == "" {
+		status.Disk = installation.Status.Disk
+	}
+	if status.Login == nil {
+		status.Login = installation.Status.Login
+	}
 	for index := range status.Conditions {
 		if current := apiMeta.FindStatusCondition(installation.Status.Conditions, status.Conditions[index].Type); current != nil && current.Status == status.Conditions[index].Status {
 			status.Conditions[index].LastTransitionTime = current.LastTransitionTime

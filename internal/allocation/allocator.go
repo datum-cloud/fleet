@@ -41,6 +41,7 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/sealed"
+	"go.datum.net/fleet/internal/sshkeys"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -284,26 +285,61 @@ var ErrDeliveryUnknown = errors.New("allocation: a serving site has not reported
 // declaration. It wraps the cause, which can name the site's address.
 var ErrSiteUnreachable = errors.New("allocation: a serving site could not be reached")
 
-// selectDelivery reads the Device and its custody and selects the method an
-// installation records.
-func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, error) {
+// selectDelivery reads the Device and selects the method an installation
+// records. It returns the Device it read. It succeeds only once every serving
+// site has reported.
+func (a *Allocator) selectDelivery(ctx context.Context, allocation *fleetv1.MachineAllocation) (ops.DeliveryInput, *inventory.Device, error) {
 	key := client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}
 	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, key, device); err != nil {
-		return ops.DeliveryInput{}, err
+		return ops.DeliveryInput{}, nil, err
 	}
 	offered, known, err := custody.Offered(ctx, a.Sites, device)
 	if err != nil {
-		return ops.DeliveryInput{}, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
+		return ops.DeliveryInput{}, nil, fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
 	}
 	if !known {
-		return ops.DeliveryInput{}, ErrDeliveryUnknown
+		return ops.DeliveryInput{}, nil, ErrDeliveryUnknown
 	}
 	input, ok := custody.SelectMethod(offered, custody.QualifiedMethods(device))
 	if !ok {
-		return ops.DeliveryInput{}, ErrNoDeliveryMethod
+		return ops.DeliveryInput{}, nil, ErrNoDeliveryMethod
 	}
-	return input, nil
+	return input, device, nil
+}
+
+// ReasonSSHLoginUnavailable is why an installation with SSH keys is refused
+// where nobody has tested SSH from the internet: its owner might never reach
+// the server.
+const ReasonSSHLoginUnavailable = "SSHLoginUnavailable"
+
+// The customer reads both messages as they are.
+const (
+	sshKeysNotCarried   = "Fleet can't put SSH keys on servers at this location yet. Nothing was installed."
+	sshLoginUnavailable = "SSH login isn't available at this location yet. Nothing was installed."
+)
+
+// checkSSHLogin refuses SSH keys unless every site serving the Device reports
+// that it carries them to the installed OS and that SSH from the internet was
+// tested. A site that cannot be asked decides nothing. Call it after
+// selectDelivery, which waits for a site that has not reported yet, so a
+// missing report is not taken for a no.
+func (a *Allocator) checkSSHLogin(ctx context.Context, device *inventory.Device) error {
+	carried, err := custody.PublicUserDataCarried(ctx, a.Sites, device)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
+	}
+	if !carried {
+		return &catalog.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: sshKeysNotCarried}
+	}
+	tested, err := custody.InternetSSHTested(ctx, a.Sites, device)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSiteUnreachable, err)
+	}
+	if !tested {
+		return &catalog.Refusal{Reason: ReasonSSHLoginUnavailable, Message: sshLoginUnavailable}
+	}
+	return nil
 }
 
 // Get returns the Machine's allocation, or nil.
@@ -981,7 +1017,10 @@ type Installation struct {
 }
 
 // Install creates the DeviceInstallation for an Installation. It is
-// create-only: a retry finds the same operation by name.
+// create-only: a retry finds the same operation by name. Everything that can
+// refuse the Installation's SSH keys is checked before it claims an address or
+// creates anything. An operation that exists is returned whatever the sites
+// report now.
 func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllocation, request Installation) (*ops.DeviceInstallation, error) {
 	installation := request.Installation
 	if allocation.Spec.AllocationOnly {
@@ -1005,6 +1044,13 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if (request.Current == "" && predecessor.Type != "None") || (request.Current != "" && (predecessor.Type != "Installation" || predecessor.Name != request.Current)) {
 		return nil, ErrPredecessor
 	}
+	userData, err := sshkeys.UserData(installation.Spec.SSHAuthorizedKeys)
+	if err != nil {
+		return nil, &catalog.Refusal{Reason: sshkeys.ReasonInvalid, Message: err.Error()}
+	}
+	if userData != "" && request.Bootstrap != nil {
+		return nil, fmt.Errorf("%w: an installation takes SSH keys or a bootstrap Secret, not both", ErrUnsupported)
+	}
 	image := request.Image
 	if image.Name == "" || image.Definition.Digest == "" {
 		return nil, fmt.Errorf("%w: %w: the image is not resolved", ErrUnsupported, ErrImageUnusable)
@@ -1018,6 +1064,11 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	if err := catalog.Compatible(image.Definition, hardware, installation.Spec.BootstrapConfigRef != nil); err != nil {
 		return nil, err
+	}
+	if userData != "" {
+		if err := catalog.TakesSSHKeys(image.Definition); err != nil {
+			return nil, err
+		}
 	}
 	name := custody.InstallationName(allocation.Name, string(installation.UID))
 	labels := operationLabels(allocation)
@@ -1035,10 +1086,17 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if err := physicalImage(allocation.Spec, request, &operation.Spec); err != nil {
 		return nil, err
 	}
+	if userData != "" {
+		// Custody admits public user-data only on an HTTPS installation.
+		if operation.Spec.HTTPSInstall == nil {
+			return nil, &catalog.Refusal{Reason: custody.ReasonBootstrapUnsupported, Message: sshKeysNotCarried}
+		}
+		operation.Spec.PublicUserData = userData
+	}
 	// An existing installation keeps the delivery and boot address it was
 	// created with; the address may already be released.
 	existing := &ops.DeviceInstallation{}
-	err := a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing)
+	err = a.Provider.Get(ctx, client.ObjectKeyFromObject(operation), existing)
 	if err == nil {
 		operation.Spec.BootNetwork = existing.Spec.BootNetwork
 		operation.Spec.Delivery = existing.Spec.Delivery
@@ -1068,12 +1126,20 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		}
 	}
 	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(history.Last)}
-	delivery, err := a.selectDelivery(ctx, allocation)
+	if userData != "" {
+		operation.Annotations[ops.AnnotationLoginUser] = image.Definition.LoginUser
+	}
+	delivery, device, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
 	}
 	if allocation.Spec.HTTPSInstall != nil && (delivery.Method != ops.DeliveryNetworkBoot || a.installClaims() != nil) {
 		return nil, fmt.Errorf("%w: physical HTTPS requires independent network boot", ErrPhysicalInputs)
+	}
+	if userData != "" {
+		if err := a.checkSSHLogin(ctx, device); err != nil {
+			return nil, err
+		}
 	}
 	// Network boot needs a provisioning address. Virtual media needs the
 	// Machine's address instead, which its installed OS reports from; it

@@ -136,6 +136,9 @@ type SiteReconciler struct {
 	// PublicUserData reports whether the site's installs carry public
 	// user-data to the installed OS. Nil reports that they do not.
 	PublicUserData func() bool
+	// InternetSSH reports whether staff tested SSH from the internet to the
+	// site's servers. Nil reports that they did not.
+	InternetSSH func() bool
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -750,6 +753,7 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 	observation.Relay = relay
 	observation.ReleaseWipe = r.releaseWipe()
 	observation.PublicUserData = r.PublicUserData != nil && r.PublicUserData()
+	observation.InternetSSH = r.InternetSSH != nil && r.InternetSSH()
 	var reported string
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
@@ -904,6 +908,7 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 			observation.ReleaseWipe = r.releaseWipe()
 			observation.BurnInImageDigest = r.burnInDigest("")
 			observation.PublicUserData = r.PublicUserData != nil && r.PublicUserData()
+			observation.InternetSSH = r.InternetSSH != nil && r.InternetSSH()
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {

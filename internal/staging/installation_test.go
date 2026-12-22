@@ -21,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/sshkeys"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -319,6 +320,24 @@ func TestInstallationRefusalsAreFinalAndCreateNoOperation(t *testing.T) {
 	}
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("refusals created %d operations", len(created))
+	}
+}
+
+// A bad SSH key is refused before a Machine is bound, or even exists.
+func TestABadSSHKeyIsRefusedBeforeAMachineIsBound(t *testing.T) {
+	s := startStack(t)
+	i := s.installer()
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bad-key"}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: "absent"}, ImageRef: fleetv1.LocalReference{Name: imageName}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"},
+		SSHAuthorizedKeys: []string{"not-a-key"}}}
+	if err := i.public.Create(i.ctx, installation); err != nil {
+		t.Fatal(err)
+	}
+	i.reconcile(installation)
+	failed := i.current(installation)
+	assertInstallation(t, failed, InstallationFailed, sshkeys.ReasonInvalid, sshkeys.ReasonInvalid, metav1.ConditionFalse)
+	if failed.Status.Disk != fleetv1.DiskUnchanged || failed.Status.Login != nil {
+		t.Fatalf("status = %+v", failed.Status)
 	}
 }
 

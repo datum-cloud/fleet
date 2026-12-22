@@ -959,6 +959,50 @@ Each such try fails at once, so the release uses its three tries and the server
 stays held, as for any failed wipe. The size the BMC reports for a drive must
 equal the size the server sees to the byte, or the wipe is refused.
 
+### SSH from the internet
+
+A customer can give SSH public keys with an Installation only at a site where
+staff have tested SSH from the internet. Otherwise the customer could erase a
+server and be given a login that does not work. A site says so with
+`FLEET_INTERNET_SSH`, from key `mode` of the optional ConfigMap
+`fleet-site-internet-ssh`. Absent or empty, it is off. `Tested` turns it on. Any
+other value stops the site at start.
+
+The site reports the setting to the manager. Where it is off, an Installation
+with keys fails with "SSH login isn't available at this location yet. Nothing
+was installed." No server job is created. An Installation without keys is not
+affected.
+
+**The first test.** Customers cannot install with keys here until the setting is
+on, so staff test with an install of their own:
+
+1. Choose a free server at the site that no customer holds. The install erases
+   its target disk.
+2. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
+   site run with `--bootstrap-payloads`, and the manager has a
+   [digest key](../development/device-custody.md#resolving-a-bootstrap-secret).
+3. In the provider project, create a Secret of type
+   `fleet.datumapis.com/cloud-init` with the one key `user-data`: a
+   `#cloud-config` file whose `ssh_authorized_keys` lists your public key.
+4. Create a [staff DeviceInstallation](../development/https-install-contract.md#the-request)
+   for the server that names the Secret in `spec.bootstrapSecretRef`. Use an
+   image that reads cloud-init.
+5. When it has succeeded, read the address in
+   `status.evidence.firstBoot.from`.
+6. From a network outside the site, and not over a VPN into it, log in with SSH
+   at that address as the image's default user.
+7. Set `mode: Tested` in the ConfigMap and restart the site. The site reads the
+   setting only at start.
+8. Delete the Secret, and wipe the server before you give it out: your key is on
+   its disk.
+
+**What it does not prove.** The setting is a statement by staff, true on the day
+of the test. Nothing checks it again. It does not show that every server at the
+site can be reached, or that a later firewall, routing or address change left
+SSH working. Record the date of the test with the environment. When the site's
+network changes, remove the setting, restart the site, and test again. An
+installation that has already started is not stopped.
+
 ### A server that stays out of use
 
 The server status says why a server is stuck, and the gauge

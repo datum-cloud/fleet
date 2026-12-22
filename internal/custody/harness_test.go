@@ -155,6 +155,11 @@ func (s *fakeSites) PublicUserData(_ context.Context, site string, device *inven
 	return true, nil
 }
 
+// InternetSSH reports that SSH from the internet was tested.
+func (s *fakeSites) InternetSSH(context.Context, string, *inventory.Device) (bool, error) {
+	return true, nil
+}
+
 // Fence reports the stored fence as seen, unless a seen fence was set for
 // the Device.
 func (s *fakeSites) Fence(_ context.Context, site string, device *inventory.Device) (SiteFence, bool, error) {

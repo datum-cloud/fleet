@@ -1,14 +1,20 @@
 package staging
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/osinstall"
 )
@@ -58,6 +64,9 @@ func TestEveryInstallationReasonHasACustomerSentence(t *testing.T) {
 func TestAFailedInstallationSaysWhatIsKnownOfTheDisks(t *testing.T) {
 	for reason := range failures {
 		proven := reason == custody.ReasonWithdrawn
+		if got := diskAfter(ended(reason, rawFailure)); (got == fleetv1.DiskUnchanged) != proven {
+			t.Errorf("%s after admission: disk = %s", reason, got)
+		}
 		if got := failureMessage(ended(reason, rawFailure)); strings.Contains(got, nothingRan) != proven || strings.Contains(got, mayHaveErased) == proven || strings.Contains(got, notWritten) {
 			t.Errorf("%s after admission: %q", reason, got)
 		}
@@ -101,5 +110,101 @@ func TestAFailedInstallationNamesTheFaultOfTheImage(t *testing.T) {
 		if got := failureMessage(ended(test.reason, test.message)); got != test.want {
 			t.Errorf("%s: %q, want %q", name, got, test.want)
 		}
+	}
+}
+
+// The disk field and the sentence never disagree, for every reason and for
+// each way an installation can end.
+func TestTheDiskFieldSaysWhatTheSentenceSays(t *testing.T) {
+	says := map[string]string{nothingRan: fleetv1.DiskUnchanged, notWritten: fleetv1.DiskUnchanged, mayHaveErased: fleetv1.DiskMayHaveChanged}
+	var ends []ops.OperationStatus
+	for reason := range failures {
+		ends = append(ends, ended(reason, rawFailure), ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason})
+	}
+	for _, code := range []string{"image-digest-mismatch", osinstall.CodeWrite, "image-new-fault"} {
+		ends = append(ends, ended(custody.ReasonStepFailed, custody.InstallerFailedPrefix+code))
+	}
+	for _, status := range ends {
+		message, disk := failureMessage(status), diskAfter(status)
+		for sentence, want := range says {
+			if strings.Contains(message, sentence) && disk != want {
+				t.Errorf("%s: %q beside disk %s", status.Reason, message, disk)
+			}
+		}
+	}
+	for reason := range complete {
+		if disk := diskAfter(ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason}); disk != fleetv1.DiskUnchanged {
+			t.Errorf("%s did not run, and disk = %s", reason, disk)
+		}
+	}
+}
+
+// A refusal before any operation changed nothing. One of an Installation that
+// had an operation, which is gone, does not claim that.
+func TestARefusalAfterALostOperationDoesNotSayTheDiskIsUnchanged(t *testing.T) {
+	fresh, had := &fleetv1.Installation{}, &fleetv1.Installation{Status: fleetv1.InstallationStatus{ResolvedImage: &fleetv1.ResolvedImage{Name: imageName}}}
+	if message, disk := diskAfterRefusal(fresh, "PredecessorMismatch", "it did not run"); message != "it did not run" || disk != fleetv1.DiskUnchanged {
+		t.Errorf("a new one: %q, %s", message, disk)
+	}
+	if message, disk := diskAfterRefusal(had, "PredecessorMismatch", "it did not run"); message != recordLost || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one that had an operation: %q, %s", message, disk)
+	}
+	if message, disk := diskAfterRefusal(had, reasonMachineReplaced, "replaced"); message != "replaced" || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one whose Machine was replaced: %q, %s", message, disk)
+	}
+	if _, disk := diskAfterRefusal(fresh, reasonInstallationConflict, "conflict"); disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("a conflict: %s", disk)
+	}
+}
+
+func TestLoginComesFromTheOperation(t *testing.T) {
+	operation := func(user, data, from string) *ops.DeviceInstallation {
+		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: user}},
+			Spec: ops.DeviceInstallationSpec{PublicUserData: data}, Status: ops.OperationStatus{Evidence: &runtime.RawExtension{Raw: []byte(`{"firstBoot":{"from":"` + from + `"}}`)}}}
+	}
+	if got := login(operation("debian", "#cloud-config", "192.0.2.10")); got == nil || *got != (fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}) {
+		t.Errorf("login = %+v", got)
+	}
+	if got := login(operation("debian", "#cloud-config", "::ffff:192.0.2.10")); got == nil || got.Address != "192.0.2.10" {
+		t.Errorf("a mapped address: %+v", got)
+	}
+	for name, without := range map[string]*ops.DeviceInstallation{
+		"no keys":       operation("debian", "", "192.0.2.10"),
+		"no user":       operation("", "#cloud-config", "192.0.2.10"),
+		"a bad user":    operation("debian;reboot", "#cloud-config", "192.0.2.10"),
+		"a bad address": operation("debian", "#cloud-config", "server.example.com"),
+		"no evidence":   {Spec: ops.DeviceInstallationSpec{PublicUserData: "#cloud-config"}, ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: "debian"}}},
+	} {
+		if got := login(without); got != nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// The result, the login and the disk are one status write, because a final
+// phase is never handled again.
+func TestTheLoginIsWrittenWithTheResult(t *testing.T) {
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "with-keys"}, Spec: fleetv1.InstallationSpec{MachineRef: fleetv1.MachineReference{Name: "absent"}}}
+	writes := 0
+	public := fake.NewClientBuilder().WithScheme(stackScheme(t)).WithStatusSubresource(installation).WithObjects(installation).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+			writes++
+			return c.SubResource(name).Update(ctx, object, opts...)
+		}}).Build()
+	if err := public.Get(t.Context(), client.ObjectKeyFromObject(installation), installation); err != nil {
+		t.Fatal(err)
+	}
+	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: "debian"}}, Spec: ops.DeviceInstallationSpec{PublicUserData: "#cloud-config"},
+		Status: ops.OperationStatus{Phase: ops.PhaseSucceeded, Evidence: &runtime.RawExtension{Raw: []byte(`{"firstBoot":{"from":"192.0.2.10"}}`)}}}
+	operation.Spec.Authority.AllocationRef = &ops.LocalReference{Name: "allocation-example"}
+	if out := (InstallationHandler{Handler: Handler{Public: public}}).report(t.Context(), installation, operation); out.RetryError != nil {
+		t.Fatal(out.RetryError)
+	}
+	var stored fleetv1.Installation
+	if err := public.Get(t.Context(), client.ObjectKeyFromObject(installation), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if status := stored.Status; writes != 1 || status.Phase != InstallationReady || status.Disk != fleetv1.DiskInstalled || status.Login == nil || *status.Login != (fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}) {
+		t.Fatalf("%d writes, status = %+v", writes, status)
 	}
 }
