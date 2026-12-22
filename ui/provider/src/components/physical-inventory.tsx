@@ -27,6 +27,7 @@ import { catalogLabel } from '../lib/manufacturer-inventory';
 import { InventoryAccessState } from './inventory-access-state';
 import { InventoryManagement } from './inventory-management';
 import { DevicePlacementEdit } from './device-placement-edit';
+import { ModelHardwareEdit } from './model-hardware-edit';
 import { usePowerTabCount } from './device-power';
 import type { ManagedKind, ManagedRecord } from '../lib/inventory-management';
 import { InventoryReadAccessContext, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
@@ -320,7 +321,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   if (unauthenticated) return <InventoryAccessState status={401} />;
   const view = selected ? detailView(selected, placementEditor) : undefined;
   const refresh = onRetry && <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh inventory" title="Refresh inventory" onClick={onRetry} icon={<RefreshCw size={16} aria-hidden="true" />} />;
-  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}</>;
+  const hardwareEditor = selected?.kind === 'DeviceType' && !inventory.issues?.DeviceType ? <ModelHardwareEdit key={`${selectedNamespace}/${selectedName}`} model={selected.record as PhysicalRecord} issues={inventory.issues} /> : null;
+  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}{hardwareEditor}</>;
   const back = href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`;
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>

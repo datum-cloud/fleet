@@ -3,6 +3,7 @@
 // summary (a Device adds one strip of identity facts), issue banners, one
 // primary view and secondary tabs. Generated
 // identity lives in "About this record" (see inventory-record-layout.tsx).
+import { modelHardware, modelHardwareParts } from '../lib/model-hardware';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -471,12 +472,13 @@ export function deviceTypeDetail(model: PhysicalRecord, helpers: DetailHelpers):
   const { inventory, reference } = helpers;
   const namespace = model.metadata.namespace;
   const shape = model.spec.modelShape;
-  // One facts strip: manufacturer · model key · class · size. A zero-U strip has no rack depth.
+  // One facts strip: manufacturer · model key · class · declared hardware · size. A zero-U strip has no rack depth.
   const zeroU = shape?.heightUnits === 0;
   const summary = <RecordSummary><SummaryParts parts={[
     model.spec.manufacturerRef && reference('Manufacturer', namespace, model.spec.manufacturerRef.name),
     model.spec.model && <span title="Model key">{model.spec.model}</span>,
     <span title="Class">{model.spec.class ? FUNCTION_LABEL[model.spec.class] : 'Class unknown'}</span>,
+    ...modelHardwareParts(modelHardware(model)).map(part => <span title="Declared by staff">{part}</span>),
     zeroU ? 'Zero-U' : shape?.heightUnits === undefined ? 'Height unknown' : `${shape.heightUnits}U`,
     !zeroU && (shape?.fullDepth === false ? 'Half depth' : shape?.fullDepth ? 'Full depth' : 'Depth unknown'),
   ]} /></RecordSummary>;
