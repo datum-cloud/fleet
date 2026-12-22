@@ -181,12 +181,17 @@ func failureMessage(status ops.OperationStatus) string {
 	return found.cause + " " + diskSentence(status) + " " + found.next
 }
 
+// neverRan reports whether an operation that ended is proven to have changed
+// nothing. Stale rests on the site's begun record, which an older site may
+// lack although it ran something.
+func neverRan(status ops.OperationStatus) bool {
+	return !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale
+}
+
 // diskSentence is what is known of the disks after an installation that ended
 // without success. Only proof that nothing was written says so.
 func diskSentence(status ops.OperationStatus) string {
-	// Stale rests on the site's begun record, which an older site may lack
-	// although it ran something.
-	if !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale {
+	if neverRan(status) {
 		return nothingRan
 	}
 	if status.Reason == custody.ReasonStepFailed {
@@ -209,11 +214,13 @@ func diskAfter(status ops.OperationStatus) string {
 	return disks[diskSentence(status)]
 }
 
-// Refusals whose message says nothing of the disk.
+// Refusals whose message never says that the disk is unchanged once an operation
+// existed.
 const (
 	reasonMachineConflict      = "MachineConflict"
 	reasonMachineReplaced      = "MachineReplaced"
 	reasonInstallationConflict = "InstallationConflict"
+	reasonServerTakenBack      = "ServerTakenBack"
 )
 
 // recordLost is the message for an Installation that Fleet refuses after its
@@ -231,7 +238,7 @@ func diskAfterRefusal(installation *fleetv1.Installation, reason, message string
 	if !had && reason != reasonInstallationConflict {
 		return message, fleetv1.DiskUnchanged
 	}
-	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonInstallationConflict {
+	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonInstallationConflict && reason != reasonServerTakenBack {
 		message = recordLost
 	}
 	return message, fleetv1.DiskMayHaveChanged

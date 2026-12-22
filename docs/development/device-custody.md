@@ -553,7 +553,8 @@ simulator site. Only synthetic staging runs the reclaimer.
   the Machine and is terminal, so the Machine is never bound again, even if
   the server is reserved for its project again, and the reason stays: the
   handler reads it from the allocation before it checks any grant. Deleting
-  the Machine then completes at once.
+  the Machine then completes at once. Its Installations that never ran fail as
+  [`ServerTakenBack`](README.md#a-server-taken-back).
 
 ### Adopted capacity
 
@@ -1651,7 +1652,8 @@ person.
   is `<recovery>-wipe-<step>`, and its plan is the one the acceptance and
   current discovery give. The recovery makes up to three wipes of its own,
   then lets the allocation's release finish. A recovery that failed keeps the
-  Device held; a later one takes it over. See
+  Device held; a later one takes it over. The Machine's Installations that never
+  ran fail as [`ServerTakenBack`](README.md#a-server-taken-back). See
   [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
   A server bound allocation-only is not covered: no wipe can clean it.
   `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
