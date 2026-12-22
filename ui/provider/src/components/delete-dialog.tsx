@@ -40,6 +40,7 @@ export function DeleteButton({ name, onClick }: { name: string; onClick: () => v
 export function DeleteDialog({
   name,
   label = name,
+  typed = label,
   resource,
   warning,
   pending,
@@ -51,6 +52,8 @@ export function DeleteDialog({
   name: string | undefined;
   /** The record as the page names it, when that is not its resource name. */
   label?: string;
+  /** What the user types to confirm, when it is shorter than the label. */
+  typed?: string;
   /** e.g. "machine capacity", used in the title. */
   resource: string;
   warning?: ReactNode;
@@ -71,7 +74,7 @@ export function DeleteDialog({
         onOpenChange={onOpenChange}
         title={`Delete ${resource} ${label ?? ''}?`}
         description="This can't be undone."
-        schema={confirmSchema(label ?? '')}
+        schema={confirmSchema(typed ?? '')}
         onSubmit={onConfirm}
         // A rejected onConfirm is already shown through `error`.
         onError={() => {}}
@@ -88,7 +91,7 @@ export function DeleteDialog({
             </Alert>
           )}
           {warning && <div className="text-muted-foreground text-sm" data-testid="fleet-plugin-delete-warning">{warning}</div>}
-          <Form.Field name="confirm" label={`Type ${label ?? ''} to confirm`} required>
+          <Form.Field name="confirm" label={`Type ${typed ?? ''} to confirm`} required>
             <Form.Input autoComplete="off" />
           </Form.Field>
         </div>

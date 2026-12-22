@@ -592,6 +592,7 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
 export const SERVER_LIST_WORDS = {
   server: 'Server',
   where: 'Where',
+  serial: 'Serial',
   stage: 'Stage',
   /** The mark after a stage the records imply, and its footnote under the table. */
   fromRecordsMark: '*',

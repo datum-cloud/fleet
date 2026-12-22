@@ -17,7 +17,7 @@ import {
   ACTION_WORDS, createPowerOperation, destructive, evidenceNote, offeredActions, powerBlock, powerChange, powerOutcome, POWER_QUERY_KEY,
   useCaller, useCustody, usePowerOperations, usePowerPermission, type PowerOutcome,
 } from '../lib/device-power';
-import { displayLabel } from '../lib/display-names';
+import { labelWithModel } from '../lib/display-names';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
@@ -115,7 +115,7 @@ export function DevicePowerControl({ device, menu = false, label = 'Power' }: { 
     setOpen(false); setAction(''); setReason(''); setConfirming(false);
   }, [device.metadata.uid, device.metadata.resourceVersion, session, generation]);
   if (!permitted) return null;
-  const server = displayLabel(device);
+  const server = labelWithModel(device);
   const offered = offeredActions(device);
   const block = powerBlock(device, { custody: custody.data, custodyError: custody.error, operations: operations.data })
     ?? (caller.error ? 'Your username could not be read' : !caller.data || !ready || permission.isFetching ? 'Checking access…' : undefined)

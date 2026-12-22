@@ -2696,7 +2696,7 @@ describe('CapacityList names', () => {
       renderPage();
       const table = screen.getByTestId('fleet-plugin-capacity-table');
       await within(table).findByRole('link', { name: 'Example GPU server' });
-      expect(headers(table).indexOf('Hardware')).toBe(headers(table).indexOf('Where') + 1);
+      expect(headers(table).indexOf('Hardware')).toBeGreaterThan(headers(table).indexOf('Where'));
       expect(headers(table)).not.toContain('Model');
       // Reported: the sale record's hardware, named by the one profile it fits that its offering sells.
       const reported = hardwareCell(table, 'Example server 01');
@@ -2714,6 +2714,23 @@ describe('CapacityList names', () => {
       expect(declared).toHaveAttribute('tabindex', '0');
       act(() => declared.focus());
       expect((await screen.findAllByText(/Declared for this model: 8× B200 \(NVIDIA B200\) · 2× CPU/)).length).toBeGreaterThan(0);
+    });
+
+    it('names a server known only by its ID with its model, once, and shows its serial number beside its place', async () => {
+      const bare = { ...gpuServer, metadata: { ...gpuServer.metadata, name: 'k7m2x9q4ab' }, spec: { ...gpuServer.spec, displayName: undefined } };
+      respond({ models: [SERVER_MODEL, GPU_MODEL], extraDevices: [bare] });
+      mockResult({ data: [registered] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      const shown = 'EX-8000-GPU · k7m2x9q4ab';
+      await within(table).findByRole('link', { name: shown });
+      expect(headers(table).indexOf('Serial')).toBe(headers(table).indexOf('Where') + 1);
+      expect(within(row(table, shown)).getByTestId('fleet-plugin-server-serial')).toHaveTextContent('EX-SN-0006');
+      // The model is in the name, so the Hardware cell leaves it out.
+      await waitFor(() => expect(hardwareCell(table, shown)).toHaveTextContent(/8U$/));
+      expect(screen.getByRole('button', { name: `Actions for ${shown}` })).toBeInTheDocument();
+      search('ex-sn-0006');
+      await waitFor(() => expect(names()).toEqual([shown]));
     });
 
     it('names a matching profile only from those the server\'s offering sells, and only when one fits', async () => {

@@ -111,6 +111,18 @@ describe('the dialog', () => {
     await waitFor(() => expect(send()).toBeEnabled());
   });
 
+  it('titles a server known only by its ID with its model, and asks for the ID alone', async () => {
+    stub();
+    wrap(<Row over={{ label: `EX-1U-C · ${NAME}`, typedName: NAME }} />);
+    let item = await openMenu();
+    await waitFor(() => { item = screen.getByRole('menuitem', { name: /Qualify/ }); expect(item).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item);
+    expect(await screen.findByText(Q.title(`EX-1U-C · ${NAME}`))).toBeInTheDocument();
+    expect(await screen.findByText(Q.confirm(NAME))).toBeInTheDocument();
+    await fill();
+    await waitFor(() => expect(send()).toBeEnabled());
+  });
+
   it('offers to send while Fleet would wait, and says so', async () => {
     stub({ device: { ...device, status: undefined } });
     await open();

@@ -23,7 +23,7 @@ import {
 } from '../lib/commissioning';
 import { countedDisks, planOffer, usePlanDenied, type PlanOffer } from '../lib/commissioning-plan';
 import { POWER_QUERY_KEY, powerSystem, useCaller } from '../lib/device-power';
-import { displayLabel } from '../lib/display-names';
+import { displayLabel, labelWithModel } from '../lib/display-names';
 import { readFailure } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
 import { useInventoryRead } from '../lib/inventory-read';
@@ -34,7 +34,7 @@ import { CreatePlan } from './create-plan';
 import { FactRows, type FactRow } from './fleet-ui';
 
 /** The server the dialog is for: its Device, the incarnation the page read when it knows it, and the name the page shows. */
-export interface QualifyTarget { device: string; uid?: string; label: string }
+export interface QualifyTarget { device: string; uid?: string; label: string; /** What staff type to confirm, when it is shorter than the label. */ typedName?: string }
 
 /**
  * Servers whose request was sent and never answered. The request may exist,
@@ -129,6 +129,7 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const key = target && `${target.device}/${target.uid ?? ''}`;
   const uncertain = !!key && unanswered.has(key);
   const label = target?.label ?? '';
+  const typedName = target?.typedName ?? label;
   const reading = facts.isFetching && !busy;
   const check = facts.data && target ? checkQualify(target, facts.data) : undefined;
   const blockers: Finding[] = [
@@ -146,7 +147,7 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const offerRefused = offer && (planDenied ?? offer.reason);
   const usable = !!check && !blocked && !uncertain;
   const tooLong = reason.trim() ? reasonProblem(reason) : undefined;
-  const canSend = usable && !!plan && !!device && !!caller.data && ready && !reading && !busy && !reasonProblem(reason) && typed.trim() === label && (!check.endsWipe || accepted);
+  const canSend = usable && !!plan && !!device && !!caller.data && ready && !reading && !busy && !reasonProblem(reason) && typed.trim() === typedName && (!check.endsWipe || accepted);
 
   const reset = () => { setReason(''); setTyped(''); setAccepted(false); setFailure(undefined); setPlanning(undefined); setPlanned(false); };
   const close = () => { if (busy) return; reset(); onClose(); };
@@ -231,7 +232,7 @@ export function QualifyDialog({ target, onClose, onDone }: {
                 <Text as="p" id={`${ids.reason}-hint`} size="xs" textColor={tooLong ? 'destructive' : 'muted'}>{tooLong ?? Q.reasonHint}</Text>
               </div>
               <div className="space-y-1">
-                <Label htmlFor={ids.confirm}>{Q.confirm(label)}</Label>
+                <Label htmlFor={ids.confirm}>{Q.confirm(typedName)}</Label>
                 <Input id={ids.confirm} value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="off" disabled={busy} data-testid="fleet-plugin-qualify-confirm" />
               </div>
               <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-qualify-server">{Q.serverDecides(!expected.burnIn.method)}</Text>
@@ -267,7 +268,7 @@ export function QualifyControl({ device, state, machine, label }: { device: Devi
     {/* The tooltip sits on the wrapper: a disabled button does not receive the pointer. */}
     <span title={reason} data-testid="fleet-plugin-qualify">
       <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!reason} aria-describedby={reason && hint}
-        onClick={() => { setResult(''); setTarget({ device: device.metadata.name, uid: device.metadata.uid, label: displayLabel(device) }); }}>{label}</Button>
+        onClick={() => { setResult(''); setTarget({ device: device.metadata.name, uid: device.metadata.uid, label: labelWithModel(device), typedName: displayLabel(device) }); }}>{label}</Button>
       {reason && <span id={hint} className="sr-only">{reason}</span>}
     </span>
     <QualifyDialog target={target} onClose={() => setTarget(undefined)} onDone={setResult} />

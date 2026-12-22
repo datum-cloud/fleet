@@ -12,7 +12,7 @@ import { CHANGED } from './reserve-capacity-dialog';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, useMachineProfiles } from '../lib/api';
 import { attachDevice, attachRefusal, POOL_PATTERN, registerPlannedCapacity, registrationLocations, registrationPermission } from '../lib/capacity-registration';
 import { plannedState } from '../lib/capacity-state';
-import { displayLabel } from '../lib/display-names';
+import { labelWithModel } from '../lib/display-names';
 import { readFailure, writeFailure } from '../lib/failure';
 import { fetchCapacity } from '../lib/reservation';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
@@ -143,7 +143,7 @@ export function AttachServerDialog({ row, onClose, onDone }: { row: CapacityTabl
       }
       return;
     }
-    onDone?.(`Attached ${displayLabel(device)} to ${row.label}.`);
+    onDone?.(`Attached ${labelWithModel(device)} to ${row.label}.`);
     close();
   };
   return (
@@ -164,7 +164,7 @@ export function AttachServerDialog({ row, onClose, onDone }: { row: CapacityTabl
             )}
             {device && !blocked && (
               <p className="fleet-register-effect" data-testid="fleet-plugin-attach-effect" title={`Sets Device ${device.metadata.name} on MachineCapacity ${row?.name}.`}>
-                {displayLabel(device)} → {row?.label}
+                {labelWithModel(device)} → {row?.label}
               </p>
             )}
           </div>

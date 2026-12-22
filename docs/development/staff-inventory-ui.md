@@ -2047,7 +2047,7 @@ least 900 px wide (whatever the window, so a sidebar counts), Next step is
 pinned on the right, so the middle columns scroll under it and the action
 stays in view; the edge fade is then dropped, as the pinned column's border
 marks the edge. A table without Next step, as on a site's page, keeps its
-fade. Operation, Customer and Offering collapse when no row has a
+fade. Serial, Operation, Customer and Offering collapse when no row has a
 value for them (Operation stays while custody cannot be read, as each row then
 says so). The set is worked out from every row the page holds, before search
 and filters, so typing in search never adds or removes a column. Health is the
@@ -2055,12 +2055,20 @@ badge and the reason's short word, cut to the column, with the full reason as
 the word's tooltip. In the paged table Next step stays on one line; the
 grouped table sizes its columns exactly, so a long next step wraps there.
 
+A server known only by its inventory ID is named with its model, "EX-1U-C ·
+k7m2x9q4ab" (`serverRowLabel` in `lib/display-names.ts`), in the list, on
+Machines and Operations, and in the dialogs that act on it. Where staff type a
+name to confirm, they type the ID alone. A planned slot's name never stands in
+for a server. Serial, beside Where, is the Device's recorded serial number, and
+search matches it.
+
 The Hardware column (`lib/server-hardware.ts`, `hardwareSummary`) says what the
-server is in one line, cut to the column with the full text in its tooltip,
+server is in one line. It takes the width the other columns leave, and cuts the
+line only when that runs out, with the full text in its tooltip,
 which keyboard focus also opens: the expected MachineProfile, or else the
 matching profile, first; then what sets the price (GPUs, else CPU sockets,
 cores and memory); then the height; then the hardware model's part number,
-muted. Each part comes from the best source that has it: the sale record's
+muted, unless the server's name already starts with it. Each part comes from the best source that has it: the sale record's
 reported hardware (the declared hardware for an adopted server), else the
 Device's BMC discovery inventory; then the expected profile's requirements;
 then the hardware model's declared summary (DeviceType `spec.hardware`, read

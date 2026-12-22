@@ -40,8 +40,13 @@
 .fleet-health-why { display:inline-block; min-width:0; max-width:min(8rem, 100%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; margin:0; line-height:1.25; }
 @media (max-width:480px) { .fleet-health-why { display:none; } }
 /* Hardware: one line. What nobody observed (expected from a profile, declared for the model) is italic; the
-   model's part number is muted and gives way first when the column is narrow. */
-.fleet-hw-cell { display:inline-block; max-width:min(15rem, 100%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; font-size:.875rem; }
+   model's part number is muted and gives way first when the column is narrow. The column takes the width the
+   others leave, and the line is cut only when that runs out: with size containment its text asks for no width of
+   its own, so a long line never widens the table. The grouped table sizes its columns itself. */
+.fleet-server-pins:not([data-grouped]) td:has(.fleet-hw-cell) { width:100%; }
+.fleet-server-pins:not([data-grouped]) td :has(> .fleet-hw-cell) { display:block; }
+.fleet-server-pins:not([data-grouped]) .fleet-hw-cell { contain:inline-size; min-width:15rem; }
+.fleet-hw-cell { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; font-size:.875rem; }
 .fleet-hw-profile { font-weight:500; }
 .fleet-hw-profile[data-mismatch] { color:var(--warning-foreground, var(--foreground)); }
 .fleet-hw-mismatch { display:inline; margin-right:2px; vertical-align:-1px; color:var(--warning); }
