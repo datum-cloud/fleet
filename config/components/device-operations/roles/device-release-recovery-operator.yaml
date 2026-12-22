@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-release-recovery-operator
+  annotations:
+    kubernetes.io/display-name: Fleet Device Release Recovery Operator
+    kubernetes.io/description: Ask the release controller to wipe and release a server whose release stopped, or that nothing releases.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+  includedPermissions:
+    - fleet.datumapis.com/devicereleaserecoveries.create

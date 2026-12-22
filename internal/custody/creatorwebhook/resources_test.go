@@ -18,6 +18,7 @@ import (
 var governed = []string{
 	"deviceinstallations", "devicewipes", "devicepoweroperations",
 	"devicecommissionings", "devicecommissioningplans", "devicecommissioningplanapprovals", "devicediskwipes", "devicebmcresets", "devicemanagementsessions",
+	"devicereleaserecoveries",
 }
 
 // TestEveryOperationKindIsGoverned requires the webhook's resource list to

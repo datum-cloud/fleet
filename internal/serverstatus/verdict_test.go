@@ -416,7 +416,7 @@ func TestEveryHealthReason(t *testing.T) {
 	// Only a release writes the condition, so its Machine is being deleted.
 	abandoned := bound(newAllocation(metal.AllocationActive, stoppedAt(custody.ReasonCustodyLost, "", time.Hour)))
 	abandoned.Custody = holding(ops.HolderNone)
-	run(t, "Custody lost, and the Machine is deleted", abandoned, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: "Keep it out of use; Fleet cannot finish the release yet"})
+	run(t, "Custody lost, and the Machine is deleted", abandoned, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "CustodyLost", next: recoverNext})
 	current := bound(newAllocation(metal.AllocationActive))
 	current.Custody = holder(ops.HolderAllocation, "example-allocation")
 	run(t, "Custody names the allocation", current, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"})
@@ -424,7 +424,7 @@ func TestEveryHealthReason(t *testing.T) {
 	for name, allocations := range map[string][]metal.MachineAllocation{"no longer exists": nil, "is Released": {newAllocation(metal.AllocationReleased)}} {
 		ended := bound(allocations...)
 		ended.Custody = holder(ops.HolderAllocation, "example-allocation")
-		got = run(t, "The holder "+name, ended, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: "Keep it held; Fleet cannot free it yet", held: ops.HeldByRelease})
+		got = run(t, "The holder "+name, ended, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverNext, held: ops.HeldByRelease})
 		if got.Summary != "Held for allocation example-allocation, which "+name+", so no release will free the server." {
 			t.Errorf("summary = %q", got.Summary)
 		}
@@ -441,9 +441,66 @@ func TestEveryHealthReason(t *testing.T) {
 	// nothing, as in every case above.
 	gone := bound(newAllocation(metal.AllocationActive))
 	gone.Gone = map[string]bool{"example-project": true}
-	got = run(t, "The project is no customer", gone, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Make the project a customer again, or keep the server held"})
+	got = run(t, "The project is no customer", gone, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"})
 	if got.Reasons[1].Reason != "NotACustomer" || got.Summary != "Used by example-machine in example-project. Its project is gone or is no longer a customer." {
 		t.Errorf("no customer = %+v", got)
+	}
+	// An allocation a staff recovery took needs no project.
+	recovered := bound(newAllocation(metal.AllocationActive, cond("Recovered", metav1.ConditionTrue, "StaffRecovery", "recovery example-recovery holds the server")))
+	recovered.Gone = map[string]bool{"example-project": true}
+	if got = run(t, "A recovered allocation of a project that is no customer", recovered, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"}); len(got.Reasons) != 1 {
+		t.Errorf("recovered = %+v", got.Reasons)
+	}
+	// A claim whose fence has not moved, with nothing running, is undone
+	// by Fleet: no recovery is asked for.
+	fence := int64(4)
+	undone := bound()
+	undone.Custody = holder(ops.HolderAllocation, "example-allocation")
+	undone.Custody.Fence, undone.Custody.Holder.ClaimFence = fence, &fence
+	if got = run(t, "The holder is over and nothing ran since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded"}); got.Next != "" {
+		t.Errorf("next = %q, want none", got.Next)
+	}
+	moved := fence + 1
+	undone.Custody.Fence = moved
+	run(t, "The holder is over and the fence moved since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverNext})
+	// A staff recovery that runs comes first and replaces the step to create
+	// one; one that failed is added while the server stays out of use.
+	recovery := func(name string, phase ops.RecoveryPhase, age time.Duration) ops.DeviceReleaseRecovery {
+		r := ops.DeviceReleaseRecovery{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, CreationTimestamp: metav1.NewTime(now.Add(-age))}}
+		r.Spec.DeviceRef.Name = deviceName
+		r.Status = ops.DeviceReleaseRecoveryStatus{Phase: phase, Reason: "Synthetic", Message: "synthetic failure"}
+		return r
+	}
+	wiping := bound(newAllocation(metal.AllocationReleasing, stoppedAt(custody.ReasonWipeFailed, "", time.Hour)))
+	wiping.Custody = holding(ops.HolderRelease)
+	wiping.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Hour), recovery("example-recovery-2", ops.RecoveryWiping, time.Minute)}
+	got = run(t, "A staff recovery wipes the server", wiping, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Recovering", next: "Watch recovery example-recovery-2"})
+	if got.Summary != "Staff recovery example-recovery-2 is wiping and releasing the server." || got.Reasons[1].Reason != custody.ReasonWipeFailed {
+		t.Errorf("recovering = %+v", got)
+	}
+	wiping.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryPending, time.Minute)}
+	if got = run(t, "A staff recovery waits", wiping, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Recovering"}); got.Summary != "Staff recovery example-recovery-1 waits: synthetic failure." {
+		t.Errorf("waiting recovery = %q", got.Summary)
+	}
+	wiping.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Minute), recovery("example-recovery-0", ops.RecoverySucceeded, time.Hour)}
+	got = run(t, "A staff recovery failed", wiping, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: custody.ReasonWipeFailed, next: recoverNext})
+	if last := got.Reasons[len(got.Reasons)-1]; last.Reason != "RecoveryFailed" || last.Message != "Staff recovery example-recovery-1 failed: synthetic failure." {
+		t.Errorf("failed recovery = %+v", got.Reasons)
+	}
+	// One that still holds the server says so even when the release does not.
+	kept := bound(newAllocation(metal.AllocationReleasing))
+	kept.Custody = holding(ops.HolderRelease)
+	kept.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery-1"}
+	kept.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Minute)}
+	if got = run(t, "A failed staff recovery holds the server", kept, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: "Read why recovery example-recovery-1 failed, then create a new one"}); got.Reasons[len(got.Reasons)-1].Reason != "RecoveryFailed" {
+		t.Errorf("held by a failed recovery = %+v", got.Reasons)
+	}
+	// A failed recovery of a server in use says nothing.
+	inUse := bound(newAllocation(metal.AllocationActive))
+	inUse.Custody = holder(ops.HolderAllocation, "example-allocation")
+	inUse.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Minute)}
+	if got = run(t, "A refused recovery of a server in use", inUse, want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse"}); len(got.Reasons) != 1 {
+		t.Errorf("in use = %+v", got.Reasons)
 	}
 	// A reclaim that is under way or due needs no project. The release of a
 	// deleted Machine does, also on a server that a reclaim could take back.
@@ -452,7 +509,7 @@ func TestEveryHealthReason(t *testing.T) {
 	other.Name = "example-project-2"
 	marked := cond("Reclaimed", metav1.ConditionTrue, "ReservationReleased", "")
 	unproven := cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", "")
-	const ask, remove = "Make the project a customer again, or keep the server held", "Make the project a customer again, or remove the reservation, which takes the server from its Machine for good"
+	const ask, remove = "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server", "Make the project a customer again, remove the reservation, which takes the server from its Machine for good, or create a DeviceReleaseRecovery"
 	for name, test := range map[string]struct {
 		allocation metal.MachineAllocation
 		reserved   *api.TypedReference

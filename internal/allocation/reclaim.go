@@ -10,8 +10,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 )
 
 // ConditionReclaimed is the MachineAllocation condition the reclaim writes
@@ -76,10 +78,16 @@ func Owner(allocation *fleetv1.MachineAllocation) Machine {
 // custody protocol's one-way path, so Reclaim finishes it whatever the
 // reservation says by then. A release that a Machine deletion started is
 // not Reclaim's; it leaves it to the Machine's handler.
-func (a *Allocator) Reclaim(ctx context.Context, key client.ObjectKey) (bool, error) {
+//
+// held names the Devices whose custody names the allocation as holder. Once
+// the allocation is Released or deleted, a claim that landed for it after its
+// release ended is undone on each, when custody shows nothing ran since the
+// claim. This is the retry of an undo that failed or never ran: every custody
+// or allocation change asks again, and no timer does.
+func (a *Allocator) Reclaim(ctx context.Context, key client.ObjectKey, held ...string) (bool, error) {
 	allocation := &fleetv1.MachineAllocation{}
 	if err := a.Provider.Get(ctx, key, allocation); apierrors.IsNotFound(err) {
-		return true, nil
+		return true, a.undoClaims(ctx, key.Name, held)
 	} else if err != nil {
 		return false, err
 	}
@@ -91,9 +99,11 @@ func (a *Allocator) Reclaim(ctx context.Context, key client.ObjectKey) (bool, er
 		}
 		return a.Release(ctx, allocation, Owner(allocation))
 	case fleetv1.AllocationActive:
+	case fleetv1.AllocationReleased:
+		return true, a.undoClaims(ctx, key.Name, held)
 	default:
-		// Released is terminal. An allocation that does not hold its Device
-		// yet is withdrawn by its claim if the reservation is gone.
+		// An allocation that does not hold its Device yet is withdrawn by
+		// its claim if the reservation is gone.
 		return true, nil
 	}
 	if !allocation.Spec.ReservedOnly {
@@ -141,6 +151,22 @@ func (a *Allocator) Reclaim(ctx context.Context, key client.ObjectKey) (bool, er
 		return false, err
 	}
 	return released, nil
+}
+
+// undoClaims undoes, on each Device, a claim custody still holds for an
+// allocation that is over. Unclaim reads the allocation again after custody,
+// so an allocation of the same name created since is never left without its
+// server. A claim custody cannot show to be safe to undo stays: the server is
+// held until staff recover it with a DeviceReleaseRecovery.
+func (a *Allocator) undoClaims(ctx context.Context, allocation string, devices []string) error {
+	for _, device := range devices {
+		if err := a.Custody.Unclaim(ctx, device, allocation); errors.Is(err, custody.ErrUnavailable) {
+			log.FromContext(ctx).Info("a late claim stays until staff recover the server", "allocation", allocation, "device", device, "error", err.Error())
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reclaimDue reports whether the allocation's capacity is no longer reserved

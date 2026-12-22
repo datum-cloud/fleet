@@ -307,6 +307,10 @@ ops = [
      "A DeviceBMCReset restarts a server's management controller and leaves the\nserver running.",
      f"asked to {{{{ link('reset the BMC', {R}) }}}} of server {OP_SERVER}",
      f"{{{{ link('BMC reset', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceReleaseRecovery", "release recovery",
+     "A DeviceReleaseRecovery asks Fleet to wipe and release a server whose release\nstopped, or that nothing releases. Staff create it with a reason; the release\ncontroller writes its status.",
+     f"asked to {{{{ link('recover', {R}) }}}} server {OP_SERVER}",
+     f"{{{{ link('Recovery', {R}) }}}} of server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:

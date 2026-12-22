@@ -374,6 +374,8 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   DeviceRecreated: 'Device recorded again',
   HolderEnded: 'Held for an ended allocation',
   NotACustomer: 'Project is no customer',
+  Recovering: 'Being recovered',
+  RecoveryFailed: 'Recovery failed',
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',

@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-wipe-requester
   annotations:
     kubernetes.io/display-name: Fleet Device Wipe Requester
-    kubernetes.io/description: The release controller. Creates DeviceWipes during release, resets BMCs that hang and reads custody.
+    kubernetes.io/description: The release controller. Creates DeviceWipes during release, resets BMCs that hang, reads custody, and consumes staff DeviceReleaseRecoveries.
 spec:
   launchStage: Alpha
   includedPermissions:
@@ -16,3 +16,11 @@ spec:
     - fleet.datumapis.com/devicecustodies.get
     - fleet.datumapis.com/devicecustodies.list
     - fleet.datumapis.com/devicecustodies.watch
+    # The only writer of a recovery's status, and of its finalizer, which
+    # keeps it until its wipes' boot claims are released.
+    - fleet.datumapis.com/devicereleaserecoveries.get
+    - fleet.datumapis.com/devicereleaserecoveries.list
+    - fleet.datumapis.com/devicereleaserecoveries.watch
+    - fleet.datumapis.com/devicereleaserecoveries.update
+    - fleet.datumapis.com/devicereleaserecoveries.updateStatus
+    - fleet.datumapis.com/devicereleaserecoveries/status.update
