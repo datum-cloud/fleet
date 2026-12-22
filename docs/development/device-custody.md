@@ -1183,7 +1183,8 @@ shape checks and before the delivery and network checks, the coordinator:
 An installation refused after step 4 still shows `status.resolvedBootstrap`,
 stamped with the refusal time. One refused earlier shows none, and one that
 names no Secret is not affected by any of this: no Secret read, no key use,
-no sealed store call, no snapshot field and no status field.
+no sealed store call and no status field. Its snapshot gets no field either,
+unless it sets [public user-data](#public-user-data).
 
 - **Proof.** A success needs `installerVerifiedBootstrap` equal to the digest
   in custody's snapshot. A result of any phase may carry no digest, or one
@@ -1222,9 +1223,26 @@ yet. Admission refuses:
   no site reports at all, as when the site runs in the manager's process, the
   answer is no. The simulator and VM sites report no. While the site cannot be
   asked, the installation waits as `Pending`.
-- **The courier asks again.** It hands the installation to no site that does
-  not report the field when it delivers. The installation then stays admitted
-  and undelivered until the site reports it or the deadline passes.
+- **The snapshot's digest.** Admission records the text's digest in custody's
+  snapshot as `bootstrapDigest`, the field a bootstrap Secret's digest uses.
+  It also records `bootstrapDigestKey` as `00000000`, which means that no key
+  made the digest. The fields that name a Secret stay unset, no payload is
+  expected, and `status.resolvedBootstrap` stays empty, because no Secret was
+  read.
+- **An older site refuses the job.** A site build that predates the field
+  ignores the text. But it refuses every allocation installation whose snapshot
+  has `bootstrapDigest`. It does so before it reads a BMC credential or touches
+  the server, so the disk is not erased. The installation ends `Failed` with
+  `BootstrapUnsupported`.
+- **A current site checks the digest.** It takes the text only when the
+  snapshot has exactly this record: the text's digest, the key `00000000` and
+  no Secret. Any other record, no record, or a record without the text is
+  `BootstrapUnsupported`, also before it touches the server.
+- **The courier asks again.** It hands the installation to no site that
+  reports no when it delivers. The installation then stays admitted and
+  undelivered until the site reports yes or the deadline passes. This does not
+  catch a site rolled back to an older build, which can leave an earlier `true`
+  in its report. The snapshot's digest does.
 - **The size limit.** A site takes at most 16 KiB of inputs
   (`custody.MaxAssignmentInputs`). JSON writes some characters, such as `<`, as
   six bytes and a line break as two, so 8192 characters can come to 48 KiB.
@@ -1232,10 +1250,13 @@ yet. Admission refuses:
 - **Proof.** Evidence of any phase may carry the text's digest or none. A
   success needs the digest.
 - **Rollout.** Update the CRD first, then the sites, then the manager. An API
-  server with the older CRD drops the field. Do not count on the report after
-  rolling a site back: an older build does not know the field and can leave an
-  earlier `true` in place. An install that then drops the data ends `Failed`,
-  because it has no digest, but the disk has been erased.
+  server with the older CRD drops the field. A site can be rolled back: it
+  refuses these installations, as above, even while its report still says
+  `true`. Before rolling the manager back, let every running installation with
+  public user-data end. An older manager does not know the field, so it expects
+  no verified digest and can record a success as `Failed` with
+  `InvalidEvidence`. It can still expire or stop the installation. Meanwhile it
+  shows a `status.resolvedBootstrap` that names no Secret.
 
 ### Admission
 

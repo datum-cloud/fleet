@@ -223,9 +223,6 @@ func TestHTTPSInstallRefusesPublicUserDataBesideOtherBootstrapData(t *testing.T)
 		"a sealed input": func(r *installRun) {
 			r.spec.Bootstrap = &ops.SealedInput{Ref: "example-seed", Digest: "sha256:" + installImageHex}
 		},
-		"a snapshot record": func(r *installRun) {
-			r.work.Snapshot.Extra[sealed.SnapshotDigest] = "sha256:" + installImageHex
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _, _ := newPublicDataRun(t)
@@ -248,6 +245,58 @@ func TestHTTPSInstallRefusesPublicUserDataBesideOtherBootstrapData(t *testing.T)
 			t.Fatalf("%+v", result)
 		}
 	})
+}
+
+// The site takes public user-data only with the digest custody recorded for
+// it, and takes that record only with the data. The input check and the plan
+// each refuse alone, and the run touches nothing.
+func TestHTTPSInstallRefusesPublicUserDataWithoutItsRecord(t *testing.T) {
+	const missing, other = "records no digest of the public user-data", "is not the public user-data's"
+	for name, tc := range map[string]struct {
+		change  func(*installRun)
+		message string
+	}{
+		"no record": {func(r *installRun) { delete(r.work.Snapshot.Extra, sealed.SnapshotDigest) }, missing},
+		"another digest": {func(r *installRun) {
+			r.work.Snapshot.Extra[sealed.SnapshotDigest] = "sha256:" + installImageHex
+		}, other},
+		"another operation's digest": {func(r *installRun) {
+			_, _, digest := sealed.PublicUserData(r.work.Operation.Name+"-other", publicUserData)
+			r.work.Snapshot.Extra[sealed.SnapshotDigest] = digest
+		}, other},
+		"no digest key": {func(r *installRun) { delete(r.work.Snapshot.Extra, sealed.SnapshotDigestKey) }, other},
+		"another digest key": {func(r *installRun) {
+			r.work.Snapshot.Extra[sealed.SnapshotDigestKey] = "3fa9c2e1"
+		}, other},
+		"a record that names a Secret": {func(r *installRun) {
+			r.work.Snapshot.Extra[sealed.SnapshotSecretName] = "example-seed"
+		}, other},
+		"the record without the data": {func(r *installRun) {
+			record := r.work.Snapshot.Extra[sealed.SnapshotDigest]
+			r.spec.PublicUserData = ""
+			r.customer(t)
+			r.work.Snapshot.Extra[sealed.SnapshotDigest] = record
+		}, "supports no bootstrap data but public user-data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, _ := newPublicDataRun(t)
+			if refusal := r.worker.CheckInputs(r.work); refusal != nil {
+				t.Fatalf("the admitted assignment: %+v", refusal)
+			}
+			if plan, refusal := r.worker.plan(&site.Work{Assignment: r.work}); refusal != nil || plan.bootstrap != r.work.Snapshot.Extra[sealed.SnapshotDigest] {
+				t.Fatalf("the admitted plan: %q, %+v", plan.bootstrap, refusal)
+			}
+			tc.change(r)
+			_, planned := r.worker.plan(&site.Work{Assignment: r.work})
+			for check, refusal := range map[string]*custody.Refusal{"CheckInputs": r.worker.CheckInputs(r.work), "plan": planned} {
+				if refusal == nil || refusal.Reason != custody.ReasonBootstrapUnsupported || !strings.Contains(refusal.Message, tc.message) {
+					t.Errorf("%s: %+v, want %q", check, refusal, tc.message)
+				}
+			}
+			result, _ := r.run(t)
+			requireUntouchedRefusal(t, r, result)
+		})
+	}
 }
 
 func requireUntouchedRefusal(t *testing.T, r *installRun, result custody.SiteResult) {

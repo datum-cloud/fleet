@@ -505,7 +505,8 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	if active.Stop != nil {
 		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
 	}
-	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
+	// The record of public user-data names no Secret, because none was resolved.
+	if record := sealed.RecordFromSnapshot(&snapshot); record != nil && record.SecretName != "" {
 		record.ResolvedAt = admitted
 		status.ResolvedBootstrap = record
 	}

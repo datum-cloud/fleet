@@ -316,6 +316,10 @@ func DeviceInstallationKind() Kind {
 			if admission.Bootstrap != nil {
 				maps.Copy(extra, admission.Bootstrap.Snapshot())
 			}
+			// An older site ignores the text but refuses this record.
+			if installation := admission.Operation.(*ops.DeviceInstallation); installation.Spec.PublicUserData != "" {
+				maps.Copy(extra, sealed.PublicUserDataSnapshot(installation.Name, installation.Spec.PublicUserData))
+			}
 			return extra
 		},
 		Reasons: installationReasons(),

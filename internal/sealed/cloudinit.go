@@ -33,7 +33,9 @@ const KeyCloudInitUserData = "user-data"
 const ReasonBootstrapDigestMismatch = "BootstrapDigestMismatch"
 
 // The snapshot fields custody records for an installation admitted from a
-// bootstrap Secret. The sweep reads the digest from the operation's copy.
+// bootstrap Secret. The sweep reads the digest from the operation's copy. An
+// installation that sets public user-data records only the digest and
+// PublicUserDataDigestKey.
 const (
 	SnapshotSecretName            = "bootstrapSecretName"
 	SnapshotSecretUID             = "bootstrapSecretUID"
@@ -132,7 +134,8 @@ func (r *Resolved) Snapshot() map[string]string {
 }
 
 // RecordFromSnapshot returns the resolution custody recorded in a snapshot,
-// or nil if it records none.
+// or nil if it records none. The record of public user-data names no Secret,
+// because none was resolved.
 func RecordFromSnapshot(snapshot *ops.DeviceSnapshot) *ops.ResolvedBootstrap {
 	if snapshot == nil || snapshot.Extra[SnapshotDigest] == "" {
 		return nil

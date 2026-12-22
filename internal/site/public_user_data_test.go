@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/sealed"
 )
 
 // The site takes exactly as many input bytes as admission allows, so no
@@ -31,5 +33,23 @@ func TestARunnerCarriesNoPublicUserDataUnlessItsWorkerSays(t *testing.T) {
 	}
 	if carries, err := (Report{}).PublicUserData(context.Background(), "site-example-a", nil); err != nil || carries {
 		t.Errorf("a static report: %v, %v", carries, err)
+	}
+}
+
+// The snapshot records public user-data's digest under a bootstrap Secret's
+// key, but the text is in the inputs, so no payload is expected for it.
+func TestPublicUserDataExpectsNoPayload(t *testing.T) {
+	assignment := newFixture(t, testUUID).assignment(1, "op")
+	inputs, err := json.Marshal(ops.DeviceInstallationSpec{PublicUserData: "#cloud-config\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignment.Inputs = inputs
+	assignment.Snapshot.Extra = sealed.PublicUserDataSnapshot(assignment.Operation.Name, "#cloud-config\n")
+	if sealed.RecordFromSnapshot(&assignment.Snapshot) == nil {
+		t.Fatal("the snapshot records no digest")
+	}
+	if reference := assignment.Sealed(); reference != nil {
+		t.Fatalf("the assignment names a payload: %+v", reference)
 	}
 }

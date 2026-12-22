@@ -276,6 +276,109 @@ func TestPublicUserDataAdmission(t *testing.T) {
 	}
 }
 
+// originalSiteRefuses is the bootstrap condition of HTTPSInstall.CheckInputs
+// in internal/site/redfishwork/httpsinstall.go as every site build had it from
+// 2026-12-09 (ad272fe8) until public user-data was added. Such a build does not
+// know spec.publicUserData. It is copied so that this test does not follow the
+// current worker. Do not update it.
+func originalSiteRefuses(t *testing.T, inputs []byte, snapshot *ops.DeviceSnapshot) bool {
+	t.Helper()
+	var spec struct {
+		Authority          ops.Authority                 `json:"authority"`
+		Bootstrap          *ops.SealedInput              `json:"bootstrap"`
+		BootstrapSecretRef *ops.BootstrapSecretReference `json:"bootstrapSecretRef"`
+	}
+	if err := json.Unmarshal(inputs, &spec); err != nil {
+		t.Fatal(err)
+	}
+	return spec.Authority.AllocationRef != nil && (spec.Bootstrap != nil || spec.BootstrapSecretRef != nil || snapshot.Extra["bootstrapDigest"] != "")
+}
+
+// TestAnOlderSiteRefusesPublicUserData: a site rolled back to a build that
+// predates the field can still have an earlier yes in its report, so it can be
+// handed the assignment. It would ignore the text and erase the disk, but it
+// refuses the snapshot that admission records.
+func TestAnOlderSiteRefusesPublicUserData(t *testing.T) {
+	e := startEnv(t)
+	for index, tc := range []struct {
+		name, text string
+	}{{"with public user-data", publicCloudConfig}, {"without it", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := e.sub(t)
+			n := 7700 + index
+			device := e.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+			operation := e.customerInstall(device, uid(n), publicData(tc.text))
+			e.create(operation)
+			e.settle(device.Name)
+			status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+			// What delivery.Assignment hands the site: custody's snapshot and
+			// the stored spec.
+			snapshot := e.custody(device.Name).Spec.ActiveOperation.Snapshot
+			inputs, err := json.Marshal(operation.Spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			carries := tc.text != ""
+			if got := originalSiteRefuses(t, inputs, &snapshot); got != carries {
+				t.Errorf("an older site refuses the assignment: %v, want %v", got, carries)
+			}
+			want, wantKey := "", ""
+			if carries {
+				wantKey = "00000000"
+				_, _, want = sealed.PublicUserData(operation.Name, tc.text)
+			}
+			for from, extra := range map[string]map[string]string{"custody": snapshot.Extra, "status": status.Snapshot.Extra} {
+				if digest, found := extra[sealed.SnapshotDigest]; digest != want || found != carries {
+					t.Errorf("%s: snapshot digest %q (%v), want %q", from, digest, found, want)
+				}
+				if key, found := extra[sealed.SnapshotDigestKey]; key != wantKey || found != carries {
+					t.Errorf("%s: snapshot digest key %q (%v), want %q", from, key, found, wantKey)
+				}
+				for _, key := range []string{sealed.SnapshotSecretName, sealed.SnapshotSecretUID, sealed.SnapshotSecretResourceVersion} {
+					if value, found := extra[key]; found {
+						t.Errorf("%s: snapshot %s = %q, though no Secret was read", from, key, value)
+					}
+				}
+			}
+			if status.ResolvedBootstrap != nil {
+				t.Errorf("resolvedBootstrap = %+v, though no Secret was read", status.ResolvedBootstrap)
+			}
+		})
+	}
+}
+
+// TestAnOlderManagerCanWriteStatusForPublicUserData: a manager that predates
+// public user-data copies every bootstrap record in the snapshot to
+// status.resolvedBootstrap. If the CRD refused that write, the manager could
+// neither expire nor stop the installation, and the server would stay held.
+func TestAnOlderManagerCanWriteStatusForPublicUserData(t *testing.T) {
+	e := startEnv(t)
+	const n = 7710
+	device := e.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+	operation := e.customerInstall(device, uid(n), publicData(publicCloudConfig))
+	e.create(operation)
+	e.settle(device.Name)
+	status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+	// What activeStatus wrote before it left out a record that names no Secret.
+	record := sealed.RecordFromSnapshot(status.Snapshot)
+	if record == nil {
+		t.Fatal("the snapshot records no digest")
+	}
+	record.ResolvedAt = *status.AdmittedAt
+	operation.Status.ResolvedBootstrap = record
+	if err := e.admin.Status().Update(e.ctx, operation); err != nil {
+		t.Fatalf("the CRD refuses an older manager's status: %v", err)
+	}
+	if got := e.status(operation).ResolvedBootstrap; got == nil || got.Digest != record.Digest || got.DigestKey != sealed.PublicUserDataDigestKey || got.SecretName != "" {
+		t.Fatalf("stored resolvedBootstrap = %+v, want %+v", got, record)
+	}
+	// This manager, back in charge, removes it: no Secret was resolved.
+	e.settle(device.Name)
+	if got := e.requirePhase(operation, ops.PhaseAdmitted, "").ResolvedBootstrap; got != nil {
+		t.Fatalf("resolvedBootstrap = %+v after the current manager's reconcile", got)
+	}
+}
+
 // TestPublicUserDataEvidence: success needs the installer to have verified
 // the digest of the admitted text; a failure may carry it or none.
 func TestPublicUserDataEvidence(t *testing.T) {

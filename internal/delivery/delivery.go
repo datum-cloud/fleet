@@ -614,9 +614,12 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 }
 
 // carriesPublicUserData refuses to hand a run that sets public user-data to a
-// site that does not report that it carries it. Admission checked the same
-// site, but one rolled back since would install without the data and say
-// nothing. A stop installs nothing, so it is always delivered.
+// site that reports that it does not carry it, as one does whose install
+// worker was turned off since admission. It does not protect against a site
+// rolled back to a build that predates the field: that build can leave an
+// earlier yes in its report. Such a site refuses the assignment itself, because
+// the snapshot carries a bootstrap digest. A stop installs nothing, so it is
+// always delivered.
 func (c *Courier) carriesPublicUserData(ctx context.Context, name string, device *inventory.Device, active *ops.ActiveOperation, operation ops.Operation) error {
 	installation, ok := operation.(*ops.DeviceInstallation)
 	if !ok || installation.Spec.PublicUserData == "" || active.Stop != nil {

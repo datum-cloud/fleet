@@ -579,7 +579,19 @@ admitted operation, with `sealed.PublicUserData`, so no Secret and no
 | `salt` | The 32 raw bytes of SHA-256 of `fleet-public-user-data/` followed by the operation's name |
 | `digest` | `sha256:` and the hex of `sha256(salt \|\| data)`, as for every bootstrap payload |
 
-The worker sends them as the config's `bootstrap`. The endpoint and the
+Custody also records the digest in the admission snapshot, as
+`bootstrapDigest`, with `bootstrapDigestKey` set to `00000000` because no key
+made it. The site refuses the install with `BootstrapUnsupported`,
+before it reads a BMC credential or touches the server, when:
+
+- the text is set and the snapshot does not have exactly that record;
+- the snapshot has a digest and the text is not set.
+
+The second rule is older than the field. A site build that predates public
+user-data does not see the text, but it sees the digest and refuses the job. So
+it never erases the disk and installs without the data.
+
+The worker sends the three values as the config's `bootstrap`. The endpoint and the
 installer treat them as any other bootstrap data. The worker boots the disk
 only when the installer's `written` status carries the digest; otherwise the
 install fails `BootstrapUnverified`. A resumed worker derives the same values
