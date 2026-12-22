@@ -13,12 +13,17 @@ import (
 )
 
 // WipeCapability is what a site's release wipe erases: the drive protocols,
-// the cleaning methods it runs with a full read-back, and the most drives
-// one wipe takes. The zero value erases nothing.
+// the cleaning methods it runs with a full read-back, the most drives one
+// wipe takes, and whether it hands the drives to the HTTPS installer. The
+// zero value erases nothing.
 type WipeCapability struct {
 	Protocols []ops.DriveProtocol  `json:"protocols,omitempty"`
 	Methods   []ops.CleaningMethod `json:"methods,omitempty"`
 	MaxDrives int                  `json:"maxDrives,omitempty"`
+	// Installer means the wipe names each drive to the HTTPS installer by
+	// its serial number and size, so the installer's own limits on those
+	// and on its methods apply as well.
+	Installer bool `json:"installer,omitempty"`
 }
 
 // Wipes reports whether the capability erases any drive at all.
@@ -28,7 +33,7 @@ func (c WipeCapability) Wipes() bool {
 
 // Clone returns a copy that shares no slice with c.
 func (c WipeCapability) Clone() WipeCapability {
-	return WipeCapability{Protocols: slices.Clone(c.Protocols), Methods: slices.Clone(c.Methods), MaxDrives: c.MaxDrives}
+	return WipeCapability{Protocols: slices.Clone(c.Protocols), Methods: slices.Clone(c.Methods), MaxDrives: c.MaxDrives, Installer: c.Installer}
 }
 
 // Accepting keeps only the capability's methods whose evidence the manager
@@ -49,12 +54,15 @@ var installerMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsb
 
 // PlanErase is the one check the bind and every site's release wipe make: it
 // returns the disks a wipe with the capability erases for the planned drives,
-// each with the first method of its plan the capability runs, or an error
+// each with the first method of its plan the capability runs, by the
+// installer's name for it when the capability hands drives to the installer,
+// or an error
 // that names the first drive it cannot erase and why. It refuses a plan with
 // no drive or more than the capability takes, a drive whose protocol it does
 // not erase, a drive with no planned method it runs with Full verification,
-// two drives that share a serial number, and a drive the installer could not
-// name by its serial number and size.
+// a drive with no serial number or no size, and two drives that share a
+// serial number. For a capability that hands the drives to the installer, it
+// also refuses a drive the installer could not name or erase.
 //
 // It reads no boot MAC or system UUID: discovery gives those to the
 // admission snapshot only when the wipe is admitted, after the bind.
@@ -82,22 +90,33 @@ func PlanErase(capability WipeCapability, drives []ops.PlannedDrive) ([]httpsboo
 		if !ok {
 			return nil, fmt.Errorf("%s has no method in its cleaning plan that the site runs with a full read-back (%s)", named, joinMethods(capability.Methods))
 		}
+		switch {
+		case drive.SerialNumber == "":
+			return nil, fmt.Errorf("%s has no serial number", named)
+		case drive.CapacityBytes <= 0:
+			return nil, fmt.Errorf("%s has no size", named)
+		}
 		if other, twice := seen[drive.SerialNumber]; twice {
 			return nil, fmt.Errorf("%s shares its serial number with drive %s", named, other)
 		}
 		seen[drive.SerialNumber] = drive.Name
-		name, ok := installerMethods[method]
-		if !ok {
-			return nil, fmt.Errorf("%s would be erased by %s, which the site's installer does not run", named, method)
-		}
-		disk := httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: name}
-		if err := httpsboot.ValidateEraseDisks([]httpsboot.EraseDisk{disk}); err != nil {
-			return nil, fmt.Errorf("%s: %s", named, strings.TrimPrefix(err.Error(), "httpsboot: "))
+		disk := httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: string(method)}
+		if capability.Installer {
+			name, ok := installerMethods[method]
+			if !ok {
+				return nil, fmt.Errorf("%s would be erased by %s, which the site's installer does not run", named, method)
+			}
+			disk.Method = name
+			if err := httpsboot.ValidateEraseDisks([]httpsboot.EraseDisk{disk}); err != nil {
+				return nil, fmt.Errorf("%s: %s", named, strings.TrimPrefix(err.Error(), "httpsboot: "))
+			}
 		}
 		disks = append(disks, disk)
 	}
-	if err := httpsboot.ValidateEraseDisks(disks); err != nil {
-		return nil, errors.New(strings.TrimPrefix(err.Error(), "httpsboot: "))
+	if capability.Installer {
+		if err := httpsboot.ValidateEraseDisks(disks); err != nil {
+			return nil, errors.New(strings.TrimPrefix(err.Error(), "httpsboot: "))
+		}
 	}
 	return disks, nil
 }

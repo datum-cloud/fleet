@@ -144,10 +144,15 @@ func TestASiteWithoutARelayReportsNone(t *testing.T) {
 	}
 }
 
-// erasing is a release wipe worker that says what it erases.
+// erasing is a release wipe worker that says what it erases, and that it
+// hands the drives to the installer.
 type erasing struct{ serving }
 
-func (*erasing) WipeCapability() custody.WipeCapability { return site.OverwriteWipe }
+func (*erasing) WipeCapability() custody.WipeCapability {
+	erases := site.OverwriteWipe.Clone()
+	erases.Installer = true
+	return erases
+}
 
 // TestASiteSaysWhatItsReleaseWipeErases reports what its runner's worker
 // erases, and a site built before the report, which answers 404, erases
@@ -167,7 +172,7 @@ func TestASiteSaysWhatItsReleaseWipeErases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if erases, err := remote.ReleaseWipe(context.Background(), device); err != nil || erases.Wipes() != test.want || (test.want && erases.MaxDrives != site.OverwriteWipe.MaxDrives) {
+		if erases, err := remote.ReleaseWipe(context.Background(), device); err != nil || erases.Wipes() != test.want || (test.want && (erases.MaxDrives != site.OverwriteWipe.MaxDrives || !erases.Installer)) {
 			t.Errorf("%s: %+v, %v", name, erases, err)
 		}
 		server.Close()

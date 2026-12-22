@@ -984,11 +984,11 @@ func TestTheHubReadsWhatTheSiteErases(t *testing.T) {
 	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
 		t.Fatalf("a site that does not say wipes: %+v %v", erases, err)
 	}
-	reported := custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}, MaxDrives: 16}
+	reported := custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}, MaxDrives: 16, Installer: true}
 	f.cell.ReleaseWipe = func() custody.WipeCapability { return reported }
 	f.observe()
 	erases, err := f.hub.ReleaseWipe(f.ctx, device)
-	if err != nil || !slices.Equal(erases.Protocols, reported.Protocols) || !slices.Equal(erases.Methods, reported.Methods) || erases.MaxDrives != 16 {
+	if err != nil || !slices.Equal(erases.Protocols, reported.Protocols) || !slices.Equal(erases.Methods, reported.Methods) || erases.MaxDrives != 16 || !erases.Installer {
 		t.Fatalf("a site that wipes = %+v, %v", erases, err)
 	}
 	reported = custody.WipeCapability{Protocols: reported.Protocols}

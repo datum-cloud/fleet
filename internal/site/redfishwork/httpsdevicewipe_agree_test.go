@@ -3,6 +3,7 @@ package redfishwork
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -14,7 +15,9 @@ import (
 // twice, as the manager's bind does from what the site reports and as the
 // site's HTTPS release wipe does at release, and requires the same answer
 // and the same reason. The wipe's admission snapshot is the one this manager
-// writes.
+// writes. It decides each set again for a site that overwrites every drive
+// and hands none to the installer, as the simulator, local VM and virtual
+// media sites do.
 func TestTheBindAndTheReleaseWipeAgreeOnEveryDriveSet(t *testing.T) {
 	r := newReleaseTest(t)
 	drives := func(n int) []ops.PlannedDrive {
@@ -25,42 +28,51 @@ func TestTheBindAndTheReleaseWipeAgreeOnEveryDriveSet(t *testing.T) {
 		}
 		return out
 	}
+	serial := func(serial string) func([]ops.PlannedDrive) []ops.PlannedDrive {
+		return func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = serial; return d }
+	}
 	for name, test := range map[string]struct {
 		change func([]ops.PlannedDrive) []ops.PlannedDrive
-		erases bool
+		// erases is the HTTPS release wipe's answer, overwrites the
+		// answer of a site that overwrites every drive.
+		erases, overwrites bool
 	}{
-		"four NVMe drives overwritten": {func(d []ops.PlannedDrive) []ops.PlannedDrive { return d }, true},
+		"four NVMe drives overwritten": {func(d []ops.PlannedDrive) []ops.PlannedDrive { return d }, true, true},
 		"the most drives one erase takes": {func([]ops.PlannedDrive) []ops.PlannedDrive {
 			return drives(r.worker.WipeCapability().MaxDrives)
-		}, true},
+		}, true, true},
 		"a block erase preferred": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
 			d[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase, ops.MethodOverwrite}
 			return d
-		}, true},
+		}, true, true},
 		"a block erase alone": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
 			d[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase}
 			return d
-		}, true},
-		"a SATA drive": {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].Protocol = ops.ProtocolSATA; return d }, false},
-		"a SAS drive":  {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[2].Protocol = ops.ProtocolSAS; return d }, false},
+		}, true, false},
+		"a SATA drive": {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].Protocol = ops.ProtocolSATA; return d }, false, true},
+		"a SAS drive":  {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[2].Protocol = ops.ProtocolSAS; return d }, false, true},
 		"a cryptographic erase alone": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
 			d[1].Methods = []ops.CleaningMethod{ops.MethodCryptographicErase}
 			return d
-		}, false},
+		}, false, false},
 		"a canary check": {func(d []ops.PlannedDrive) []ops.PlannedDrive {
 			d[1].Verify = &ops.VerifySpec{Mode: ops.VerifyCanary, Samples: 8}
 			return d
-		}, false},
-		"a missing drive":           {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveMissing; return d }, false},
-		"an uncovered drive":        {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveUncovered; return d }, false},
-		"two drives share a serial": {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = d[0].SerialNumber; return d }, false},
-		"a serial with a space":     {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = "EXAMPLE NVME"; return d }, false},
-		"a drive with no serial":    {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = ""; return d }, false},
-		"a drive with no size":      {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].CapacityBytes = 0; return d }, false},
-		"no drive":                  {func([]ops.PlannedDrive) []ops.PlannedDrive { return nil }, false},
+		}, false, false},
+		"a missing drive":                         {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveMissing; return d }, false, false},
+		"an uncovered drive":                      {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].State = ops.DriveUncovered; return d }, false, false},
+		"two drives share a serial":               {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].SerialNumber = d[0].SerialNumber; return d }, false, false},
+		"a serial with a space":                   {serial("S 123"), false, true},
+		"a serial with a trailing space":          {serial("WD-1234 "), false, true},
+		"a serial of 61 characters":               {serial(strings.Repeat("S", 61)), false, true},
+		"a serial with a slash":                   {serial("a/b"), false, true},
+		"a serial that begins with an underscore": {serial("_x"), false, true},
+		"a drive with no serial":                  {serial(""), false, false},
+		"a drive with no size":                    {func(d []ops.PlannedDrive) []ops.PlannedDrive { d[1].CapacityBytes = 0; return d }, false, false},
+		"no drive":                                {func([]ops.PlannedDrive) []ops.PlannedDrive { return nil }, false, false},
 		"one drive more than one erase takes": {func([]ops.PlannedDrive) []ops.PlannedDrive {
 			return drives(r.worker.WipeCapability().MaxDrives + 1)
-		}, false},
+		}, false, false},
 	} {
 		spec := releaseSpec()
 		spec.Drives = test.change(spec.Drives)
@@ -77,9 +89,17 @@ func TestTheBindAndTheReleaseWipeAgreeOnEveryDriveSet(t *testing.T) {
 		case bind != nil && (!errors.As(bind, &refused) || refusal.Reason != custody.ReasonTargetDisks || refusal.Message != refused.Why):
 			t.Errorf("%s: the bind refused %v, the release wipe %+v", name, bind, refusal)
 		}
-		// Every site worker refuses through the same check.
-		if refusal := site.CheckErase(r.worker.WipeCapability(), spec.Drives, custody.ReasonTargetDisks); (refusal == nil) != test.erases {
-			t.Errorf("%s: the shared check decided %+v", name, refusal)
+
+		overwrite := Wipe{}.WipeCapability()
+		bind = custody.ErasableBy([]custody.WipeCapability{overwrite}, spec.Drives)
+		refusal = site.CheckErase(overwrite, spec.Drives, ReasonUnsupportedTarget)
+		switch {
+		case (bind == nil) != test.overwrites:
+			t.Errorf("%s: the bind for an overwriting site decided %v, want erasable %v", name, bind, test.overwrites)
+		case (refusal == nil) != test.overwrites:
+			t.Errorf("%s: an overwriting site decided %+v, want erasable %v", name, refusal, test.overwrites)
+		case bind != nil && (!errors.As(bind, &refused) || refusal.Message != refused.Why):
+			t.Errorf("%s: the bind for an overwriting site refused %v, the site %+v", name, bind, refusal)
 		}
 	}
 }

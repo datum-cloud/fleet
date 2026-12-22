@@ -171,11 +171,12 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 
 // httpsEraseCapability is what the HTTPS release wipe erases: NVMe drives,
 // by overwrite or by the drive's block erase, each read back in full, as many
-// as one erase config names.
+// as one erase config names, each named to the installer.
 var httpsEraseCapability = custody.WipeCapability{
 	Protocols: []ops.DriveProtocol{ops.ProtocolNVMe},
 	Methods:   []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
 	MaxDrives: httpsboot.MaxEraseDisks,
+	Installer: true,
 }
 
 // WipeCapability is what the worker erases. The site reports it while the

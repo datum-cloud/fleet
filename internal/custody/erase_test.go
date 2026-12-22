@@ -23,6 +23,7 @@ var nvmeWipe = WipeCapability{
 	Protocols: []ops.DriveProtocol{ops.ProtocolNVMe},
 	Methods:   []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
 	MaxDrives: httpsboot.MaxEraseDisks,
+	Installer: true,
 }
 
 func plannedDrive(name, serial string, protocol ops.DriveProtocol, methods ...ops.CleaningMethod) ops.PlannedDrive {
@@ -68,7 +69,11 @@ func TestPlanEraseRefusesEachDriveASiteCannotErase(t *testing.T) {
 		"a missing drive":                    {nvmeWipe, []ops.PlannedDrive{missing}, "drive disk-0 (serial SN-0) has no method"},
 		"two drives share a serial":          {nvmeWipe, []ops.PlannedDrive{nvme, plannedDrive("disk-1", "SN-0", ops.ProtocolNVMe, ops.MethodOverwrite)}, "drive disk-1 (serial SN-0) shares its serial number with drive disk-0"},
 		"a serial the installer cannot name": {nvmeWipe, []ops.PlannedDrive{plannedDrive("disk-0", "SN 0", ops.ProtocolNVMe, ops.MethodOverwrite)}, "drive disk-0 (serial SN 0): an erased disk serial is not"},
-		"a drive with no size":               {nvmeWipe, []ops.PlannedDrive{empty}, "drive disk-0 (serial SN-0): an erased disk has no size"},
+		"a drive with no size":               {nvmeWipe, []ops.PlannedDrive{empty}, "drive disk-0 (serial SN-0) has no size"},
+		"a drive with no serial":             {nvmeWipe, []ops.PlannedDrive{plannedDrive("disk-0", "", ops.ProtocolNVMe, ops.MethodOverwrite)}, "drive disk-0 has no serial number"},
+		"an overwrite with no size":          {testWipe, []ops.PlannedDrive{empty}, "drive disk-0 (serial SN-0) has no size"},
+		"an overwrite with no serial":        {testWipe, []ops.PlannedDrive{plannedDrive("disk-0", "", ops.ProtocolSATA, ops.MethodOverwrite)}, "drive disk-0 has no serial number"},
+		"two overwrites share a serial":      {testWipe, []ops.PlannedDrive{plannedDrive("disk-0", "S 1", ops.ProtocolSATA, ops.MethodOverwrite), plannedDrive("disk-1", "S 1", ops.ProtocolSAS, ops.MethodOverwrite)}, "drive disk-1 (serial S 1) shares its serial number with drive disk-0"},
 		"a method the installer cannot run":  {crypto, []ops.PlannedDrive{plannedDrive("disk-0", "SN-0", ops.ProtocolNVMe, ops.MethodCryptographicErase)}, "drive disk-0 (serial SN-0) would be erased by CryptographicErase, which the site's installer does not run"},
 	} {
 		disks, err := PlanErase(test.capability, test.drives)
@@ -89,6 +94,25 @@ func TestPlanEraseRefusesEachDriveASiteCannotErase(t *testing.T) {
 	// Without block erase, the same drive is overwritten.
 	if disks, err := PlanErase(nvmeWipe.Accepting(ops.MethodOverwrite), []ops.PlannedDrive{blockFirst}); err != nil || disks[0].Method != httpsboot.EraseOverwrite {
 		t.Fatalf("plan without block erase = %+v, %v", disks, err)
+	}
+}
+
+// TestOnlyTheInstallerLimitsASerialNumber erases a drive by any non-empty
+// serial number at a site that does not hand its drives to the installer,
+// and refuses the same serials at one that does.
+func TestOnlyTheInstallerLimitsASerialNumber(t *testing.T) {
+	for _, serial := range []string{"S 123", "WD-1234 ", strings.Repeat("S", 61), "a/b", "_x"} {
+		drives := []ops.PlannedDrive{plannedDrive("disk-0", serial, ops.ProtocolNVMe, ops.MethodOverwrite)}
+		if disks, err := PlanErase(testWipe, drives); err != nil || len(disks) != 1 || disks[0].Serial != serial {
+			t.Errorf("an overwrite of serial %q = %+v, %v", serial, disks, err)
+		}
+		if _, err := PlanErase(nvmeWipe, drives); err == nil || !strings.Contains(err.Error(), "an erased disk serial is not") {
+			t.Errorf("the installer erases serial %q: %v", serial, err)
+		}
+	}
+	// The flag is part of what a site reports, so a copy keeps it.
+	if !nvmeWipe.Clone().Installer || !nvmeWipe.Accepting(ops.MethodOverwrite).Installer {
+		t.Fatal("a copy of an installer capability does not hand drives to the installer")
 	}
 }
 
