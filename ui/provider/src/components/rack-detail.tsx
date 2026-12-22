@@ -21,10 +21,10 @@ import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-
 import { slotKey, type Inventory } from '../inventory';
 import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef, type ConnectionLink, type LinkState } from '../lib/device-connections';
 import { lanesOverlap } from '../lib/cable-ends';
-import { equipmentGeometry, equipmentLabel, placementDevice, type EquipmentPlacement } from '../lib/device-placement';
+import { equipmentGeometry, equipmentLabel, placementDevice, zeroULabel, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel, labelWithModel } from '../lib/display-names';
 import { depthLabel, equipmentDepth, zeroUInRack } from '../lib/device-depth';
-import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
+import { faceOccupancy, RACK_FACES, rackOccupants, zeroUPlacements, type RackOccupant } from '../lib/rack-faces';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { DeviceFaceplate } from './faceplate-drawing';
 import { inventoryHref, rackPlacements, RackOverview } from './inventory-location';
@@ -71,8 +71,7 @@ function unitsLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: I
   const geometry = equipmentGeometry(slot, rack);
   const { placement } = slot;
   if (geometry) return geometry.height === 1 ? `U${geometry.position} · 1U` : `U${geometry.position}–U${geometry.position + geometry.height - 1} · ${geometry.height}U`;
-  if (placement.scope === 'NonRackUnitMount') return `Mount: ${placement.mount ?? 'Not recorded'}`;
-  if (zeroUInRack(slot, inventory)) return 'Zero-U';
+  if (zeroUInRack(slot, inventory)) return placement.face && placement.side ? zeroULabel(placement) : `${zeroULabel(placement)} · ${RACK_WORDS.zeroU.unsided}`;
   if (placement.position === undefined) return 'Position not recorded';
   return `U${placement.position} recorded · incomplete or outside the rack`;
 }
@@ -119,7 +118,16 @@ export function rackIssues(rack: PhysicalRecord, slots: EquipmentPlacement[], in
       slots: group.map(item => item.entry),
     };
   });
-  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount' && !zeroUInRack(slot, inventory));
+  // Zero-U equipment on one strip disagrees just as overlapping units do.
+  const strips = zeroUPlacements(slots, inventory).strips;
+  const stripSeen = new Set<string>();
+  for (const strip of strips) {
+    if (!strip.conflicts.length || stripSeen.has(`${strip.face}/${strip.side}`)) continue;
+    stripSeen.add(`${strip.face}/${strip.side}`);
+    const group = strips.filter(other => other.face === strip.face && other.side === strip.side);
+    issues.push({ kind: 'overlap', text: RACK_WORDS.zeroU.disagree(group.length, strip.face, strip.side), slots: group.map(other => other.entry) });
+  }
+  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && !zeroUInRack(slot, inventory));
   if (unpositioned.length) issues.push({
     kind: 'unpositioned',
     text: `${unpositioned.length} in this rack without a usable unit position, so not drawn:`,

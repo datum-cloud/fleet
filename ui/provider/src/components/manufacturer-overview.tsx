@@ -5,6 +5,7 @@ import type { Inventory, InventoryKind } from '../inventory';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
 import { inventoryHref } from './inventory-location';
 import { RecordTabs, type RecordTab } from './inventory-record-layout';
+import { zeroULabel } from '../lib/device-placement';
 
 /** "1U · full", "2U", "Zero-U": the catalog size, without depth for a zero-U strip. */
 function sizeLabel(model: PhysicalRecord) {
@@ -31,7 +32,7 @@ export function ManufacturerOverview({ manufacturer, inventory }: { manufacturer
       return target ? link(kind, target, peers) : <span>{kind} reference missing</span>;
     };
     const facility = placement.facilityRef && (facilities.size > 1 || !placement.rackRef);
-    return <>{facility && reference('Facility', placement.facilityRef!.name)}{facility && placement.rackRef && ' · '}{placement.rackRef && reference('Rack', placement.rackRef.name)}{placement.position !== undefined && ` · U${placement.position}`}{placement.mount && ` · Mount: ${placement.mount}`}{placement.face && ` · ${placement.face}`}</>;
+    return <>{facility && reference('Facility', placement.facilityRef!.name)}{facility && placement.rackRef && ' · '}{placement.rackRef && reference('Rack', placement.rackRef.name)}{placement.position !== undefined && ` · U${placement.position}`}{placement.side ? ` · ${zeroULabel(placement)}` : placement.face && ` · ${placement.face}`}</>;
   };
   const deleting = !!manufacturer.metadata.deletionTimestamp;
   const devicesUnknown = deleting || !!issue('DeviceType') || !!issue('Device');

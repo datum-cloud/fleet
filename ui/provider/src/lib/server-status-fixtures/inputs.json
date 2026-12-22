@@ -3838,7 +3838,8 @@
        "rackRef": {
         "name": "example-rack-a01"
        },
-       "mount": "Rear left vertical"
+       "face": "rear",
+       "side": "left"
       },
       "internalMappings": [
        {
@@ -6113,6 +6114,457 @@
       },
       "bmc": {
        "endpoint": "https://192.0.2.44:443"
+      }
+     }
+    },
+    {
+     "kind": "Device",
+     "metadata": {
+      "name": "example-pdu-a02-01",
+      "namespace": "default",
+      "uid": "synthetic-example-pdu-a02-01",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-20T10:00:00Z"
+     },
+     "spec": {
+      "displayName": "PDU a02-01",
+      "claimRef": {
+       "name": "example-pdu-a02-01-install"
+      },
+      "deviceTypeRef": {
+       "name": "example-pdu-8"
+      },
+      "identity": {
+       "manufacturer": "example-power",
+       "model": "EX-PDU8",
+       "serial": "SYNTH-EX-20",
+       "systemUUID": "00000000-0000-4000-8000-000000000020"
+      },
+      "assetTag": "EX-ASSET-20",
+      "topologyAuthority": "Cable",
+      "components": [
+       {
+        "id": "inlet",
+        "name": "Inlet",
+        "type": "PowerInlet",
+        "connector": "IEC C20",
+        "face": "Rear",
+        "layout": {
+         "bank": "inlet",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-1",
+        "name": "Outlet 1",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-2",
+        "name": "Outlet 2",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "outlet-3",
+        "name": "Outlet 3",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "outlet-4",
+        "name": "Outlet 4",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "outlet-5",
+        "name": "Outlet 5",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "outlet-6",
+        "name": "Outlet 6",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "outlet-7",
+        "name": "Outlet 7",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "outlet-8",
+        "name": "Outlet 8",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 8
+        }
+       }
+      ],
+      "reportedPlacement": {
+       "revision": 1,
+       "observedAt": "2026-11-02T14:30:00Z",
+       "reason": "Synthetic install survey",
+       "reference": "example-survey-001",
+       "facilityRef": {
+        "name": "example-dc1"
+       },
+       "rackRef": {
+        "name": "example-rack-a02"
+       },
+       "face": "front",
+       "side": "right"
+      }
+     }
+    },
+    {
+     "kind": "Device",
+     "metadata": {
+      "name": "example-pdu-a02-02",
+      "namespace": "default",
+      "uid": "synthetic-example-pdu-a02-02",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-21T10:00:00Z"
+     },
+     "spec": {
+      "displayName": "PDU a02-02",
+      "claimRef": {
+       "name": "example-pdu-a02-02-install"
+      },
+      "deviceTypeRef": {
+       "name": "example-pdu-8"
+      },
+      "identity": {
+       "manufacturer": "example-power",
+       "model": "EX-PDU8",
+       "serial": "SYNTH-EX-21",
+       "systemUUID": "00000000-0000-4000-8000-000000000021"
+      },
+      "assetTag": "EX-ASSET-21",
+      "topologyAuthority": "Cable",
+      "components": [
+       {
+        "id": "inlet",
+        "name": "Inlet",
+        "type": "PowerInlet",
+        "connector": "IEC C20",
+        "face": "Rear",
+        "layout": {
+         "bank": "inlet",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-1",
+        "name": "Outlet 1",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-2",
+        "name": "Outlet 2",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "outlet-3",
+        "name": "Outlet 3",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "outlet-4",
+        "name": "Outlet 4",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "outlet-5",
+        "name": "Outlet 5",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "outlet-6",
+        "name": "Outlet 6",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "outlet-7",
+        "name": "Outlet 7",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "outlet-8",
+        "name": "Outlet 8",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 8
+        }
+       }
+      ],
+      "reportedPlacement": {
+       "revision": 1,
+       "observedAt": "2026-11-02T14:30:00Z",
+       "reason": "Synthetic install survey",
+       "reference": "example-survey-001",
+       "facilityRef": {
+        "name": "example-dc1"
+       },
+       "rackRef": {
+        "name": "example-rack-a02"
+       },
+       "face": "front",
+       "side": "right"
+      }
+     }
+    },
+    {
+     "kind": "Device",
+     "metadata": {
+      "name": "example-pdu-a03-01",
+      "namespace": "default",
+      "uid": "synthetic-example-pdu-a03-01",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-10-22T10:00:00Z"
+     },
+     "spec": {
+      "displayName": "PDU a03-01 (side not recorded)",
+      "claimRef": {
+       "name": "example-pdu-a03-01-install"
+      },
+      "deviceTypeRef": {
+       "name": "example-pdu-8"
+      },
+      "identity": {
+       "manufacturer": "example-power",
+       "model": "EX-PDU8",
+       "serial": "SYNTH-EX-22",
+       "systemUUID": "00000000-0000-4000-8000-000000000022"
+      },
+      "assetTag": "EX-ASSET-22",
+      "topologyAuthority": "Cable",
+      "components": [
+       {
+        "id": "inlet",
+        "name": "Inlet",
+        "type": "PowerInlet",
+        "connector": "IEC C20",
+        "face": "Rear",
+        "layout": {
+         "bank": "inlet",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-1",
+        "name": "Outlet 1",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 1
+        }
+       },
+       {
+        "id": "outlet-2",
+        "name": "Outlet 2",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 2
+        }
+       },
+       {
+        "id": "outlet-3",
+        "name": "Outlet 3",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 3
+        }
+       },
+       {
+        "id": "outlet-4",
+        "name": "Outlet 4",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 4
+        }
+       },
+       {
+        "id": "outlet-5",
+        "name": "Outlet 5",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 5
+        }
+       },
+       {
+        "id": "outlet-6",
+        "name": "Outlet 6",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 6
+        }
+       },
+       {
+        "id": "outlet-7",
+        "name": "Outlet 7",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 7
+        }
+       },
+       {
+        "id": "outlet-8",
+        "name": "Outlet 8",
+        "type": "PowerOutlet",
+        "connector": "IEC C13",
+        "face": "Rear",
+        "layout": {
+         "bank": "outlets",
+         "row": 1,
+         "column": 8
+        }
+       }
+      ],
+      "reportedPlacement": {
+       "revision": 1,
+       "observedAt": "2026-11-02T14:30:00Z",
+       "reason": "Synthetic install survey",
+       "reference": "example-survey-001",
+       "facilityRef": {
+        "name": "example-dc1"
+       },
+       "rackRef": {
+        "name": "example-rack-a03"
+       }
       }
      }
     }

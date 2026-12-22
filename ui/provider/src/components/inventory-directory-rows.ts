@@ -14,7 +14,7 @@ import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
 import { isServerDevice } from '../lib/server-page';
 import { rackUnitCounts } from '../lib/rack-units';
 import { RACK_WORDS } from '../../../shared/wording';
-import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type Placement } from '../lib/device-placement';
+import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, zeroULabel, type Placement } from '../lib/device-placement';
 import { zeroUInRack } from '../lib/device-depth';
 import { claimCatalog, deviceCatalog } from '../lib/hardware-catalog';
 import { catalogLabel, manufacturerInventory } from '../lib/manufacturer-inventory';
@@ -158,10 +158,9 @@ export function directoryRows(entries: Entry[], inventory: Inventory, telemetry:
     return {
       Facility: inventory.issues?.Facility ? unknown('Facility records unavailable') : link('Facility', namespace, facility),
       Rack: link('Rack', namespace, placement.rackRef?.name),
-      U: placement.mount ? { text: placement.mount, title: 'Non-rack-unit mount' }
-        : placement.position !== undefined ? { text: units(placement.position, placement.height), numeric: true }
-          : zeroU ? { text: '0U', title: 'Zero-U: in the rack, outside the rack units' }
-            : placement.rackRef ? unknown('Position not recorded', 'unavailable') : NONE,
+      U: placement.position !== undefined ? { text: units(placement.position, placement.height), numeric: true }
+        : zeroU ? { text: RACK_WORDS.zeroU.label(undefined, placement.face && placement.side), title: `Zero-U: ${placement.face && placement.side ? zeroULabel(placement) : RACK_WORDS.zeroU.unsided}` }
+          : placement.rackRef ? unknown('Position not recorded', 'unavailable') : NONE,
       Face: placement.face ? { text: placement.face } : placement.scope === 'RackUnits' && !zeroU ? unknown('Face not recorded') : NONE,
     };
   };

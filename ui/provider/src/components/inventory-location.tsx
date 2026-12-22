@@ -7,8 +7,8 @@ import { Link } from 'react-router';
 import { slotKey, type Inventory, type InventorySlot } from '../inventory';
 import type { Device, PhysicalRecord, RackFace as RackFaceName } from '../../../shared/fleet-api';
 import { depthLabel, zeroUInRack } from '../lib/device-depth';
-import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
-import { devicePlacement, equipmentGeometry, equipmentLabel, equipmentPlacements, placementDevice, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
+import { faceOccupancy, RACK_FACES, RACK_SIDES, rackOccupants, zeroUPlacements, type RackOccupant, type ZeroUStrip } from '../lib/rack-faces';
+import { devicePlacement, equipmentGeometry, equipmentLabel, equipmentPlacements, placementDevice, placementFacility, zeroULabel, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
 import { RackSlotDevice } from './rack-slot-device';
 import { EquipmentTable } from './equipment-table';
@@ -38,12 +38,41 @@ export function rackGeometry(slot: InventorySlot, rack: PhysicalRecord) {
   return equipmentGeometry({ ...slot, kind: 'DeviceClaim', record: slot.claim, placement: slot.claim.spec.placement, basis: 'Planned-slot fallback' }, rack);
 }
 
+/** Pixels for a zero-U side strip: a vertical name fits. */
+const STRIP_PX = 16;
+
+/** The link to a placement: a selection on the rack page, else where its name points, the Device when one is named. */
+function placementHref(entry: EquipmentPlacement, selection?: RackSelection) {
+  if (selection) return selection.href(entry);
+  const device = placementDevice(entry);
+  return device ? inventoryHref('Device', device.metadata.namespace, device.metadata.name) : inventoryHref(entry.kind, entry.record.metadata.namespace, entry.record.metadata.name);
+}
+
+/** Zero-U equipment as one elevation entry: in a side strip, or in the tray when no side is recorded. */
+function ZeroUDevice({ entry, conflicts = [], face, selection, inventory, marks }: { entry: EquipmentPlacement; conflicts?: string[]; face?: RackFaceName; selection?: RackSelection; inventory: Inventory; marks?: (slot: EquipmentPlacement) => SlotMark | undefined }) {
+  const { placement } = entry;
+  const recordName = equipmentLabel(entry);
+  const overlap = conflicts.length > 0;
+  const sided = !!placement.face && !!placement.side;
+  const label = [recordName, zeroULabel(placement), sided ? undefined : RACK_WORDS.zeroU.unsided, entry.basis, overlap ? RACK_WORDS.zeroU.conflict : undefined].filter(Boolean).join(' · ');
+  const selected = selection?.selectedKey === entry.key;
+  const planned = entry.kind === 'DeviceClaim' && !entry.devices.length && !inventory.issues?.Device;
+  const mark = planned ? undefined : marks?.(entry);
+  return <div className="inventory-rack-plan inventory-rack-zero-u" data-planned={planned ? '' : undefined} data-stage-tone={mark?.tone} data-health={mark?.health} data-selected={selected ? '' : undefined}>
+    <RackSlotDevice slot={entry} name={recordName} label={label} side={face} overlap={overlap} far={false} to={placementHref(entry, selection)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
+  </div>;
+}
+
 /**
  * One rack face. Every unit is drawn: one grid row per unit (row = height −
  * unit + 1), so a placement's row never moves. Entries are in visual order,
- * top to bottom, so arrow keys follow the drawing.
+ * top to bottom, so arrow keys follow the drawing. Zero-U equipment recorded
+ * on this face runs the full height in a thin strip on its side, left or
+ * right as seen from this face.
  */
-function RackFace({ occupants, height, side, selection, inventory, unit, marks }: { occupants: RackOccupant[]; height: number; side: RackFaceName; selection?: RackSelection; inventory: Inventory; unit: number; marks?: (slot: EquipmentPlacement) => SlotMark | undefined }) {
+function RackFace({ occupants, strips, height, side, selection, inventory, unit, marks }: { occupants: RackOccupant[]; strips: ZeroUStrip[]; height: number; side: RackFaceName; selection?: RackSelection; inventory: Inventory; unit: number; marks?: (slot: EquipmentPlacement) => SlotMark | undefined }) {
+  const here = strips.filter(strip => strip.face === side).sort((first, second) => first.entry.key.localeCompare(second.entry.key));
+  const stripsOn = Object.fromEntries(RACK_SIDES.map(rackSide => [rackSide, here.filter(strip => strip.side === rackSide)]));
   const plans = faceOccupancy(occupants, side)
     .sort((first, second) => first.position - second.position || first.entry.key.localeCompare(second.entry.key));
   const laneEnds: number[] = [];
@@ -64,20 +93,21 @@ function RackFace({ occupants, height, side, selection, inventory, unit, marks }
       let bottom = value;
       while (bottom > 1 && !recordedAt(bottom - 1)) bottom--;
       const span = value - bottom + 1;
-      entries.push(<li key={`gap-${value}`} className="inventory-rack-gap" title={RACK_WORDS.notRecordedHint} data-testid="rack-unrecorded" data-units={span} style={{ gridRow: `${height - value + 1} / span ${span}`, gridColumn: '2 / -1' }}>
+      entries.push(<li key={`gap-${value}`} className="inventory-rack-gap" title={RACK_WORDS.notRecordedHint} data-testid="rack-unrecorded" data-units={span} style={{ gridRow: `${height - value + 1} / span ${span}`, gridColumn: '3 / -2' }}>
         <span>{RACK_WORDS.notRecorded}</span>
       </li>);
     }
     for (const plan of placed) if (plan.position + plan.height - 1 === value) entries.push(planEntry(plan));
   }
+  // The strips come last so the unit order above stays the drawing's order.
+  for (const rackSide of RACK_SIDES) if (stripsOn[rackSide].length) entries.push(<li key={`strip-${rackSide}`} className="inventory-rack-strip" data-testid="rack-zero-u-strip" data-side={rackSide} aria-label={`${side} ${rackSide} zero-U strip`} style={{ gridRow: '1 / -1', gridColumn: rackSide === 'left' ? 2 : -2 }}>
+    {stripsOn[rackSide].map(strip => <ZeroUDevice key={strip.entry.key} entry={strip.entry} conflicts={strip.conflicts} face={side} selection={selection} inventory={inventory} marks={marks} />)}
+  </li>);
 
   function planEntry(plan: (typeof placed)[number]) {
         const top = plan.position + plan.height - 1;
         const overlap = plan.conflicts.length > 0;
-        const record = plan.entry.record;
         const recordName = equipmentLabel(plan.entry);
-        // The link goes where the name points: the Device, when one is named.
-        const device = placementDevice(plan.entry);
         // The far face of a full-depth (or unknown-depth) device shows its
         // chassis rear, whichever rack face it is mounted on.
         const name = plan.far ? `Rear of ${recordName}` : recordName;
@@ -88,13 +118,13 @@ function RackFace({ occupants, height, side, selection, inventory, unit, marks }
         // With Device records unreadable no plan is known to lack a device, so none is drawn as planned.
         const planned = plan.entry.kind === 'DeviceClaim' && !plan.entry.devices.length && !inventory.issues?.Device;
         const mark = planned ? undefined : marks?.(plan.entry);
-        return <li key={plan.entry.key} className={`inventory-rack-plan${plan.far ? ' inventory-rack-plan-far' : ''}`} data-far={plan.far ? '' : undefined} data-planned={planned ? '' : undefined} data-stage-tone={mark?.tone} data-health={mark?.health} data-depth={plan.depth.source === 'unknown' ? 'unknown' : plan.depth.full ? 'full' : 'half'} data-selected={selected ? '' : undefined} style={{ gridRow: `${height - top + 1} / span ${plan.height}`, gridColumn: plan.lane + 2 }}>
-          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={selection ? selection.href(plan.entry) : device ? inventoryHref('Device', device.metadata.namespace, device.metadata.name) : inventoryHref(plan.entry.kind, record.metadata.namespace, record.metadata.name)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
+        return <li key={plan.entry.key} className={`inventory-rack-plan${plan.far ? ' inventory-rack-plan-far' : ''}`} data-far={plan.far ? '' : undefined} data-planned={planned ? '' : undefined} data-stage-tone={mark?.tone} data-health={mark?.health} data-depth={plan.depth.source === 'unknown' ? 'unknown' : plan.depth.full ? 'full' : 'half'} data-selected={selected ? '' : undefined} style={{ gridRow: `${height - top + 1} / span ${plan.height}`, gridColumn: plan.lane + 3 }}>
+          <RackSlotDevice slot={plan.entry} name={recordName} label={label} side={side} overlap={overlap} far={plan.far} to={placementHref(plan.entry, selection)} selected={selected} inventory={inventory} mark={mark} planned={planned} />
         </li>;
   }
 
   return <div><h4>{side === 'front' ? 'Front' : 'Rear'}</h4>
-    <ol className="inventory-rack-units" aria-label={`${side} recorded placements`} data-face={side} style={{ gridTemplateRows: `repeat(${height}, ${unit}px)`, gridTemplateColumns: `28px repeat(${Math.max(1, laneEnds.length)}, minmax(0, 1fr))` }}>
+    <ol className="inventory-rack-units" aria-label={`${side} recorded placements`} data-face={side} style={{ gridTemplateRows: `repeat(${height}, ${unit}px)`, gridTemplateColumns: `28px ${stripsOn.left.length ? STRIP_PX : 0}px repeat(${Math.max(1, laneEnds.length)}, minmax(0, 1fr)) ${stripsOn.right.length ? STRIP_PX : 0}px` }}>
       {entries}
     </ol>
   </div>;
@@ -118,13 +148,18 @@ export function RackOverview({ rack, inventory, selection, toolbar, marks }: { r
   const slots = rackPlacements(rack, inventory);
   const positioned = slots.filter(slot => equipmentGeometry(slot, rack));
   const occupants = rackOccupants(positioned, rack, inventory);
+  const { strips, unsided } = zeroUPlacements(slots, inventory);
   const denied = !!inventory.issues?.DeviceClaim && !slots.length;
   const height = rack.spec.heightUnits;
   return <section className="inventory-rack-layout" aria-label="Rack layout">
     <aside className="inventory-elevation">
       <div className="inventory-list-heading"><Title as="h3" level={5}>Rack elevation</Title><span>{height ? `${height}U` : 'Height unknown'}</span></div>
       <div className="inventory-elevation-toolbar"><ButtonGroup className="inventory-face-switch" aria-label="Rack faces">{(['both', 'front', 'rear'] as const).map(value => <Button type={face === value ? 'primary' : 'secondary'} theme={face === value ? 'light' : 'outline'} size="small" key={value} htmlType="button" aria-pressed={face === value} onClick={() => setFace(value)}>{value === 'both' ? 'Front + rear' : value === 'front' ? 'Front' : 'Rear'}</Button>)}</ButtonGroup>{toolbar}</div>
-      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Devices remain listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} marks={marks} />)}</div>}
+      {denied ? <p>Installation details unavailable. Rack positions cannot be shown.</p> : !height ? <p>Rack height is not recorded. Devices remain listed without invented slots.</p> : <div className="inventory-rack-faces">{(['front', 'rear'] as const).filter(value => face === 'both' || face === value).map(side => <RackFace key={side} occupants={occupants} strips={strips} height={height} side={side} selection={selection} inventory={inventory} unit={UNIT_PX} marks={marks} />)}</div>}
+      {!denied && unsided.length > 0 && <div className="inventory-rack-tray" data-testid="rack-zero-u-tray" title={RACK_WORDS.zeroU.trayHint}>
+        <h4>{RACK_WORDS.zeroU.tray}</h4>
+        <ul aria-label={RACK_WORDS.zeroU.tray}>{unsided.map(entry => <li key={entry.key}><ZeroUDevice entry={entry} selection={selection} inventory={inventory} marks={marks} /></li>)}</ul>
+      </div>}
     </aside>
   </section>;
 }
@@ -136,7 +171,8 @@ const facilityOnly = (facility: PhysicalRecord, inventory: Inventory) => equipme
 function rackAttention(rack: PhysicalRecord, slots: EquipmentPlacement[], inventory: Inventory): { attention?: 'conflict' | 'unavailable'; note?: string } {
   const occupants = rackOccupants(slots.filter(slot => equipmentGeometry(slot, rack)), rack, inventory);
   if (RACK_FACES.some(side => faceOccupancy(occupants, side).some(occupant => occupant.conflicts.length))) return { attention: 'conflict', note: 'Placements disagree: overlapping units on a face' };
-  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount' && !zeroUInRack(slot, inventory)).length;
+  if (zeroUPlacements(slots, inventory).strips.some(strip => strip.conflicts.length)) return { attention: 'conflict', note: 'Placements disagree: more than one device on a zero-U strip' };
+  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && !zeroUInRack(slot, inventory)).length;
   return unpositioned ? { attention: 'unavailable', note: `${unpositioned} without a usable unit position` } : {};
 }
 
@@ -222,7 +258,7 @@ export function unrackedCount(facility: PhysicalRecord, inventory: Inventory) {
   return facilityOnly(facility, inventory).length;
 }
 
-/** Where a device is, as "Rack · U12": the rack and units, the mount, or the facility when it has no rack. */
+/** Where a device is, as "Rack · U12": the rack and units, "Rack · 0U rear left" for zero-U, or the facility when it has no rack. */
 function locationOf(device: Device, inventory: Inventory, withFacility: boolean): { text: ReactNode; sort: string; note?: string } {
   const entry = devicePlacement(device, inventory);
   if (!entry) return { text: '?', sort: '~', note: inventory.issues?.DeviceClaim ? 'Planned slots unavailable; location unknown' : 'Location unknown: no reported placement or planned slot' };
@@ -239,10 +275,10 @@ function locationOf(device: Device, inventory: Inventory, withFacility: boolean)
   if (placement.rackRef) parts.push(named('Rack', placement.rackRef.name));
   const height = placement.height ?? 1;
   const zeroU = zeroUInRack(entry, inventory);
-  const units = placement.mount ? `Mount: ${placement.mount}` : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}` : zeroU ? '0U' : placement.rackRef ? 'U?' : undefined;
+  const units = zeroU ? zeroULabel(placement) : placement.position !== undefined ? `U${placement.position}${height > 1 ? `–U${placement.position + height - 1}` : ''}` : placement.rackRef ? 'U?' : undefined;
   const notes = [
     entry.basis === 'Planned-slot fallback' && !zeroU ? "Planned: no placement report; this is the planned slot's location" : undefined,
-    placement.rackRef && placement.position === undefined && !placement.mount && !zeroU ? 'Position in the rack not recorded' : undefined,
+    placement.rackRef && placement.position === undefined && !zeroU ? 'Position in the rack not recorded' : undefined,
   ].filter(Boolean);
   return {
     text: <>{parts.map((part, index) => <span key={index}>{index > 0 && ' · '}{part.node}</span>)}{units && <>{parts.length > 0 && ' · '}{units}</>}</>,

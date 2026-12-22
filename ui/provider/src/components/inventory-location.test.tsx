@@ -45,7 +45,7 @@ it.each([
   const links = within(elevation).getAllByRole('link');
   expect(links).toHaveLength(1);
   expect(links[0]).toHaveAccessibleName(new RegExp(`U${position}–U${position + height - 1}.*${height}U`));
-  expect(links[0].parentElement).toHaveStyle({ gridRow: row, gridColumn: '2' });
+  expect(links[0].parentElement).toHaveStyle({ gridRow: row, gridColumn: '3' });
   // Every unit without a placement is drawn, and unverified.
   expect(unverifiedUnits(elevation)).toBe(42 - height);
   // The registered Device records full depth, so the far face shows the
@@ -64,8 +64,8 @@ it.each([1, 2])('keeps overlapping %iU plans identifiable with height-aware labe
   const all = within(elevation).getAllByRole('link', { name: /overlapping placements/ });
   expect(all).toHaveLength(2);
   const links = [/Plan 0/, /Plan 1/].map(name => all.find(link => name.test(link.getAttribute('aria-label') ?? ''))!);
-  expect(links[0].parentElement).toHaveStyle({ gridColumn: '2', gridRow: `${34 - height} / span ${height}` });
-  expect(links[1].parentElement).toHaveStyle({ gridColumn: '3', gridRow: `${35 - 2 * height} / span ${height}` });
+  expect(links[0].parentElement).toHaveStyle({ gridColumn: '3', gridRow: `${34 - height} / span ${height}` });
+  expect(links[1].parentElement).toHaveStyle({ gridColumn: '4', gridRow: `${35 - 2 * height} / span ${height}` });
   for (const link of links) {
     // Overlap is colour coded, not marked; the reason is the tooltip and accessible name.
     expect(link).toHaveAttribute('data-attention', 'conflict');
@@ -104,12 +104,11 @@ it.each([
   const row = within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'Example compute server' }).closest('tr')!;
   expect(within(row).getAllByRole('cell')[0]).toHaveTextContent(/^No position$/);
 });
-it('separates non-unit mounts rather than consuming rack units', () => {
-  show({ scope: 'NonRackUnitMount', rackRef: { name: 'rack-01' }, mount: 'left-rail' });
-  expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link')).not.toBeInTheDocument();
-  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
-  const table = screen.getByRole('table', { name: 'Rack equipment' });
-  expect(within(table).getAllByRole('row')[1].querySelector('td')).toHaveTextContent(/^left-rail$/);
+it('flags a zero-U plan whose registered device records 1U, rather than drawing a strip', () => {
+  show({ scope: 'ZeroU', rackRef: { name: 'rack-01' }, face: 'front', side: 'left' });
+  expect(screen.queryByTestId('rack-zero-u-strip')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('rack-zero-u-tray')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Rack issues' })).getByText(/1 in this rack without a usable unit position/)).toBeInTheDocument();
 });
 it('does not disguise denied installation collections as empty geometry', () => {
   show(undefined, { DeviceClaim: { status: 403 } });

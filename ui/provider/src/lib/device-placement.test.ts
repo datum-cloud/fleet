@@ -69,7 +69,7 @@ describe('zero-U equipment in a rack', () => {
   it('reads a rack-only report on a zero-U model as Zero-U', () => {
     const entry = devicePlacement(withReport({}), base)!;
     expect(zeroUInRack(entry, base)).toBe(true);
-    expect(reportedPlacementLabel(entry, base)).toContain('Zero-U');
+    expect(reportedPlacementLabel(entry, base)).toMatch(/· 0U · side not recorded$/);
   });
   it('keeps a reported height or face that contradicts the zero-U model visible', () => {
     const entry = devicePlacement(withReport({ height: 2, face: 'front' }), base)!;

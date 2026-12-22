@@ -135,8 +135,8 @@ function DevicePlacementForm({ device, locations, issues }: { device: Device; lo
         <Label>Height (U)<Input type="number" min="0" max="100" step="any" value={fields.height} onChange={event => field('height', event.target.value)} /></Label>
         <Label>Face<FieldSelect value={fields.face} onValueChange={value => field('face', value)} none="Unknown" options={[{ value: 'front', label: 'Front' }, { value: 'rear', label: 'Rear' }]} /></Label>
         <Label>Depth<FieldSelect value={fields.fullDepth} onValueChange={value => field('fullDepth', value)} none="Unknown" options={[{ value: 'true', label: 'Full depth' }, { value: 'false', label: 'Partial depth' }]} /></Label>
+        <Label title="Zero-U equipment, such as a vertical PDU: the rack side as seen from the face. Leave position, height and depth blank.">Zero-U side<FieldSelect value={fields.side} onValueChange={value => field('side', value)} none="Not zero-U" options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} /></Label>
       </div>
-      <Label>Mount (non-U)<Input value={fields.mount} maxLength={253} placeholder="shelf, 0U left" onChange={event => field('mount', event.target.value)} /></Label>
       <div className="inventory-form-grid inventory-form-rule">
         <div className="inventory-field">
           <Label>Observed at<DateTimePicker id={observedID} value={fields.observedAt} onChange={value => field('observedAt', value ?? '')} clearable={false} disableFuture timeInputMode="input" sheetTitle="Observed at" /></Label>
