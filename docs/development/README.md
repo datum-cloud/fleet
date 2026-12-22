@@ -72,6 +72,16 @@ about one physical record, whose author admission sets from the caller, listed
 by field selector on its target and described in activity. Only the note admin
 role deletes one. No portal writes notes yet.
 
+[Recovering a stranded server](../operations/site-execution.md#recovering-a-stranded-server)
+is **implemented and verified against envtest**: a staff `DeviceReleaseRecovery`
+that the release controller decides from live reads, wipes with its own
+`DeviceWipe`s, and finishes the release with, for a server whose release
+stopped, that is held for an ended allocation, whose custody was lost while
+its release was asked for, or whose project departed. A late claim is undone
+from watches when custody shows nothing ran since it. A server bound
+allocation-only is not covered. No portal creates recoveries yet, and no run on
+a physical site has verified one.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the

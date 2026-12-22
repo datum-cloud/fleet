@@ -339,9 +339,14 @@ update). A retry finds the same allocation by its name.
     on with its gates. After the allocation is `Released` or deleted, the
     release reads custody once more, and undoes a claim that landed in between.
 
-  An undo returns the Device to `None`, and only while the fence shows that no
-  operation was admitted since the Device was free, so no wipe is skipped.
-  Otherwise the Device stays held and the manager reports an error. The undo
+  An undo returns the Device to `None`, and only while custody shows that no
+  operation was admitted since the Device was free, so no wipe is skipped: the
+  claim records custody's fence on the holder as `claimFence`, and the undo
+  needs the fence unchanged and no operation running. Otherwise the Device
+  stays held, the manager reports an error, and staff
+  [recover it](#staff-recovery-of-a-stranded-server). The undo reads the
+  allocation itself after custody, and changes nothing while the allocation
+  still holds the Device, so it is safe to retry at any time. The undo
   keeps the [mark of a used server](#a-used-server-is-remembered), so a server
   nobody used then counts as used, and under unverified handoff needs a verified
   wipe.
@@ -354,15 +359,20 @@ update). A retry finds the same allocation by its name.
   then fails to write, reads again, and leaves the server to the new allocation.
   The label stays on a free server, where nothing reads it.
 
-  Three rare orders still leave the Device held, and never free it by mistake.
-  A manager claims after the release ended, then stops or loses the API server
-  before it reads the allocation again. A claim whose answer was lost is stored
-  only after the undo looked. Or the release's last read before it ends saw
-  another holder, which left before a late claim landed, and the claiming
-  manager did not undo that claim itself.
+  Three rarer orders used to leave the Device held: a manager claims after the
+  release ended, then stops or loses the API server before it reads the
+  allocation again; a claim whose answer was lost is stored only after the
+  undo looked; or the release's last read before it ends saw another holder,
+  which left before a late claim landed. The reclaimer now retries the undo
+  from watches: an allocation that becomes `Released` or is deleted, and a
+  custody change that names an allocation, wake it, and it finds the custody
+  that holds the allocation through a field index. There is no timer.
+  A claim made before `claimFence` existed records none, so it is never undone
+  by itself and needs a recovery.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
-  `Pending` with reason `CustodyLost`, and an operator resolves it.
+  `Pending` with reason `CustodyLost`. Once its release is asked for, or its
+  project departed, staff [recover it](#staff-recovery-of-a-stranded-server).
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
   Installation UID, which its `fleet.datumapis.com/installation-uid` label
   records. Its predecessor must be the Machine's current installation, and no
@@ -1538,6 +1548,31 @@ person.
   address and boot NIC claims until a later operation on the Device
   succeeds, which proves every earlier DHCP reservation withdrawn.
   `TestAnUnconfirmedWithdrawalKeepsItsBootClaims` covers it.
+- **Staff recovery of a stranded server.** <a id="staff-recovery-of-a-stranded-server"></a>
+  A `DeviceReleaseRecovery` is a staff request, like an `AssetNote` is a
+  record: custody never admits it as an operation, and the release controller
+  is the only writer of its status. Its spec names the Device, its system
+  UUID, the allocation, and custody's holder and fence as the staff member
+  read them; the `device-uid` label pins the Device's incarnation and the
+  optional `allocation-uid` label the allocation's. No spec names an object
+  UID. The release controller decides it from live reads, and refuses a
+  server a customer's live Machine uses, one whose release goes on, and one
+  only a replaced drive or a Device recorded again can free. It writes its
+  acceptance, with the input digest, the fence, the states it found and the
+  cleaning policy, drives and boot interface it will wipe with, before any
+  effect. One coordinator write then makes custody a release of the
+  allocation that names the recovery in `holder.recovery`. While a recovery
+  holds a Device, only the recovery's own proven wipe closes its Cleaning
+  gate: `CloseGate` refuses that gate. A wipe that names a recovery in
+  `spec.recovery` is admitted only when custody names that recovery, its name
+  is `<recovery>-wipe-<step>`, and its plan is the one the acceptance and
+  current discovery give. The recovery makes up to three wipes of its own,
+  then lets the allocation's release finish. A recovery that failed keeps the
+  Device held; a later one takes it over. See
+  [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
+  A server bound allocation-only is not covered: no wipe can clean it.
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` covers
+  it.
 - **Lost custody stays held.** An allocation that never held its Device is
   deleted and the allocator selects again, because it exposed nothing. When a
   Device's custody record is missing, the coordinator creates it again. If an
