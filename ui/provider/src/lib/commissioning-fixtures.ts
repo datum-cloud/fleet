@@ -79,7 +79,7 @@ function discovered(device: Device): Device {
       conditions: [{ type: 'IdentityMatched', status: 'True', observedGeneration: 1, reason: 'Matched', message: '' }] as NonNullable<Device['status']>['conditions'],
       discovery: {
         tls: { observedAt, endpoint, publicKeySHA256: KEY },
-        inventory: { observedAt, endpoint, systems: [{ id: 'System.1', uuid: systemUUID, processors: { cores: 64, threads: 128, sockets: 2 }, memoryMiB: 524_288, storage: { drives: [{ id: 'disk-0', capacityBytes: 480e9 }, { id: 'disk-1', capacityBytes: 480e9 }] }, networkInterfaces: [{ id: 'nic-0' }, { id: 'nic-1' }] }] },
+        inventory: { observedAt, endpoint, systems: [{ id: 'System.1', uuid: systemUUID, processors: { cores: 64, threads: 128, sockets: 2 }, memoryMiB: 524_288, storage: { drives: [{ id: 'disk-0', capacityBytes: 480e9 }, { id: 'disk-1', capacityBytes: 480e9 }, { id: 'usb-0', protocol: 'USB' }, { id: 'usb-1', protocol: 'USB' }] }, networkInterfaces: [{ id: 'nic-0' }, { id: 'nic-1' }] }] },
       },
     },
   };

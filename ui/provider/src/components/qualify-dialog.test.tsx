@@ -10,7 +10,7 @@ import vectors from '../lib/commissioning-vectors.json';
 import { stateOf } from '../test/server-status';
 import type { ServerStateView } from '../lib/server-status';
 import { capacityMenu, type CapacityTableRow } from './capacity-table';
-import { forgetUnanswered, QualifyControl } from './qualify-dialog';
+import { forgetUnanswered, planFacts, QualifyControl } from './qualify-dialog';
 import { RowMenu } from './row-menu';
 import { useServerActions } from './server-actions';
 
@@ -84,7 +84,10 @@ describe.each(ENTRIES)('Qualify from %s', (_, open) => {
     const fetch = stub({ plans: () => [] });
     await open();
     expect(await screen.findByTestId('fleet-plugin-qualify-blockers')).toHaveTextContent(Q.blocked.noPlan);
-    expect(screen.getByTestId('fleet-plugin-qualify-facts')).toHaveTextContent('fleet.datumapis.com/hardware-model=example-r1');
+    const facts = screen.getByTestId('fleet-plugin-qualify-facts');
+    expect(facts).toHaveTextContent('SYNTH-1');
+    // No label keys, and no pointer to the repository's docs.
+    expect(facts).not.toHaveTextContent(/datumapis\.com|\.md/);
     expect(screen.queryByTestId('fleet-plugin-qualify-send')).toBeNull();
     expect(posts(fetch)).toEqual([]);
   });
@@ -147,6 +150,18 @@ describe('the dialog', () => {
     expect(screen.queryByTestId('fleet-plugin-qualify-send')).toBeNull();
     expect(posts(fetch)).toHaveLength(1);
   });
+});
+
+it('counts the disks Fleet\'s inspection counts: present, with a capacity', () => {
+  const disks = (drives: object[]) => {
+    const reported = { ...device, status: { ...device.status, discovery: { ...device.status!.discovery, inventory: { endpoint: ENDPOINT, systems: [{ id: 'S', uuid: device.spec.identity.systemUUID, storage: { drives } }] } } } } as unknown as Device;
+    return planFacts(reported, { value: [] }).find(row => row.label === Q.facts.disks)!.value;
+  };
+  const nvme = Array.from({ length: 6 }, (_, index) => ({ id: `nvme-${index}`, protocol: 'NVMe', capacityBytes: 960e9 }));
+  const usb = Array.from({ length: 3 }, (_, index) => ({ id: `usb-${index}`, protocol: 'USB' }));
+  expect(disks([...usb, ...nvme])).toBe(Q.facts.disk(6, '894Gi'));
+  expect(disks([...nvme, { id: 'gone', absent: true, capacityBytes: 100e9 }])).toBe(Q.facts.disk(6, '894Gi'));
+  expect(disks(usb)).not.toEqual(expect.stringContaining('3'));
 });
 
 describe('permission and state', () => {

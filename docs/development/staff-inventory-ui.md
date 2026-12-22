@@ -1264,10 +1264,11 @@ words.
   as a failed burn-in. Fleet records every diagnostic as Failed, as it never
   qualifies a server, so one that booted reads as Boot delivered or Boot not
   delivered.
-- **No plan.** The dialog shows the labels and hardware a plan must match and
-  points to "Writing the plan" in
-  [HTTPS burn-in](../operations/https-burnin.md#writing-the-plan). It writes
-  no plan.
+- **No plan.** The dialog says what the server is: its model, serial and
+  hardware, never its label keys. It counts a disk as Fleet's inspection does,
+  only when it is present and has a capacity, as some BMCs also list empty USB
+  entries. It writes no plan; see
+  [Writing the plan](../operations/https-burnin.md#writing-the-plan).
 
 ### Device page cards (implemented in the UI)
 

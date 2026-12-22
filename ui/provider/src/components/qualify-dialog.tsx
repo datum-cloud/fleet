@@ -61,26 +61,26 @@ const ON_WARNING = 'text-amber-700';
 
 const gib = (value: number) => `${Math.round(value)}Gi`;
 
-/** What a plan has to match, as the page knows it: the BMC's reading first, as that is what the plan is checked against, then the sale record's. */
+/** What the server is, as the page knows it: the BMC's reading first, as that is what a plan is checked against, then the sale record's. */
 export function planFacts(device: Device, capacities: QualifyFacts['capacities']): FactRow[] {
   const F = Q.facts;
   const system = powerSystem(device);
   const records = capacities.value?.filter(item => item.spec.deviceRef?.name === device.metadata.name) ?? [];
   const hardware = records.length === 1 ? records[0].status?.hardware : undefined;
-  const drives = system?.storage?.drives?.filter(drive => !drive.absent);
-  const sizes = drives?.map(drive => drive.capacityBytes ?? 0) ?? [];
-  const smallest = sizes.length && sizes.every(Boolean) ? gib(Math.floor(Math.min(...sizes) / 2 ** 30)) : undefined;
-  const labels = Object.entries(device.metadata.labels ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  // Fleet's inspection counts a drive only when it is present and has a capacity (Hardware in internal/redfish/hardware.go):
+  // a BMC may also list empty USB entries, and a plan that counted them would fail the server.
+  const sizes = system?.storage?.drives?.filter(drive => !drive.absent).map(drive => drive.capacityBytes ?? 0).filter(size => size > 0) ?? [];
+  const smallest = sizes.length ? gib(Math.floor(Math.min(...sizes) / 2 ** 30)) : undefined;
   const cores = system?.processors?.cores ?? hardware?.cpu?.cores;
   const interfaces = system?.networkInterfaces?.length ?? hardware?.interfaces?.length;
   const known = (value: string | undefined) => value ?? <Text size="sm" textColor="muted">{F.unknown}</Text>;
   return [
-    { label: F.labels, value: labels.length ? <span className="block break-all font-mono text-xs">{labels.map(([key, value]) => <span key={key} className="block">{key}={value}</span>)}</span> : <Text size="sm" textColor="muted">{F.noLabels}</Text> },
     { label: F.model, value: [device.spec.identity.manufacturer, device.spec.identity.model].filter(Boolean).join(' ') },
+    { label: F.serial, value: known(device.spec.identity.serial) },
     { label: F.architecture, value: known(hardware?.cpu?.architecture) },
     { label: F.cores, value: known(cores ? String(cores) : undefined) },
     { label: F.memory, value: known(system?.memoryMiB ? gib(system.memoryMiB / 1024) : hardware?.memory?.capacity) },
-    { label: F.disks, value: known(drives?.length ? F.disk(drives.length, smallest) : hardware?.disks?.length ? F.disk(hardware.disks.length) : undefined) },
+    { label: F.disks, value: known(sizes.length ? F.disk(sizes.length, smallest) : hardware?.disks?.length ? F.disk(hardware.disks.length) : undefined) },
     { label: F.interfaces, value: known(interfaces ? String(interfaces) : undefined) },
   ];
 }
@@ -181,7 +181,6 @@ export function QualifyDialog({ target, onClose, onDone }: {
             {lacksPlan && device && facts.data && <section aria-label={Q.facts.title} data-testid="fleet-plugin-qualify-facts">
               <Text as="h3" size="xs" weight="semibold" textColor="muted" className="mb-1 uppercase tracking-wide">{Q.facts.title}</Text>
               <FactRows rows={planFacts(device, facts.data.capacities)} />
-              <Text as="p" size="xs" textColor="muted" className="mt-2">{Q.facts.howTo}</Text>
             </section>}
             {!!check?.waits.length && !uncertain && <Alert variant="warning">
               <AlertTitle>{Q.waitsTitle}</AlertTitle>

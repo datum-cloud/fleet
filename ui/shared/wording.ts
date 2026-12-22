@@ -1231,10 +1231,9 @@ export const QUALIFY_WORDS = {
     key: 'Whether another server records the same BMC key.',
   },
   facts: {
-    title: 'What a plan must match',
-    labels: 'Labels',
-    noLabels: 'None recorded. A plan selects servers by label.',
+    title: 'This server',
     model: 'Model',
+    serial: 'Serial',
     architecture: 'Architecture',
     cores: 'Cores',
     memory: 'Memory',
@@ -1242,7 +1241,6 @@ export const QUALIFY_WORDS = {
     disk: (count: number, smallest?: string) => `${count}${smallest ? `, smallest ${smallest}` : ''}`,
     interfaces: 'Network interfaces',
     unknown: 'Not known',
-    howTo: 'Plans are written outside this page: see “Writing the plan” in docs/operations/https-burnin.md.',
   },
   permission: {
     checking: 'Checking whether you may qualify servers…',
