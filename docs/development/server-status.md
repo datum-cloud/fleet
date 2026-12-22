@@ -185,7 +185,14 @@ two states counts in both.
 
 The next step of `WipeFailed`, `WipeUnproven`, a `CustodyLost` whose release
 was asked for, `HolderEnded` and `NotACustomer` is to create a
-`DeviceReleaseRecovery`. An allocation that a recovery took is not reported
+`DeviceReleaseRecovery`, unless the recovery would be refused. For an
+allocation bound allocation-only, which no wipe cleans, the step is to keep
+the server out of use, and `NotACustomer` asks only for the project back.
+When the allocation is gone, a capacity that names no cleaning policy, or one
+that does not exist, asks for the policy first. Whether a capacity is bound
+allocation-only is the site's configuration, which the projector does not
+read, so for an allocation that is gone the step says the recovery does not
+cover such a server. An allocation that a recovery took is not reported
 `NotACustomer`: the recovery releases it without the project.
 
 For what staff can do, see [a server that stays out of

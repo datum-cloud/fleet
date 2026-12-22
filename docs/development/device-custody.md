@@ -1557,7 +1557,14 @@ person.
   optional `allocation-uid` label the allocation's. No spec names an object
   UID. The release controller decides it from live reads, and refuses a
   server a customer's live Machine uses, one whose release goes on, and one
-  only a replaced drive or a Device recorded again can free. It writes its
+  only a replaced drive or a Device recorded again can free. For a server
+  whose custody was lost it reads the Machine live from the consumer's
+  project, through the project incarnation the allocation records: the
+  allocation's `CustodyLost` condition says only that a release ran once. The
+  release was asked for when the Machine is being deleted or is gone, or the
+  reservation was released under the `Reclaim` policy; otherwise only a
+  departed project is recovered, and a Machine it cannot read keeps the
+  recovery waiting. It writes its
   acceptance, with the input digest, the fence, the states it found and the
   cleaning policy, drives and boot interface it will wipe with, before any
   effect. One coordinator write then makes custody a release of the
@@ -1571,7 +1578,8 @@ person.
   Device held; a later one takes it over. See
   [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
   A server bound allocation-only is not covered: no wipe can clean it.
-  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` covers
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
+  `go test ./internal/staging -run TestARecoveryReadsTheMachineLive` cover
   it.
 - **Lost custody stays held.** An allocation that never held its Device is
   deleted and the allocator selects again, because it exposed nothing. When a

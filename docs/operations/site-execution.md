@@ -1021,7 +1021,8 @@ It recovers a server whose release stopped with `WipeFailed` or
 `WipeUnproven`, one held for an allocation that is over (`HolderEnded`), one
 whose custody was lost while its Machine was being deleted or its project
 departed (`CustodyLost`), and one whose project is gone or is no longer a
-customer (`NotACustomer`). A project departed when it is gone, or when two
+customer (`NotACustomer`). For lost custody the release controller reads the
+Machine from the project itself; while it cannot, the recovery waits. A project departed when it is gone, or when two
 reads of the customers at least 30 seconds apart did not name it. A recovery
 also takes over a server that an earlier, failed recovery still holds.
 
