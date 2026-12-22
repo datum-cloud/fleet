@@ -973,35 +973,50 @@ with keys fails with "SSH login isn't available at this location yet. Nothing
 was installed." No server job is created. An Installation without keys is not
 affected.
 
+The setting also decides whether a customer sees the server's address. Fleet knows
+only where the first-boot report came from. If the site's servers share a public
+address, that can be another server, and the customer would accept its host key.
+This test is what rules that out.
+
 **The first test.** Customers cannot install with keys here until the setting is
 on, so staff test with an install of their own:
 
-1. Choose a free server at the site that no customer holds. The install erases
-   its target disk.
-2. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
+1. Check how the site gives out addresses. A server must keep its address for as
+   long as a customer holds it. One test server is enough if every server has its
+   own reserved public address and no NAT is in front of them. Otherwise do steps
+   4 to 8 on at least two servers, installed at the same time.
+2. Choose a free server at the site that no customer holds, or two. The install
+   erases the target disk.
+3. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
    site run with `--bootstrap-payloads`, and the manager has a
    [digest key](../development/device-custody.md#resolving-a-bootstrap-secret).
-3. In the provider project, create a Secret of type
+4. In the provider project, create a Secret of type
    `fleet.datumapis.com/cloud-init` with the one key `user-data`: a
    `#cloud-config` file whose `ssh_authorized_keys` lists your public key.
-4. Create a [staff DeviceInstallation](../development/https-install-contract.md#the-request)
+5. Create a [staff DeviceInstallation](../development/https-install-contract.md#the-request)
    for the server that names the Secret in `spec.bootstrapSecretRef`. Use an
    image that reads cloud-init.
-5. When it has succeeded, read the address in
+6. When it has succeeded, read the address in
    `status.evidence.firstBoot.from`.
-6. From a network outside the site, and not over a VPN into it, log in with SSH
+7. From a network outside the site, and not over a VPN into it, log in with SSH
    at that address as the image's default user.
-7. Set `mode: Tested` in the ConfigMap and restart the site. The site reads the
+8. Check that this is the same server: compare the serial number that
+   `sudo dmidecode -s system-serial-number` prints with the Device's. Two
+   servers must also have different addresses and different host keys.
+9. Set `mode: Tested` in the ConfigMap and restart the site. The site reads the
    setting only at start.
-8. Delete the Secret, and wipe the server before you give it out: your key is on
-   its disk.
+10. Delete the Secret, and wipe each server before you give it out: your key is on
+    its disk.
 
 **What it does not prove.** The setting is a statement by staff, true on the day
 of the test. Nothing checks it again. It does not show that every server at the
 site can be reached, or that a later firewall, routing or address change left
 SSH working. Record the date of the test with the environment. When the site's
 network changes, remove the setting, restart the site, and test again. An
-installation that has already started is not stopped.
+installation that has already started is not stopped. Fleet then
+[removes the addresses](../development/machine-images.md#what-the-installation-reports)
+that it shows for the site's servers, and does not show them again after the new
+test.
 
 ### A server that stays out of use
 

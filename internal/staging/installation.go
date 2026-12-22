@@ -58,6 +58,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	var installation fleetv1.Installation
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Name}, &installation); apierrors.IsNotFound(err) {
+		h.forgetSiteAsk(request.UID)
 		return manager.Outcome{}
 	} else if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -66,9 +67,9 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		return manager.Outcome{}
 	}
 	// A result is final: the operation it reports is retained, and the
-	// request is immutable.
+	// request is immutable. Only its login can still be removed.
 	if installation.Status.Phase == InstallationReady || installation.Status.Phase == InstallationFailed {
-		return manager.Outcome{}
+		return h.recheckLogin(ctx, &installation)
 	}
 	if recorded := installation.Status.MachineUID; recorded != "" {
 		// An operation that exists is reported whatever became of the
@@ -237,16 +238,24 @@ func (h InstallationHandler) serverTakenBack(ctx context.Context, name string) (
 	if err := h.Allocator.Provider.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: name}, held); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if allocation.Reclaimed(held) || allocation.Recovered(held) {
+	if allocation.Reclaimed(held) {
 		return true, nil
 	}
-	// A recovery takes custody just before it marks the allocation.
+	return h.recovering(ctx, h.Allocator.Provider, held)
+}
+
+// recovering reports whether a DeviceReleaseRecovery has the allocation's
+// server. A recovery takes custody just before it marks the allocation.
+func (h InstallationHandler) recovering(ctx context.Context, reader client.Reader, held *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Recovered(held) {
+		return true, nil
+	}
 	state := &ops.DeviceCustody{}
-	if err := h.Allocator.Provider.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: held.Spec.DeviceRef.Name}, state); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: held.Spec.DeviceRef.Name}, state); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	holder := state.Spec.Holder
-	return holder.Recovery != nil && holder.AllocationRef != nil && holder.AllocationRef.Name == name, nil
+	return holder.Recovery != nil && holder.AllocationRef != nil && holder.AllocationRef.Name == held.Name, nil
 }
 
 // takenBack refuses an Installation whose Machine lost its server for good,
@@ -540,10 +549,9 @@ func (h InstallationHandler) consumerReader() client.Reader {
 // or recreated since, has none to name. While the operation waits, its message
 // can quote a failed read of the server, so the customer reads a fixed one. So
 // does the customer of one that failed: see failureMessage. The result, the
-// login and what happened to the disk are one write, because a final phase is
-// never handled again. A
-// success that names no allocation is not reported: the Machine could not
-// record it.
+// login and what happened to the disk are one write, because after a final
+// phase only recheckLogin runs. A success that names no allocation is not
+// reported: the Machine could not record it.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
 	reference := operation.Spec.Authority.AllocationRef
 	if reference == nil && operation.Status.Phase == ops.PhaseSucceeded {
@@ -560,11 +568,14 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 		status.Phase = InstallationReady
 		status.CompletedAt = operation.Status.FinishedAt
 		status.Disk = fleetv1.DiskInstalled
-		status.Login = login(operation)
-		if status.Login == nil && operation.Spec.PublicUserData != "" {
+		var err error
+		if status.Login, err = h.login(ctx, installation, operation); err != nil {
+			return manager.Outcome{RetryError: err}
+		}
+		if operation.Spec.PublicUserData != "" && reportedLogin(operation) == nil {
 			log.FromContext(ctx).Info("the installation carried SSH keys, and its operation does not say how to log in", "namespace", installation.Namespace, "installation", installation.Name, "operation", operation.Name)
 		}
-		ready = condition("Ready", metav1.ConditionTrue, installation.Generation, "FirstBootVerified", "The installed OS reported its first boot from the target disk.")
+		ready = condition("Ready", metav1.ConditionTrue, installation.Generation, "FirstBootVerified", readyMessage(status.Login))
 	case phase.Ended():
 		status.Phase = InstallationFailed
 		status.CompletedAt = operation.Status.FinishedAt
@@ -613,7 +624,14 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 			}
 		}
 	}
-	return manager.Outcome{RetryError: h.write(ctx, installation, status)}
+	if err := h.write(ctx, installation, status); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	if status.Login != nil {
+		// A release that began after login's reads found no login to remove.
+		return h.dropLostLogin(ctx, installation)
+	}
+	return manager.Outcome{}
 }
 
 func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {

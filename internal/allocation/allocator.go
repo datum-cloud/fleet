@@ -342,6 +342,23 @@ func (a *Allocator) checkSSHLogin(ctx context.Context, device *inventory.Device)
 	return nil
 }
 
+// InternetSSHTested reports whether every site serving the allocation's server
+// says that SSH from the internet was tested, and whether each has reported. A
+// server whose Device is gone is served by none, which is a no.
+func (a *Allocator) InternetSSHTested(ctx context.Context, allocation *fleetv1.MachineAllocation) (tested, known bool, err error) {
+	device := &inventory.Device{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+		return false, true, nil
+	} else if err != nil {
+		return false, false, err
+	}
+	if _, known, err = custody.Offered(ctx, a.Sites, device); err != nil || !known {
+		return false, false, err
+	}
+	tested, err = custody.InternetSSHTested(ctx, a.Sites, device)
+	return tested, err == nil, err
+}
+
 // Get returns the Machine's allocation, or nil.
 func (a *Allocator) Get(ctx context.Context, machine Machine) (*fleetv1.MachineAllocation, error) {
 	allocation := &fleetv1.MachineAllocation{}

@@ -70,5 +70,26 @@ fd53::54/128 docs/proposals/
 239.255.255.250/32 hack/local-vm/test-site-runtime.sh
 240.0.0.1/32 hack/local-vm/test-site-runtime.sh
 
+# The base addresses of the ranges that are never shown to a customer as a
+# server's address, a public address for the tests of that rule, and a private
+# one.
+10.0.0.0/32 internal/staging/login.go
+100.64.0.0/32 internal/staging/login.go
+169.254.0.0/32 internal/staging/login.go
+172.16.0.0/32 internal/staging/login.go
+192.0.0.0/32 internal/staging/login.go
+192.88.99.0/32 internal/staging/login.go
+192.168.0.0/32 internal/staging/login.go
+198.18.0.0/32 internal/staging/login.go
+224.0.0.0/32 internal/staging/login.go
+240.0.0.0/32 internal/staging/login.go
+2000::/128 internal/staging/login.go
+2001::/128 internal/staging/login.go
+2002::/128 internal/staging/login.go
+2000::1/128 internal/staging/installation_ssh_test.go
+10.0.0.1/32 internal/staging/login_test.go
+fc00::1/128 internal/staging/login_test.go
+fd00::1/128 internal/staging/login_test.go
+
 # A Supermicro BMC firmware version that has the shape of an address.
 1.7.5.4/32 docs/troubleshooting/bmc-faults

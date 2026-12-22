@@ -76,6 +76,14 @@ func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
 			t.Fatalf("stored %+v", status)
 		}
 	}
+	current := get("dropped")
+	current.Status.Login = &InstallationLogin{User: "debian"}
+	if err := api.Status().Update(ctx, current); err != nil {
+		t.Fatalf("a login with no address: %v", err)
+	}
+	if login := get("dropped").Status.Login; login == nil || *login != (InstallationLogin{User: "debian"}) {
+		t.Fatalf("stored login %+v", login)
+	}
 	for name, status := range map[string]InstallationStatus{
 		"a disk value of its own":  {Disk: "Unknown"},
 		"a disk value in lower":    {Disk: "installed"},
@@ -83,7 +91,6 @@ func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
 		"a login user too long":    {Login: &InstallationLogin{User: strings.Repeat("a", 33), Address: "192.0.2.10"}},
 		"a login user for a shell": {Login: &InstallationLogin{User: "a;b", Address: "192.0.2.10"}},
 		"an address for a shell":   {Login: &InstallationLogin{User: "debian", Address: "192.0.2.10;b"}},
-		"a login with no address":  {Login: &InstallationLogin{User: "debian"}},
 		"a login address too long": {Login: &InstallationLogin{User: "debian", Address: strings.Repeat("1", 46)}},
 	} {
 		current := get("dropped")

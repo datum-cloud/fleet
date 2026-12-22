@@ -1,17 +1,12 @@
 package staging
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -157,57 +152,5 @@ func TestARefusalAfterALostOperationDoesNotSayTheDiskIsUnchanged(t *testing.T) {
 	}
 	if _, disk := diskAfterRefusal(fresh, reasonInstallationConflict, "conflict"); disk != fleetv1.DiskMayHaveChanged {
 		t.Errorf("a conflict: %s", disk)
-	}
-}
-
-func TestLoginComesFromTheOperation(t *testing.T) {
-	operation := func(user, data, from string) *ops.DeviceInstallation {
-		return &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: user}},
-			Spec: ops.DeviceInstallationSpec{PublicUserData: data}, Status: ops.OperationStatus{Evidence: &runtime.RawExtension{Raw: []byte(`{"firstBoot":{"from":"` + from + `"}}`)}}}
-	}
-	if got := login(operation("debian", "#cloud-config", "192.0.2.10")); got == nil || *got != (fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}) {
-		t.Errorf("login = %+v", got)
-	}
-	if got := login(operation("debian", "#cloud-config", "::ffff:192.0.2.10")); got == nil || got.Address != "192.0.2.10" {
-		t.Errorf("a mapped address: %+v", got)
-	}
-	for name, without := range map[string]*ops.DeviceInstallation{
-		"no keys":       operation("debian", "", "192.0.2.10"),
-		"no user":       operation("", "#cloud-config", "192.0.2.10"),
-		"a bad user":    operation("debian;reboot", "#cloud-config", "192.0.2.10"),
-		"a bad address": operation("debian", "#cloud-config", "server.example.com"),
-		"no evidence":   {Spec: ops.DeviceInstallationSpec{PublicUserData: "#cloud-config"}, ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: "debian"}}},
-	} {
-		if got := login(without); got != nil {
-			t.Errorf("%s: %+v", name, got)
-		}
-	}
-}
-
-// The result, the login and the disk are one status write, because a final
-// phase is never handled again.
-func TestTheLoginIsWrittenWithTheResult(t *testing.T) {
-	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "with-keys"}, Spec: fleetv1.InstallationSpec{MachineRef: fleetv1.MachineReference{Name: "absent"}}}
-	writes := 0
-	public := fake.NewClientBuilder().WithScheme(stackScheme(t)).WithStatusSubresource(installation).WithObjects(installation).
-		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-			writes++
-			return c.SubResource(name).Update(ctx, object, opts...)
-		}}).Build()
-	if err := public.Get(t.Context(), client.ObjectKeyFromObject(installation), installation); err != nil {
-		t.Fatal(err)
-	}
-	operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ops.AnnotationLoginUser: "debian"}}, Spec: ops.DeviceInstallationSpec{PublicUserData: "#cloud-config"},
-		Status: ops.OperationStatus{Phase: ops.PhaseSucceeded, Evidence: &runtime.RawExtension{Raw: []byte(`{"firstBoot":{"from":"192.0.2.10"}}`)}}}
-	operation.Spec.Authority.AllocationRef = &ops.LocalReference{Name: "allocation-example"}
-	if out := (InstallationHandler{Handler: Handler{Public: public}}).report(t.Context(), installation, operation); out.RetryError != nil {
-		t.Fatal(out.RetryError)
-	}
-	var stored fleetv1.Installation
-	if err := public.Get(t.Context(), client.ObjectKeyFromObject(installation), &stored); err != nil {
-		t.Fatal(err)
-	}
-	if status := stored.Status; writes != 1 || status.Phase != InstallationReady || status.Disk != fleetv1.DiskInstalled || status.Login == nil || *status.Login != (fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}) {
-		t.Fatalf("%d writes, status = %+v", writes, status)
 	}
 }

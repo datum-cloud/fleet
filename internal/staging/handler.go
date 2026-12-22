@@ -74,6 +74,9 @@ type Handler struct {
 	// waits is, by Machine UID, why its adopted server could not be bound
 	// when that was last logged. Without it every pass logs.
 	waits *sync.Map
+	// siteAsks is, by Installation UID, when its site was last asked whether
+	// SSH from the internet is tested. Without it every pass asks.
+	siteAsks *sync.Map
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -702,6 +705,9 @@ func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest
 		// A Machine that is still there has events of its own.
 		return manager.Outcome{RetryError: err}
 	}
+	if err := h.clearLogins(ctx, request.Namespace, request.UID); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -718,6 +724,9 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		// A claim that never reached allocation needs no release. One that
 		// did and lost its finalizer is released once it is gone.
 		return manager.Outcome{}
+	}
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: err}
 	}
 	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
@@ -855,7 +864,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits = &sync.Map{}
+		handler.waits, handler.siteAsks = &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}

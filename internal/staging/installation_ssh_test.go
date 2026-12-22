@@ -38,7 +38,8 @@ import (
 )
 
 const (
-	loginAddress = "192.0.2.22"
+	// loginAddress is in the public range and assigned to nobody.
+	loginAddress = "2000::1"
 	keyComment   = "alice@example.com"
 )
 
@@ -65,8 +66,10 @@ type httpsWorker struct {
 	carries atomic.Bool
 	// installerCode, when set, is why the installer stops.
 	installerCode string
-	mu            sync.Mutex
-	inputs        []ops.DeviceInstallationSpec
+	// from, when set, is where the first-boot report comes from.
+	from   string
+	mu     sync.Mutex
+	inputs []ops.DeviceInstallationSpec
 }
 
 func (w *httpsWorker) CarriesPublicUserData() bool { return w.carries.Load() }
@@ -111,8 +114,12 @@ func (w *httpsWorker) Run(ctx context.Context, work *site.Work) (any, error) {
 	if spec.PublicUserData != "" {
 		_, _, evidence.InstallerVerifiedBootstrap = sealed.PublicUserData(work.Operation.Name, spec.PublicUserData)
 	}
+	from := w.from
+	if from == "" {
+		from = loginAddress
+	}
 	evidence.FirstBoot = &ops.FirstBootEvidence{SystemUUID: strings.ToLower(work.Snapshot.SystemUUID), RootDiskSerial: serial,
-		ImageDigest: digest, BootMode: fleetv1.FirmwareUEFI, ReportedAt: metav1.NewTime(time.Now().UTC().Truncate(time.Second)), From: loginAddress}
+		ImageDigest: digest, BootMode: fleetv1.FirmwareUEFI, ReportedAt: metav1.NewTime(time.Now().UTC().Truncate(time.Second)), From: from}
 	return evidence, nil
 }
 
@@ -246,8 +253,8 @@ func TestAnSSHKeyReachesTheSiteAndTheCustomerGetsALogin(t *testing.T) {
 	if ready.Status.Disk != fleetv1.DiskInstalled || ready.Status.Login == nil || *ready.Status.Login != want {
 		t.Fatalf("status = %+v, login = %+v", ready.Status, ready.Status.Login)
 	}
-	// One write carries the phase, the login and the disk, and a final phase
-	// is never written again.
+	// One write carries the phase, the login and the disk, and nothing is
+	// written again while the login stands.
 	i.reconcile(installation)
 	if len(writes) != 1 || writes[0].Phase != InstallationReady || writes[0].Disk != fleetv1.DiskInstalled || writes[0].Login == nil || *writes[0].Login != want {
 		t.Fatalf("status writes = %+v", writes)
@@ -441,9 +448,11 @@ type siteAnswers struct {
 	custody.Sites
 	unreported       bool
 	unread, untested error
+	asked            atomic.Int32
 }
 
 func (s *siteAnswers) DeliveryMethods(ctx context.Context, name string, device *inventory.Device) ([]custody.OfferedMethod, bool, error) {
+	s.asked.Add(1)
 	if s.unreported {
 		return nil, false, nil
 	}
@@ -607,7 +616,7 @@ func TestARetryReportsTheExistingOperationWhateverHasChanged(t *testing.T) {
 	i.reconcile(installation)
 	ready := i.current(installation)
 	assertInstallation(t, ready, InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
-	if ready.Status.Login == nil || ready.Status.Login.User != "debian" || ready.Status.Disk != fleetv1.DiskInstalled {
+	if ready.Status.Login == nil || *ready.Status.Login != (fleetv1.InstallationLogin{User: "debian"}) || ready.Status.Disk != fleetv1.DiskInstalled {
 		t.Fatalf("status = %+v", ready.Status)
 	}
 	if len(i.operations()) != 1 {
