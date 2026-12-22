@@ -1,9 +1,9 @@
 // Equipment depth, derived from records only. Nothing here is measured.
 
-import type { Device } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
 import type { EquipmentPlacement } from './device-placement';
-import { deviceCatalog } from './hardware-catalog';
+import { claimCatalog, deviceCatalog } from './hardware-catalog';
 
 export type DepthSource = 'reported' | 'device' | 'catalog' | 'unknown';
 
@@ -47,4 +47,20 @@ export function depthLabel(depth: Depth): string {
   if (depth.source === 'unknown') return 'Depth unknown';
   const word = depth.full ? 'Full depth' : 'Half depth';
   return depth.source === 'reported' ? `${word} (reported)` : depth.source === 'device' ? `${word} (recorded on Device)` : `${word} (device type)`;
+}
+
+const deviceHeight = (device: Device, inventory: Inventory) => device.spec.modelShape?.heightUnits ?? deviceCatalog(device, inventory)?.model.spec.modelShape?.heightUnits;
+
+/**
+ * Zero-U equipment, such as a vertical PDU, that the records place in a rack
+ * with no unit position. It takes no rack units, so no position is missing.
+ * The height comes from the Device, then its DeviceType; a planned slot uses
+ * its own DeviceType first.
+ */
+export function zeroUInRack(entry: EquipmentPlacement, inventory: Inventory): boolean {
+  const { placement } = entry;
+  if (!placement.rackRef || placement.position !== undefined || placement.mount) return false;
+  const height = entry.kind === 'Device' ? deviceHeight(entry.record as Device, inventory)
+    : claimCatalog(entry.record as DeviceClaim, inventory)?.model.spec.modelShape?.heightUnits ?? entry.devices.map(device => deviceHeight(device, inventory)).find(value => value !== undefined);
+  return height === 0;
 }

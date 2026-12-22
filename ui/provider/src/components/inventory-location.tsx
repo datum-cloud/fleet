@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { slotKey, type Inventory, type InventorySlot } from '../inventory';
 import type { Device, PhysicalRecord, RackFace as RackFaceName } from '../../../shared/fleet-api';
-import { depthLabel } from '../lib/device-depth';
+import { depthLabel, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
 import { devicePlacement, equipmentGeometry, equipmentPlacements, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
@@ -134,7 +134,7 @@ const facilityOnly = (facility: PhysicalRecord, inventory: Inventory) => equipme
 function rackAttention(rack: PhysicalRecord, slots: EquipmentPlacement[], inventory: Inventory): { attention?: 'conflict' | 'unavailable'; note?: string } {
   const occupants = rackOccupants(slots.filter(slot => equipmentGeometry(slot, rack)), rack, inventory);
   if (RACK_FACES.some(side => faceOccupancy(occupants, side).some(occupant => occupant.conflicts.length))) return { attention: 'conflict', note: 'Placements disagree: overlapping units on a face' };
-  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount').length;
+  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount' && !zeroUInRack(slot, inventory)).length;
   return unpositioned ? { attention: 'unavailable', note: `${unpositioned} without a usable unit position` } : {};
 }
 

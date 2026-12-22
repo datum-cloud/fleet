@@ -23,7 +23,7 @@ import { deviceConnections, linkStateWords, localLabel, peerLabel, type CableRef
 import { lanesOverlap } from '../lib/cable-ends';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel, labelWithModel } from '../lib/display-names';
-import { depthLabel, equipmentDepth } from '../lib/device-depth';
+import { depthLabel, equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { faceOccupancy, RACK_FACES, rackOccupants, type RackOccupant } from '../lib/rack-faces';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { DeviceFaceplate } from './faceplate-drawing';
@@ -67,11 +67,12 @@ function usePhone() {
 }
 
 
-function unitsLabel(slot: EquipmentPlacement, rack: PhysicalRecord) {
+function unitsLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: Inventory) {
   const geometry = equipmentGeometry(slot, rack);
   const { placement } = slot;
   if (geometry) return geometry.height === 1 ? `U${geometry.position} · 1U` : `U${geometry.position}–U${geometry.position + geometry.height - 1} · ${geometry.height}U`;
   if (placement.scope === 'NonRackUnitMount') return `Mount: ${placement.mount ?? 'Not recorded'}`;
+  if (zeroUInRack(slot, inventory)) return 'Zero-U';
   if (placement.position === undefined) return 'Position not recorded';
   return `U${placement.position} recorded · incomplete or outside the rack`;
 }
@@ -120,7 +121,7 @@ export function rackIssues(rack: PhysicalRecord, slots: EquipmentPlacement[], in
       slots: group.map(item => item.entry),
     };
   });
-  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount');
+  const unpositioned = slots.filter(slot => !equipmentGeometry(slot, rack) && slot.placement.scope !== 'NonRackUnitMount' && !zeroUInRack(slot, inventory));
   if (unpositioned.length) issues.push({
     kind: 'unpositioned',
     text: `${unpositioned.length} in this rack without a usable unit position, so not drawn:`,
@@ -164,7 +165,7 @@ function SelectedPanel({ slot, rack, inventory, phone, onClose }: { slot?: Equip
       <p className="inventory-rack-panel-facts">
         {[
           device ? deviceModelLabel(device, inventory) : claim ? `${claimModelLabel(claim, inventory)} (expected)` : undefined,
-          unitsLabel(slot, rack),
+          unitsLabel(slot, rack, inventory),
           slot.placement.face,
           depthLabel(equipmentDepth(slot, inventory)).toLowerCase(),
           device && device.spec.lifecycle && device.spec.lifecycle !== 'Active' ? device.spec.lifecycle : undefined,

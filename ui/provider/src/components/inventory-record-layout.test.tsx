@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { PhysicalInventory } from './physical-inventory';
 import { FIXTURE_NAMES, fixtureInventory } from '../lib/inventory-fixtures';
-import type { Inventory } from '../inventory';
+import { toInventory, type Inventory } from '../inventory';
 
 function Url() {
   const { search } = useLocation();
@@ -280,6 +280,21 @@ describe('search-first lists', () => {
     expect(names.at(-1)).toBe('Compute unplaced-01');
     expect(names.indexOf('Leaf a01')).toBeLessThan(names.indexOf('Compute a01-01'));
     expect(within(table).queryByText(/· position unknown|claim-derived|Claim record not found/)).toBeNull();
+  });
+
+  it('shows a zero-U device planned only to a rack as 0U, with no "?" or amber edge', () => {
+    // As an import records a vertical PDU: a rack-only plan, no placement report, and a zero-U model.
+    const base = fixtureInventory();
+    const devices = [...base.slots.flatMap(slot => slot.devices), ...base.unboundDevices].map(device => device.metadata.name !== FIXTURE_NAMES.pdu ? device : { ...device, spec: { ...device.spec, reportedPlacement: undefined } });
+    const pdu = devices.find(device => device.metadata.name === FIXTURE_NAMES.pdu)!;
+    const plan = { kind: 'DeviceClaim', metadata: { name: pdu.spec.claimRef.name, namespace: pdu.metadata.namespace }, spec: { lifecycle: 'Installation' as const, deviceTypeRef: { name: pdu.spec.deviceTypeRef!.name }, placement: { scope: 'RackMembership' as const, rackRef: { name: 'example-rack-a01' } } } };
+    show('?kind=Device', toInventory([...base.slots.map(slot => slot.claim).filter(claim => claim.metadata.name !== plan.metadata.name), plan], devices, base.physical));
+    const row = screen.getByRole('link', { name: /PDU a01/ }).closest('tr')!;
+    expect(row).not.toHaveAttribute('data-attention');
+    const [, rack, position, face] = within(row).getAllByRole('cell');
+    expect(rack).toHaveTextContent('Rack A01');
+    expect(position).toHaveTextContent(/^0U$/);
+    expect(face).toHaveTextContent('—');
   });
 
   it('shows a non-Active lifecycle as a muted word after the name', () => {

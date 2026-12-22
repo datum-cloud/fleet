@@ -10,23 +10,24 @@ import { deviceConnections, portTiles, type LinkState } from '../lib/device-conn
 import { classifyFeeds, FEED_CLASS_WORDS, psuFeeds } from '../lib/power-paths';
 import { equipmentGeometry, type EquipmentPlacement } from '../lib/device-placement';
 import { displayLabel } from '../lib/display-names';
-import { equipmentDepth } from '../lib/device-depth';
+import { equipmentDepth, zeroUInRack } from '../lib/device-depth';
 import { claimModelLabel, deviceModelLabel } from '../lib/hardware-catalog';
 import { inventoryHref } from './inventory-location';
 
-/** Where a row sits: "U40", "U20–U21", the mount name, or no position. */
-function positionLabel(slot: EquipmentPlacement, rack: PhysicalRecord) {
+/** Where a row sits: "U40", "U20–U21", the mount name, Zero-U, or no position. */
+function positionLabel(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: Inventory) {
   const geometry = equipmentGeometry(slot, rack);
   if (geometry) return geometry.height === 1 ? `U${geometry.position}` : `U${geometry.position}–U${geometry.position + geometry.height - 1}`;
   if (slot.placement.scope === 'NonRackUnitMount') return slot.placement.mount ?? 'Mount not recorded';
+  if (zeroUInRack(slot, inventory)) return 'Zero-U';
   return 'No position';
 }
 
-/** Top of rack first, then equipment without a usable position, then non-unit mounts. */
-function rowOrder(slot: EquipmentPlacement, rack: PhysicalRecord) {
+/** Top of rack first, then equipment without a usable position, then non-unit mounts and zero-U equipment. */
+function rowOrder(slot: EquipmentPlacement, rack: PhysicalRecord, inventory: Inventory) {
   const geometry = equipmentGeometry(slot, rack);
   if (geometry) return geometry.position + geometry.height - 1;
-  return slot.placement.scope === 'NonRackUnitMount' ? -2 : -1;
+  return slot.placement.scope === 'NonRackUnitMount' || zeroUInRack(slot, inventory) ? -2 : -1;
 }
 
 /** A device's ports: cabled of total, and how many disagree or reach an unreadable record. */
@@ -72,7 +73,7 @@ function PlanCell({ slot, inventory }: { slot: EquipmentPlacement; inventory: In
  */
 export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment', plan = false }: { slots: EquipmentPlacement[]; rack?: PhysicalRecord; inventory: Inventory; label?: string; plan?: boolean }) {
   const devicesDenied = !!inventory.issues?.Device;
-  const sorted = rack ? [...slots].sort((a, b) => rowOrder(b, rack) - rowOrder(a, rack)) : [...slots].sort((a, b) => displayLabel(a.devices[0] ?? a.record).localeCompare(displayLabel(b.devices[0] ?? b.record)));
+  const sorted = rack ? [...slots].sort((a, b) => rowOrder(b, rack, inventory) - rowOrder(a, rack, inventory)) : [...slots].sort((a, b) => displayLabel(a.devices[0] ?? a.record).localeCompare(displayLabel(b.devices[0] ?? b.record)));
   const rows = sorted.map(slot => {
     const device = !devicesDenied && slot.devices.length === 1 ? slot.devices[0] : undefined;
     const depth = equipmentDepth(slot, inventory);
@@ -93,7 +94,7 @@ export function EquipmentTable({ slots, rack, inventory, label = 'Rack equipment
       {plan && <TableHead>Plan</TableHead>}
     </TableRow></TableHeader>
     <TableBody>{rows.map(({ slot, device, ports, power, depth }) => <TableRow key={slot.key} data-attention={ports?.attention}>
-      {rack && <TableCell className="inventory-numeric">{positionLabel(slot, rack)}</TableCell>}
+      {rack && <TableCell className="inventory-numeric">{positionLabel(slot, rack, inventory)}</TableCell>}
       <TableCell>
         {devicesDenied ? 'Unavailable' : slot.devices.length ? slot.devices.map(item => <Link key={item.metadata.name} to={inventoryHref('Device', item.metadata.namespace, item.metadata.name)}>{displayLabel(item)}</Link>) : <span className="inventory-muted" title="Planned slot with no device recorded">{displayLabel(slot.record)}</span>}
         {device?.spec.lifecycle && device.spec.lifecycle !== 'Active' && <span className="inventory-muted"> · {device.spec.lifecycle}</span>}
