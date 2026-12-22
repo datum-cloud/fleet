@@ -1,0 +1,64 @@
+{
+  "_": "A plan the portal's Create plan and `hack/commissioning-request burnin-plan` both write for one server. commissioning-plan.test.ts and burnin_vector_test.go read it.",
+  "name": "srv-1-burnin-0a1b2c3d",
+  "creator": {
+    "username": "staff@example.com",
+    "uid": "user-1"
+  },
+  "form": {
+    "architecture": "amd64",
+    "cores": "128",
+    "memory": "1152Gi",
+    "disks": "6",
+    "minDisk": "894Gi",
+    "interfaces": "4",
+    "minutes": "10"
+  },
+  "plan": {
+    "apiVersion": "fleet.datumapis.com/v1alpha1",
+    "kind": "DeviceCommissioningPlan",
+    "metadata": {
+      "name": "srv-1-burnin-0a1b2c3d",
+      "namespace": "default"
+    },
+    "spec": {
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "user-1"
+      },
+      "deviceSelector": {
+        "matchLabels": {
+          "netbox.miloapis.com/source": "example-source",
+          "netbox.miloapis.com/type": "dcim.device",
+          "netbox.miloapis.com/id": "1013"
+        }
+      },
+      "content": {
+        "inspection": {
+          "cpu": {
+            "architecture": "amd64",
+            "cores": 128
+          },
+          "memory": {
+            "capacity": "1152Gi"
+          },
+          "disks": {
+            "count": 6,
+            "minCapacity": "894Gi"
+          },
+          "interfaces": {
+            "count": 4
+          }
+        },
+        "burnIn": {
+          "method": "HTTPSBootBurnIn",
+          "image": {
+            "name": "fleet-burnin",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "duration": "10m0s"
+        }
+      }
+    }
+  }
+}

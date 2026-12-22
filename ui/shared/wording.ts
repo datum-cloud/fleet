@@ -1258,6 +1258,55 @@ export const QUALIFY_WORDS = {
   },
 } as const;
 
+/** Create plan, from the Qualify dialog of a server that no usable plan selects. */
+export const PLAN_WORDS = {
+  open: 'Create plan…',
+  title: (server: string) => `Create plan: ${server}`,
+  effect: 'Records what this server must report to qualify. Nothing is sent to the server.',
+  unavailable: 'A plan cannot be created here.',
+  applies: 'Applies to',
+  onlyThis: 'This server only',
+  replaces: 'Replaces',
+  image: 'Burn-in image',
+  fields: { architecture: 'Architecture', cores: 'Cores', memory: 'Memory', disks: 'Disks, at least', minDisk: 'Smallest disk', interfaces: 'Network interfaces, at least', minutes: 'Burn-in, minutes' },
+  hints: { memory: 'Must match exactly, such as 512Gi.', cores: 'Must match exactly.' },
+  choose: 'Choose…',
+  confirm: 'I checked these values against the server',
+  back: 'Back',
+  send: 'Create plan',
+  sending: 'Creating…',
+  created: 'Plan created. Nothing was sent to the server.',
+  problem: {
+    architecture: 'Choose the architecture.',
+    count: (max: number) => `Enter a whole number from 1 to ${max}.`,
+    size: 'Enter a size such as 512Gi.',
+  },
+  refused: {
+    qualified: 'The server is qualified now. A new plan would end that and take it off sale.',
+    qualifiedUnread: 'Whether the server is qualified now could not be read, and a new plan would end that.',
+    summaryUnread: (why: string) => `Which burn-in image the server’s site runs could not be read. ${why}.`,
+    summaryStale: 'Fleet has no current summary of this server, so the burn-in image its site runs is not known.',
+    noImage: 'The server’s site does not report which burn-in image it runs.',
+    noLabels: 'The server was not imported from NetBox, so a plan has nothing to select it by.',
+    devicesUnread: (why: string) => `The other servers could not be read, so a plan might select more than this one. ${why}.`,
+    shared: 'Another record has the same NetBox ID, so a plan would not select this server only.',
+    tooMany: (count: number) => `${count} plans select this server, and a new plan can replace at most 16. Delete the ones no longer used first.`,
+  },
+  permission: {
+    checking: 'Checking whether you may create plans…',
+    unknown: 'Whether you may create plans could not be checked.',
+    denied: 'Your role does not allow creating qualification plans.',
+  },
+  outcome: {
+    refused: 'Fleet refused the plan. Nothing was created.',
+    denied: 'Your access no longer allows creating plans. Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    changed: 'Something changed since the check. Nothing was sent; go back and look again.',
+    unknown: 'Fleet’s answer never came, so the plan may exist. Go back to check. Trying again cannot create a second one.',
+  },
+} as const;
+
 /** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
 export const OPERATIONS_WORDS = {
   tab: 'Operations',

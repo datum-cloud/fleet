@@ -426,8 +426,10 @@ Machine reads **In use**; API phase names stay in popovers.
   menu on Servers (`components/qualify-dialog.tsx`,
   `lib/commissioning.ts`). It reads what Fleet will check, names everything
   in the way, and sends one `DeviceCommissioning` under the server's current
-  plan, with a reason and the server's name typed. It writes no plan: without
-  one it shows the server's model, serial and hardware. Recent operations and Operations show
+  plan, with a reason and the server's name typed. Without a usable plan it
+  shows the server's model, serial and hardware, and offers **Create plan**
+  (`components/create-plan.tsx`, `lib/commissioning-plan.ts`), which writes one
+  for this server from values staff confirm. Recent operations and Operations show
   a finished run as **Passed** or **Failed** with why, from its evidence, and
   a request Fleet refused or lost as **Refused** or **No result**. See
   [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).

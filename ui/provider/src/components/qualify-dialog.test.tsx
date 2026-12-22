@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device } from '../../../shared/fleet-api';
-import { QUALIFY_WORDS as Q } from '../../../shared/wording';
+import { PLAN_WORDS as P, QUALIFY_WORDS as Q } from '../../../shared/wording';
 import vectors from '../lib/commissioning-vectors.json';
 import { stateOf } from '../test/server-status';
 import type { ServerStateView } from '../lib/server-status';
@@ -26,15 +26,18 @@ const NAME = device.metadata.name;
 const FREE = stateOf({ stage: 'Qualified', health: 'NeedsAction', reasons: [{ reason: 'NotCommissioned' }] });
 
 const json = (data: unknown, status = 200) => Response.json(status < 400 ? { data } : { error: 'internal detail' }, { status });
-interface Api { allowed?: boolean | 'error' | 'pending'; caller?: number; plans?: () => unknown[]; post?: () => Response | Promise<Response>; device?: Device; plansStatus?: number }
+interface Api { allowed?: boolean | 'error' | 'pending'; caller?: number; plans?: () => unknown[]; post?: () => Response | Promise<Response>; device?: Device; plansStatus?: number; digest?: string; postPlan?: (body: { metadata: object }) => Response | Promise<Response> }
 
 function stub(api: Api = {}) {
   const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {
     if (url.includes('selfsubjectaccessreviews')) return api.allowed === 'pending' ? new Promise<Response>(() => {}) : api.allowed === 'error' ? json(null, 500) : json({ status: { allowed: api.allowed ?? true } });
     if (url.includes('selfsubjectreviews')) return api.caller ? json(null, api.caller) : json({ status: { userInfo: vector.creator } });
     if (init.method === 'POST' && url.includes('/devicecommissionings')) return api.post ? api.post() : json({ ...vector.request, metadata: { ...vector.request.metadata, name: 'x', uid: 'created' } });
+    if (init.method === 'POST' && url.includes('/devicecommissioningplans') && api.postPlan) return api.postPlan(JSON.parse(String(init.body)));
     if (init.method && init.method !== 'GET') throw new Error(`Unexpected write ${url}`);
     if (url.includes('/devicecommissioningplans')) return api.plansStatus ? json(null, api.plansStatus) : json({ items: api.plans?.() ?? [vector.plan] });
+    if (url.includes('/serverstatuses/')) return api.digest !== undefined ? json({ metadata: { name: NAME }, status: { deviceRef: { name: NAME, uid: device.metadata.uid }, computedAt: new Date().toISOString(), ...(api.digest && { burnInImageDigest: api.digest }) } }) : json(null, 404);
+    if (api.device && url.includes('/devices?')) return json({ items: [api.device] });
     if (url.includes(`/devices/${NAME}`)) return json(api.device ?? device);
     if (url.includes('/devicecustodies/')) return json(null, 404);
     return json({ items: [] });
@@ -195,5 +198,87 @@ describe('permission and state', () => {
     expect(entries({ planned: true })).toEqual([]);
     expect(entries({ device: undefined })).toEqual([]);
     expect(entries({ namespace: 'elsewhere' })).toEqual([]);
+  });
+});
+
+describe('Create plan', () => {
+  const DIGEST = `sha256:${'1'.repeat(64)}`;
+  const LABELS = { 'netbox.miloapis.com/source': 'example-source', 'netbox.miloapis.com/type': 'dcim.device', 'netbox.miloapis.com/id': '1013' };
+  const system = { id: 'S', uuid: device.spec.identity.systemUUID, processors: { cores: 64 }, memoryMiB: 524_288, storage: { drives: [{ id: 'd', capacityBytes: 480e9 }] }, networkInterfaces: [{ id: 'n' }] };
+  const imported = { ...device, metadata: { ...device.metadata, labels: LABELS }, status: { ...device.status, discovery: { ...device.status!.discovery, inventory: { endpoint: ENDPOINT, systems: [system] } } } } as unknown as Device;
+  const openWhenOffered = async () => { await ENTRIES[0][1](); await waitFor(() => expect(screen.getByTestId('fleet-plugin-create-plan-open')).toBeEnabled()); fireEvent.click(screen.getByTestId('fleet-plugin-create-plan-open')); };
+  const create = () => screen.getByTestId('fleet-plugin-create-plan-send');
+  const confirm = () => screen.getByTestId('fleet-plugin-create-plan-confirm');
+  const chooseArchitecture = async () => {
+    fireEvent.keyDown(screen.getByRole('combobox', { name: P.fields.architecture }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'amd64' }));
+  };
+  /** A stub whose plans include the ones it was sent. */
+  const world = (postPlan?: Api['postPlan']) => {
+    const stored: unknown[] = [];
+    const fetch = stub({ device: imported, digest: DIGEST, plans: () => stored, postPlan: postPlan ?? (body => { const made = { ...body, metadata: { ...body.metadata, uid: 'new', generation: 1 } }; stored.push(made); return json(made); }) });
+    return { stored, sent: () => fetch.mock.calls.filter(([url, init]) => init?.method === 'POST' && url.includes('/devicecommissioningplans')).map(([, init]) => JSON.parse(String(init!.body))), requests: () => posts(fetch) };
+  };
+
+  it('creates one plan from confirmed values, and requests no qualification', async () => {
+    const { sent, requests } = world();
+    await openWhenOffered();
+    // Nothing has inspected this server, so staff choose the architecture before they can confirm.
+    expect(confirm()).toBeDisabled();
+    await chooseArchitecture();
+    expect(create()).toBeDisabled();
+    fireEvent.click(confirm());
+    await waitFor(() => expect(create()).toBeEnabled());
+    fireEvent.click(create()); fireEvent.click(create());
+    expect(await screen.findByTestId('fleet-plugin-create-plan-done')).toHaveTextContent(P.created);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].spec).toMatchObject({ creator: vector.creator, deviceSelector: { matchLabels: LABELS }, content: { inspection: { cpu: { architecture: 'amd64', cores: 64 }, memory: { capacity: '512Gi' }, disks: { count: 1, minCapacity: '447Gi' }, interfaces: { count: 1 } }, burnIn: { method: 'HTTPSBootBurnIn', image: { digest: DIGEST }, duration: '10m0s' } } });
+    // The dialog goes on to Qualify under the new plan, which still needs its own reason and name.
+    expect(await screen.findByTestId('fleet-plugin-qualify-send')).toBeDisabled();
+    expect(requests()).toEqual([]);
+  });
+
+  it('asks for the confirmation again when a value changes', async () => {
+    world();
+    await openWhenOffered();
+    await chooseArchitecture();
+    fireEvent.click(confirm());
+    await waitFor(() => expect(create()).toBeEnabled());
+    fireEvent.change(screen.getByLabelText(P.fields.cores), { target: { value: '32' } });
+    expect(create()).toBeDisabled();
+    expect(confirm()).not.toBeChecked();
+  });
+
+  it('sends nothing when another plan arrived since the page opened', async () => {
+    const { stored, sent } = world();
+    await openWhenOffered();
+    await chooseArchitecture();
+    fireEvent.click(confirm());
+    stored.push({ ...vector.plan, spec: { ...vector.plan.spec, deviceSelector: { matchLabels: LABELS } } });
+    await waitFor(() => expect(create()).toBeEnabled());
+    fireEvent.click(create());
+    expect(await screen.findByTestId('fleet-plugin-create-plan-failure')).toHaveTextContent(P.outcome.changed);
+    expect(sent()).toEqual([]);
+  });
+
+  it('tries again under the same name after a lost answer', async () => {
+    const { sent } = world(() => Promise.reject(new TypeError('network')));
+    await openWhenOffered();
+    await chooseArchitecture();
+    fireEvent.click(confirm());
+    for (const count of [1, 2]) {
+      await waitFor(() => expect(create()).toBeEnabled());
+      fireEvent.click(create());
+      await waitFor(() => expect(sent()).toHaveLength(count));
+      expect(await screen.findByTestId('fleet-plugin-create-plan-failure')).toHaveTextContent(P.outcome.unknown);
+    }
+    expect(sent()[1]).toEqual(sent()[0]);
+  });
+
+  it.each([['the site reports no burn-in image', { digest: '', device: imported }, P.refused.noImage], ['the server has no importer labels', { digest: DIGEST, device: { ...imported, metadata: device.metadata } }, P.refused.noLabels]] as [string, Api, string][])('is disabled with the reason when %s', async (_, api, reason) => {
+    stub({ ...api, plans: () => [] });
+    await ENTRIES[0][1]();
+    await waitFor(() => expect(screen.getByTestId('fleet-plugin-create-plan-refused')).toHaveTextContent(reason));
+    expect(screen.getByTestId('fleet-plugin-create-plan-open')).toBeDisabled();
   });
 });

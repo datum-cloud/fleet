@@ -14,12 +14,13 @@ import { Textarea } from '@datum-cloud/datum-ui/textarea';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { QUALIFY_WORDS as Q } from '../../../shared/wording';
+import { PLAN_WORDS as P, QUALIFY_WORDS as Q } from '../../../shared/wording';
 import { ApiError } from '../lib/api';
 import {
   checkQualify, createCommissioning, fetchQualifyFacts, planDuration, QUALIFY_QUERY_KEY, qualifyUnavailable, reasonProblem, useQualifyPermission,
   type Finding, type QualifyFacts,
 } from '../lib/commissioning';
+import { countedDisks, planOffer, usePlanDenied, type PlanOffer } from '../lib/commissioning-plan';
 import { POWER_QUERY_KEY, powerSystem, useCaller } from '../lib/device-power';
 import { displayLabel } from '../lib/display-names';
 import { readFailure } from '../lib/failure';
@@ -28,6 +29,7 @@ import { useInventoryRead } from '../lib/inventory-read';
 import { OPERATIONS_QUERY_KEY, useDeviceOperation } from '../lib/operations';
 import type { ServerStateView } from '../lib/server-status';
 import type { Device } from '../../../shared/fleet-api';
+import { CreatePlan } from './create-plan';
 import { FactRows, type FactRow } from './fleet-ui';
 
 /** The server the dialog is for: its Device, the incarnation the page read when it knows it, and the name the page shows. */
@@ -69,7 +71,7 @@ export function planFacts(device: Device, capacities: QualifyFacts['capacities']
   const hardware = records.length === 1 ? records[0].status?.hardware : undefined;
   // Fleet's inspection counts a drive only when it is present and has a capacity (Hardware in internal/redfish/hardware.go):
   // a BMC may also list empty USB entries, and a plan that counted them would fail the server.
-  const sizes = system?.storage?.drives?.filter(drive => !drive.absent).map(drive => drive.capacityBytes ?? 0).filter(size => size > 0) ?? [];
+  const sizes = countedDisks(device);
   const smallest = sizes.length ? gib(Math.floor(Math.min(...sizes) / 2 ** 30)) : undefined;
   const cores = system?.processors?.cores ?? hardware?.cpu?.cores;
   const interfaces = system?.networkInterfaces?.length ?? hardware?.interfaces?.length;
@@ -105,6 +107,9 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure>();
+  // The offer the Create plan page opened with, while it is open.
+  const [planning, setPlanning] = useState<PlanOffer>();
+  const [planned, setPlanned] = useState(false);
   const ids = { reason: useId(), confirm: useId() };
   // Leaving the page or a new session ends a request in flight; the next Send starts its own scope.
   useEffect(() => () => scope.current.invalidate(), []);
@@ -129,11 +134,15 @@ export function QualifyDialog({ target, onClose, onDone }: {
   const device = facts.data?.device.value ?? undefined;
   const lacksPlan = blockers.some(item => item.key === 'no-plan' || item.key === 'plan-ambiguous');
   const blocked = blockers.length > 0;
+  // Anything else in the way, such as a caller nobody can name, comes first.
+  const offer = facts.data && check && !uncertain && !caller.error ? planOffer(facts.data, check) : undefined;
+  const planDenied = usePlanDenied(open && !!offer);
+  const offerRefused = offer && (planDenied ?? offer.reason);
   const usable = !!check && !blocked && !uncertain;
   const tooLong = reason.trim() ? reasonProblem(reason) : undefined;
   const canSend = usable && !!plan && !!device && !!caller.data && ready && !reading && !busy && !reasonProblem(reason) && typed.trim() === label;
 
-  const reset = () => { setReason(''); setTyped(''); setFailure(undefined); };
+  const reset = () => { setReason(''); setTyped(''); setFailure(undefined); setPlanning(undefined); setPlanned(false); };
   const close = () => { if (busy) return; reset(); onClose(); };
 
   const send = async () => {
@@ -168,10 +177,15 @@ export function QualifyDialog({ target, onClose, onDone }: {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-xl">
+        {planning && target && device && facts.data ? <CreatePlan target={target} label={label} device={device} facts={facts.data} offer={planning} caller={caller.data} busy={busy} setBusy={setBusy}
+          reread={async () => { const again = await facts.refetch(); return again.error ? undefined : again.data; }}
+          onBack={() => { setPlanning(undefined); void facts.refetch(); }}
+          onCreated={() => { setPlanning(undefined); setPlanned(true); void facts.refetch(); }} /> : <>
         <Dialog.Header title={Q.title(label)} description={plan ? Q.effect(planDuration(plan)) : Q.effectNoPlan} className="border-b" />
         <Dialog.Body className="space-y-0">
           <div className="space-y-4 px-5" data-testid="fleet-plugin-qualify-dialog" aria-busy={reading}>
             {!facts.data && !facts.error && <Text as="p" size="sm" textColor="muted" role="status">{Q.reading}</Text>}
+            {planned && <Alert variant="success" data-testid="fleet-plugin-create-plan-done"><AlertDescription>{P.created}</AlertDescription></Alert>}
             {uncertain && <Alert variant="warning" data-testid="fleet-plugin-qualify-unanswered"><AlertDescription className={ON_WARNING}>{Q.outcome.unknown}</AlertDescription></Alert>}
             {!uncertain && failure && <Alert variant="destructive" data-testid="fleet-plugin-qualify-failure"><AlertDescription>{failure.text}</AlertDescription></Alert>}
             {blocked && !uncertain && <Alert variant="destructive">
@@ -182,6 +196,7 @@ export function QualifyDialog({ target, onClose, onDone }: {
               <Text as="h3" size="xs" weight="semibold" textColor="muted" className="mb-1 uppercase tracking-wide">{Q.facts.title}</Text>
               <FactRows rows={planFacts(device, facts.data.capacities)} />
             </section>}
+            {offerRefused && !planned && <Text as="p" size="sm" textColor="muted" data-testid="fleet-plugin-create-plan-refused">{P.unavailable} {offerRefused}</Text>}
             {!!check?.waits.length && !uncertain && <Alert variant="warning">
               <AlertTitle>{Q.waitsTitle}</AlertTitle>
               <AlertDescription className={ON_WARNING}><Findings items={check.waits} testId="fleet-plugin-qualify-waits" /><p className="mt-1">{Q.waitsNote}</p></AlertDescription>
@@ -213,8 +228,9 @@ export function QualifyDialog({ target, onClose, onDone }: {
         <Dialog.Footer className="border-t">
           <Button type="quaternary" theme="outline" htmlType="button" onClick={close} disabled={busy}>{usable ? Q.cancel : Q.close}</Button>
           {blocked && !uncertain && <Button type="secondary" theme="outline" htmlType="button" onClick={() => { setFailure(undefined); if (caller.error) void caller.refetch(); void facts.refetch(); }} disabled={reading} loading={reading} data-testid="fleet-plugin-qualify-again">{Q.readAgain}</Button>}
+          {offer && !planned && <Button type="primary" htmlType="button" onClick={() => { setFailure(undefined); setPlanning(offer); }} disabled={!!offerRefused || reading} data-testid="fleet-plugin-create-plan-open">{P.open}</Button>}
           {usable && <Button type="danger" htmlType="button" onClick={() => void send()} disabled={!canSend} loading={busy} data-testid="fleet-plugin-qualify-send">{busy ? Q.sending : !caller.data || !ready ? Q.checking : Q.send}</Button>}
-        </Dialog.Footer>
+        </Dialog.Footer></>}
       </Dialog.Content>
     </Dialog>
   );
