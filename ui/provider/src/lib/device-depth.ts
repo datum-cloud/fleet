@@ -52,15 +52,26 @@ export function depthLabel(depth: Depth): string {
 const deviceHeight = (device: Device, inventory: Inventory) => device.spec.modelShape?.heightUnits ?? deviceCatalog(device, inventory)?.model.spec.modelShape?.heightUnits;
 
 /**
+ * A rack-only plan for zero-U equipment: RackMembership, a zero-U DeviceType,
+ * and no registered device of a known non-zero or unknown height. One
+ * registered device that is not zero-U makes the position genuinely missing.
+ */
+export function zeroUPlan(claim: DeviceClaim, devices: Device[], inventory: Inventory): boolean {
+  const { placement } = claim.spec;
+  if (placement.scope !== 'RackMembership' || !placement.rackRef) return false;
+  if (claimCatalog(claim, inventory)?.model.spec.modelShape?.heightUnits !== 0) return false;
+  return devices.every(device => deviceHeight(device, inventory) === 0);
+}
+
+/**
  * Zero-U equipment, such as a vertical PDU, that the records place in a rack
  * with no unit position. It takes no rack units, so no position is missing.
- * The height comes from the Device, then its DeviceType; a planned slot uses
- * its own DeviceType first.
+ * A placement report qualifies only when it names the rack and nothing else:
+ * a reported height or face that contradicts the zero-U model stays visible.
  */
 export function zeroUInRack(entry: EquipmentPlacement, inventory: Inventory): boolean {
   const { placement } = entry;
-  if (!placement.rackRef || placement.position !== undefined || placement.mount) return false;
-  const height = entry.kind === 'Device' ? deviceHeight(entry.record as Device, inventory)
-    : claimCatalog(entry.record as DeviceClaim, inventory)?.model.spec.modelShape?.heightUnits ?? entry.devices.map(device => deviceHeight(device, inventory)).find(value => value !== undefined);
-  return height === 0;
+  if (entry.kind === 'DeviceClaim') return zeroUPlan(entry.record as DeviceClaim, entry.devices, inventory);
+  if (!placement.rackRef || placement.position !== undefined || placement.mount || placement.face || (placement.height !== undefined && placement.height !== 0)) return false;
+  return deviceHeight(entry.record as Device, inventory) === 0;
 }
