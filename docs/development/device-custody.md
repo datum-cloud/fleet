@@ -1768,8 +1768,8 @@ which a test pins, because the coordinator lists every registered kind.
     `fleet.datumapis.com/takes-off-sale` on it to the names of all the
     servers in the refusal, comma-separated. `commissioning-request
     burnin-plan --take-off-sale` writes it. Extra names are allowed. A delete
-    has no override: create a plan that supersedes the old one first, then
-    delete the old one. Where the delete would bring back a plan the old one
+    has no override: first create a plan that supersedes the old one and every
+    plan that one supersedes, then delete the old one. Where the delete would bring back a plan the old one
     supersedes beside a newer plan, delete that older plan first. State that cannot be read refuses the write, with or
     without the annotation. A create under a stored plan's name is left to
     the API server, which answers `AlreadyExists`.

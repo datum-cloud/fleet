@@ -147,15 +147,17 @@ go run ./hack/commissioning-request burnin-plan \
   --cores 64 --memory 512Gi --disks 2 --min-disk 400Gi --interfaces 2 | kubectl create -f -
 ```
 
-`--supersedes` takes one plan; repeat it for more, up to 16. Without it the
+`--supersedes` takes one plan; repeat it for more, up to 16. Name the plans
+the old plan supersedes too, or they apply again once it is deleted. Without it the
 old and the new plan both apply, and no server can be qualified under either.
 `--take-off-sale` takes a comma-separated list and can be repeated. The tool
 contacts no API server, so leave the flag out to see the servers in the
 refusal `kubectl` prints. A server a customer holds is named too. It keeps
 running, and cannot be qualified again until the customer releases it.
 
-Once the new plan is stored, the old one can go. Fleet refuses the delete
-while a server's qualification still rests on the plan:
+Once the new plan is stored, the old one can go. Where the plan guard is
+registered, Fleet refuses the delete while a server's qualification still
+rests on the plan:
 
 ```sh
 kubectl -n fleet-provider delete devicecommissioningplan r760-burnin-v1

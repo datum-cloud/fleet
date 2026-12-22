@@ -103,7 +103,9 @@ func guardPlanDeletion(ctx context.Context, project Project, request admission.R
 	} else if ending {
 		return admission.Allowed("the DeviceCommissioningPlan's namespace is being deleted")
 	}
+	var replaces []string
 	affected, err := capacity.Disqualifies(ctx, project.Client, request.Namespace, func(plans []ops.DeviceCommissioningPlan) []ops.DeviceCommissioningPlan {
+		replaces = supersession(plans, name)
 		return slices.DeleteFunc(plans, func(stored ops.DeviceCommissioningPlan) bool { return stored.Name == name })
 	})
 	if err != nil {
@@ -123,7 +125,27 @@ func guardPlanDeletion(ctx context.Context, project Project, request admission.R
 		// under, so replacing it is the wrong advice here.
 		return admission.Denied(fmt.Sprintf("deleting plan %s would take %s off sale until each is qualified again, because a plan it supersedes would apply again beside a newer one; first delete the plans in its spec.supersedes, then delete this one", name, strings.Join(devices, ", ")))
 	}
-	return admission.Denied(fmt.Sprintf("deleting plan %s would take %s off sale until each is qualified again; first create a plan that replaces it, with %s in spec.supersedes and the annotation %s: %q, then delete this one", name, strings.Join(devices, ", "), name, ops.AnnotationTakesOffSale, strings.Join(devices, ",")))
+	return admission.Denied(fmt.Sprintf("deleting plan %s would take %s off sale until each is qualified again; first create a plan that replaces it, with %s in spec.supersedes and the annotation %s: %q, then delete this one", name, strings.Join(devices, ", "), strings.Join(replaces, ", "), ops.AnnotationTakesOffSale, strings.Join(devices, ",")))
+}
+
+// supersession is the named plan and every stored plan it supersedes,
+// directly or through another. A replacement that left one out would share
+// its servers with that plan once the named one is deleted.
+func supersession(plans []ops.DeviceCommissioningPlan, name string) []string {
+	names := []string{name}
+	for next := 0; next < len(names); next++ {
+		for _, plan := range plans {
+			if plan.Name != names[next] {
+				continue
+			}
+			for _, older := range plan.Spec.Supersedes {
+				if !slices.Contains(names, older) && slices.ContainsFunc(plans, func(stored ops.DeviceCommissioningPlan) bool { return stored.Name == older }) {
+					names = append(names, older)
+				}
+			}
+		}
+	}
+	return names
 }
 
 // planUnchecked refuses a write whose effect could not be worked out.

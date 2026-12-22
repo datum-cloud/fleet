@@ -243,6 +243,28 @@ func TestPlanDeleteGuard(t *testing.T) {
 		handler, _ = planHandler(t, interceptor.Funcs{}, a, old, x, passedCommissioning(t, a, old))
 		checkPlanAnswer(t, remove(handler, x))
 	})
+	t.Run("a plan that supersedes older ones, then replaced", func(t *testing.T) {
+		a := planDevice("server-a", modelX)
+		zero, one, two := storedPlan(testPlan(t, "plan-0", modelX)), storedPlan(testPlan(t, "plan-1", modelX, "plan-0")), storedPlan(testPlan(t, "plan-2", modelX, "plan-1", "plan-gone"))
+		handler, api := planHandler(t, interceptor.Funcs{}, a, zero, one, two, passedCommissioning(t, a, two))
+		checkPlanAnswer(t, remove(handler, two), "would take server-a off sale", "with plan-2, plan-1, plan-0 in spec.supersedes")
+		// The advice leaves the server only the replacement, whichever old
+		// plans are then deleted.
+		three := takesOffSale(testPlan(t, "plan-3", modelX, "plan-2", "plan-1", "plan-0"), "server-a")
+		checkPlanAnswer(t, handler.guardCommissioningPlan(ctx, planRequest(t, admissionv1.Create, three)))
+		if err := api.Create(ctx, storedPlan(three)); err != nil {
+			t.Fatal(err)
+		}
+		for _, old := range []*ops.DeviceCommissioningPlan{two, one, zero} {
+			checkPlanAnswer(t, remove(handler, old))
+			if err := api.Delete(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			if current, reason, err := custody.CurrentPlan(ctx, api, a); err != nil || current == nil || current.Name != "plan-3" {
+				t.Fatalf("after deleting %s the current plan is %v, %s, %v", old.Name, current, reason, err)
+			}
+		}
+	})
 	t.Run("the middle of three plans", func(t *testing.T) {
 		a := planDevice("server-a", modelX)
 		one, two, three := storedPlan(testPlan(t, "plan-1", modelX)), storedPlan(testPlan(t, "plan-2", modelX, "plan-1")), storedPlan(testPlan(t, "plan-3", modelX, "plan-2"))
