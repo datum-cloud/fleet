@@ -219,7 +219,7 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 - **No server.** Without a binding the slot shows no earlier install or login,
   only one that waits or runs. With neither, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
-  unless its server was taken back. `CustodyLost`, a rejection and a take-back
+  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
   replace the Ready reason that marked an existing system, so the page then says
   nothing of the disk without an Installation record.
 - **Release not confirmed.** Fleet gives the Ready reason `ReleaseUnproven` while
