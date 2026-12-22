@@ -384,7 +384,9 @@ update). A retry finds the same allocation by its name.
   result is unknown. One created before the annotation existed is refused
   unless the other finished more than the clock-skew margin before it was
   created.
-  Bootstrap data goes through the [sealed store](machine-images.md).
+  Bootstrap data from a Secret goes through the
+  [sealed store](machine-images.md). [Public user-data](#public-user-data)
+  does not.
 - **Release.** The allocation's holder moves to `Release` with all six gates
   open. Then:
   - Access closes at once.
@@ -1233,7 +1235,9 @@ yet. Admission refuses:
   ignores the text. But it refuses every allocation installation whose snapshot
   has `bootstrapDigest`. It does so before it reads a BMC credential or touches
   the server, so the disk is not erased. The installation ends `Failed` with
-  `BootstrapUnsupported`.
+  `BootstrapUnsupported`. This covers an installation the site has not started.
+  If the site is rolled back while one runs, the outcome is unknown and the disk
+  may already be written.
 - **A current site checks the digest.** It takes the text only when the
   snapshot has exactly this record: the text's digest, the key `00000000` and
   no Secret. Any other record, no record, or a record without the text is
@@ -1252,8 +1256,9 @@ yet. Admission refuses:
 - **Rollout.** Update the CRD first, then the sites, then the manager. An API
   server with the older CRD drops the field. A site can be rolled back: it
   refuses these installations, as above, even while its report still says
-  `true`. Before rolling the manager back, let every running installation with
-  public user-data end. An older manager does not know the field, so it expects
+  `true`. Before rolling the manager back, let every installation with public
+  user-data end, including one that is still `Pending`: an older manager could
+  admit that one and install without the data. An older manager also expects
   no verified digest and can record a success as `Failed` with
   `InvalidEvidence`. It can still expire or stop the installation. Meanwhile it
   shows a `status.resolvedBootstrap` that names no Secret.
@@ -1421,7 +1426,9 @@ remains.
 
 - The **device operations viewer** reads custody and operations, but not
   MachineAllocations, so it does not see which customer holds a server.
-- Bootstrap data lives in the [sealed store](machine-images.md). Only the
+- Bootstrap data from a Secret lives in the [sealed store](machine-images.md).
+  [Public user-data](#public-user-data) does not: anyone who can read the
+  installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
   a staff installation's bootstrap Secret. A test walks every role the
