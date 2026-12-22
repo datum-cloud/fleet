@@ -233,11 +233,51 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	allocationOnly := (p.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (p.AllocationOnly != nil && p.AllocationOnly(device.Name))
 	if capacity.Spec.Adoption != nil || !allocationOnly {
 		// A site that cannot be read leaves Available Unknown, never True.
-		runs, err := custody.ReleaseWipesRun(ctx, p.Sites, device)
-		in.ReleaseWipeUnknown = err != nil
-		in.NoReleaseWipe = err == nil && !runs
+		capabilities, err := custody.ReleaseWipeCapabilities(ctx, p.Sites, device)
+		switch {
+		case errors.Is(err, custody.ErrNoReleaseWipe):
+			in.NoReleaseWipe = true
+		case err != nil:
+			in.ReleaseWipeUnknown = true
+		case len(capabilities) > 0:
+			drives, planned, err := p.bindPlan(ctx, capacity, device)
+			switch {
+			case err != nil:
+				in.ReleaseWipeUnknown = true
+			case planned:
+				var refused *custody.NotErasable
+				if errors.As(custody.ErasableBy(capabilities, drives), &refused) {
+					in.DrivesNotErasable = refused.Why
+				}
+			}
+		}
 	}
 	return in, nil
+}
+
+// bindPlan is the plan the server's release would hold were it bound now,
+// under its capacity's cleaning policy. It reports false, with no error, when
+// the policy does not resolve or does not cover the server: the allocator
+// refuses those for that reason, not for what the site erases.
+func (p *Projector) bindPlan(ctx context.Context, capacity *metal.MachineCapacity, device *inventory.Device) ([]ops.PlannedDrive, bool, error) {
+	name := capacity.Spec.CleaningPolicyRef.Name
+	if name == "" {
+		return nil, false, nil
+	}
+	policy := &ops.CleaningPolicy{}
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: name}, policy); apierrors.IsNotFound(err) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	if cleaning.Validate(policy.Spec) != nil {
+		return nil, false, nil
+	}
+	drives, err := cleaning.BindPlan(policy.Spec, cleaning.StorageOf(device))
+	if err != nil {
+		return nil, false, nil
+	}
+	return drives, true, nil
 }
 
 // adoptedAt returns when the latest allocation that adopted this Device

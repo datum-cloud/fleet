@@ -68,10 +68,10 @@ func (r Report) DeliveryMethods(context.Context, string, *inventory.Device) ([]c
 	return nil, false, nil
 }
 
-// ReleaseWipes reports no release wipes: whether the site runs them reaches
-// the coordinator only through the cell's report handoff.
-func (r Report) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
-	return false, nil
+// ReleaseWipe reports a wipe that erases nothing: what the site's release
+// wipe erases reaches the coordinator only through the cell's report handoff.
+func (r Report) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
+	return custody.WipeCapability{}, nil
 }
 
 func (r Report) Serving(device *inventory.Device) []string {

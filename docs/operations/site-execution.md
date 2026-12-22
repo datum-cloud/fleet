@@ -775,20 +775,38 @@ How it works and what it checks is in
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 
 **Off, the site's servers are not given out.** The site reports to the manager
-whether it runs release wipes: only with the setting on and its HTTPS boot
-settings in place. Every release wipes its server, unless nothing could have
-run on it: capacity bound allocation-only. So the manager gives no Machine a
-server whose release would wipe it at a site that does not report that it
-wipes. That is every adopted server and every server with an install target.
-Its capacity reads `Available=False` with `NoReleaseWipe`, and a Machine that
-would get it waits and says why. A server bound before keeps its Machine.
-The site answers for itself, not for each server, so check the drives first:
-a server with a drive the worker refuses is still given out, and its release
-then holds it.
+what its release wipe erases: NVMe drives, by overwrite or block erase, up to
+16 in one wipe. It reports this only with the setting on and its HTTPS boot
+settings in place, and reports nothing otherwise. Every release wipes its
+server, unless nothing could have run on it: capacity bound allocation-only.
+So the manager gives no Machine a server whose release would wipe it at a site
+that reports nothing. That is every adopted server and every server with an
+install target. Its capacity reads `Available=False` with `NoReleaseWipe`, and
+a Machine that would get it waits and says why. A server bound before keeps
+its Machine.
 
-Roll out the sites before the manager. A site of an earlier build reports
-nothing, and the manager takes that as no release wipes, so it stops giving
-out that site's servers until the site is updated.
+**A server whose drives the site would refuse is not given out either.** The
+manager plans each server's drives as its release would, and checks them
+against what the site reports, by the same check the site's wipe makes. A
+server with a SATA or SAS drive, a drive whose cleaning policy plans no
+method the site runs with a full read-back, a drive with no serial number or
+size, more than 16 drives, two drives that share a serial number, or a serial
+number the installer cannot take, such as one with a space, reads
+`Available=False` with `DrivesNotErasable`.
+The message names the drive and why. Replace the drive, or change the cleaning
+policy, and the server is given out again. The check runs at the bind, so a
+drive found later, or firmware that changes what a drive offers, can still
+make the site refuse the release's wipe. The release then stops with
+`WipeFailed`; fix the drive or the policy, then
+[recover the server](#recovering-a-stranded-server).
+
+**Roll out the sites and the manager together.** A site of an earlier build
+reports only whether it wipes, not what it erases, and the manager of this
+build reads that as a site that erases nothing. A manager of an earlier build
+asks a site of this build the old question and gets no answer. Whichever side
+goes first, every server whose release would wipe it is withheld, with
+`NoReleaseWipe`, until both run this build. Nothing is given out that should
+not be, so roll the sites and the manager out in one change.
 
 **Before you turn it on:**
 
@@ -799,7 +817,7 @@ out that site's servers until the site is updated.
    is written once and read once. A wipe that runs out of time fails, and its
    next step starts from the beginning.
 3. Check which drives your servers have. Only NVMe drives can be wiped.
-4. Roll out every site serving the servers before the manager of this build,
+4. Roll out every site serving the servers with the manager of this build,
    and turn the setting on, or the manager stops giving out those servers.
 5. List the held releases and read what they wait for:
 
@@ -996,6 +1014,7 @@ create a [recovery](#recovering-a-stranded-server) instead.
 | `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
 | `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
+| `DrivesNotErasable` | Its release would wipe it, and its site would refuse one of its drives. The message names the drive | 1 | Replace the drive, or change the cleaning policy; see [release wipes](#release-wipes) |
 | `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
 | `RecoveryFailed` | The last staff recovery of the server failed | 1, then the recovery | Read its reason and message, fix the cause, and create a new recovery |
 

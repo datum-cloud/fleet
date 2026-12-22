@@ -318,7 +318,7 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		Relay: func() (string, error) { return relayEndpoint, nil },
 		// The manager binds and offers no server whose release this site
 		// could not wipe.
-		ReleaseWipes: func() bool { return runner.Runs(site.KindReleaseWipe) },
+		ReleaseWipe: runner.ReleaseWipe,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err

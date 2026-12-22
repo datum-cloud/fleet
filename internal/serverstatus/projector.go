@@ -31,21 +31,22 @@ const (
 // strandedStates maps the reasons that can keep a server out of use to their
 // labels on the gauge. A server can be in more than one state.
 var strandedStates = map[string]string{
-	custody.ReasonWipeFailed:      "wipe_failed",
-	custody.ReasonWipeUnproven:    "wipe_unproven",
-	custody.ReasonNoWipeMethod:    "no_wipe_method",
-	custody.ReasonDriveMissing:    "drive_missing",
-	custody.ReasonDriveUncovered:  "drive_uncovered",
-	custody.ReasonNoDriveToWipe:   "no_drive_to_wipe",
-	custody.ReasonCustodyLost:     "custody_lost",
-	custody.ReasonDeviceRecreated: "device_recreated",
-	reasonHolderEnded:             "holder_ended",
-	reasonNotACustomer:            "not_a_customer",
-	reasonRecovering:              "recovering",
-	reasonRecoveryFailed:          "recovery_failed",
-	"WipeProofEnded":              "wipe_proof_ended",
-	"WipeRequired":                "wipe_required",
-	custody.ReasonNoReleaseWipe:   "no_release_wipe",
+	custody.ReasonWipeFailed:        "wipe_failed",
+	custody.ReasonWipeUnproven:      "wipe_unproven",
+	custody.ReasonNoWipeMethod:      "no_wipe_method",
+	custody.ReasonDriveMissing:      "drive_missing",
+	custody.ReasonDriveUncovered:    "drive_uncovered",
+	custody.ReasonNoDriveToWipe:     "no_drive_to_wipe",
+	custody.ReasonCustodyLost:       "custody_lost",
+	custody.ReasonDeviceRecreated:   "device_recreated",
+	reasonHolderEnded:               "holder_ended",
+	reasonNotACustomer:              "not_a_customer",
+	reasonRecovering:                "recovering",
+	reasonRecoveryFailed:            "recovery_failed",
+	"WipeProofEnded":                "wipe_proof_ended",
+	"WipeRequired":                  "wipe_required",
+	custody.ReasonNoReleaseWipe:     "no_release_wipe",
+	custody.ReasonDrivesNotErasable: "drives_not_erasable",
 }
 
 var (

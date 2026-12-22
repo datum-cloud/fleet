@@ -360,6 +360,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   WipeProofEnded: 'Keep out of use',
   WipeRequired: 'Needs a wipe',
   NoReleaseWipe: 'Site does not wipe',
+  DrivesNotErasable: 'Site cannot erase drives',
   StillAllocated: 'Still allocated',
   // Why a server a customer let go, or lost, stays held.
   WaitingForDrive: 'Waiting for a drive',

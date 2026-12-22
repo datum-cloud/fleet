@@ -281,6 +281,7 @@ func TestCapacityProjection(t *testing.T) {
 		}, 2, "WipeRequired", metav1.ConditionFalse},
 		"no release wipe":         {func(in *CapacityInputs) { in.NoReleaseWipe = true }, 2, ReasonNoReleaseWipe, metav1.ConditionFalse},
 		"release wipe unknown":    {func(in *CapacityInputs) { in.ReleaseWipeUnknown = true }, 2, ReasonReleaseWipeUnknown, metav1.ConditionUnknown},
+		"drives not erasable":     {func(in *CapacityInputs) { in.DrivesNotErasable = "drive disk-0 (serial SN-0) is SATA" }, 2, ReasonDrivesNotErasable, metav1.ConditionFalse},
 		"custody missing":         {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
 		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
 		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},

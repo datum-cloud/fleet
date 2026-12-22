@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -950,49 +951,50 @@ func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
 	}
 }
 
-// TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes writes a hold on a
+// TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases writes a hold on a
 // report handoff the site has not observed yet. That first observation
-// still says the site wipes.
-func TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes(t *testing.T) {
+// still says what the site erases.
+func TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases(t *testing.T) {
 	f := newFixture(t)
 	// The hub's first read asks for the report handoff.
-	if _, err := f.hub.ReleaseWipes(f.ctx, device); err != nil {
+	if _, err := f.hub.ReleaseWipe(f.ctx, device); err != nil {
 		t.Fatal(err)
 	}
 	f.fed.sync()
-	f.cell.ReleaseWipes = func() bool { return true }
+	f.cell.ReleaseWipe = func() custody.WipeCapability { return site.OverwriteWipe }
 	if err := f.cell.Hold(f.ctx, device, site.Hold{Name: "example"}); err != nil {
 		t.Fatal(err)
 	}
 	f.fed.sync()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
-		t.Fatalf("a site that wipes, after a hold = %v, %v", runs, err)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || !erases.Wipes() {
+		t.Fatalf("a site that wipes, after a hold = %+v, %v", erases, err)
 	}
 }
 
-// TestTheHubReadsWhetherTheSiteWipes reads, from the report handoff, whether
-// the site runs release wipes, follows a change, and counts a report that
-// does not say as one that does not wipe.
-func TestTheHubReadsWhetherTheSiteWipes(t *testing.T) {
+// TestTheHubReadsWhatTheSiteErases reads, from the report handoff, what the
+// site's release wipe erases, follows a change, and counts a report that
+// does not say, or says it erases nothing, as one that does not wipe.
+func TestTheHubReadsWhatTheSiteErases(t *testing.T) {
 	f := newFixture(t)
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
-		t.Fatalf("an unobserved report wipes: %v %v", runs, err)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
+		t.Fatalf("an unobserved report wipes: %+v %v", erases, err)
 	}
 	f.fed.sync()
 	f.observe()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
-		t.Fatalf("a site that does not say wipes: %v %v", runs, err)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
+		t.Fatalf("a site that does not say wipes: %+v %v", erases, err)
 	}
-	wiping := true
-	f.cell.ReleaseWipes = func() bool { return wiping }
+	reported := custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}, MaxDrives: 16, Installer: true}
+	f.cell.ReleaseWipe = func() custody.WipeCapability { return reported }
 	f.observe()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
-		t.Fatalf("a site that wipes = %v, %v", runs, err)
+	erases, err := f.hub.ReleaseWipe(f.ctx, device)
+	if err != nil || !slices.Equal(erases.Protocols, reported.Protocols) || !slices.Equal(erases.Methods, reported.Methods) || erases.MaxDrives != 16 || !erases.Installer {
+		t.Fatalf("a site that wipes = %+v, %v", erases, err)
 	}
-	wiping = false
+	reported = custody.WipeCapability{Protocols: reported.Protocols}
 	f.observe()
-	if runs, _ := f.hub.ReleaseWipes(f.ctx, device); runs {
-		t.Fatal("a site that stopped wiping still wipes")
+	if erases, _ := f.hub.ReleaseWipe(f.ctx, device); erases.Wipes() {
+		t.Fatalf("a site that stopped wiping still wipes: %+v", erases)
 	}
 }
 

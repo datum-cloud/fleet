@@ -122,12 +122,18 @@ type CapacityInputs struct {
 	// verified wipe shows clean.
 	InstallsNeedWipe bool
 	// NoReleaseWipe is true when the server's release would wipe it and a
-	// site serving it does not report that it runs release wipes. The
-	// allocator binds it to nobody, because its release could never free it.
+	// site serving it does not report that its release wipe erases anything.
+	// The allocator binds it to nobody, because its release could never free
+	// it.
 	NoReleaseWipe bool
 	// ReleaseWipeUnknown is true when a site serving the server could not be
-	// asked whether it runs release wipes.
+	// asked what its release wipe erases, or the server's drives could not be
+	// planned against it.
 	ReleaseWipeUnknown bool
+	// DrivesNotErasable, when not empty, is why a site serving the server
+	// wipes released servers but would refuse this server's drives: it names
+	// the drive. The allocator binds it to nobody.
+	DrivesNotErasable string
 }
 
 // CapacityProjection is the derived status: the three conditions and the
@@ -229,9 +235,11 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	case in.InstallsNeedWipe && custody.Held != nil && !wiped(custody):
 		available = no(ConditionAvailable, "WipeRequired", "an allocation held the server before, and no verified wipe since is its latest operation")
 	case in.ReleaseWipeUnknown:
-		available = condition(ConditionAvailable, metav1.ConditionUnknown, ReasonReleaseWipeUnknown, "a site serving the server could not be asked whether it runs release wipes")
+		available = condition(ConditionAvailable, metav1.ConditionUnknown, ReasonReleaseWipeUnknown, "a site serving the server could not be asked what its release wipe erases")
 	case in.NoReleaseWipe:
 		available = no(ConditionAvailable, ReasonNoReleaseWipe, "its release would wipe it, and a site serving it does not report that it runs release wipes")
+	case in.DrivesNotErasable != "":
+		available = no(ConditionAvailable, ReasonDrivesNotErasable, DrivesNotErasablePrefix+in.DrivesNotErasable)
 	default:
 		available = condition(ConditionAvailable, metav1.ConditionTrue, "Available", "the server can be allocated")
 	}

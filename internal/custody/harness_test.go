@@ -124,9 +124,9 @@ func (s *fakeSites) Serving(device *inventory.Device) []string {
 	return []string{testSite}
 }
 
-// ReleaseWipes reports that the site runs release wipes.
-func (s *fakeSites) ReleaseWipes(context.Context, string, *inventory.Device) (bool, error) {
-	return true, nil
+// ReleaseWipe reports a site that overwrites any drive.
+func (s *fakeSites) ReleaseWipe(context.Context, string, *inventory.Device) (WipeCapability, error) {
+	return testWipe, nil
 }
 
 // Fence reports the stored fence as seen, unless a seen fence was set for

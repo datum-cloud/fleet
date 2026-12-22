@@ -74,6 +74,15 @@ func (c *ipam) created() []string {
 // a boot address, then runs the simulator's worker on the rest.
 type syncedSite struct{ inner site.Kind }
 
+// WipeCapability is what the wrapped worker erases, so the site still
+// reports its release wipe.
+func (k syncedSite) WipeCapability() custody.WipeCapability {
+	if capable, ok := k.inner.(site.WipeCapable); ok {
+		return capable.WipeCapability()
+	}
+	return custody.WipeCapability{}
+}
+
 func (k syncedSite) strip(work *site.Work) (*site.Work, bool) {
 	var inputs map[string]json.RawMessage
 	if json.Unmarshal(work.Inputs, &inputs) != nil || inputs["bootNetwork"] == nil {
