@@ -142,6 +142,11 @@ const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
 // after that Installation is deleted.
 const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 
+// AnnotationTakesOffSale, on a new DeviceCommissioningPlan, names the Devices
+// its author means to take off sale, comma-separated. Admission refuses a
+// plan that takes any other qualified Device off sale.
+const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
+
 type LocalReference struct {
 	Name string `json:"name"`
 }

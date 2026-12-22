@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +37,35 @@ type burnInPlan struct {
 	duration                                                          *time.Duration
 	cores, disks, interfaces                                          *int64
 	selector                                                          labels
+	takeOffSale, supersedes                                           *names
 }
+
+// names is a repeated flag of object names. With separator set, one value
+// may hold several.
+type names struct {
+	separator string
+	list      []string
+}
+
+func (n *names) String() string { return strings.Join(n.list, ",") }
+
+func (n *names) Set(value string) error {
+	values := []string{value}
+	if n.separator != "" {
+		values = strings.Split(value, n.separator)
+	}
+	for _, name := range values {
+		name = strings.TrimSpace(name)
+		if len(validation.IsDNS1123Subdomain(name)) != 0 {
+			return fmt.Errorf("%q is not an object name", name)
+		}
+		n.list = append(n.list, name)
+	}
+	return nil
+}
+
+// maxSupersedes is the most plans the API lets one plan supersede.
+const maxSupersedes = 16
 
 // labels is a repeated KEY=VALUE flag.
 type labels map[string]string
@@ -53,7 +82,7 @@ func (l labels) Set(value string) error {
 }
 
 func burnInPlanFlags(flags *flag.FlagSet) burnInPlan {
-	draft := burnInPlan{selector: labels{}}
+	draft := burnInPlan{selector: labels{}, takeOffSale: &names{separator: ","}, supersedes: &names{}}
 	draft.name = flags.String("name", "", "the plan's name (burnin-plan)")
 	draft.namespace = flags.String("namespace", "", "the plan's namespace, which is its Devices' (burnin-plan)")
 	flags.Var(draft.selector, "select", "a label the plan's Devices carry, as KEY=VALUE; repeat for more (burnin-plan)")
@@ -66,6 +95,8 @@ func burnInPlanFlags(flags *flag.FlagSet) burnInPlan {
 	draft.disks = flags.Int64("disks", 0, "the fewest disks the server may report (burnin-plan)")
 	draft.minDisk = flags.String("min-disk", "", "the smallest disk the server may report, such as 400Gi (burnin-plan)")
 	draft.interfaces = flags.Int64("interfaces", 0, "the fewest network interfaces the server may report (burnin-plan)")
+	flags.Var(draft.takeOffSale, "take-off-sale", "the qualified servers the plan may take off sale until each is qualified again, comma-separated; repeat for more (burnin-plan)")
+	flags.Var(draft.supersedes, "supersedes", "a plan this one replaces; repeat for more, at most 16 (burnin-plan)")
 	return draft
 }
 
@@ -79,6 +110,17 @@ func (d burnInPlan) plan(creator ops.Creator) (*ops.DeviceCommissioningPlan, err
 		return nil, errors.New("burnin-plan needs --select: a plan with an empty selector matches no Device")
 	case *d.cores <= 0 || *d.disks <= 0 || *d.interfaces <= 0 || *d.architecture == "":
 		return nil, errors.New("burnin-plan needs --architecture, --cores, --disks and --interfaces: the hardware the server must report")
+	}
+	if len(d.supersedes.list) > maxSupersedes {
+		return nil, fmt.Errorf("--supersedes names at most %d plans", maxSupersedes)
+	}
+	for index, name := range d.supersedes.list {
+		if name == *d.name {
+			return nil, errors.New("--supersedes names the plan itself")
+		}
+		if slices.Contains(d.supersedes.list[:index], name) {
+			return nil, fmt.Errorf("--supersedes names %s twice", name)
+		}
 	}
 	for flagName, quantity := range map[string]string{"--memory": *d.memory, "--min-disk": *d.minDisk} {
 		if parsed, err := resource.ParseQuantity(quantity); err != nil || parsed.Sign() <= 0 {
@@ -96,7 +138,11 @@ func (d burnInPlan) plan(creator ops.Creator) (*ops.DeviceCommissioningPlan, err
 	if _, _, err := custody.HTTPSBurnInFloors(content.Inspection); err != nil {
 		return nil, err
 	}
-	return &ops.DeviceCommissioningPlan{TypeMeta: metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "DeviceCommissioningPlan"},
+	plan := &ops.DeviceCommissioningPlan{TypeMeta: metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "DeviceCommissioningPlan"},
 		ObjectMeta: metav1.ObjectMeta{Name: *d.name, Namespace: *d.namespace},
-		Spec:       ops.DeviceCommissioningPlanSpec{Creator: creator, DeviceSelector: metav1.LabelSelector{MatchLabels: d.selector}, Content: content}}, nil
+		Spec:       ops.DeviceCommissioningPlanSpec{Creator: creator, DeviceSelector: metav1.LabelSelector{MatchLabels: d.selector}, Supersedes: d.supersedes.list, Content: content}}
+	if len(d.takeOffSale.list) > 0 {
+		plan.Annotations = map[string]string{ops.AnnotationTakesOffSale: d.takeOffSale.String()}
+	}
+	return plan, nil
 }

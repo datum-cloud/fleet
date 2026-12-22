@@ -1755,6 +1755,32 @@ which a test pins, because the coordinator lists every registered kind.
   selects, and revoking it restores the old plan. `supersedes` names plans,
   so a plan re-created under a superseded name stays superseded. That fails
   closed: the supersession still covers the name.
+- **Plan guard.** `fleet-registration` refuses a plan create or delete that
+  would take a qualified server off sale, and names every such server. It is
+  opt-in: see [what the guard needs](inventory-capacity-registration.md#commissioning-plans).
+  A server counts as qualified when the projector would call it `Prepared`
+  before the write, unless current discovery shows another identity or BMC
+  key than commissioning recorded. A server a customer holds counts, and so
+  does one whose discovery is only old. A Device that is `Retired`, is being
+  deleted or has no hardware ID does not.
+  - *Going ahead.* To create the plan on purpose, set
+    `fleet.datumapis.com/takes-off-sale` on it to the names of all the
+    servers in the refusal, comma-separated. `commissioning-request
+    burnin-plan --take-off-sale` writes it. Extra names are allowed. A delete
+    has no override: create a plan that supersedes the old one first, then
+    delete the old one. State that cannot be read refuses the write, with or
+    without the annotation. A create under a stored plan's name is left to
+    the API server, which answers `AlreadyExists`.
+  - *Not guarded.* The standalone and multi-plane setups do not run
+    `fleet-registration`, so nothing guards plans there. Nor does the guard
+    see a Device's labels or identity change, or a commissioning fail. A plan
+    update needs no guard, since the spec is immutable. The contents of a
+    namespace that is being deleted are deleted freely.
+  - *Races left.* The guard checks, and then the API server stores. A
+    commissioning that passes, or a Device that is relabelled, in between is
+    not seen. Two plans written at once do not see each other. In each case a
+    server can go off sale without a refusal. It is then not `Prepared`, so
+    it is not sold; qualify it again.
 - **Admission.** One staff row, from `None`. The kind refuses a Device that is not `Active`, one
   without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
   missing, re-created or not qualified (`PlanNotQualified`), a copied

@@ -335,6 +335,31 @@ SubjectAccessReview: the answer says only whether a model the caller named
 exists and fits. See
 [physical inventory](../operations/physical-inventory.md#writers-and-validation).
 
+### Commissioning plans
+
+The service also guards `DeviceCommissioningPlan` creates and deletes at
+`/validate-commissioning-plan`, so that none takes a qualified server off sale
+by accident. [Device custody](device-custody.md#commissioning) has the rules.
+The webhook is **opt-in**: `config/components/commissioning-plan-admission`
+registers it, and no root includes that component.
+
+Grant first, then register. The guard reads with the service's own project
+identity, which needs these in every provider project:
+
+| Resource | Verb |
+| --- | --- |
+| `devicecommissioningplans.fleet.datumapis.com` | `list` |
+| `devicecommissionings.fleet.datumapis.com` | `list` |
+| `devices.fleet.datumapis.com` | `list` |
+| `machineallocations.metal.datumapis.com` | `list` |
+| `namespaces` | `get` |
+
+While one is missing, every plan create is refused, and every delete outside a
+namespace that is being deleted. The refusal and the service's log both name
+the missing permission. A missing `namespaces` `get` refuses only deletes. The
+webhook fails closed, so an unreachable service refuses every plan create and
+delete.
+
 ## Physical identity and duplicates
 
 Aliases are the digests of the normalized serial, system UUID and, when
@@ -722,8 +747,9 @@ Environment-owned inputs, none of which this repository supplies:
    `fleet-registration-project-kubeconfig` (Device and capacity get/list
    across the complete provider scope, DeviceClaim, DeviceType,
    MachineProfile, CleaningPolicy and Namespace get, and SubjectAccessReview
-   create). Without DeviceType get, every DeviceClaim create is refused. It
-   needs no public writes, allocation permissions or provider credentials.
+   create). Without DeviceType get, every DeviceClaim create is refused. The
+   opt-in [plan guard](#commissioning-plans) needs more list permissions. It
+   needs no public writes, allocation writes or provider credentials.
 2. Supply `fleet-registration-tls` with `tls.crt`, `tls.key` and a dedicated
    `client-ca.crt`. Configure Milo's admission webhook client with an
    API-server client certificate signed by that CA, patch the webhook URL for

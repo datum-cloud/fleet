@@ -31,6 +31,14 @@ const ReasonAdopted = "Adopted"
 // unknown, and unknown is never Prepared.
 const ReasonAllocationsUnreadable = "AllocationsUnreadable"
 
+// ReasonPlanChanged is the Prepared reason when the latest commissioning
+// passed under another plan than the current one.
+const ReasonPlanChanged = "PlanChanged"
+
+// ReasonIdentityChanged is the Healthy reason when the Device's identity or
+// BMC key is not what its latest commissioning recorded.
+const ReasonIdentityChanged = "IdentityChanged"
+
 // CleaningState is what the cleaning policy owner said about a capacity's
 // cleaning policy reference.
 type CleaningState string
@@ -193,7 +201,7 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	case plan.Plan == nil:
 		prepared = no(ConditionPrepared, ReasonNoCurrentPlan, "no qualified plan applies to the Device")
 	case latest.Evidence.Plan != plan.Reference:
-		prepared = no(ConditionPrepared, "PlanChanged", "the latest commissioning used another plan than the current one")
+		prepared = no(ConditionPrepared, ReasonPlanChanged, "the latest commissioning used another plan than the current one")
 	default:
 		prepared = condition(ConditionPrepared, metav1.ConditionTrue, "Commissioned", "the server passed commissioning under the current plan")
 		out.Hardware = latest.Evidence.Hardware
@@ -205,7 +213,7 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 	case !in.Discovery.Current:
 		healthy = no(ConditionHealthy, "DiscoveryNotCurrent", "discovery evidence is missing or old")
 	case !strings.EqualFold(strings.TrimSpace(in.DeviceSerial), strings.TrimSpace(latest.Evidence.SerialNumber)) || !strings.EqualFold(in.DeviceSystemUUID, latest.Evidence.SystemUUID) || in.Discovery.KeyDigest != latest.Evidence.BMCPublicKeySHA256:
-		healthy = no(ConditionHealthy, "IdentityChanged", "the Device's identity or BMC key differs from what commissioning recorded")
+		healthy = no(ConditionHealthy, ReasonIdentityChanged, "the Device's identity or BMC key differs from what commissioning recorded")
 	default:
 		healthy = condition(ConditionHealthy, metav1.ConditionTrue, "EvidenceCurrent", "commissioning and discovery evidence are current")
 	}

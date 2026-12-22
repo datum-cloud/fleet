@@ -123,6 +123,16 @@ snippet. See [BMC discovery](../docs/operations/bmc-discovery.md).
 completer. No root includes them. See
 [completing automatically](../docs/development/imported-device-uuid.md#complete-automatically).
 
+`config/components/commissioning-plan-admission` registers the guard that
+refuses a `DeviceCommissioningPlan` create or delete which would take a
+qualified server off sale. It is opt-in, and no root includes it. Grant the
+registration service's project identity its list permissions first, then
+register the webhook with the service's serving CA and the API server's client
+credentials; otherwise every plan create and delete is refused. The standalone
+and multi-plane setups do not run `fleet-registration`, so plans there are not
+guarded. See
+[commissioning plans](../docs/development/inventory-capacity-registration.md#commissioning-plans).
+
 `config/standalone` remains a synthetic, same-cluster test environment. It must
 not be referenced by either production root. It includes
 `config/components/bmc-session-relay` with synthetic tokens and a certificate
