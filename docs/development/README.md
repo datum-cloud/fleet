@@ -673,7 +673,8 @@ an Installation of the same Machine that has not finished (`PredecessorInstallin
 A MachineImage event, a Machine event, the predecessor's status change or the
 result of another installation on the server wakes it. It fails for an
 outcome that cannot change: a withdrawn or incompatible image, a provider image
-or publication record that is being deleted, a denial, or a
+or publication record that is being deleted, a denial, a
+[server taken back](#a-server-taken-back), or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
@@ -705,6 +706,23 @@ proof: custody never admitted the operation, custody withdrew it before
 delivery, or no site process began it. A deadline, rejected evidence or any
 refusal by the site is not. After an unknown result the customer creates a new
 Installation, which may overwrite the server.
+
+<a id="a-server-taken-back"></a>
+When the provider takes a Machine's server back, by a reclaim or a staff recovery,
+the Machine never gets another. An Installation on it that never ran fails as
+`ServerTakenBack`, also when it was already waiting: the change to the allocation
+wakes it. The message says that nothing was installed and to use another Machine.
+A request that no Machine could run, for its `bootstrapConfigRef` or a bad SSH key,
+fails for that reason first.
+
+- One with a `DeviceInstallation` that has not ended waits for custody to end it.
+  If custody never admitted it or withdrew it, the reason is `ServerTakenBack`
+  too. If it may have run, `Stale` included, the Installation has that operation's
+  own result.
+- One whose `DeviceInstallation` is gone cannot be told apart from one that ran.
+  Its message says that no record is left and that the disks may have been changed.
+- An Installation on a Machine that has not had a server yet keeps waiting
+  (`MachineNotBound`).
 
 Two Installations created at the same moment can both get a
 `DeviceInstallation`. Each records the last one that had run, and custody,

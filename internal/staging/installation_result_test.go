@@ -152,6 +152,9 @@ func TestARefusalAfterALostOperationDoesNotSayTheDiskIsUnchanged(t *testing.T) {
 	if message, disk := diskAfterRefusal(had, reasonMachineReplaced, "replaced"); message != "replaced" || disk != fleetv1.DiskMayHaveChanged {
 		t.Errorf("one whose Machine was replaced: %q, %s", message, disk)
 	}
+	if message, disk := diskAfterRefusal(had, reasonServerTakenBack, takenBackLostMessage); message != takenBackLostMessage || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one whose server was taken back: %q, %s", message, disk)
+	}
 	if _, disk := diskAfterRefusal(fresh, reasonInstallationConflict, "conflict"); disk != fleetv1.DiskMayHaveChanged {
 		t.Errorf("a conflict: %s", disk)
 	}
