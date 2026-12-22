@@ -56,6 +56,26 @@ describe('parseSshKeys', () => {
     expect(parseSshKeys(line)).toEqual({ error: WORDS.malformed(1) });
   });
 
+  it.each([
+    [2047, false],
+    [2048, true],
+    [16384, true],
+    [16385, false],
+  ])('takes an RSA key of %i bits: %s', (bits, taken) => {
+    // The modulus starts with its highest bit, after the zero that keeps it positive.
+    const modulus = new Uint8Array(Math.ceil(bits / 8)).fill(1);
+    modulus[0] = 1 << ((bits - 1) % 8);
+    const field = (bytes: ArrayLike<number>) => [0, 0, bytes.length >> 8, bytes.length & 255, ...Array.from(bytes)];
+    const bytes = [...field(new TextEncoder().encode('ssh-rsa')), ...field([1, 0, 1]), ...field([0, ...modulus])];
+    const line = `ssh-rsa ${btoa(String.fromCharCode(...bytes))}`;
+    expect(parseSshKeys(`${ed25519(1)}\n${line}`)).toEqual(taken ? { keys: [ed25519(1), line] } : { error: WORDS.rsaSize(2) });
+  });
+
+  it.each([ed25519(2), 'laptop ssh-rsa AAAA', 'ssh-dss AAAA', 'ssh-ed25519-cert-v01@openssh.com AAAA', 'a\u00a0ssh-rsa'])(
+    'refuses a second key on the line (%s)',
+    (rest) => expect(parseSshKeys(`${ed25519(3)}\n${ed25519(1)} ${rest}`)).toEqual({ error: WORDS.several(2) })
+  );
+
   it.each(['hello', 'ssh-dss AAAA', 'ssh-ed25519-cert-v01@openssh.com AAAA', '#cloud-config', 'constructor AAAA'])(
     'refuses %s as not a public key',
     (line) => expect(parseSshKeys(line)).toEqual({ error: WORDS.type(1) })

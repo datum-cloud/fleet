@@ -19,22 +19,35 @@ const KEY_FIELDS: Record<string, number> = {
 const PRIVATE_KEY = /PRIVATE KEY|PuTTY-User-Key-File|b3BlbnNzaC1rZXktdjE/i;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
-/** True when the blob is exactly the fields its type has, starting with the type itself. */
-function isKeyBlob(type: string, base64: string): boolean {
-  if (!base64 || !BASE64.test(base64)) return false;
+// What Fleet and OpenSSH accept.
+const MIN_RSA_BITS = 2048;
+const MAX_RSA_BITS = 16384;
+
+const isKeyType = (word: string) =>
+  Object.hasOwn(KEY_FIELDS, word) || word === 'ssh-dss' || word.endsWith('-cert-v01@openssh.com');
+
+/** The length in bits of a big-endian number. */
+function bitLength(bytes: Uint8Array): number {
+  const first = bytes.findIndex((byte) => byte !== 0);
+  return first === -1 ? 0 : (bytes.length - first) * 8 - (Math.clz32(bytes[first]) - 24);
+}
+
+/** The blob's fields when they are exactly those its type has, starting with the type itself. */
+function keyFields(type: string, base64: string): Uint8Array[] | undefined {
+  if (!base64 || !BASE64.test(base64)) return undefined;
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   const fields: Uint8Array[] = [];
   let at = 0;
   while (at < bytes.length) {
-    if (at + 4 > bytes.length) return false;
+    if (at + 4 > bytes.length) return undefined;
     const end = at + 4 + view.getUint32(at);
-    if (end > bytes.length || end === at + 4) return false;
+    if (end > bytes.length || end === at + 4) return undefined;
     fields.push(bytes.subarray(at + 4, end));
     at = end;
   }
-  if (fields.length !== KEY_FIELDS[type] || new TextDecoder().decode(fields[0]) !== type) return false;
-  return !type.includes('ed25519') || fields[1].length === 32;
+  if (fields.length !== KEY_FIELDS[type] || new TextDecoder().decode(fields[0]) !== type) return undefined;
+  return !type.includes('ed25519') || fields[1].length === 32 ? fields : undefined;
 }
 
 /**
@@ -54,8 +67,15 @@ export function parseSshKeys(text: string): { keys: string[]; error?: undefined 
       return { error: hasOptions ? words.options(index + 1) : words.type(index + 1) };
     }
     // A control character or Unicode line break could end the line early elsewhere.
-    if (!isKeyBlob(type, blob) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(comment.join(' '))) {
+    const fields = keyFields(type, blob);
+    if (!fields || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(comment.join(' '))) {
       return { error: words.malformed(index + 1) };
+    }
+    // Fleet drops the comment, and a key in it would be lost without a word.
+    if (comment.some((part) => part.split(/\s+/).some(isKeyType))) return { error: words.several(index + 1) };
+    if (type === 'ssh-rsa') {
+      const bits = bitLength(fields[2]);
+      if (bits < MIN_RSA_BITS || bits > MAX_RSA_BITS) return { error: words.rsaSize(index + 1) };
     }
     // The same key twice is one key.
     if (!keys.has(blob)) keys.set(blob, [type, blob, ...comment].join(' '));

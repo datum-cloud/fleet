@@ -22,20 +22,20 @@ const DIGEST = `sha256:${'0'.repeat(64)}`;
 const MINUTE = 60_000;
 const ago = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOString();
 
-const image = (name: string, family: string, version: string, available = true, keys = true): MachineImage => ({
+const image = (name: string, family: string, version: string, available = true, loginUser: string | undefined = family): MachineImage => ({
   metadata: { name, namespace: 'default' },
   spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, name } },
   status: {
-    resolved: { family, version, architecture: 'amd64', firmwareModes: ['UEFI'], digest: DIGEST, ...(keys && { bootstrapFormats: [BOOTSTRAP_NOCLOUD] }) },
+    resolved: { family, version, architecture: 'amd64', firmwareModes: ['UEFI'], digest: DIGEST, bootstrapFormats: [BOOTSTRAP_NOCLOUD], ...(loginUser && { loginUser }) },
     conditions: [{ type: 'Available', status: available ? 'True' : 'False', reason: available ? 'Published' : 'Withdrawn' }],
   },
 });
 
-/** Two images a customer can install, one that takes no SSH keys and one withdrawn. */
+/** Two images a customer can install, one without a login user, which takes no SSH keys, and one withdrawn. */
 export const FIXTURE_IMAGES: MachineImage[] = [
   image('debian-12', 'debian', '12'),
   image('ubuntu-24-04', 'ubuntu', '24.04'),
-  image('debian-11', 'debian', '11', true, false),
+  image('debian-11', 'debian', '11', true, ''),
   image('ubuntu-22-04', 'ubuntu', '22.04', false),
 ];
 
@@ -108,9 +108,8 @@ export function fixtureInstall(
   };
 }
 
-// Each fixture image's login user has the name of its family.
 const loginFor = (image: string) => ({
-  user: FIXTURE_IMAGES.find(({ metadata }) => metadata.name === image)?.status?.resolved?.family ?? 'debian',
+  user: FIXTURE_IMAGES.find(({ metadata }) => metadata.name === image)?.status?.resolved?.loginUser ?? 'debian',
   address: '203.0.113.7',
 });
 const LOGIN = loginFor('debian-12');
@@ -151,6 +150,7 @@ export function fixtureInstallList(): Installation[] {
     ),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('PredecessorMismatch', ago(70))),
+    fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), STATUS.refused('PredecessorUnknown', ago(59))),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(10), STATUS.installing(ago(9))),
   ];
 }
@@ -192,6 +192,8 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-reinstall-lost'),
     machine('os-two-at-once'),
     machine('os-allocation-only', {}, withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' })),
+    machine('os-existing-system', {}, withConditions({ type: 'Ready', status: 'True', reason: 'Adopted' })),
+    machine('os-disk-changed'),
     machine('os-taken-back', {}, withConditions(
       { type: 'Bound', status: 'False', reason: 'ReclaimedByProvider' },
       { type: 'Ready', status: 'False', reason: 'ReclaimedByProvider' }

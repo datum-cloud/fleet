@@ -239,11 +239,14 @@ describe('the Operating system card', () => {
   it.each([
     ['may have been changed', STATUS.failed('StepFailed', ago(40)), 'The disk may have been changed.'],
     ["wasn't changed", STATUS.failed('DeviceUnplaced', ago(40), 'Unchanged'), "The disk wasn't changed."],
+    ["wasn't changed by a bad key", STATUS.refused('SSHKeyInvalid', ago(40)), "The disk wasn't changed."],
+    ["wasn't changed where SSH is untested", STATUS.refused('SSHLoginUnavailable', ago(40)), "The disk wasn't changed."],
     ["wasn't changed by a refusal", STATUS.refused('ImageWithdrawn', ago(40)), "The disk wasn't changed."],
   ])('shows a failed install whose disk %s', async (_, status, sentence) => {
     server.installs = [install('a', 60, status)];
     const os = await card();
     expect(os).toHaveTextContent('Install failed');
+    expect(INSTALL_FAILURE_WORDS).toHaveProperty(status.conditions?.[1].reason ?? '');
     expect(os).toHaveTextContent(INSTALL_FAILURE_WORDS[status.conditions?.[1].reason ?? '']);
     expect(os).toHaveTextContent(sentence);
     expect(os).not.toHaveTextContent('previous system');
@@ -324,10 +327,50 @@ describe('the Operating system card', () => {
     }
   });
 
-  it('keeps Install while the machine waits for its server, then says what the install waits for', async () => {
-    server.machine = withReasons('AwaitingDelivery');
-    expect(buttons(await card())).toEqual(['Install']);
+  it.each(['AwaitingDelivery', 'CustodyLost', 'ReclaimedByProvider'])('says no server is assigned while not bound (%s), and offers nothing', async (reason) => {
+    server.machine = withReasons(reason);
+    for (const installs of [[], [A]]) {
+      server.installs = installs;
+      const os = await card();
+      expect(os).toHaveTextContent('No server assigned');
+      expect(os).not.toHaveTextContent('Not installed');
+      expect(os).not.toHaveTextContent('ssh');
+      expect(buttons(os)).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it.each(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('says existing system on a server that ran a workload before (%s), and never offers an install', async (reason) => {
+    for (const [installs, current] of [
+      [[], undefined],
+      [[A], 'a'],
+      [[install('a', 60, STATUS.failed('StepFailed', ago(40)))], undefined],
+    ] as const) {
+      server.machine = { ...withReasons('', reason) };
+      if (current) server.machine.status = { ...server.machine.status, currentInstallationRef: { name: current } };
+      server.installs = [...installs];
+      const os = await card();
+      if (installs.length === 0) expect(os).toHaveTextContent('Existing system');
+      expect(os).not.toHaveTextContent('Not installed');
+      expect(buttons(os)).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it('says the disk may have been changed when only a refused second is left, and offers Install', async () => {
+    server.installs = [install('b', 60, STATUS.refused('PredecessorUnknown', ago(50)))];
+    const os = await card();
+    expect(os).toHaveTextContent('The disk may have been changed.');
+    expect(os).not.toHaveTextContent('Not installed');
+    expect(screen.getByTestId('fleet-plugin-os-second')).toBeInTheDocument();
+    expect(buttons(os)).toEqual(['Install']);
     cleanup();
+    server.machine = withReasons('', 'Adopted');
+    expect(buttons(await card())).toEqual([]);
+  });
+
+  it('says what an install waits for while the machine has no server', async () => {
+    server.machine = withReasons('AwaitingDelivery');
     server.installs = [install('a', 5, { ...STATUS.waiting('MachineNotBound', ago(5)), machineUID: undefined })];
     const os = await card();
     expect(os).toHaveTextContent('Waiting');
@@ -553,6 +596,18 @@ describe('the install dialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
     await screen.findByRole('dialog');
     server.machine = machine({}, { uid: 'uid-new' });
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each([
+    ['is found to run an existing system', () => withReasons('', 'AdoptedUnobserved')],
+    ['loses its server', () => withReasons('CustodyLost')],
+  ])('closes when the machine %s', async (_, changed) => {
+    const client = await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    await screen.findByRole('dialog');
+    server.machine = changed();
     await act(() => client.refetchQueries());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });

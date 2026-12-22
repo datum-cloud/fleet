@@ -11,6 +11,7 @@ import {
   type MachineImage,
 } from '../../shared/installation-api';
 import {
+  ADOPTED_REASONS,
   ALLOCATION_ONLY_REASON,
   INSTALL_FAILURE_DEFAULT,
   INSTALL_FAILURE_WORDS,
@@ -107,10 +108,12 @@ export function toInstall(raw: Installation): Install {
     startedAt: accepted?.status === 'True' ? accepted.lastTransitionTime : undefined,
     // A refusal has no completedAt.
     endedAt: ended ? (status.completedAt ?? accepted?.lastTransitionTime ?? raw.metadata.creationTimestamp) : undefined,
-    // Without a value this page knows, only a refusal proves the disk was left alone.
+    // Without a value, only a refusal proves the disk was left alone. A resolved
+    // image means a server job existed, and InstallationConflict that one Fleet
+    // did not expect does.
     touchedDisk:
       status.disk !== INSTALLATION_DISK.unchanged &&
-      (status.disk === INSTALLATION_DISK.mayHaveChanged || status.disk === INSTALLATION_DISK.installed || !refused),
+      !(refused && !status.disk && !status.resolvedImage && reason !== 'InstallationConflict'),
     lastRunUID: status.lastRunUID,
     login: phase === 'installed' ? toLogin(status.login) : undefined,
   };
@@ -132,7 +135,11 @@ export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, 
 }
 
 export type OsState =
+  /** Nothing was ever installed, as far as the records say. */
   | { kind: 'none' }
+  | { kind: 'no-server' }
+  /** Only refused seconds are left, and what ran before them may have changed the disk. */
+  | { kind: 'disk-changed' }
   | { kind: 'waiting' | 'installing'; install: Install }
   /** `install` is absent when its record is gone or is another Machine's. */
   | { kind: 'installed'; install?: Install }
@@ -155,7 +162,7 @@ export interface OsView {
   settling: boolean;
 }
 
-type OsMachine = Pick<MachineDetail, 'name' | 'uid' | 'createdAt' | 'conditions' | 'currentInstallation'>;
+type OsMachine = Pick<MachineDetail, 'name' | 'uid' | 'createdAt' | 'conditions' | 'currentInstallation' | 'deletingSince'>;
 
 /** A Machine that never gets a server, or lost the one it had. */
 const hasNoFuture = (machine: Pick<MachineDetail, 'conditions'>) =>
@@ -164,9 +171,19 @@ const hasNoFuture = (machine: Pick<MachineDetail, 'conditions'>) =>
 export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
   findCondition(machine.conditions, 'Ready')?.reason === ALLOCATION_ONLY_REASON;
 
-/** Whether the page offers Install, Reinstall or Try again on this Machine. */
+/** The server ran a workload before Fleet took it over, and an install would erase it. */
+export const isExistingSystem = (machine: Pick<MachineDetail, 'conditions'>) =>
+  ADOPTED_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
+
+const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
+
+/**
+ * Whether the page offers Install, Reinstall or Try again on this Machine.
+ * Nothing says before the binding that the server runs an existing workload,
+ * so none is offered until then.
+ */
 export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deletingSince'>) =>
-  !machine.deletingSince && !isAllocationOnly(machine) && !hasNoFuture(machine);
+  !machine.deletingSince && isBound(machine) && !isAllocationOnly(machine) && !isExistingSystem(machine);
 
 export function osView(machine: OsMachine, installs: Install[]): OsView {
   const mine = installs.filter((install) => belongsTo(machine, install));
@@ -187,7 +204,8 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   }
 
   // The server is gone, and may be someone else's now: its login must not show.
-  if (hasNoFuture(machine)) return { state: { kind: 'none' }, settling: false };
+  // A Machine being released keeps its last state, unless its server was taken back.
+  if (hasNoFuture(machine) || (!isBound(machine) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
 
   // Oldest first. The refused second ends after the one that ran, so it comes last on a tie.
   const ended = mine
@@ -212,10 +230,12 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   });
   // lastRunUID can name an install that ran and whose record was deleted since.
   const known = new Set(mine.map((install) => install.uid));
-  const touched = since.some(
-    ({ touchedDisk, lastRunUID }) => touchedDisk || (!!lastRunUID && lastRunUID !== 'None' && !known.has(lastRunUID))
-  );
   const failures = since.filter((install) => !isSecond(install));
+  const touched =
+    since.some(({ touchedDisk, lastRunUID }) => touchedDisk || (!!lastRunUID && lastRunUID !== 'None' && !known.has(lastRunUID))) ||
+    // Fleet gives this reason only after a run that may have changed the server.
+    // Without a failure to show for it, that run's record was deleted.
+    (failures.length === 0 && since.some(({ reason }) => reason === 'PredecessorUnknown'));
   if (failures.length > 0) {
     return {
       state: {
@@ -232,7 +252,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   if (current || named) {
     return { state: { kind: 'installed', install: current && { ...current, login: touched ? undefined : current.login } }, second, settling };
   }
-  return { state: { kind: 'none' }, second, settling };
+  return { state: { kind: touched ? 'disk-changed' : isBound(machine) ? 'none' : 'no-server' }, second, settling };
 }
 
 /** Whether the page should read again soon: an install waits, runs or just finished. */
@@ -284,7 +304,9 @@ export function toImage(raw: MachineImage): OsImage {
     offered:
       !raw.metadata.deletionTimestamp &&
       findCondition(raw.status?.conditions ?? [], 'Available')?.status === 'True' &&
-      !!definition?.bootstrapFormats?.includes(BOOTSTRAP_NOCLOUD),
+      !!definition?.bootstrapFormats?.includes(BOOTSTRAP_NOCLOUD) &&
+      // Fleet's own rule for the user, which refuses any other.
+      LINUX_USER.test(definition.loginUser ?? ''),
   };
 }
 

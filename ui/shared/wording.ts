@@ -110,6 +110,9 @@ export const AWAITING_DELIVERY_REASON = 'AwaitingDelivery';
 /** The reason Fleet writes on Ready when it binds a server without installing or powering it. */
 export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 
+/** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
+export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
+
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
 
@@ -315,6 +318,10 @@ export const INSTALL_WORDS = {
   none: 'Not installed',
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: 'Not available on this server',
+  /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
+  existing: 'Existing system',
+  /** The Machine holds no server, so nothing can be said of a disk. */
+  noServer: 'No server assigned',
   waiting: 'Waiting',
   installing: (image: string) => `Installing ${image}`,
   soFar: (time: string) => `${time} so far`,
@@ -363,6 +370,8 @@ export const INSTALL_WORDS = {
     private: 'This is a private key. Remove it and paste the public key, from the file that ends in .pub.',
     options: (line: number) => `Line ${line}: remove the options before the key type.`,
     type: (line: number) => `Line ${line}: not an SSH public key. It should start with a type such as ssh-ed25519.`,
+    several: (line: number) => `Line ${line}: more than one key. Put each key on its own line.`,
+    rsaSize: (line: number) => `Line ${line}: an RSA key must have 2048 to 16384 bits. Use another key.`,
     malformed: (line: number) => `Line ${line}: the key is incomplete or damaged. Copy it again.`,
   },
   errors: {
@@ -468,6 +477,8 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   DeliveryMethodMismatch: FAILED.delivery,
   VirtualMediaTLSUnverified: FAILED.delivery,
   MediaWindowRefused: FAILED.delivery,
+  SSHKeyInvalid: "Fleet couldn't use one of the SSH keys. Try again with another key.",
+  SSHLoginUnavailable: "SSH from the internet hasn't been tested at this location, so Fleet doesn't install here yet. Contact support.",
   BootstrapUnsupported: "Fleet can't deliver SSH keys to this server yet.",
   BootstrapUnavailable: FAILED.keys,
   BootstrapUnverified: FAILED.keys,

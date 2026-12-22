@@ -142,7 +142,10 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 
 | State | The card shows | Button |
 | --- | --- | --- |
+| No server | "No server assigned" | None |
 | Not installed | "Not installed" | Install |
+| Existing system | "Existing system" | None |
+| Disk changed | "The disk may have been changed." | Install |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
 | Installing | The image, and the time so far | None |
 | Installed | The image, the date and the `ssh` command | Reinstall |
@@ -154,11 +157,25 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   a new Installation. `spec.expectedPredecessor` names the Machine's
   `status.currentInstallationRef`, or is `None`, as read when the dialog
   opened, so Fleet refuses the request if another install finished since.
-- The dialog offers only images that are Available and list `NoCloud` in
-  `bootstrapFormats`. Without one it says so, and Install stays off.
-- No button shows on a Machine that is releasing, taken back, rejected or
-  allocation-only, except Cancel on an install that waits, which only releasing
-  hides. While the installs can't be read, only Retry shows.
+- The dialog offers only images that are Available, list `NoCloud` in
+  `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
+  stays off.
+- Each line of the keys field holds one key. An RSA key must have 2048 to 16384
+  bits, and a line with a second key is refused, as Fleet does.
+- **When an install is offered.** Install, Reinstall and Try again show only
+  while the Machine's Bound condition is True, and never on one that is
+  releasing, allocation-only or an existing system. An open dialog closes when
+  that changes. Cancel shows on an install that waits, bound or not, unless the
+  Machine is releasing. While the installs can't be read, only Retry shows.
+- **Existing system.** Fleet took the server over with a workload it did not
+  install, which an install would erase. Fleet says so with the Ready reasons
+  `Adopted`, `AdoptedUnobserved` and `AdoptedNetworkNotAttached`, but only once
+  the server is bound. That is why nothing is offered before.
+- **No server.** Without a binding the card shows no earlier install or login,
+  only one that waits or runs. A Machine being released keeps its last state,
+  unless its server was taken back.
+- **Disk changed.** Only a refused second install is left, and the run before it
+  may have changed the disk. The card never says "Not installed" then.
 - After a reinstall the card adds `ssh-keygen -R <address>`, because the
   server's SSH identity changed. After a failed reinstall it shows the old login
   only when no attempt since may have touched the disk. A login that isn't a
@@ -176,15 +193,20 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   every 3 seconds while one of this Machine's waits, runs or has just finished.
   The interval grows with the number of pages, as for the other lists.
 
-**Installs don't work against today's API.** `spec.sshAuthorizedKeys`,
-`status.login` and `status.disk` are not in the live API yet; their names in
-`ui/shared/installation-api.ts` are assumed. The plugin creates with
-`fieldValidation=Strict`, so today's API refuses the request with a 400 rather
-than dropping the keys and installing a system no one can sign in to. The dialog
-then says that installs with SSH keys aren't available yet. Until Fleet writes
+**Installs don't work against today's API.** These fields are not in the live API
+yet, and their names in `ui/shared/installation-api.ts` are assumed:
+
+- on an Installation, `spec.sshAuthorizedKeys`, `status.login` and `status.disk`
+- on a MachineImage, `status.resolved.loginUser`
+
+Until an image has a `loginUser`, the dialog says that no images are available.
+The plugin creates with `fieldValidation=Strict`, so today's API refuses the
+request with a 400 rather than dropping the keys and installing a system no one
+can sign in to. The dialog then says that installs with SSH keys aren't
+available yet. Until Fleet writes
 the two status fields, an installed system shows "No login reported", and a
-failed install says the disk may have changed unless Fleet refused it before it
-ran.
+failed install says the disk may have changed unless Fleet refused it before a
+server job existed.
 
 This started as the MVP from [#16](https://github.com/datum-cloud/fleet/issues/16).
 It is deployed by `config/components/consumer-ui-plugin` and registered through
@@ -220,8 +242,7 @@ control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running
 (documentation-range addresses). `src/lib/install-fixtures.ts` adds one Machine
 for each other state of the Operating system card, named `os-` and the state. An
-install requested in fixture mode finishes in about 25 seconds, on a Machine
-that has a server. The project named `no-images` has no images, so its dialog
+install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
 shows that state. Machines and installs made in fixture mode are kept in memory
 until the page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without

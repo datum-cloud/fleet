@@ -6,9 +6,10 @@
 // MachineImage as a consumer project reads them, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml.
 //
-// NOT IN THE LIVE API YET: spec.sshAuthorizedKeys, status.login and
-// status.disk. The names and values below are assumed until the CRD carries
-// them; change them here only.
+// NOT IN THE LIVE API YET: an Installation's spec.sshAuthorizedKeys,
+// status.login and status.disk, and a MachineImage's
+// status.resolved.loginUser. The names and values below are assumed until the
+// CRD carries them; change them here only.
 
 import type { Condition } from './conditions';
 import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-api';
@@ -75,6 +76,8 @@ export interface ImageDefinition {
   architecture: string;
   firmwareModes?: string[];
   bootstrapFormats?: string[];
+  /** The user who gets the SSH keys. An image without one takes no keys. Not in the live API yet. */
+  loginUser?: string;
   digest?: string;
 }
 

@@ -5,6 +5,7 @@ import {
   failureReason,
   imageLabel,
   isAllocationOnly,
+  isExistingSystem,
   osView,
   predecessorOf,
   waitReason,
@@ -87,7 +88,13 @@ function State({ view, machine, images }: { view: OsView; machine: MachineDetail
   const { state } = view;
   switch (state.kind) {
     case 'none':
-      return <Muted>{isAllocationOnly(machine) ? WORDS.unavailable : WORDS.none}</Muted>;
+      return (
+        <Muted>{isAllocationOnly(machine) ? WORDS.unavailable : isExistingSystem(machine) ? WORDS.existing : WORDS.none}</Muted>
+      );
+    case 'no-server':
+      return <Muted>{WORDS.noServer}</Muted>;
+    case 'disk-changed':
+      return <span className="text-sm">{WORDS.diskChanged}</span>;
     case 'waiting':
       return (
         <Row>
@@ -179,7 +186,7 @@ function CancelButton({ install }: { install: Install }) {
 // the dialog opens: read at submit, it could name an install that finished in
 // between, and Fleet would then erase that one instead of refusing.
 function requestFor(machine: MachineDetail, view: OsView): Omit<InstallRequest, 'id'> {
-  const last = view.state.kind === 'none' ? undefined : view.state.install;
+  const last = 'install' in view.state ? view.state.install : undefined;
   return {
     machineName: machine.name,
     machineUID: machine.uid,
@@ -201,12 +208,18 @@ function Action({
   const { state, settling } = view;
   if (machine.deletingSince || state.kind === 'installing') return null;
   if (state.kind === 'waiting') return canCancel(state.install) ? <CancelButton install={state.install} /> : null;
-  if (settling || !canInstall(machine)) return null;
-  const word = { none: WORDS.actions.install, installed: WORDS.actions.reinstall, failed: WORDS.actions.retry }[state.kind];
+  if (settling || state.kind === 'no-server' || !canInstall(machine)) return null;
+  const word = {
+    none: WORDS.actions.install,
+    'disk-changed': WORDS.actions.install,
+    installed: WORDS.actions.reinstall,
+    failed: WORDS.actions.retry,
+  }[state.kind];
+  const first = word === WORDS.actions.install;
   return (
     <Button
-      type={state.kind === 'none' ? 'primary' : 'quaternary'}
-      theme={state.kind === 'none' ? 'solid' : 'outline'}
+      type={first ? 'primary' : 'quaternary'}
+      theme={first ? 'solid' : 'outline'}
       size="xs"
       htmlType="button"
       onClick={() => onInstall(requestFor(machine, view))}>

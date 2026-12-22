@@ -1,5 +1,5 @@
-import { canCancel, canInstall, hasRunningJob, installsChanging, osView, toImage, toInstall, type OsState } from './installs';
-import { FIXTURE_MACHINES } from './lib/fixtures';
+import { canCancel, canInstall, hasRunningJob, installsChanging, isExistingSystem, osView, toImage, toInstall, type OsState } from './installs';
+import { FIXTURE_MACHINES, fixtureInstalls, fixtureMachines } from './lib/fixtures';
 import { FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
 import { toMachineDetail, type RawMachine } from './types';
 import type { Installation } from '../../shared/installation-api';
@@ -159,6 +159,33 @@ describe('after a failed reinstall', () => {
   });
 });
 
+describe('whether the disk was left alone', () => {
+  const refused = STATUS.refused('ImageWithdrawn', T(2));
+  const resolvedImage = { name: 'debian-12', digest: 'sha256:0' };
+  it.each([
+    ['a refusal', refused, false],
+    ['a refusal that says Unchanged', { ...refused, disk: 'Unchanged', resolvedImage }, false],
+    ['a refusal that says otherwise', { ...refused, disk: 'MayHaveChanged' }, true],
+    ['a refusal with a value this page does not know', { ...refused, disk: 'SomethingNew' }, true],
+    ['a refusal after a server job existed', { ...refused, resolvedImage }, true],
+    ['a refusal for a conflict', STATUS.refused('InstallationConflict', T(2)), true],
+    ['a failure', STATUS.failed('StepFailed', T(2)), true],
+  ])('%s', (_, status, touched) => expect(toInstall(install('a', 1, status)).touchedDisk).toBe(touched));
+
+  it.each([
+    ['PredecessorUnknown, whose run was deleted', STATUS.refused('PredecessorUnknown', T(2)), 'disk-changed'],
+    ['a mismatch that names a deleted run', { ...STATUS.refused('PredecessorMismatch', T(2)), lastRunUID: 'uid-deleted' }, 'disk-changed'],
+    ['a mismatch after nothing', { ...STATUS.refused('PredecessorMismatch', T(2)), lastRunUID: 'None' }, 'none'],
+  ])('is not claimed when the only record is a second refused with %s', (_, status, kind) => {
+    expect(view(machine(), install('b', 1, status))).toEqual({ state: { kind }, second: 'refused', settling: false });
+  });
+
+  it('hides the login after a PredecessorUnknown whose run was deleted', () => {
+    const second = install('b', 10, STATUS.refused('PredecessorUnknown', T(11)), 'a');
+    expect(view(machine('a'), A, second).state).toMatchObject({ kind: 'installed', install: { name: 'a', login: undefined } });
+  });
+});
+
 describe('the login', () => {
   const login = (value: unknown) => toInstall(install('a', 1, STATUS.installed(T(5), value as never))).login;
 
@@ -217,9 +244,27 @@ describe('what the page offers', () => {
       conditions(['Accepted', 'False', 'QuotaDenied']),
     ]) {
       expect(canInstall(gone)).toBe(false);
-      expect(view(gone, A).state).toEqual({ kind: 'none' });
+      expect(view(gone, A).state).toEqual({ kind: 'no-server' });
+      // Its login stays hidden while its owner releases it.
+      expect(view({ ...gone, deletingSince: T(30) }, A).state).toEqual({ kind: 'no-server' });
     }
-    expect(canInstall(conditions(['Accepted', 'True', ''], ['Bound', 'False', 'AwaitingDelivery']))).toBe(true);
+  });
+
+  it.each(['AwaitingDelivery', 'InsufficientCapacity', 'CustodyLost', undefined])('offers no install and shows no login while not bound (%s)', (reason) => {
+    const unbound = reason ? conditions(['Accepted', 'True', ''], ['Bound', 'False', reason]) : machine('a', { conditions: [] });
+    expect(canInstall(unbound)).toBe(false);
+    for (const installs of [[], [A], [install('b', 10, STATUS.failed('StepFailed', T(20)))]]) {
+      expect(view(unbound, ...installs).state).toEqual({ kind: 'no-server' });
+    }
+    expect(brief(view(unbound, install('b', 10, STATUS.waiting('MachineNotBound', T(10)))).state)).toEqual(['waiting', 'b']);
+    // Being released, it keeps its last state.
+    expect(view({ ...machine(undefined, { conditions: unbound.conditions }), deletingSince: T(30) }).state).toEqual({ kind: 'no-server' });
+    expect(brief(view({ ...unbound, deletingSince: T(30) }, A).state)).toEqual(['installed', 'a']);
+  });
+
+  it.each(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('offers no install on a server that ran a workload before (%s)', (reason) => {
+    expect(canInstall(conditions(['Bound', 'True', 'MachineAllocationActive'], ['Ready', 'True', reason]))).toBe(false);
+    expect(canInstall(conditions(['Bound', 'True', 'MachineAllocationActive'], ['Ready', 'True', 'ServerHandedOver']))).toBe(true);
   });
 });
 
@@ -232,6 +277,10 @@ describe('images', () => {
       { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false },
     ]);
     const [debian] = FIXTURE_IMAGES;
+    const resolved = debian.status?.resolved as NonNullable<NonNullable<typeof debian.status>['resolved']>;
+    for (const changed of [{ bootstrapFormats: undefined }, { bootstrapFormats: ['Ignition'] }, { loginUser: undefined }, { loginUser: 'Not a user' }]) {
+      expect(toImage({ ...debian, status: { ...debian.status, resolved: { ...resolved, ...changed } } }).offered).toBe(false);
+    }
     expect(toImage({ ...debian, metadata: { ...debian.metadata, deletionTimestamp: T(1) } }).offered).toBe(false);
     expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false });
   });
@@ -257,4 +306,14 @@ it("gives each fixture login the user of its install's image", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('has a fixture machine for an existing system, a changed disk and no server', () => {
+  const fixture = (name: string) => {
+    const found = toMachineDetail(fixtureMachines.list().find((m) => m.metadata.name === name) as RawMachine);
+    return { kind: osView(found, fixtureInstalls.list().map(toInstall)).state.kind, existing: isExistingSystem(found), offered: canInstall(found) };
+  };
+  expect(fixture('os-existing-system')).toEqual({ kind: 'none', existing: true, offered: false });
+  expect(fixture('os-disk-changed')).toEqual({ kind: 'disk-changed', existing: false, offered: true });
+  expect(fixture('os-taken-back')).toEqual({ kind: 'no-server', existing: false, offered: false });
 });
