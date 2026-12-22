@@ -81,6 +81,7 @@ export const PAGES: CapturePage[] = [
   { name: 'install-clear', path: record('Device', 'example-srv-a01-01'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, '[data-testid="fleet-plugin-install-clear"]:enabled'], viewports: ['desktop-light'] },
   { name: 'install-never-wiped', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'install-ports', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY, 'role=combobox[name="Network port"]'], viewports: ['desktop-light'] },
+  { name: 'install-add-port', path: record('Device', 'example-srv-a01-05'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, INSTALL_READY, 'role=button[name="Add EthernetInterface1 to the record"]', '[data-testid="fleet-plugin-record-port-send"]:enabled'], viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'install-no-hardware', path: record('Device', 'example-srv-a02-03'), ready: INSTALL_EDIT, click: [INSTALL_EDIT, '[data-testid="fleet-plugin-install-hardware"] >> nth=0'], viewports: ['desktop-light'] },
   { name: 'install-row-set', path: record('Device', 'example-srv-a01-01'), ready: INSTALL_EDIT, element: '[data-testid="fleet-plugin-server-lifecycle"]', viewports: ['desktop-light', 'desktop-dark', 'phone'] },
   { name: 'install-row-empty', path: record('Device', 'example-srv-a01-02'), ready: INSTALL_EDIT, element: '[data-testid="fleet-plugin-server-lifecycle"]', viewports: ['desktop-light'] },

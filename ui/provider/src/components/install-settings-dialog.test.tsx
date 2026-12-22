@@ -15,7 +15,7 @@ const allocation = (over: object = {}, phase = 'Active') => ({
   status: { phase },
 });
 
-interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean }
+interface Api { target?: typeof TARGET; adopted?: boolean; device?: object | null; custody?: object; custodyStatus?: number; allocations?: object[]; patchStatus?: number; planned?: boolean; others?: object[]; devicePatch?: number }
 
 function stub(api: Api = {}) {
   let version = 7;
@@ -26,6 +26,13 @@ function stub(api: Api = {}) {
       metadata: { name: 'srv-1-install', namespace: 'default', resourceVersion: String(version) },
       spec: { deviceClaimRef: { name: 'srv-1-install' }, ...(!api.planned && { deviceRef: { name: 'srv-1' } }), allocationPolicy: 'Enabled', cleaningPolicyRef: { name: 'p' }, reclaimPolicy: 'Retain', ...(api.target && { httpsInstall: api.target }), ...(api.adopted && { adoption: { hardware: {} } }) },
     });
+    if (url.includes('selfsubjectaccessreviews')) return answer({ status: { allowed: true } });
+    if (url.includes('/devices/') && init.method === 'PATCH') {
+      const record = api.device as { metadata: object; spec: object };
+      const [, , { value }] = JSON.parse(String(init.body));
+      return answer({ ...record, metadata: { ...record.metadata, resourceVersion: '4' }, spec: { ...record.spec, interfaces: value } }, api.devicePatch);
+    }
+    if (/\/devices(\?|$)/.test(url)) return answer({ items: api.others ?? [] });
     if (url.includes('/devices/')) return api.device === null ? answer({}, 403) : answer({
       metadata: { name: 'srv-1', namespace: 'default', uid: 'uid-1' },
       spec: { identity: {}, interfaces: [{ name: 'eth0', macAddress: '00:00:5e:00:53:01' }, { name: 'eth1', macAddress: '00:00:5e:00:53:02' }] },
@@ -178,5 +185,67 @@ describe('Install settings', () => {
     await show({ planned: true });
     expect(screen.getByTestId('fleet-plugin-install-blocked')).toHaveTextContent(I.noDevice);
     expect(within(form()).queryByRole('combobox')).toBeNull();
+  });
+
+  describe('Add to record, on a server whose record has no ports', () => {
+    const MAC = '00:00:5e:00:53:07';
+    const bare = (labels = {}) => ({
+      metadata: { name: 'srv-1', namespace: 'default', uid: 'uid-1', resourceVersion: '3', labels },
+      spec: { identity: {}, bmc: { endpoint: 'https://192.0.2.30:443' } },
+      status: {
+        conditions: [{ type: 'IdentityMatched', status: 'True' }],
+        discovery: { inventory: { endpoint: 'https://192.0.2.30:443', systems: [{ id: 's', storage: { drives: [drive('SYNTH-D1')] }, networkInterfaces: [{ id: 'NIC.1', macAddress: MAC }] }] } },
+      },
+    });
+    const add = async () => {
+      const button = await screen.findByRole('button', { name: I.addPort.actionFor('NIC.1') });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.getByTestId('fleet-plugin-record-port')).toHaveAttribute('aria-busy', 'false'));
+    };
+    const confirm = () => screen.getByTestId('fleet-plugin-record-port-send');
+
+    it('shows what it writes, writes on the confirm, and then saves settings with that port', async () => {
+      const { patches } = await show({ device: bare() });
+      expect(save()).toBeDisabled();
+      await chooseValue(within(form()).getByRole('combobox', { name: I.disk }), 'SYNTH-D1');
+      await add();
+      expect(screen.getByTestId('fleet-plugin-record-port')).toHaveTextContent('NIC.1');
+      expect(screen.getByTestId('fleet-plugin-record-port')).toHaveTextContent(MAC);
+      expect(screen.queryByTestId('fleet-plugin-record-port-netbox')).toBeNull();
+      expect(patches()).toHaveLength(0);
+      fireEvent.click(confirm());
+      expect(await screen.findByTestId('fleet-plugin-install-port-added')).toHaveTextContent(I.addPort.added('NIC.1'));
+      expect(patches()[0].body[2]).toEqual({ op: 'add', path: '/spec/interfaces', value: [{ name: 'NIC.1', macAddress: MAC }] });
+      expect(screen.queryByTestId('fleet-plugin-install-unrecorded')).toBeNull();
+      // The disk chosen before is kept, and the new port is chosen.
+      expect(save()).toBeEnabled();
+      fireEvent.click(save());
+      await waitFor(() => expect(patches()).toHaveLength(2));
+      expect(patches()[1].body.spec).toEqual({ httpsInstall: { bootInterface: 'NIC.1', targetDiskSerial: 'SYNTH-D1' } });
+    });
+
+    it('warns about NetBox only on an imported server', async () => {
+      await show({ device: bare({ 'netbox.miloapis.com/source': 'example' }) });
+      await add();
+      expect(screen.getByTestId('fleet-plugin-record-port-netbox')).toHaveTextContent(I.addPort.netbox);
+    });
+
+    it('offers no confirm when another server has the MAC address', async () => {
+      const { patches } = await show({ device: bare(), others: [{ metadata: { name: 'srv-2', namespace: 'default', uid: 'uid-2' }, spec: { identity: {}, interfaces: [{ name: 'x', macAddress: MAC }] } }] });
+      await add();
+      expect(screen.getByTestId('fleet-plugin-record-port-problem')).toHaveTextContent(I.addPort.taken('srv-2'));
+      expect(confirm()).toBeDisabled();
+      expect(patches()).toHaveLength(0);
+    });
+
+    it('says when the answer never came, and does not send twice', async () => {
+      const { patches } = await show({ device: bare(), devicePatch: 503 });
+      await add();
+      fireEvent.click(confirm());
+      expect(await screen.findByTestId('fleet-plugin-record-port-problem')).toHaveTextContent(I.addPort.outcome.unknown);
+      expect(confirm()).toBeDisabled();
+      expect(patches()).toHaveLength(1);
+    });
   });
 });

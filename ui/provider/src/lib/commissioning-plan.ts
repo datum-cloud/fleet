@@ -21,7 +21,8 @@ const NEEDS_PLAN = new Set(['no-plan', 'plan-ambiguous', 'method-removed']);
 /** The CRD's limit on supersedes. */
 const MAX_SUPERSEDES = 16;
 /** The importer's labels, which name one record only together. */
-const IMPORT_LABELS = ['netbox.miloapis.com/source', 'netbox.miloapis.com/type', 'netbox.miloapis.com/id'];
+export const LABEL_IMPORT_SOURCE = 'netbox.miloapis.com/source';
+const IMPORT_LABELS = [LABEL_IMPORT_SOURCE, 'netbox.miloapis.com/type', 'netbox.miloapis.com/id'];
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 // ---- Which server the plan is for ----

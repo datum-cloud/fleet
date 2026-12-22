@@ -1158,8 +1158,28 @@ allocation-only. **Install settings** sets, changes or clears both
   reason. When one drive keeps the whole server from being wiped, the dialog
   says so.
 - **Ports** are the interfaces on the Device record, with their MAC addresses,
-  because the allocator looks the boot port up there by name. A port only the
-  BMC reports is listed, disabled, until it is on the record.
+  because the allocator looks the boot port up there by name.
+- **Add to record.** A port only the BMC reports is listed below, with a button
+  that copies its name and MAC address onto the Device's `spec.interfaces`
+  (`lib/record-port.ts`, `components/record-port.tsx`). A confirm step shows
+  both first. It changes the record and never the server.
+  - **The name** is the BMC's. The allocator and the HTTPS install accept any
+    name that install settings also use. Only a qualification plan without a
+    burn-in method needs a port named `primary`.
+  - **When it is refused.** The BMC is not confirmed as this server's, the
+    record is full or managed by GitOps, the name is taken, or another port or
+    Device has the MAC address. Admission compares ports within one Device
+    only, so the page reads every Device before the confirm and again before
+    the write. Two people adding one MAC address to two Devices at the same
+    moment can still both succeed. A retired Device does not count.
+  - **The write** is one JSON patch that tests the UID and `resourceVersion`
+    read. It needs `patch` on Devices, which the inventory editor and manager
+    roles have.
+  - **The NetBox importer** writes the same list, only for ports whose MAC
+    address NetBox records. It applies without force and the list merges by
+    name, so it keeps this entry. If NetBox later records the MAC address under
+    another name, or the name with another MAC address, the importer's updates
+    to that Device are refused until one entry is removed.
 - **What the UI cannot check.** Whether the cleaning policy has a method for
   each drive. Admission checks neither value against the hardware, so a setting
   that is wrong for another reason fails when the server is assigned.

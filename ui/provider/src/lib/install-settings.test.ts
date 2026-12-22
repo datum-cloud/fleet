@@ -36,14 +36,13 @@ describe('install disks', () => {
 });
 
 describe('network ports', () => {
-  it('offers recorded ports by name, and lists ports only the BMC reports as not recorded', () => {
-    const { recorded, unrecorded } = portChoices(device([], [{ name: 'primary', macAddress: '00-00-5E-00-53-01' }], [{ id: 'nic1', macAddress: '00:00:5e:00:53:01', linkStatus: 'LinkDown' }, { id: 'nic2', macAddress: '00:00:5e:00:53:02' }]));
+  it('offers the ports on the record by name', () => {
+    const recorded = portChoices(device([], [{ name: 'primary', macAddress: '00-00-5E-00-53-01' }], [{ id: 'nic1', macAddress: '00:00:5e:00:53:01', linkStatus: 'LinkDown' }, { id: 'nic2', macAddress: '00:00:5e:00:53:02' }]));
     expect(recorded).toEqual([{ value: 'primary', label: `primary · 00:00:5e:00:53:01 · ${I.noLink}` }]);
-    expect(unrecorded).toEqual([{ value: 'unrecorded:1', label: 'nic2 · 00:00:5e:00:53:02', problem: I.portUnrecordedHint }]);
   });
 
   it('says why the allocator would refuse a port', () => {
-    const { recorded } = portChoices(device([], [
+    const recorded = portChoices(device([], [
       { name: 'a' }, { name: 'b', macAddress: 'nonsense' }, { name: 'c', macAddress: '01:00:5e:00:53:01' }, { name: 'd', macAddress: '00:00:00:00:00:00' },
       { name: 'e', macAddress: '00:00:5e:00:53:05' }, { name: 'f', macAddress: '00-00-5E-00-53-05' },
       { name: 'g', macAddress: '00:00:5e:00:53:07' }, { name: 'g', macAddress: '00:00:5e:00:53:08' }, { name: 'h', macAddress: '00:00:5e:00:53:09' },

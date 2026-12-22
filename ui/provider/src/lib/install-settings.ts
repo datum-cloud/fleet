@@ -10,6 +10,7 @@ import type { Device, DeviceCustody, HTTPSInstallTarget, ObservedDrive } from '.
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { METAL_API, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, ApiError, proxyFetch } from './api';
 import { hostNics } from './device-discovery';
+import { canonicalMac, unusableMac } from './mac-address';
 import type { MachineCapacity } from '../types';
 import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
 
@@ -75,25 +76,19 @@ export function serverDiskProblem(device: Device): string | undefined {
   return undefined;
 }
 
-/** httpsboot.CanonicalMAC: lower case with colons; undefined when it is not a MAC address. */
-function canonicalMac(value: string): string | undefined {
-  const mac = value.toLowerCase().replaceAll('-', ':');
-  return /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) ? mac : undefined;
-}
-
 /**
  * The ports to choose from. The allocator reads the MAC address from the
- * Device record's interfaces, by name, so only those can be chosen. Ports the
- * BMC reports and the record does not have come second, in `unrecorded`.
+ * Device record's interfaces, by name, so only those can be chosen. A port
+ * only the BMC reports has to be added first (lib/record-port.ts).
  */
-export function portChoices(device: Device): { recorded: Choice[]; unrecorded: Choice[] } {
+export function portChoices(device: Device): Choice[] {
   const ports = device.spec.interfaces ?? [];
   const nics = hostNics(device);
   const macs = ports.map((port) => port.macAddress && canonicalMac(port.macAddress));
-  const recorded = ports.map((port, index): Choice => {
+  return ports.map((port, index): Choice => {
     const mac = macs[index];
     const problem = !port.macAddress ? I.portIssue.noMac
-      : !mac || mac === '00:00:00:00:00:00' || parseInt(mac.slice(0, 2), 16) & 1 ? I.portIssue.badMac
+      : !mac || unusableMac(mac) ? I.portIssue.badMac
         : ports.filter((other) => other.name === port.name).length > 1 ? I.portIssue.duplicateName
           : macs.filter((other) => other === mac).length > 1 ? I.portIssue.duplicateMac
             : [...port.name].length > 63 ? I.portIssue.longName : undefined;
@@ -104,11 +99,6 @@ export function portChoices(device: Device): { recorded: Choice[]; unrecorded: C
       ...(problem && { problem }),
     };
   });
-  const unrecorded = nics.flatMap((nic, index): Choice[] => {
-    const mac = nic.macAddress && canonicalMac(nic.macAddress);
-    return !mac || macs.includes(mac) ? [] : [{ value: `unrecorded:${index}`, label: `${nic.id} · ${mac}`, problem: I.portUnrecordedHint }];
-  });
-  return { recorded, unrecorded };
 }
 
 const usable = (choices: Choice[], value: string) => choices.some((choice) => !choice.problem && choice.value === value);
@@ -116,7 +106,7 @@ const usable = (choices: Choice[], value: string) => choices.some((choice) => !c
 /** Why an install with these settings would fail on the hardware as last read, or undefined. Unread storage is not a failure. */
 export function targetProblem(target: HTTPSInstallTarget, device: Device): string | undefined {
   if (observedDrives(device) && !usable(diskChoices(device), target.targetDiskSerial)) return I.diskGone(target.targetDiskSerial);
-  if (!usable(portChoices(device).recorded, target.bootInterface)) return I.portGone(target.bootInterface);
+  if (!usable(portChoices(device), target.bootInterface)) return I.portGone(target.bootInterface);
   return serverDiskProblem(device);
 }
 

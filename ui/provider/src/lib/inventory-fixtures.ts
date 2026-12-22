@@ -598,3 +598,12 @@ export function fixtureInventory(scenario: string | null | undefined = 'default'
   const inventory = toInventory(denied.has('DeviceClaim') ? [] : claims, denied.has('Device') ? [] : devices, inventoryFixture.physical.filter(record => !denied.has(record.kind)));
   return denied.size ? { ...inventory, issues } : inventory;
 }
+
+/** Adds a port to a fixture Device's record, as Add to record does. */
+export function addFixturePort(name: string, port: { name: string; macAddress: string }): Device {
+  const index = inventoryFixture.devices.findIndex(item => item.metadata.name === name);
+  const device = inventoryFixture.devices[index];
+  const saved = { ...device, spec: { ...device.spec, interfaces: [...(device.spec.interfaces ?? []), port] } };
+  inventoryFixture.devices[index] = saved;
+  return saved;
+}

@@ -1,7 +1,8 @@
 // Install settings: the disk and network port a customer's operating system
 // install uses on this server (spec.httpsInstall on its sale record). Staff
 // choose from the drives Fleet observed and the ports on the device record,
-// or clear both. The sale record, the Device and who holds it are read again
+// or clear both. A port only the BMC reports can be added to the device record
+// first (record-port.tsx). The sale record, the Device and who holds it are read again
 // when the dialog opens, and the write is guarded by the version read.
 
 import { CHANGED } from './reserve-capacity-dialog';
@@ -9,6 +10,10 @@ import { FieldSelect, type FieldOption } from './field-select';
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID } from '../lib/api';
 import { fetchCustody } from '../lib/device-power';
+import { PERMISSION_QUERY_KEY } from '../lib/inventory-management';
+import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
+import { useInventoryRead } from '../lib/inventory-read';
+import { recordPortPermission, unrecordedPorts, type UnrecordedPort } from '../lib/record-port';
 import { readFailure, writeFailure } from '../lib/failure';
 import { diskChoices, fetchInstallDevice, observedDrives, portChoices, serverDiskProblem, useWriteInstallSettings, wipeRisk, type Choice, type WipeRisk } from '../lib/install-settings';
 import { useMachineAllocations } from '../lib/machines';
@@ -20,8 +25,10 @@ import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
 import { Dialog } from '@datum-cloud/datum-ui/dialog';
 import { Label } from '@datum-cloud/datum-ui/label';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { useQuery } from '@tanstack/react-query';
+import type { Device } from '../../../shared/fleet-api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
+import { RecordPort } from './record-port';
 import './capacity.css';
 
 /** The server whose settings change: its sale record and the name the page shows. */
@@ -46,17 +53,25 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
   const [clearing, setClearing] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [changed, setChanged] = useState(false);
+  /** The port being added, with the record as it was read when staff chose it. */
+  const [adding, setAdding] = useState<{ port: UnrecordedPort; device: Device }>();
+  const [added, setAdded] = useState<string>();
+  const [addBusy, setAddBusy] = useState(false);
+  const client = useQueryClient();
 
   const current = record?.installTarget;
   const bound = record && withBinding(record, allocations.isError ? undefined : allocations.data);
   const projectLabel = useProjectLabels([bound?.machineProject]);
   const project = bound?.machineProject ? projectLabel(bound.machineProject) : bound?.machineNamespace ?? '';
   const disks = device ? diskChoices(device) : [];
-  const ports = device ? portChoices(device) : { recorded: [], unrecorded: [] };
+  const ports = device ? portChoices(device) : [];
+  const unrecorded = device ? unrecordedPorts(device) : [];
+  const mayRecord = useQuery({ queryKey: [...PERMISSION_QUERY_KEY, 'Device', INVENTORY_NAMESPACE, 'patch', 'port'], queryFn: useInventoryRead(() => recordPortPermission()), enabled: open && !!unrecorded.length, retry: false, gcTime: 600_000, staleTime: 600_000 });
+  const recordDenied = mayRecord.isError ? I.addPort.permissionUnknown : mayRecord.data === undefined ? I.addPort.checking : mayRecord.data ? undefined : I.addPort.denied;
   // The current values stay chosen only while the allocator would still accept them.
   const offered = (choices: Choice[], value?: string) => (choices.some((choice) => !choice.problem && choice.value === value) ? value! : '');
   const chosenDisk = disk ?? offered(disks, current?.targetDiskSerial);
-  const chosenPort = port ?? offered(ports.recorded, current?.bootInterface);
+  const chosenPort = port ?? offered(ports, current?.bootInterface);
 
   const reading = open && (live.isPending || (!!record?.device && hardware.isPending) || (!!device && custody.isPending) || allocations.isPending);
   const blocked = live.error ? readFailure(live.error).reason
@@ -66,9 +81,9 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
   const unread = hardware.error ? readFailure(hardware.error).reason : undefined;
   const missing = device && !clearing ? [
     !observedDrives(device)?.length && I.noDisks,
-    !ports.recorded.length && I.noPorts,
+    !ports.length && I.noPorts,
     current && disk === undefined && !!disks.length && !chosenDisk && I.diskGone(current.targetDiskSerial),
-    current && port === undefined && !!ports.recorded.length && !chosenPort && I.portGone(current.bootInterface),
+    current && port === undefined && !!ports.length && !chosenPort && I.portGone(current.bootInterface),
     serverDiskProblem(device),
   ].filter((line): line is string => !!line) : [];
   const risk = !clearing && !reading && device && bound ? wipeRisk(bound, custody.isError ? undefined : custody.data) : undefined;
@@ -79,7 +94,7 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
 
   const close = () => {
     write.reset();
-    setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false); setChanged(false);
+    setDisk(undefined); setPort(undefined); setClearing(false); setConfirmed(false); setChanged(false); setAdding(undefined); setAdded(undefined);
     onClose();
   };
   const save = async () => {
@@ -101,8 +116,16 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
 
   const choosing = !blocked && !clearing && !unread;
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && !write.isPending && close()}>
+    <Dialog open={open} onOpenChange={(next) => !next && !write.isPending && !addBusy && close()}>
       <Dialog.Content className="fleet-dialog w-full focus:ring-0 focus:outline-none sm:max-w-lg">
+        {adding ? (
+          <RecordPort label={server?.label ?? ''} device={adding.device} port={adding.port} busy={addBusy} setBusy={setAddBusy}
+            onBack={() => { setAdding(undefined); void hardware.refetch(); }}
+            onAdded={(saved) => {
+              client.setQueryData([PLUGIN_ID, 'install-device', record?.namespace, record?.device], saved);
+              setPort(adding.port.name); setAdded(adding.port.name); setAdding(undefined);
+            }} />
+        ) : <>
         <Dialog.Header title={I.title(server?.label ?? '')} className="border-b" />
         <Dialog.Body className="space-y-0">
           <div className="space-y-4 px-5" data-testid="fleet-plugin-install-settings">
@@ -124,8 +147,25 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
               </Label>
               <Label className="flex flex-col items-stretch gap-1">
                 {I.port}
-                <FieldSelect required value={chosenPort} onValueChange={setPort} placeholder={reading ? I.reading : I.choosePort} disabled={reading || !(ports.recorded.length + ports.unrecorded.length)} options={ports.recorded.map(option)} groups={[{ label: I.portsUnrecorded, options: ports.unrecorded.map(option) }]} />
+                <FieldSelect required value={chosenPort} onValueChange={setPort} placeholder={reading ? I.reading : I.choosePort} disabled={reading || !ports.length} options={ports.map(option)} />
               </Label>
+              {added && <Text as="p" size="sm" role="status" data-testid="fleet-plugin-install-port-added">{I.addPort.added(added)}</Text>}
+              {!!unrecorded.length && (
+                <div className="space-y-1" data-testid="fleet-plugin-install-unrecorded">
+                  <Text as="p" size="xs" textColor="muted">{I.portsUnrecorded}</Text>
+                  <ul className="space-y-1">
+                    {unrecorded.map((item, index) => {
+                      const why = item.problem ?? recordDenied;
+                      return (
+                        <li key={`${item.name}-${index}`} className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="min-w-0"><Text as="span" size="sm" className="break-all">{item.name} · {item.mac}</Text>{why && <Text as="span" size="xs" textColor="muted" className="block">{why}</Text>}</span>
+                          <Button type="secondary" theme="outline" size="small" htmlType="button" aria-label={I.addPort.actionFor(item.name)} disabled={!!why || reading || write.isPending} onClick={() => { setAdded(undefined); setAdding({ port: item, device: device! }); }}>{I.addPort.action}</Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
             </>}
             {!blocked && missing.map((line) => <Alert key={line} variant="warning" data-testid="fleet-plugin-install-hardware"><AlertDescription>{line}</AlertDescription></Alert>)}
             {choosing && risk && (
@@ -151,6 +191,7 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
             {reading ? I.reading : write.isPending ? I.saving : clearing ? I.clear : I.save}
           </Button>
         </Dialog.Footer>
+        </>}
       </Dialog.Content>
     </Dialog>
   );
