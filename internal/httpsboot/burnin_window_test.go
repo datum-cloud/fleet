@@ -1086,3 +1086,22 @@ func TestEvidenceClientOpensAndReadsABurnInWindow(t *testing.T) {
 		t.Fatalf("an endpoint without windows: %v", err)
 	}
 }
+
+// TestTheEndpointNamesItsBurnInImage reads the digest a plan pins from the
+// evidence listener, and "" from an endpoint with no burn-in image.
+func TestTheEndpointNamesItsBurnInImage(t *testing.T) {
+	ca := newAuthority(t)
+	leaf := ca.leaf(t, "127.0.0.1", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	with := newBurnInFixture(t)
+	without := newInstallFixture(t)
+	for name, test := range map[string]struct {
+		fixture *installFixture
+		want    string
+	}{"a burn-in image": {with.installFixture, with.image}, "no burn-in image": {without, ""}} {
+		_, evidence := tlsBootService(t, test.fixture.server, leaf)
+		client := evidenceClient(t, test.fixture, evidence.URL, ca.pem, tokenFile(t))
+		if got, err := client.BurnInDigest(context.Background()); err != nil || got != test.want {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, test.want)
+		}
+	}
+}

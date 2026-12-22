@@ -133,7 +133,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	// The capacity projector's identity also writes the server summaries:
 	// one writer of derived status, reading what it already reads plus the
 	// allocations that name each server.
-	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Customers: customers}
+	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Customers: customers, BurnInDigest: sites.BurnInDigest}
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector, ServerStatus: summaries,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}

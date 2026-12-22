@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -115,12 +116,50 @@ type Projector struct {
 	// Customers is nil when the manager serves a fixed set of projects, which
 	// says nothing about the others.
 	Customers Customers
+	// BurnInDigest asks the site serving a Device for the digest of the
+	// burn-in image it serves. Nil reports none.
+	BurnInDigest func(ctx context.Context, device *inventory.Device) (string, error)
 	// DiscoveryMaxAge defaults to the coordinator's default.
 	DiscoveryMaxAge time.Duration
 	Now             func() time.Time
 
 	departures departures
+	burnIns    map[types.UID]burnInRead
 }
+
+// burnInRead is what a Device's site last said about its burn-in image.
+type burnInRead struct {
+	digest string
+	at     time.Time
+}
+
+// burnInDigest asks the Device's site at most once in burnInKept, because a
+// pass runs every second. Not knowing the digest costs one field of a summary,
+// so a failed read fails nothing: it keeps the last answer. A plan that pins
+// an outdated digest runs that older image while the endpoint still holds it,
+// and is refused before the server is touched once it does not. One pass at a
+// time uses it.
+func (p *Projector) burnInDigest(ctx context.Context, device *inventory.Device) string {
+	if p.BurnInDigest == nil {
+		return ""
+	}
+	last, known := p.burnIns[device.UID]
+	if known && p.now().Sub(last.at) < burnInKept {
+		return last.digest
+	}
+	if digest, err := p.BurnInDigest(ctx, device); err == nil {
+		last.digest = digest
+	}
+	last.at = p.now()
+	if p.burnIns == nil {
+		p.burnIns = map[types.UID]burnInRead{}
+	}
+	p.burnIns[device.UID] = last
+	return last.digest
+}
+
+// burnInKept is how long a site's answer about its burn-in image counts.
+const burnInKept = time.Minute
 
 // customersKept is how long the last good reads of the customers count while
 // no new one succeeds.
@@ -270,6 +309,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 				return nil, fmt.Errorf("read the holder of %s: %w", in.Name, err)
 			}
 			in.Duplicate = duplicate(in.Device, devices.Items)
+			in.BurnInImageDigest = p.burnInDigest(ctx, in.Device)
 		}
 		out = append(out, *in)
 	}

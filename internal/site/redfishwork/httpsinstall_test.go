@@ -208,6 +208,16 @@ func (e *fakeEndpoint) fetchLoader(uri string, from netip.Addr) bool {
 	return false
 }
 
+// BurnInDigest answers with the fake's burn-in image.
+func (e *fakeEndpoint) BurnInDigest(context.Context) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unreachable {
+		return "", errors.New("unreachable")
+	}
+	return e.burnIn, nil
+}
+
 // HoldsLoader answers for the loaders the fake holds: loader, and
 // earlierLoaders for the generations before it. otherLoaderReads tries are
 // first answered by a process that holds neither.

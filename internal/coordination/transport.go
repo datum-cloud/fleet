@@ -27,6 +27,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -105,6 +106,10 @@ type Observation struct {
 	// handoff. Nil, or a site that never says, means it cannot wipe the
 	// Device when it is released.
 	ReleaseWipe *custody.WipeCapability `json:"releaseWipe,omitempty"`
+	// BurnInImageDigest is, on a report handoff, the "sha256:<hex>" digest a
+	// plan pins to run the burn-in image the site's boot endpoint serves.
+	// Empty means the site runs no burn-in or does not say.
+	BurnInImageDigest string `json:"burnInImageDigest,omitempty"`
 }
 
 // RelayDeclaration is where a management session's client reaches the
@@ -439,6 +444,21 @@ func (h *Hub) ReleaseWipe(ctx context.Context, device string) (custody.WipeCapab
 		return custody.WipeCapability{}, nil
 	}
 	return observation.ReleaseWipe.Clone(), nil
+}
+
+// BurnInDigest reads, from the Device's report handoff, the digest of the
+// burn-in image the site serves. A missing or foreign report, or one with no
+// valid digest, reports "".
+func (h *Hub) BurnInDigest(ctx context.Context, device string) (string, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return "", err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || !httpsboot.ValidDigest(observation.BurnInImageDigest) {
+		return "", nil
+	}
+	return observation.BurnInImageDigest, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

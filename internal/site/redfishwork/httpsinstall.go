@@ -35,6 +35,9 @@ const olderEndpoint = "the boot endpoint runs an older build than this site: it 
 type InstallEndpoint interface {
 	httpsboot.WindowAPI
 	HoldsLoader(ctx context.Context, digest string) error
+	// BurnInDigest is the digest of the endpoint's own burn-in image, or ""
+	// when it has none or cannot say.
+	BurnInDigest(ctx context.Context) (string, error)
 }
 
 // HTTPSInstall is the physical DeviceInstallation worker of a hardware site. It
@@ -1698,6 +1701,14 @@ func (p patientEndpoint) CloseOwnedWindow(ctx context.Context, key string, owner
 // next try reaches one that does.
 func (p patientEndpoint) HoldsLoader(ctx context.Context, digest string) error {
 	return p.k.whileUnavailable(ctx, func() error { return p.k.Endpoint.HoldsLoader(ctx, digest) })
+}
+
+func (p patientEndpoint) BurnInDigest(ctx context.Context) (digest string, err error) {
+	err = p.k.whileUnavailable(ctx, func() error {
+		digest, err = p.k.Endpoint.BurnInDigest(ctx)
+		return err
+	})
+	return digest, err
 }
 
 // whileUnavailable calls the endpoint until it answers something other than

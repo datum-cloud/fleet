@@ -39,6 +39,15 @@ type HTTPSBurnIn struct {
 	WindowLookup time.Duration
 }
 
+// ImageDigest is the digest a plan pins to run the burn-in image the site's
+// boot endpoint serves now. It is "" at a site that runs no burn-in.
+func (b HTTPSBurnIn) ImageDigest(ctx context.Context) (string, error) {
+	if b.Boot == nil || b.Boot.Refuse != "" {
+		return "", nil
+	}
+	return b.Boot.Endpoint.BurnInDigest(ctx)
+}
+
 var (
 	_ site.Kind         = HTTPSBurnIn{}
 	_ site.InputChecker = HTTPSBurnIn{}

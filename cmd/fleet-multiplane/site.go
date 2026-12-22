@@ -245,6 +245,16 @@ type siteOptions struct {
 	relay sessionwork.RelayConfig
 }
 
+// burnInDigest asks the boot endpoint which burn-in image it serves. It is nil
+// at a site whose commissionings boot no HTTPS burn-in.
+func burnInDigest(runner *site.Runner) func(context.Context) (string, error) {
+	burnIn, ok := runner.Kinds["DeviceCommissioning"].(redfishwork.HTTPSBurnIn)
+	if !ok {
+		return nil
+	}
+	return burnIn.ImageDigest
+}
+
 // siteStopGrace is how long the manager waits, once it stops, for workers
 // it cancelled: a cancelled burn-in undoes its run before it returns.
 const siteStopGrace = 150 * time.Second
@@ -318,7 +328,8 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		Relay: func() (string, error) { return relayEndpoint, nil },
 		// The manager binds and offers no server whose release this site
 		// could not wipe.
-		ReleaseWipe: runner.ReleaseWipe,
+		ReleaseWipe:  runner.ReleaseWipe,
+		BurnInDigest: burnInDigest(runner),
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
