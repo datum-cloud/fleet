@@ -11,7 +11,7 @@ import { PERMISSION_QUERY_KEY } from '../lib/inventory-management';
 import { useInventoryRead } from '../lib/inventory-read';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationReadyContext, InventoryOperationInvalidated, InventoryOperationScope } from '../lib/inventory-operation';
 import { InventoryReferenceReadError } from '../lib/inventory-read-access';
-import { canEditModelHardware, modelHardware, modelHardwareFields, modelHardwarePermission, saveModelHardware, type ModelHardwareFields } from '../lib/model-hardware';
+import { modelHardware, modelHardwareBlock, modelHardwareFields, modelHardwarePermission, saveModelHardware, type ModelHardwareFields } from '../lib/model-hardware';
 import { confirmInventoryDismissal, InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 
 /** Sets a hardware model's declared family, CPU sockets and GPUs. It writes spec.hardware only. */
@@ -31,7 +31,8 @@ export function ModelHardwareEdit({ model, issues }: { model: PhysicalRecord; is
   const [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState('');
   const namespace = model.metadata.namespace ?? '';
-  const editable = canEditModelHardware(model);
+  const block = modelHardwareBlock(model);
+  const editable = !block;
   const read = useInventoryRead(() => modelHardwarePermission(namespace));
   const permission = useQuery({ queryKey: [...PERMISSION_QUERY_KEY, 'DeviceType', namespace, 'patch'], queryFn: read, enabled: editable && !!namespace, retry: false, gcTime: 600_000, staleTime: 600_000 });
   const permitted = editable && permission.data === true && !permission.error && !issues?.DeviceType;
@@ -69,12 +70,12 @@ export function ModelHardwareEdit({ model, issues }: { model: PhysicalRecord; is
     if (!confirmInventoryDismissal(dirty, pending, uncertain)) return;
     scope.current.invalidate(); setBaseline(undefined); setOpen(false); setFields(modelHardwareFields());
   }
-  const reason = !editable ? 'Managed elsewhere — not editable here' : !ready || permission.isFetching ? 'Checking access…' : !permitted ? 'Needs inventory management access' : needsRefresh ? 'Refresh to retry' : '';
+  const reason = block ? block : !ready || permission.isFetching ? 'Checking access…' : !permitted ? 'Needs inventory management access' : needsRefresh ? 'Refresh to retry' : '';
   const hint = reason ? { id: hintID, text: reason } : undefined;
   const status = <p role="status" className="inventory-management-status">{message || (open && blocked ? 'Close and reopen to continue.' : '')}</p>;
   return <section className="inventory-management" aria-label="Declared hardware">
     {open && <InventoryDraftGuard dirty={dirty} pending={pending} uncertain={uncertain} />}
-    <InventoryFormSurface open={open && permitted} title="Declared hardware" status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!allowed || needsRefresh} aria-describedby={hint?.id} title="Staff-declared; display only, never used for allocation or matching" onClick={() => {
+    <InventoryFormSurface open={open && permitted} title="Declared hardware" status={status} hint={hint} onDismiss={dismiss} trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!allowed || needsRefresh} aria-describedby={hint?.id} onClick={() => {
       if (!allowed) return;
       scope.current = new InventoryOperationScope();
       const next = modelHardwareFields(modelHardware(model));

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
-import { canEditModelHardware, modelHardwareFields, modelHardwarePayload, modelHardwareSummary, saveModelHardware, type ModelHardware } from './model-hardware';
+import { modelHardwareBlock, modelHardwareFields, modelHardwarePayload, modelHardwareSummary, saveModelHardware, type ModelHardware } from './model-hardware';
 import { INVENTORY_FIELD_MANAGER } from './inventory-management';
 import { InventoryOperationScope } from './inventory-operation';
 
@@ -32,27 +32,48 @@ describe('modelHardwarePayload', () => {
     expect(modelHardwarePayload(modelHardwareFields())).toBeUndefined();
     expect(modelHardwarePayload({ family: '  ', cpuSockets: '', gpuCount: '', gpuModel: '' })).toBeUndefined();
   });
+  it('counts characters, not UTF-16 units', () => {
+    expect(modelHardwarePayload({ ...modelHardwareFields(), family: '🖥'.repeat(32) })?.family).toBe('🖥'.repeat(32));
+    expect(modelHardwarePayload({ ...modelHardwareFields(), gpuCount: '1', gpuModel: 'é'.repeat(63) })?.gpus?.model).toHaveLength(63);
+  });
   it.each([
     [{ cpuSockets: '9' }, /CPU sockets/], [{ cpuSockets: '1.5' }, /CPU sockets/], [{ cpuSockets: '0' }, /CPU sockets/],
     [{ gpuCount: '65' }, /GPU count/], [{ gpuModel: 'B200' }, /needs a GPU count/],
-    [{ family: 'x'.repeat(33) }, /Family/], [{ gpuCount: '1', gpuModel: 'x'.repeat(64) }, /GPU model/],
+    [{ family: 'x'.repeat(33) }, /Family/], [{ family: '🖥'.repeat(33) }, /Family/], [{ gpuCount: '1', gpuModel: 'x'.repeat(64) }, /GPU model/],
   ])('rejects %o', (change, message) => {
     expect(() => modelHardwarePayload({ ...modelHardwareFields(), ...change })).toThrow(message);
   });
 });
 
-describe('canEditModelHardware', () => {
+describe('modelHardwareBlock', () => {
+  const spec = (fields: Record<string, unknown>) => ({ 'f:spec': fields });
   it('allows a current inventory model nobody else declares hardware on', () => {
-    expect(canEditModelHardware(model(undefined, 8, { managedFields: [{ manager: 'kubectl' }] }))).toBe(true);
+    expect(modelHardwareBlock(model(undefined, 8))).toBeUndefined();
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: [{ manager: 'kubectl', fieldsV1: spec({ 'f:model': {} }) }] }))).toBeUndefined();
   });
-  it('refuses GitOps-managed models, other namespaces, and hardware another writer owns', () => {
-    expect(canEditModelHardware(model(undefined, 8, { labels: { 'kustomize.toolkit.fluxcd.io/name': 'x' } }))).toBe(false);
-    expect(canEditModelHardware(model(undefined, 8, { namespace: 'other' }))).toBe(false);
-    expect(canEditModelHardware(model(undefined, 8, { deletionTimestamp: '2026-01-01T00:00:00Z' }))).toBe(false);
-    const owned = [{ manager: 'importer', fieldsV1: { 'f:spec': { 'f:hardware': {} } } }] as never;
-    expect(canEditModelHardware(model(undefined, 8, { managedFields: owned }))).toBe(false);
-    const ours = [{ manager: INVENTORY_FIELD_MANAGER, fieldsV1: { 'f:spec': { 'f:hardware': {} } } }] as never;
-    expect(canEditModelHardware(model(undefined, 8, { managedFields: ours }))).toBe(true);
+  it('allows a model Flux applies when Flux owns other spec fields but not hardware', () => {
+    const managedFields = [
+      { manager: 'kustomize-controller', fieldsV1: spec({ 'f:displayName': {}, 'f:modelShape': { 'f:heightUnits': {} } }) },
+      { manager: INVENTORY_FIELD_MANAGER, fieldsV1: spec({ 'f:hardware': { 'f:family': {} } }) },
+    ];
+    expect(modelHardwareBlock(model({ family: 'GPU 8-way' }, 8, { labels: { 'kustomize.toolkit.fluxcd.io/name': 'catalog' }, managedFields }))).toBeUndefined();
+  });
+  it('names the manager that owns spec.hardware itself', () => {
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: [{ manager: 'kustomize-controller', fieldsV1: spec({ 'f:hardware': {} }) }] }))).toBe('Declared hardware is managed by kustomize-controller');
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: [{ manager: 'fleet-importer', fieldsV1: spec({ 'f:hardware': { 'f:gpus': {} } }) }] }))).toBe('Declared hardware is managed by fleet-importer');
+  });
+  it('matches the exact path, not any f:hardware key', () => {
+    const elsewhere = [{ manager: 'importer', fieldsV1: { 'f:metadata': { 'f:labels': { 'f:hardware': {} } }, 'f:spec': { 'f:componentTemplates': { 'f:hardware': {} } } } }];
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: elsewhere }))).toBeUndefined();
+  });
+  it('treats ownership as unknown when another manager has no field set', () => {
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: [{ manager: 'importer' }] }))).toBe('Field ownership unknown — not editable here');
+    // A status entry cannot own spec.
+    expect(modelHardwareBlock(model(undefined, 8, { managedFields: [{ manager: 'collector', subresource: 'status' }] }))).toBeUndefined();
+  });
+  it('refuses other namespaces and deleting records', () => {
+    expect(modelHardwareBlock(model(undefined, 8, { namespace: 'other' }))).toBe('Not editable here');
+    expect(modelHardwareBlock(model(undefined, 8, { deletionTimestamp: '2026-01-01T00:00:00Z' }))).toBe('Not editable here');
   });
 });
 

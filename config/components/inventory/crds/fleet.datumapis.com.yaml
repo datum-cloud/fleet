@@ -1487,6 +1487,7 @@ spec:
                     type: string
                     minLength: 1
                     maxLength: 32
+                    pattern: '\S'
                   cpuSockets:
                     type: integer
                     format: int32
@@ -1506,6 +1507,7 @@ spec:
                         type: string
                         minLength: 1
                         maxLength: 63
+                        pattern: '\S'
               faceplate:
                 type: object
                 required:

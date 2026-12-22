@@ -58,8 +58,9 @@ export function modelHardwarePayload(fields: ModelHardwareFields): ModelHardware
   };
   const family = fields.family.trim();
   const gpuModel = fields.gpuModel.trim();
-  if (family.length > 32) invalid('Family is at most 32 characters.');
-  if (gpuModel.length > 63) invalid('GPU model is at most 63 characters.');
+  // The CRD counts characters, not UTF-16 units.
+  if ([...family].length > 32) invalid('Family is at most 32 characters.');
+  if ([...gpuModel].length > 63) invalid('GPU model is at most 63 characters.');
   const cpuSockets = whole(fields.cpuSockets, 8, 'CPU sockets must be a whole number from 1 to 8.');
   const gpuCount = whole(fields.gpuCount, 64, 'GPU count must be a whole number from 1 to 64.');
   if (gpuModel && !gpuCount) invalid('A GPU model needs a GPU count.');
@@ -71,21 +72,32 @@ export function modelHardwarePayload(fields: ModelHardwareFields): ModelHardware
   return Object.keys(hardware).length ? hardware : undefined;
 }
 
-/** Whether a manager other than this UI owns any part of spec.hardware. */
-const ownedElsewhere = (model: PhysicalRecord) => (model.metadata.managedFields ?? []).some(field => field.manager !== INVENTORY_FIELD_MANAGER && JSON.stringify((field as { fieldsV1?: unknown }).fieldsV1 ?? {}).includes('"f:hardware"'));
+type ManagedField = NonNullable<PhysicalRecord['metadata']['managedFields']>[number];
+
+/** Whether a managedFields entry owns spec.hardware itself: the exact path f:spec → f:hardware. */
+const ownsHardware = (field: ManagedField) => {
+  const spec = (field.fieldsV1 as Record<string, unknown> | undefined)?.['f:spec'];
+  return !!spec && typeof spec === 'object' && Object.hasOwn(spec, 'f:hardware');
+};
 
 /**
- * Whether staff may set the model's declared hardware here: a current record
- * in the inventory namespace, not GitOps-managed, whose hardware no other
- * writer owns.
+ * Why staff may not set the model's declared hardware here, or undefined
+ * when they may. Only ownership of spec.hardware itself blocks the editor:
+ * an apply that omits a field it does not own leaves it in place, so a
+ * GitOps or importer manager on other fields is no obstacle.
  */
-export function canEditModelHardware(model: PhysicalRecord): boolean {
+export function modelHardwareBlock(model: PhysicalRecord): string | undefined {
   const { metadata } = model;
-  return model.kind === 'DeviceType' && inInventoryNamespace(model) && !!metadata.uid && !!metadata.resourceVersion && !metadata.deletionTimestamp &&
-    !Object.keys({ ...metadata.labels, ...metadata.annotations }).some(key => /fluxcd\.io|argocd/i.test(key)) &&
-    !(metadata.managedFields ?? []).some(field => /flux|kustomize-controller|helm-controller|argocd/i.test(field.manager ?? '')) &&
-    !ownedElsewhere(model);
+  if (model.kind !== 'DeviceType' || !inInventoryNamespace(model) || !metadata.uid || !metadata.resourceVersion || metadata.deletionTimestamp) return 'Not editable here';
+  // Subresource entries, such as status, cannot own spec.
+  const others = (metadata.managedFields ?? []).filter(field => field.manager !== INVENTORY_FIELD_MANAGER && !field.subresource);
+  const owner = others.find(ownsHardware);
+  if (owner) return `Declared hardware is managed by ${owner.manager || 'an unnamed field manager'}`;
+  if (others.some(field => !field.fieldsV1)) return 'Field ownership unknown — not editable here';
+  return undefined;
 }
+
+export const canEditModelHardware = (model: PhysicalRecord) => modelHardwareBlock(model) === undefined;
 
 export async function modelHardwarePermission(namespace: string, name?: string): Promise<boolean> {
   if (namespace !== INVENTORY_NAMESPACE || import.meta.env.VITE_FLEET_FIXTURES === 'true') return false;
@@ -96,7 +108,7 @@ export async function modelHardwarePermission(namespace: string, name?: string):
 export async function saveModelHardware(original: PhysicalRecord, fields: ModelHardwareFields, operation: InventoryOperation) {
   operation.assertCurrent();
   const hardware = modelHardwarePayload(fields);
-  if (!canEditModelHardware(original)) throw new ApiError(409, 'This model is deleting, incomplete, or managed elsewhere.');
+  if (!canEditModelHardware(original)) throw new ApiError(409, modelHardwareBlock(original) ?? 'Not editable here');
   const namespace = original.metadata.namespace ?? '';
   const permitted = await modelHardwarePermission(namespace, original.metadata.name).catch(error => { operation.assertCurrent(); throw error; });
   operation.assertCurrent();

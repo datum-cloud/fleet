@@ -2342,11 +2342,14 @@ collections, with the reason in the tooltip.
   sockets, each with the tooltip "Declared by staff", left out when not
   declared), height and depth; a zero-U model reads "Zero-U" with no depth.
   **Edit hardware** in the header sets `spec.hardware` only, by a JSON patch
-  that tests the UID and resourceVersion it opened on. It is unavailable, with
-  the reason as its tooltip, for a GitOps-managed model or one whose hardware
-  another field manager owns. `modelHardwareSummary` in
-  `lib/model-hardware.ts` formats the declaration as one line, such as
-  "GPU 8-way · 8× B200 · 2× CPU · 8U", for other readers. The picture is `FaceplateDrawing dense` over
+  that tests the UID and resourceVersion it opened on. It is unavailable,
+  with the reason as its tooltip, when another field manager owns the exact
+  path `f:spec` → `f:hardware`, such as Flux or an importer; the tooltip names
+  that manager. A manager that owns other fields does not block it. When
+  another manager's entry has no `fieldsV1`, ownership is unknown and the
+  action is unavailable. `modelHardwareSummary` in `lib/model-hardware.ts`
+  formats the declaration as one line, such as "GPU 8-way · 8× B200 · 2× CPU
+  · 8U", for other readers. The picture is `FaceplateDrawing dense` over
   `modelDrawingModel(model)`: the model's layout with every template catalog
   only, no Cables and no rack face. Without banks it reads "Layout not
   recorded". The component table is Component | Type | Face | Connector |

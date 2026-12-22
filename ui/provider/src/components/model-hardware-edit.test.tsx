@@ -56,12 +56,22 @@ describe('declared hardware editor', () => {
     expect(fetch.mock.calls.some(([, request]) => request.method === 'PATCH')).toBe(false);
   });
 
-  it('is unavailable, with the reason as its tooltip, when another writer owns the hardware', () => {
+  it('is unavailable when another manager owns spec.hardware, and its hover text is the reason', () => {
     vi.stubGlobal('fetch', vi.fn());
-    setup({ ...model, metadata: { ...model.metadata, managedFields: [{ manager: 'importer', fieldsV1: { 'f:spec': { 'f:hardware': {} } } }] as never } });
+    setup({ ...model, metadata: { ...model.metadata, managedFields: [{ manager: 'fleet-importer', fieldsV1: { 'f:spec': { 'f:hardware': {} } } }] } });
     const edit = screen.getByRole('button', { name: 'Edit hardware' });
     expect(edit).toBeDisabled();
-    expect(edit).toHaveAccessibleDescription('Managed elsewhere — not editable here');
+    expect(edit).not.toHaveAttribute('title');
+    expect(edit.closest('[title]')).toHaveAttribute('title', 'Declared hardware is managed by fleet-importer');
+    expect(edit).toHaveAccessibleDescription('Declared hardware is managed by fleet-importer');
+  });
+
+  it('stays available when Flux owns other spec fields but not spec.hardware', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ status: { allowed: true } })));
+    setup({ ...model, metadata: { ...model.metadata, labels: { 'kustomize.toolkit.fluxcd.io/name': 'catalog' }, managedFields: [{ manager: 'kustomize-controller', fieldsV1: { 'f:spec': { 'f:displayName': {}, 'f:model': {} } } }] } });
+    const edit = screen.getByRole('button', { name: 'Edit hardware' });
+    await waitFor(() => expect(edit).toBeEnabled());
+    expect(edit.closest('[title]')).toBeNull();
   });
 });
 

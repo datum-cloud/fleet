@@ -27,7 +27,8 @@ export interface ObjectMeta {
   deletionTimestamp?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
-  managedFields?: { manager?: string; subresource?: string }[];
+  // fieldsV1 is the server's field set, as nested `f:<field>` keys.
+  managedFields?: { manager?: string; subresource?: string; fieldsV1?: Record<string, unknown> }[];
   finalizers?: string[];
 }
 
