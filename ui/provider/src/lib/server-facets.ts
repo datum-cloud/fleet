@@ -124,6 +124,8 @@ export interface FacetContext {
   saleRecord?: false;
   /** Reserved for a project: an offered server then counts as Reserved, not Free. */
   reserved?: boolean;
+  /** What the server's hardware groups and filters under (hardwareSummary). */
+  hardware?: FacetValue;
 }
 
 /** What a server adds to capacity (CAPACITY_WORDS). */
@@ -153,6 +155,7 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
     facility: placement.facility ? { key: placement.facility.name, label: placement.site ? `${placement.site.label} › ${placement.facility.label}` : placement.facility.label } : undefined,
     // A rack reads with its site or facility code, as two facilities may each have an "A01".
     rack: placement.rack ? { key: placement.rack.name, label: [placement.facility && placement.facility.label === placement.facility.title && placement.site ? placement.site.label : placement.facility?.label, placement.rack.label].filter(Boolean).join(' › ') } : undefined,
+    hardware: context.hardware,
     model: placement.model ? { key: placement.model.name, label: placement.model.label } : undefined,
     offering: context.offering,
     held: { key: verdict.heldBy, label: HELD_BY_WORDS[verdict.heldBy].staff },
@@ -164,9 +167,9 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
 
 // ---- The address: view, facets, grouping ----
 
-export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'model', 'offering', 'held', 'customer', 'operation'];
+export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'hardware', 'model', 'offering', 'held', 'customer', 'operation'];
 export const VIEW_KEYS: ServerViewKey[] = ['all', 'needs-attention', 'for-sale', 'in-use', 'retiring'];
-export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'stage', 'offering', 'customer'];
+export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'hardware', 'stage', 'offering', 'customer'];
 
 /** The value a facet filter uses for servers with no value. */
 export const NONE_KEY = '-';
@@ -322,6 +325,7 @@ function groupOf(item: Faceted & { placement?: ServerPlacement }, group: ServerG
       return { id: rack.name, title, order: title };
     }
     case 'facility':
+    case 'hardware':
     case 'offering':
     case 'customer': {
       const value = item.values[group];

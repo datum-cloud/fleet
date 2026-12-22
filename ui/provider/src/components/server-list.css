@@ -3,3 +3,20 @@
 /* Clear filters beside the toolbar is a 44 px touch target on a coarse pointer, as every Servers control is
    (capacity.css); datum-ui's link-size Button has no size for that. */
 @media (pointer:coarse) { .fleet-filter-clear { min-height:44px; } }
+/* The bulk selection column is a fixed 40 px and the Server name after it stays pinned beside it at every width,
+   so the name never scrolls away (physical-inventory.css pins the first column; this extends it past the checkbox). */
+.fleet-table[data-select] th:first-child,.fleet-table[data-select] td:first-child { width:40px; min-width:40px; max-width:40px; }
+.fleet-table[data-select] th:nth-child(2),.fleet-table[data-select] td:nth-child(2) { position:sticky; left:40px; z-index:1; background:var(--card); box-shadow:inset -1px 0 var(--border); }
+.fleet-table[data-select] thead th.sticky:nth-child(2) { z-index:11; background:var(--table-header-background, var(--card)); }
+/* Health: the badge, then the reason's word cut to the column; the full reason is the word's tooltip. */
+.fleet-health-cell { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-width:0; }
+.fleet-health-why { display:inline-block; min-width:0; max-width:8rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; margin:0; line-height:1.25; }
+@media (max-width:480px) { .fleet-health-why { display:none; } }
+/* Hardware: one line. What nobody observed (expected from a profile, declared for the model) is italic; the
+   model's part number is muted and gives way first when the column is narrow. */
+.fleet-hw-cell { display:inline-block; max-width:17rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; font-size:.875rem; }
+.fleet-hw-profile { font-weight:500; }
+.fleet-hw-part:not([data-observed]) { font-style:italic; color:var(--muted-foreground); }
+.fleet-hw-part[data-source="model"] { text-decoration:underline dotted; text-underline-offset:3px; }
+.fleet-hw-sep,.fleet-hw-model { color:var(--muted-foreground); }
+.fleet-hw-title { white-space:pre-line; }

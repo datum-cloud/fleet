@@ -253,8 +253,9 @@ describe('a site page', () => {
     expect(heading.parentElement!.contains(within(cards[1]).getByRole('combobox', { name: 'Group by' }))).toBe(true);
     expect(screen.queryByTestId('fleet-plugin-server-stage-totals')).toBeNull();
     expect(cards[0]).not.toHaveTextContent('top of the rack first');
-    // No Operation, Model or Next step column on a site's page.
-    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
+    // No Operation or Next step column on a site's page; Hardware stays, as it says what each server is.
+    for (const name of [/^Operation$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
+    expect(within(cards[1]).getByRole('columnheader', { name: /^Hardware$/i })).toBeInTheDocument();
     // Other equipment carries no hint sentence.
     expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
     expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
@@ -381,7 +382,7 @@ describe('a site page', () => {
     expect(screen.queryByRole('button', { name: 'Register server' })).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-site-servers')).toBeNull();
     expect(screen.getByTestId('fleet-plugin-server-stage-totals')).toBeInTheDocument();
-    for (const name of [/^Operation$/i, /^Model$/i, /^Next step$/i]) expect(screen.getByRole('columnheader', { name })).toBeInTheDocument();
+    for (const name of [/^Hardware$/i, /^Operation$/i, /^Next step$/i]) expect(screen.getByRole('columnheader', { name })).toBeInTheDocument();
     expect(screen.getByTestId('fleet-plugin-server-copy-link')).toBeInTheDocument();
     expect(selectOptions(screen.getByRole('combobox', { name: 'Group by' })).map((option) => option.value)).toContain('facility');
   }, 60_000);

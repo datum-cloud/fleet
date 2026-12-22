@@ -10,6 +10,7 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
+import { OBSERVED_SOURCES, sourceWords, type HardwareSummary } from '../lib/server-hardware';
 import { BULK_WORDS, HEALTH_REASON_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
@@ -83,8 +84,10 @@ export interface CapacityTableRow extends CapacityRow {
   facets?: FacetValues;
   /** Site › Facility › Rack › U and model, from the Device and the placement records. */
   placement?: ServerPlacement;
-  /** More the search matches: the Device's serial, asset tag and BMC address, and where the server is. */
+  /** More the search matches: the Device's serial, asset tag and BMC address, where the server is, and its hardware. */
   searchText?: string;
+  /** What hardware it is, and where each value came from (hardwareSummary). */
+  hardwareView?: HardwareSummary;
 }
 
 // A row as the table shows it. When another row shares its label, the row's
@@ -282,6 +285,40 @@ function WhereCell({ row }: { row: ShownRow }) {
     : <Muted>—</Muted>;
 }
 
+// What hardware it is, in one line: the profile, what sets the price, its height, then the model's part number,
+// muted. A value nobody observed (expected from the profile, or declared for the model) is italic; the tooltip
+// and the accessible name say where each came from.
+function HardwareCell({ row }: { row: ShownRow }) {
+  const hardware = row.hardwareView;
+  if (!hardware || (!hardware.profile && !hardware.parts.length && !hardware.model)) return <Muted>—</Muted>;
+  const parts = [
+    ...(hardware.profile ? [<span key="profile" className="fleet-hw-profile">{hardware.profile.name}</span>] : []),
+    ...hardware.parts.map((part, index) => (
+      <span key={`part-${index}`} className="fleet-hw-part" data-source={part.height ? undefined : part.source} data-observed={part.height || OBSERVED_SOURCES.includes(part.source) ? '' : undefined}>{part.text}</span>
+    )),
+  ];
+  return (
+    <Tooltip message={<span className="fleet-hw-title">{hardware.title}</span>} hidden={!hardware.title}>
+      <span className="fleet-hw-cell" aria-label={hardware.title ? `${hardware.line}. ${hardware.title.replaceAll('\n', '. ')}` : hardware.line} data-testid="fleet-plugin-server-hardware">
+        {parts.flatMap((part, index) => (index ? [<span key={`sep-${index}`} aria-hidden="true" className="fleet-hw-sep"> · </span>, part] : [part]))}
+        {hardware.model && <span className="fleet-hw-model">{parts.length ? ' · ' : ''}{hardware.model}</span>}
+      </span>
+    </Tooltip>
+  );
+}
+
+// The offering that sells it; with none, the profile it is expected to satisfy, and why there is no offering in the tooltip.
+function OfferingCell({ row }: { row: ShownRow }) {
+  const offering = row.facets?.offering?.label ?? row.pool;
+  if (offering) return <Muted>{offering}</Muted>;
+  const why = row.saleRecord === false ? NOT_CAPACITY_LABEL : 'No offering sells it';
+  if (row.hardwareView?.profile) {
+    const reason = `${why}. ${row.hardwareView.profile.expected ? sourceWords('profile', row.hardwareView.profile.name) : `Matches profile ${row.hardwareView.profile.name}`}.`;
+    return <Tooltip message={reason}><span aria-label={`${row.hardwareView.profile.name}: ${reason}`} data-testid="fleet-plugin-server-offering-profile"><Muted>{row.hardwareView.profile.name}</Muted></span></Tooltip>;
+  }
+  return <Muted>{row.saleRecord === false ? NOT_CAPACITY_LABEL : '—'}</Muted>;
+}
+
 // Health is the badge (Fleet's summary, as serverState words it), with its reason, next step and reason codes in
 // the popover. Under it, the reason's short word, so a scan of the column says why without opening each one.
 function HealthCell({ row }: { row: ShownRow }) {
@@ -290,10 +327,15 @@ function HealthCell({ row }: { row: ShownRow }) {
   const to = !onDevice ? undefined : row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!);
   const code = row.verdict?.reason;
   const why = code && HEALTH_REASON_WORDS[code] && HEALTH_REASON_WORDS[code] !== row.state.label ? HEALTH_REASON_WORDS[code] : undefined;
+  // The word is cut short to fit the column; the full reason is its tooltip, as it is the badge's popover.
   return (
-    <span data-health={row.verdict?.health}>
+    <span className="fleet-health-cell" data-health={row.verdict?.health}>
       <ServerStateBadge show="health" state={row.state} nextTo={to} />
-      {why && <Text size="xs" textColor="muted" className="fleet-wide-only ml-2" data-testid="fleet-plugin-server-health-why">{why}</Text>}
+      {why && (
+        <Tooltip message={row.state.reason ?? why}>
+          <Text as="span" size="xs" textColor="muted" className="fleet-wide-only fleet-health-why" data-testid="fleet-plugin-server-health-why">{why}</Text>
+        </Tooltip>
+      )}
     </span>
   );
 }
@@ -344,16 +386,33 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
     header: SERVER_LIST_WORDS.server,
     cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} />,
   },
-  { id: 'stage', size: 100, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
-  { id: 'state', size: 150, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
-  { id: 'where', size: 130, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
-  { id: 'operation', size: 200, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <RowOperation row={row.original} /> },
-  { id: 'reservedFor', size: 200, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
-  { id: 'offering', size: 170, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <Muted>{row.original.facets?.offering?.label ?? row.original.pool ?? (row.original.saleRecord === false ? NOT_CAPACITY_LABEL : '—')}</Muted> },
+  { id: 'stage', size: 96, header: SERVER_LIST_WORDS.stage, cell: ({ row }) => <StageCell row={row.original} /> },
+  { id: 'state', size: 170, header: SERVER_LIST_WORDS.health, cell: ({ row }) => <HealthCell row={row.original} /> },
+  { id: 'where', size: 120, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <WhereCell row={row.original} /> },
+  { id: 'hardware', size: 230, header: SERVER_LIST_WORDS.hardware, cell: ({ row }) => <HardwareCell row={row.original} /> },
+  { id: 'operation', size: 150, header: SERVER_LIST_WORDS.operation, cell: ({ row }) => <RowOperation row={row.original} /> },
+  { id: 'reservedFor', size: 180, header: () => <><span className="fleet-wide-only">{SERVER_LIST_WORDS.customer}</span><span className="fleet-phone-only">Project</span></>, cell: ({ row }) => <CustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
+  { id: 'offering', size: 150, header: SERVER_LIST_WORDS.offering, cell: ({ row }) => <OfferingCell row={row.original} /> },
   ...(location ? [LOCATION_COLUMN] : []),
-  { id: 'model', size: 160, header: SERVER_LIST_WORDS.model, cell: ({ row }) => <Muted>{row.original.placement?.model?.label ?? row.original.cpu ?? '—'}</Muted> },
   { id: 'next', size: 210, header: SERVER_LIST_WORDS.next, cell: ({ row }) => <NextStepCell row={row.original} wrap={wrap} /> },
 ];
+
+/** Columns that collapse when no row the table shows has a value for them. */
+export type CollapsibleColumn = 'operation' | 'reservedFor' | 'offering';
+
+/**
+ * The Operation, Customer and Offering columns no listed row has a value for:
+ * the table leaves them out. Operation stays while custody could not be read,
+ * as each row then says its operation is unknown.
+ */
+export function emptyColumns(rows: Pick<CapacityTableRow, 'device' | 'namespace' | 'verdict' | 'reservedFor' | 'reservedForRef' | 'machine' | 'machineProject' | 'bindingUnknown' | 'fix' | 'facets' | 'pool' | 'hardwareView'>[], operations: Pick<RowOperations, 'runningOn' | 'unknown'>): CollapsibleColumn[] {
+  const empty: CollapsibleColumn[] = [];
+  const running = (row: (typeof rows)[number]) => !!row.verdict?.operation || (!!row.device && row.namespace === INVENTORY_NAMESPACE && !!operations.runningOn(row.device));
+  if (!operations.unknown && !rows.some(running)) empty.push('operation');
+  if (!rows.some((row) => row.reservedFor || row.reservedForRef || row.machine || row.machineProject || row.bindingUnknown || row.fix)) empty.push('reservedFor');
+  if (!rows.some((row) => row.facets?.offering || row.pool || row.hardwareView?.profile)) empty.push('offering');
+  return empty;
+}
 
 /** Opens Mark as capacity for a planned slot, or Attach server for a planned capacity. */
 export type RowDialog = (row: CapacityTableRow) => void;
@@ -543,9 +602,12 @@ export function CapacityTable({
   const location = spansLocations(capacities);
   const saleStart = sale?.start;
   const saleBlocked = sale?.blocked;
+  const operations = useContext(OperationsContext);
+  // A string, so the columns are rebuilt only when which ones collapse changes.
+  const collapsed = emptyColumns(capacities, operations).join(' ');
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '')),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups, omitColumns]
+    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, blocked: saleBlocked }, onMark, onAttach), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">

@@ -263,7 +263,7 @@ describe('CapacityList', () => {
     // Its panel holds one labelled dropdown per facet that has options.
     openFilters();
     const panel = screen.getByRole('dialog', { name: 'Filter servers' });
-    expect(within(panel).getAllByRole('button').flatMap((button) => (button.dataset.facet ? [button.dataset.facet] : []))).toEqual(['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'model', 'offering', 'held', 'customer', 'operation']);
+    expect(within(panel).getAllByRole('button').flatMap((button) => (button.dataset.facet ? [button.dataset.facet] : []))).toEqual(['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'hardware', 'model', 'offering', 'held', 'customer', 'operation']);
     expect(within(panel).getByRole('button', { name: 'Clear filters' })).toBeDisabled();
     // The button says how many filters apply.
     chooseFacet('health', 'Needs action');
@@ -344,9 +344,9 @@ describe('CapacityList', () => {
     // The Device names the row, so it has no column of its own; allocation policy reads in the summary, not a column.
     // Server, Stage and Health lead: on a phone they fill the screen and the rest scroll; the row menu sits in the name cell.
     // The servers are in more than one Location (one in none) and no facility is known, so Location is a column.
-    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Model', 'Next step']);
+    expect(within(table).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Hardware', 'Operation', 'CustomerProject', 'Offering', 'Location', 'Next step']);
     expect(table).toHaveClass('fleet-phone-columns');
-    const project = within(table).getAllByRole('columnheader')[6];
+    const project = within(table).getAllByRole('columnheader')[7];
     expect(project.querySelector('.fleet-wide-only')).toHaveTextContent(/^Customer$/);
     expect(project.querySelector('.fleet-phone-only')).toHaveTextContent(/^Project$/);
     expect(within(table).queryByText('Enabled')).toBeNull();
@@ -2311,7 +2311,7 @@ describe('CapacityList names', () => {
     fireEvent.click(marks[0]);
     expect(await screen.findByTestId('fleet-plugin-capacity-reclaim-popover')).toHaveTextContent('When this reservation is released or moved, the server is taken back from the Machine using it.');
     // No column of its own.
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Operation', 'Customer', 'Offering', 'Model', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['', 'Server', 'Stage', 'Health', 'Where', 'Hardware', 'Operation', 'Customer', 'Offering', 'Next step'].map((name) => expect.stringMatching(new RegExp(`^${name}`))));
   });
 
   it('says in the state popover when taking the server back is under way, or was refused, as Fleet\'s summary says it', async () => {
@@ -2667,6 +2667,78 @@ describe('CapacityList names', () => {
     await within(table).findByRole('link', { name: 'Example server 01' });
     expect(within(table).getByRole('link', { name: 'example-capacity-01' })).toHaveAttribute('href', `/plugins/metal-datumapis-com/inventory?kind=Device&record=${OTHER}&namespace=default`);
     expect(within(table).getAllByText('Example server 01')).toHaveLength(1);
+  });
+
+  describe('the Hardware column', () => {
+    // Synthetic: a GPU model whose catalog entry declares its GPUs and height, and an unsold server of it.
+    const GPU_MODEL = { kind: 'DeviceType', metadata: { name: 'example-gpu-8u', namespace: 'default' }, spec: { displayName: 'EX-8000-GPU', model: 'EX-8000-GPU', class: 'server', modelShape: { heightUnits: 8 }, hardware: { cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } } } };
+    const gpuServer = { metadata: { name: 'example-gpu-server', namespace: 'default', uid: '0a1b2c3d-0000-4000-8000-000000000006', resourceVersion: '4' }, spec: { displayName: 'Example GPU server', claimRef: { name: 'plan-6' }, deviceTypeRef: { name: 'example-gpu-8u' }, identity: { model: 'EX-8000-GPU', serial: 'EX-SN-0006', systemUUID: '0a1b2c3d-0000-4000-8000-0000000000bb' }, bmc: { endpoint: 'https://192.0.2.16' } } };
+    const hardwareCell = (table: HTMLElement, name: string) => within(row(table, name)).getByTestId('fleet-plugin-server-hardware');
+    const headers = (table: HTMLElement) => within(table).getAllByRole('columnheader').map((h) => h.textContent?.trim());
+
+    it('says what each server is, from the best source, after Where', async () => {
+      vi.mocked(api.useMachineProfiles).mockReturnValue({ data: PROFILES, error: null } as never);
+      respond({ models: [SERVER_MODEL, GPU_MODEL], extraDevices: [gpuServer] });
+      mockResult({ data: [registered] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example GPU server' });
+      expect(headers(table).indexOf('Hardware')).toBe(headers(table).indexOf('Where') + 1);
+      expect(headers(table)).not.toContain('Model');
+      // Reported: the sale record's hardware, named by the one profile it fits.
+      const reported = hardwareCell(table, 'Example server 01');
+      expect(reported).toHaveTextContent(/^general-purpose-24c-128g · 2× CPU · 24 cores · 128 GiB/);
+      expect(reported.querySelectorAll('[data-observed]')).toHaveLength(3);
+      expect(reported).toHaveAccessibleName(/Matches profile general-purpose-24c-128g\. Reported: /);
+      // Declared: what the catalog says the model is, in italics, with the part number last.
+      const declared = await waitFor(() => { const cell = hardwareCell(table, 'Example GPU server'); expect(cell).toHaveTextContent('8× B200 · 2× CPU · 8U · EX-8000-GPU'); return cell; });
+      // Only the height reads plain: it is the model's shape, not a claim about what is inside.
+      expect([...declared.querySelectorAll('[data-observed]')].map((part) => part.textContent)).toEqual(['8U']);
+      expect([...declared.querySelectorAll('[data-source="model"]')].map((part) => part.textContent)).toEqual(['8× B200', '2× CPU']);
+      expect(declared).toHaveAccessibleName(/Declared for this model: 8× B200 \(NVIDIA B200\) · 2× CPU/);
+    });
+
+    it('groups by hardware: what sets the price, then the model', async () => {
+      respond({ models: [SERVER_MODEL, GPU_MODEL], extraDevices: [gpuServer] });
+      mockResult({ data: [registered] });
+      renderPage('/plugins/metal-datumapis-com?group=hardware');
+      await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((title) => title.textContent)).toContain('8× B200 · EX-8000-GPU'));
+      expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((title) => title.textContent)).toContain('2× CPU · 24 cores · 128 GiB · example');
+    });
+
+    it('finds a server by its GPU model', async () => {
+      respond({ models: [SERVER_MODEL, GPU_MODEL], extraDevices: [gpuServer] });
+      mockResult({ data: [registered] });
+      renderPage();
+      await screen.findByRole('link', { name: 'Example GPU server' });
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search servers' }), { target: { value: 'b200' } });
+      await waitFor(() => expect(within(screen.getByTestId('fleet-plugin-capacity-table')).getAllByTestId('fleet-plugin-capacity-name').map((cell) => cell.textContent)).toEqual(['Example GPU server']));
+    });
+
+    it('names the expected profile in Offering when no offering sells the server, with the reason in its tooltip', async () => {
+      respond();
+      mockResult({ data: [{ ...registered, pool: undefined, expectedProfile: 'gpu-large' }] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example server 01' });
+      expect(hardwareCell(table, 'Example server 01')).toHaveTextContent(/^gpu-large · /);
+      const offering = within(row(table, 'Example server 01')).getByTestId('fleet-plugin-server-offering-profile');
+      expect(offering).toHaveTextContent(/^gpu-large$/);
+      expect(offering).toHaveAccessibleName('gpu-large: No offering sells it. Expected from profile gpu-large.');
+    });
+
+    it('leaves out Customer and Offering when no listed server has one', async () => {
+      // No profile either: a profile the server is expected to fit, or fits, would read in Offering.
+      vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [], error: null } as never);
+      respond({ extraDevices: [gpuServer], models: [SERVER_MODEL, GPU_MODEL] });
+      mockResult({ data: [{ ...registered, reservedFor: undefined, reservedForRef: undefined, pool: undefined }] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example GPU server' });
+      expect(headers(table)).not.toContain('Offering');
+      expect(headers(table).some((header) => header?.startsWith('Customer'))).toBe(false);
+      expect(headers(table)).toContain('Hardware');
+    });
   });
 });
 

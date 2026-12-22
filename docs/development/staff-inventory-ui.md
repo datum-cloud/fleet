@@ -1840,9 +1840,37 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | Stage | Reserved for | Machine | Pool | CPU |
-Memory; the row menu sits beside the name, so at phone width name, menu and
-stage come first, and the third column is headed Project. The Stage column is
+**Servers** columns are Server | Stage | Health | Where | Hardware |
+Operation | Customer | Offering | Next step, with Location after Offering
+only while no server's facility is known and the servers span Locations. The
+row menu sits beside the name, so at phone width name, menu and stage come
+first, and the Customer column is headed Project. The checkbox and the Server
+name stay pinned on the left at every width. Operation, Customer and Offering
+collapse when no row in the current view has a value for them (Operation stays
+while custody cannot be read, as each row then says so). Health is the badge
+and the reason's short word, cut to the column, with the full reason as the
+word's tooltip. A long next step wraps inside its column.
+
+The Hardware column (`lib/server-hardware.ts`, `hardwareSummary`) says what the
+server is in one line: the expected MachineProfile, or else the one profile
+the reported hardware fits, first; then what sets the price (GPUs, else CPU
+sockets, cores and memory); then the height; then the hardware model's part
+number, muted. Each part comes from the best source that has it: the sale
+record's reported hardware (the declared hardware for an adopted server), else
+the Device's BMC discovery inventory; then the expected profile's
+requirements; then the hardware model's declared summary (DeviceType
+`spec.hardware`, read defensively, so models without it show less). Height is
+the placement's, else the Device's or the model's shape. Reported values are
+plain text; expected and declared values are italic and muted, and the tooltip
+and accessible name say where each came from ("Reported", "Expected from
+profile …", "Declared for this model"). With no offering, the Offering cell
+names the expected or matching profile instead, and says why in its tooltip.
+Hardware is also a facet and a Group by choice, keyed by the price-setting
+parts and the model; search matches the summary and its tooltip, so a GPU
+model, family or profile name finds the rows. The Hardware model facet stays,
+as the Sites overview links to it.
+
+The Stage column is
 Fleet's summary of the server (`ServerStatus`, written by the server status
 projector in `internal/serverstatus`; see [server-status.md](server-status.md)):
 the stage as a word, then a health badge (OK, Needs action, Unknown). The page
