@@ -103,8 +103,8 @@ describe('reported location editor', () => {
     expect(patch[2].value.fullDepth).toBe(existing ? true : undefined);
   });
   it.each([
-    ['Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved.'],
-    ['Fleet’s own reason for a 422', 422, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved.'],
+    ['Fleet’s own reason', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved. Reload the page to try again.'],
+    ['Fleet’s own reason for a 422', 422, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held. Nothing was saved. Reload the page to try again.'],
     ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', 'Session or management access is no longer valid. Reopen inventory after access is restored.'],
     ['a changed record', 422, 'secret internal detail', 'The Device or a reference changed or disappeared. Refresh and reopen the form; do not retry this baseline.'],
   ])('a refused save says %s', async (_, status, error, text) => {

@@ -985,6 +985,8 @@ export const SALE_WORDS = {
     reasonAnnotation: 'Refused: this API does not accept the change reason yet.',
     denied: 'Refused: your role does not allow this change.',
     notFound: 'Refused: the sale record no longer exists.',
+    /** The portal's own words, for a rule it checked before it sent anything. */
+    local: (problem: string) => `Refused: ${problem}`,
     /** Fleet's own reason, when none of the above says it better. */
     fleet: (refusal: string) => `${refusal}.`,
     /** Any other answer. The API's text is not shown. */
@@ -994,8 +996,11 @@ export const SALE_WORDS = {
 
 /** A write Fleet refused, in the forms with no words of their own for it. `refusal` is fleetRefusal's text. */
 export const REFUSED_WORDS = {
-  notSaved: (refusal: string) => `${refusal}. Nothing was saved.`,
+  /** The form stays locked while the record is unchanged, so only a reload opens it again. */
+  notSaved: (refusal: string) => `${refusal}. Nothing was saved. Reload the page to try again.`,
   notCreated: (refusal: string) => `${refusal}. Nothing was created.`,
+  /** The form is locked, with the input still in view. */
+  locked: (refusal: string) => `${refusal}. Nothing was saved. Close and reopen the form to try again.`,
   inputKept: (refusal: string) => `${refusal}. Nothing was saved. Your input is kept here.`,
 } as const;
 

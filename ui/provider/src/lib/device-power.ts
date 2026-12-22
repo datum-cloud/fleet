@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type DevicePowerOperation, type List, type ObservedSystem, type PowerAction, type PowerEvidence } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch } from './api';
 import { staleReason, type Tone } from './device-discovery';
+import { InventoryValidationError } from './inventory-hardware';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import type { InventoryOperation } from './inventory-operation';
@@ -97,8 +98,8 @@ export interface Caller { username: string; uid?: string }
  */
 export function powerRequest(device: Device, action: PowerAction, reason: string, caller: Caller) {
   const trimmed = reason.trim();
-  if (!trimmed || trimmed.length > 512) throw new ApiError(422, 'A reason is required (at most 512 characters).');
-  if (!offeredActions(device).includes(action)) throw new ApiError(422, `${ACTION_WORDS[action]} is not offered.`);
+  if (!trimmed || trimmed.length > 512) throw new InventoryValidationError(422, 'A reason is required (at most 512 characters).');
+  if (!offeredActions(device).includes(action)) throw new InventoryValidationError(422, `${ACTION_WORDS[action]} is not offered.`);
   const uuid = device.spec.identity.systemUUID;
   // Admission refuses an operation whose device-uid label is not the Device's UID.
   if (!device.metadata.uid || !uuid) throw new ApiError(409, 'The Device has no UID to label the request with, or no system UUID on record.');

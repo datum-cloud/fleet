@@ -141,7 +141,10 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
         await client.cancelQueries({ queryKey });
         client.setQueriesData<Inventory>({ queryKey }, previous => previous ? redactInventory(previous, denied) : previous);
       }
-      else if (refusal) { setMessage(REFUSED_WORDS.inputKept(refusal)); setBlocked(!(error instanceof ApiError && error.status === 422)); }
+      else if (refusal) {
+        const open = error instanceof ApiError && error.status === 422;
+        setMessage((open ? REFUSED_WORDS.inputKept : REFUSED_WORDS.locked)(refusal)); setBlocked(!open);
+      }
       else if (error instanceof ApiError && error.status === 403) { setMessage('Your management permission changed. Your input is kept here. Ask your administrator for access before trying again.'); setBlocked(true); }
       else if (error instanceof ApiError && error.status === 401) { setMessage('Your session expired. Your input is kept here. Sign in through the staff portal before continuing.'); setBlocked(true); }
       else if (error instanceof ApiError && error.status === 409) { setMessage('The record already exists, changed, or has another writer. Your input is kept here. Refresh and review the record before continuing.'); setBlocked(true); }

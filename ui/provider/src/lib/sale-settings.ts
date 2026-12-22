@@ -11,6 +11,7 @@ import { ApiError, METAL_API, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from 
 import { CAPACITY_POOL_LABEL, POOL_MESSAGE, POOL_PATTERN } from './capacity-registration';
 import { offeringsFor } from './device-capacity';
 import { fleetRefusal } from './failure';
+import { InventoryValidationError } from './inventory-hardware';
 import { releaseStopped, type ServerStateView } from './server-status';
 import { toMachineCapacity, type MachineCapacity, type MachineOffering, type RawMachineCapacity } from '../types';
 
@@ -186,6 +187,8 @@ export type Refusal = { kind: 'conflict' | 'reason' | 'refused' | 'unknown'; tex
  */
 export function refusalOf(error: unknown, requestId: string): Refusal {
   if (error instanceof DryRunWrote) return { kind: 'unknown', text: S.unknown(requestId) };
+  // A rule the portal checked itself, before it sent anything.
+  if (error instanceof InventoryValidationError) return { kind: 'refused', text: S.refusal.local(error.message) };
   if (!(error instanceof ApiError)) return { kind: 'unknown', text: S.unknown(requestId) };
   if (error.status === 409) return { kind: 'conflict', text: S.changed };
   if (error.status >= 500 || error.status === 0) return { kind: 'unknown', text: S.unknown(requestId) };
