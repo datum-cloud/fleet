@@ -1208,6 +1208,7 @@ export const QUALIFY_WORDS = {
     adopted: 'The server may run a workload Fleet did not install. Clear the adoption on its sale record first.',
     noBMC: 'No BMC address is recorded.',
     noUUID: 'No system UUID is recorded.',
+    noSerial: 'No serial number is recorded, and the site refuses a server without one. A recorded identity cannot change, so it needs a new server record.',
     identity: 'The BMC reports another identity than the server record.',
     sharedKey: (servers: string) => `Another server records the same BMC key: ${servers}.`,
     noPlan: 'No qualification plan matches this server.',
@@ -1295,6 +1296,8 @@ export const OPERATIONS_WORDS = {
     noResult: 'No result',
     failedAt: { Inspect: 'Failed the hardware inspection', Firmware: 'Failed the firmware check', BurnIn: 'Failed the burn-in' } as Record<string, string>,
     failedSomewhere: 'Failed its qualification',
+    /** A diagnostic tests network boot only: Fleet records it as Failed even when the boot was delivered, as it never qualifies a server. */
+    diagnostic: { delivered: 'Boot delivered', notDelivered: 'Boot not delivered' },
   },
   timing: {
     slow: 'Taking longer than expected',

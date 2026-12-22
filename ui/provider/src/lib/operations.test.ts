@@ -78,6 +78,16 @@ describe('how a qualification ended', () => {
     expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', admittedAt }))?.label).toBe('No result');
     expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Cancelled' }))?.label).toBe('Cancelled');
   });
+  it('tells a refusal after admission from a run Fleet cannot account for', () => {
+    for (const reason of ['DeviceIdentityMismatch', 'PlanMismatch', 'TargetUnsupported', 'InputsUnreadable', 'MediaWindowRefused']) expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', admittedAt, reason }))?.label).toBe('Refused');
+    for (const reason of ['StepFailed', 'DeadlineExceeded', 'InvalidEvidence', 'UndeclaredReason']) expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', admittedAt, reason }))?.label).toBe('No result');
+  });
+  it('reads a diagnostic as its boot, which Fleet always records as Failed', () => {
+    const diagnostic = (boot?: string) => operationOutcome(operationRecord('DeviceCommissioning', { metadata: { name: 'q' }, spec: { deviceRef: { name: 'd' }, plan: { content: { burnIn: { method: 'HTTPSBootDiagnostic' } } } }, status: { phase: 'Succeeded', admittedAt, evidence: { result: 'Failed', failedPhase: boot ? 'BurnIn' : 'Inspect', mismatches: ['why'], ...(boot && { burnIn: { result: boot } }) } } }));
+    expect(diagnostic('Passed')).toEqual({ label: 'Boot delivered', tone: 'ok', detail: 'why' });
+    expect(diagnostic('Failed')).toEqual({ label: 'Boot not delivered', tone: 'fault', detail: 'why' });
+    expect(diagnostic()).toMatchObject({ label: 'Failed', detail: 'Failed the hardware inspection: why' });
+  });
   it('leaves other kinds and running operations as they were', () => {
     expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
     expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Dispatched' }))).toBeUndefined();

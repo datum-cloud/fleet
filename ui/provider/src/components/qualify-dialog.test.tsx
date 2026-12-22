@@ -19,7 +19,7 @@ const vector = vectors.cases[0];
 const device = {
   ...vector.device,
   metadata: { ...vector.device.metadata, labels: { 'fleet.datumapis.com/hardware-model': 'example-r1' } },
-  spec: { ...vector.device.spec, bmc: { endpoint: ENDPOINT } },
+  spec: { ...vector.device.spec, identity: { ...vector.device.spec.identity, serial: 'SYNTH-1' }, bmc: { endpoint: ENDPOINT } },
   status: { conditions: [{ type: 'IdentityMatched', status: 'True', observedGeneration: 3 }], discovery: { tls: { endpoint: ENDPOINT, publicKeySHA256: 'ab'.repeat(32) }, inventory: { endpoint: ENDPOINT } } },
 } as unknown as Device;
 const NAME = device.metadata.name;

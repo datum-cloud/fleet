@@ -241,6 +241,8 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
   const { bmc, identity } = device.spec;
   if (!bmc?.endpoint) block('no-bmc', Q.blocked.noBMC);
   if (!identity.systemUUID) block('no-uuid', Q.blocked.noUUID);
+  // Admission takes it, but the site's worker refuses a Device without one (Commissioning.preflight in internal/site/redfishwork).
+  if (!identity.serial?.trim()) block('no-serial', Q.blocked.noSerial);
   if (bmc?.endpoint && identity.systemUUID) {
     const matched = device.status?.conditions?.find(condition => condition.type === 'IdentityMatched');
     const current = matched?.observedGeneration === device.metadata.generation;
@@ -283,8 +285,8 @@ export const planDuration = (plan: CommissioningPlan) => durationWords((planSeco
 
 // ---- Where the action is offered ----
 
-/** Fleet's reason codes whose next step is to qualify the server or to give it one plan. */
-const QUALIFY_REASONS = new Set(['NotCommissioned', 'CommissioningFailed', 'PlanChanged', 'Adopted', 'IdentityChanged', 'NotRegistered', 'NoCurrentPlan', 'PlanAmbiguous']);
+/** Fleet's reason codes whose next step is to qualify the server or to give it one plan, and a stale reading, which Fleet judges after sending. */
+const QUALIFY_REASONS = new Set(['NotCommissioned', 'CommissioningFailed', 'PlanChanged', 'Adopted', 'IdentityChanged', 'NotRegistered', 'NoCurrentPlan', 'PlanAmbiguous', 'DiscoveryStale']);
 
 export interface QualifyUnavailable {
   /** A held, retired or unread server is not offered the action; one that is only busy lists it disabled. */
@@ -297,7 +299,7 @@ export interface QualifyUnavailable {
  * undefined when it is. It only rules out what the summary settles: with no
  * current summary the action stays, as the dialog reads the live records.
  */
-export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode'>, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
+export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode'> & { reason?: string }, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
   const hidden = (reason: string): QualifyUnavailable => ({ kind: 'hidden', reason });
   if (lifecycle === 'Retired' || state.stage === 'Retired' || state.heldBy === 'Retired') return hidden(lifecycle === 'Decommissioning' ? Q.blocked.decommissioning : Q.blocked.retired);
   if (lifecycle === 'Decommissioning') return hidden(Q.blocked.decommissioning);
@@ -305,7 +307,7 @@ export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldB
   if (state.stage === 'InUse' || state.heldBy === 'Customer' || machine) return hidden(Q.blocked.held);
   if (state.operation || state.heldBy === 'Service') return { kind: 'busy', reason: state.operation ? Q.busy : Q.blocked.staff };
   if (state.reasonCode && QUALIFY_REASONS.has(state.reasonCode)) return undefined;
-  if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(Q.tooEarly);
+  if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(!state.reasonCode || state.reasonCode === 'DiscoveryPending' ? Q.tooEarly : state.reason ?? Q.tooEarly);
   return undefined;
 }
 

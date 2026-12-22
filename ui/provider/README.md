@@ -53,8 +53,8 @@ Machine reads **In use**; API phase names stay in popovers.
   hardware-model filter, and has its own filter group beside Stage and Health. Inventory › Facilities and Sites show a Servers count beside Devices, by
   the same test. A server Device with no
   MachineCapacity reads **No sale record**, with its next step (Register
-  server, or what blocks registration) on its Device page, and has no row
-  menu. A MachineCapacity with no Device carries a **No device record** badge
+  server, or what blocks registration) on its Device page. Its row menu offers
+  only Qualify, and only where the server can be qualified. A MachineCapacity with no Device carries a **No device record** badge
   whose popover says why. Two MachineCapacities naming one Device (admission
   refuses this) show as that Device's one row, as Fleet's summary reports it.
   When the Device list cannot be read the page says so and lists

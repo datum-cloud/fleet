@@ -27,7 +27,7 @@ const KEY = 'ab'.repeat(32);
 const ENDPOINT = 'https://192.0.2.10:443';
 const device = (over: Partial<Device['spec']> = {}, labels: Record<string, string> = { model: 'r1' }): Device => ({
   metadata: { name: 'srv-1', namespace: 'default', uid: 'uid-1', generation: 2, labels },
-  spec: { claimRef: { name: 'c' }, identity: { model: 'R1', systemUUID: 'uuid-1' }, bmc: { endpoint: ENDPOINT }, ...over },
+  spec: { claimRef: { name: 'c' }, identity: { model: 'R1', serial: 'SYNTH-1', systemUUID: 'uuid-1' }, bmc: { endpoint: ENDPOINT }, ...over },
   status: {
     conditions: [{ type: 'IdentityMatched', status: 'True', observedGeneration: 2 }] as NonNullable<Device['status']>['conditions'],
     discovery: { tls: { observedAt: '', endpoint: ENDPOINT, publicKeySHA256: KEY }, inventory: { observedAt: '', endpoint: ENDPOINT } },
@@ -84,7 +84,8 @@ describe('what stands in the way', () => {
     ['unreadable requests', { requests: { error: 'Read failed' } }, ['requests-unread']],
     ['an adoption', adopted, ['adopted']],
     ['no BMC', on(device({ bmc: undefined })), ['no-bmc']],
-    ['no system UUID', on(device({ identity: { model: 'R1' } })), ['no-uuid']],
+    ['no system UUID', on(device({ identity: { model: 'R1', serial: 'SYNTH-1' } })), ['no-uuid']],
+    ['no serial number, which the site refuses', on(device({ identity: { model: 'R1', systemUUID: 'uuid-1' } })), ['no-serial']],
     ['another identity', on({ ...device(), status: { ...device().status, conditions: [{ type: 'IdentityMatched', status: 'False', observedGeneration: 2 }] as NonNullable<Device['status']>['conditions'] } }), ['identity-mismatch']],
     ['a shared BMC key', { devices: { value: [device(), { ...device(), metadata: { name: 'srv-2', uid: 'uid-2' } }] } }, ['shared-key']],
     ['no plan', { plans: { value: [] } }, ['no-plan']],
@@ -99,7 +100,7 @@ describe('what stands in the way', () => {
   for (const [name, over, blockers] of cases) it(`is ${name}`, () => { expect(keys(over).blockers).toEqual(blockers); });
 
   it('names every blocker, not the first', () => {
-    expect(keys({ custody: { value: custody('Allocation') }, plans: { value: [] }, ...on(device({ bmc: undefined, identity: { model: 'R1' } })) }).blockers).toEqual(['held', 'no-bmc', 'no-uuid', 'no-plan']);
+    expect(keys({ custody: { value: custody('Allocation') }, plans: { value: [] }, ...on(device({ bmc: undefined, identity: { model: 'R1' } })) }).blockers).toEqual(['held', 'no-bmc', 'no-uuid', 'no-serial', 'no-plan']);
   });
   it('is a wait, not a refusal, while discovery has not caught up', () => {
     expect(keys(on({ ...device(), status: undefined }))).toEqual({ blockers: [], waits: ['identity', 'discovery', 'key'], unread: [] });
@@ -131,6 +132,10 @@ describe('where it is offered', () => {
     for (const stage of ['Reachable', 'Qualified', 'Offered'] as const) expect(qualifyUnavailable({ stage, heldBy: 'None' })).toBeUndefined();
     // No current summary: the dialog reads the live records.
     expect(qualifyUnavailable({ reasonCode: 'SummaryMissing' })).toBeUndefined();
+  });
+  it('leaves a stale reading to the dialog, and gives Fleet\'s own reason for the others', () => {
+    for (const stage of ['Received', 'Racked'] as const) expect(qualifyUnavailable({ stage, heldBy: 'None', reasonCode: 'DiscoveryStale', reason: 'Read two days ago.' })).toBeUndefined();
+    expect(qualifyUnavailable({ stage: 'Racked', heldBy: 'None', reasonCode: 'BMCKeyNotApproved', reason: 'The BMC key has not been approved.' })).toEqual({ kind: 'hidden', reason: 'The BMC key has not been approved.' });
   });
   it('is not for a server someone holds, or one that is retired or unread', () => {
     const hidden = (reason: string) => ({ kind: 'hidden', reason });

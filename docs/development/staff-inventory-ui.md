@@ -1229,7 +1229,7 @@ words.
   holder and first reason code, never its English next step. A server that a
   customer holds, that is being released, that is retired, or whose BMC has
   not been read has no menu entry; the Server page shows the button disabled
-  with the reason. Without a current summary it stays offered, as the dialog
+  with the reason. A reading that has only gone stale leaves it offered. Without a current summary it stays offered, as the dialog
   reads the live records. Without permission to create
   `devicecommissionings`, the button is hidden and the menu entry disabled.
 - **The check.** The dialog reads the Device, its custody, its earlier
@@ -1238,7 +1238,8 @@ words.
   the coordinator would refuse for. What the coordinator would wait for (a
   discovery that has not caught up) is a warning, and the request can still be
   sent. A server with no custody record is not blocked: the coordinator writes
-  one. The plan is chosen by `CurrentPlan`'s rule.
+  one. A server with no serial number is blocked too: admission takes it, but
+  the site refuses it. The plan is chosen by `CurrentPlan`'s rule.
 - **Left to Fleet.** How old discovery may be, and whether the site serves the
   Device, holds the plan's image and offers network boot. The browser cannot
   read these.
@@ -1258,8 +1259,11 @@ words.
 - **Results.** A run whose server failed ends in phase `Succeeded` with
   `status.evidence.result: Failed`. `operationOutcome` in `lib/operations.ts`
   reads it as Failed, with the phase that failed and the mismatches. Phase
-  `Failed` means Fleet refused the request (Refused) or never got a result (No
-  result), and is not shown as a failed burn-in.
+  `Failed` means Fleet or the site refused the request (Refused) or never got
+  a result (No result, by the reasons in `custody.Unproven`), and is not shown
+  as a failed burn-in. Fleet records every diagnostic as Failed, as it never
+  qualifies a server, so one that booted reads as Boot delivered or Boot not
+  delivered.
 - **No plan.** The dialog shows the labels and hardware a plan must match and
   points to "Writing the plan" in
   [HTTPS burn-in](../operations/https-burnin.md#writing-the-plan). It writes
