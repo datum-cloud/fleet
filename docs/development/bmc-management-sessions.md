@@ -262,6 +262,11 @@ code, the split of `-o json` output from the plan on stderr, the disk-outcome
 guidance, and SSH keys refused, dropped or accepted by the API. No live
 project has run them yet.
 
+Exit 130 before the create is sent is the process ending on Ctrl-C, which
+the tests do not exercise. On Unix, where datumctl replaces itself with the
+plugin, the shell sees 130. A `wait` follows the one Installation it started
+with, so one deleted and created again under the same name exits 3.
+
 The Installation CRD has no SSH key field, so `--ssh-key` exits 1 at its dry
 run today, and an install with `--no-ssh-key` produces an OS nobody can log
 in to.

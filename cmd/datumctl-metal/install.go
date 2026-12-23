@@ -97,8 +97,10 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 
 // request is what install or reinstall asks for.
 type request struct {
-	reinstall   bool
-	machine     *fleetv1.Machine
+	reinstall bool
+	machine   *fleetv1.Machine
+	imageName string
+	// image is read once the name lookup found nothing.
 	image       *fleetv1.MachineImage
 	predecessor string
 	name        string
@@ -111,7 +113,7 @@ func (r *request) installation() *fleetv1.Installation {
 		Spec: fleetv1.InstallationSpec{
 			MachineRef:          fleetv1.MachineReference{Name: r.machine.Name},
 			ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"},
-			ImageRef:            fleetv1.LocalReference{Name: r.image.Name},
+			ImageRef:            fleetv1.LocalReference{Name: r.imageName},
 			SSHAuthorizedKeys:   r.keys,
 		},
 	}
@@ -193,28 +195,15 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	} else if err != nil {
 		return fmt.Errorf("reading Machine %q: %w", machineName, err)
 	}
-	if machine.DeletionTimestamp != nil {
-		return fmt.Errorf("Machine %q is being deleted", machineName)
-	}
-	image, err := getImage(cmd, c, opts.namespace, opts.image)
-	if err != nil {
-		return err
-	}
-	takesKeys := takesSSHKeys(image)
-	if len(keys) > 0 && !takesKeys {
-		return fmt.Errorf("image %q takes no SSH keys; install it without --ssh-key. Nothing was sent", image.Name)
-	}
-	if len(keys) == 0 && !opts.noSSHKey && takesKeys {
-		return usagef("choose how to log in: --ssh-key FILE, or --no-ssh-key to install an OS nobody can log in to")
-	}
 	h, err := readHistory(ctx, c, opts.namespace)
 	if err != nil {
 		return err
 	}
 	mine := h.of(machine)
 	current, stale := h.current(machine)
+	withKeys := len(keys) > 0
 
-	r := &request{reinstall: reinstall, machine: machine, image: image, predecessor: noPredecessor, keys: keys}
+	r := &request{reinstall: reinstall, machine: machine, imageName: opts.image, predecessor: noPredecessor, keys: keys}
 	if reinstall {
 		switch {
 		case opts.replaces != "":
@@ -222,24 +211,25 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		case current != "":
 			r.predecessor = current
 		default:
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", image.Name, len(keys) > 0, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", opts.image, withKeys, scope))
 		}
 	}
 	r.name = opts.name
 	if r.name == "" {
-		r.name = derivedName(machine, r.predecessor, image.Name)
+		r.name = derivedName(machine, r.predecessor, opts.image)
 	}
 
 	// A rerun of a reinstall without --replaces sees the new installation as
 	// current. When that one is this very request, report it rather than
-	// plan to replace it.
+	// plan to replace it. A first install and a stale current installation
+	// never count.
 	if reinstall && opts.replaces == "" && opts.name == "" && !stale {
 		if previous := h.named(current); previous != nil && predecessorOf(previous) != noPredecessor &&
-			previous.Spec.ImageRef.Name == image.Name && previous.Name == derivedName(machine, predecessorOf(previous), image.Name) {
-			earlier := &request{reinstall: true, machine: machine, image: image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}
+			previous.Spec.ImageRef.Name == opts.image && previous.Name == derivedName(machine, predecessorOf(previous), opts.image) {
+			earlier := &request{reinstall: true, machine: machine, imageName: opts.image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}
 			if earlier.same(previous) && previous.Status.Phase == phaseReady {
 				fmt.Fprintf(stderr, "Nothing was reinstalled. %s already runs %s, which this same request created, completed %s.\n", machine.Name, previous.Name, longTime(previous.Status.CompletedAt))
-				fmt.Fprintf(stderr, "To reinstall it again, run:\n  %s\n", suggestion(h, machine, previous.Name, image.Name, len(keys) > 0, scope))
+				fmt.Fprintf(stderr, "To reinstall it again, run:\n  %s\n", suggestion(h, machine, previous.Name, opts.image, withKeys, scope))
 			}
 			return reportExisting(ctx, cmd, c, opts, earlier, previous, output)
 		}
@@ -251,6 +241,21 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	}
 
 	// Check before writing. The service checks again, and its answer wins.
+	if machine.DeletionTimestamp != nil {
+		return fmt.Errorf("Machine %q is being deleted. Nothing was sent", machineName)
+	}
+	image, err := getImage(cmd, c, opts.namespace, opts.image)
+	if err != nil {
+		return err
+	}
+	r.image = image
+	takesKeys := takesSSHKeys(image)
+	if withKeys && !takesKeys {
+		return fmt.Errorf("image %q takes no SSH keys; install it without --ssh-key. Nothing was sent", image.Name)
+	}
+	if !withKeys && !opts.noSSHKey && takesKeys {
+		return usagef("choose how to log in: --ssh-key FILE, or --no-ssh-key to install an OS nobody can log in to")
+	}
 	switch availability(image) {
 	case imageWithdrawn:
 		return fmt.Errorf("image %q is withdrawn and cannot be installed. Nothing was sent", image.Name)
@@ -259,7 +264,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	}
 	if reinstall {
 		if current == "" {
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", image.Name, len(keys) > 0, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", image.Name, withKeys, scope))
 		}
 		if current != r.predecessor {
 			return fmt.Errorf("Machine %s runs %s, not %s. Nothing was sent. Check its history with: datumctl metal installations list --machine %s%s", machine.Name, current, r.predecessor, machine.Name, scope)
@@ -271,7 +276,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			if replace == "" {
 				replace = mine[ready].Name
 			}
-			return fmt.Errorf("Machine %s already has an OS installed by %s. To replace it, run:\n  %s", machine.Name, replace, suggestion(h, machine, replace, image.Name, len(keys) > 0, scope))
+			return fmt.Errorf("Machine %s already has an OS installed by %s. To replace it, run:\n  %s", machine.Name, replace, suggestion(h, machine, replace, image.Name, withKeys, scope))
 		}
 	}
 	for _, other := range mine {
@@ -282,12 +287,21 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 
 	want := r.installation()
 	if len(keys) > 0 {
-		if err := dryRun(ctx, stderr, c, want); err != nil {
+		err := dryRun(ctx, stderr, c, want)
+		if errors.Is(err, errAlreadyExists) {
+			// Someone created the name since the lookup: look again.
+			existing, getErr := getInstallation(ctx, c, opts.namespace, r.name)
+			if getErr != nil {
+				return getErr
+			}
+			return reportExisting(ctx, cmd, c, opts, r, existing, output)
+		}
+		if err != nil {
 			return err
 		}
 	}
 
-	printPlan(stderr, cmd, opts, r, h, mine, current, takesKeys)
+	printPlan(stderr, cmd, opts, r, mine, h, current, stale, takesKeys)
 	if !opts.yes {
 		fmt.Fprint(stderr, "Type the Machine name to continue: ")
 		answer, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
@@ -299,6 +313,10 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "Interrupted. Nothing was sent.")
+		return &exitCodeError{code: exitInterrupted}
+	}
 	created := want.DeepCopyObject().(*fleetv1.Installation)
 	err = c.Create(ctx, created, client.FieldValidation(metav1.FieldValidationStrict))
 	switch {
@@ -324,7 +342,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		return &exitCodeError{code: exitNotProven}
 	}
 	if opts.wait {
-		return waitAndReport(ctx, cmd, c, opts.apiOptions, created.Name, opts.timeout, output)
+		return waitAndReport(ctx, cmd, c, opts.apiOptions, created.Name, created, opts.timeout, output)
 	}
 	if output != "table" {
 		return printObject(stdout, output, typed(created, "Installation"))
@@ -343,7 +361,7 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 	}
 	if !finished(existing) && opts.wait {
 		fmt.Fprintf(stderr, "Installation %s already exists.\n", existing.Name)
-		return waitAndReport(ctx, cmd, c, opts.apiOptions, existing.Name, opts.timeout, output)
+		return waitAndReport(ctx, cmd, c, opts.apiOptions, existing.Name, existing, opts.timeout, output)
 	}
 	if output != "table" {
 		if err := printObject(stdout, output, typed(existing, "Installation")); err != nil {
@@ -361,12 +379,7 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 		if output == "table" {
 			fmt.Fprintf(stdout, "Installation %s already exists and failed.\n", existing.Name)
 		}
-		h, err := readHistory(ctx, c, opts.namespace)
-		if err != nil {
-			return err
-		}
-		guidance(stderr, h, existing, opts.scope(cmd))
-		return &exitCodeError{code: exitError}
+		return failedResult(ctx, stderr, c, opts.apiOptions, existing, opts.scope(cmd))
 	}
 	if output == "table" {
 		state := existing.Status.Phase
@@ -382,13 +395,17 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 func describeRequest(installation *fleetv1.Installation) string {
 	text := fmt.Sprintf("Machine %s, image %s, replaces %s", installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name, predecessorOf(installation))
 	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
-		text += fmt.Sprintf(", %d SSH key(s)", n)
+		text += ", " + keyCount(n)
 	}
 	if installation.Spec.BootstrapConfigRef != nil {
 		text += ", bootstrap data"
 	}
 	return text
 }
+
+// errAlreadyExists: an Installation of the request's name was created since
+// the lookup.
+var errAlreadyExists = errors.New("the Installation exists")
 
 // dryRun asks the API to check the request with its keys, storing nothing,
 // and then checks that nothing was stored.
@@ -397,10 +414,14 @@ func dryRun(ctx context.Context, w io.Writer, c client.Client, want *fleetv1.Ins
 	err := c.Create(ctx, checked, client.DryRunAll, client.FieldValidation(metav1.FieldValidationStrict))
 	var refusal error
 	switch {
+	case apierrors.IsAlreadyExists(err):
+		return errAlreadyExists
 	case err != nil && unknownField(err):
 		refusal = errors.New("this Bare Metal API does not accept SSH keys yet. Nothing was created")
-	case err != nil:
+	case err != nil && definite(err):
 		refusal = fmt.Errorf("the API refused a check of Installation %s: %w. Nothing was created", want.Name, err)
+	case err != nil:
+		refusal = fmt.Errorf("the check of Installation %s did not complete: %w. Nothing was created", want.Name, err)
 	case !slices.Equal(checked.Spec.SSHAuthorizedKeys, want.Spec.SSHAuthorizedKeys):
 		refusal = errors.New("this Bare Metal API does not accept SSH keys yet: it drops them. Nothing was created")
 	}
@@ -448,7 +469,7 @@ func rerunCommand(r *request, scope string) string {
 	if r.reinstall {
 		verb = "reinstall"
 	}
-	parts := []string{"datumctl metal", verb, shellQuote(r.machine.Name), "--image", shellQuote(r.image.Name)}
+	parts := []string{"datumctl metal", verb, shellQuote(r.machine.Name), "--image", shellQuote(r.imageName)}
 	if len(r.keys) > 0 {
 		parts = append(parts, "--ssh-key KEY-FILE")
 	} else {
@@ -461,7 +482,7 @@ func rerunCommand(r *request, scope string) string {
 	return strings.Join(parts, " ") + scope
 }
 
-func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request, h *history, mine []*fleetv1.Installation, current string, takesKeys bool) {
+func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request, mine []*fleetv1.Installation, h *history, current string, stale, takesKeys bool) {
 	machine := r.machine
 	if r.reinstall {
 		fmt.Fprintf(w, "Reinstall Machine %s\n", machine.Name)
@@ -473,7 +494,11 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 		fmt.Fprintf(tw, "  Project:\t%s\n", project)
 	}
 	if opts.kubeconfig != "" {
-		fmt.Fprintf(tw, "  Kubeconfig:\t%s %s\n", opts.kubeconfig, opts.context)
+		line := opts.kubeconfig
+		if opts.context != "" {
+			line += ", context " + opts.context
+		}
+		fmt.Fprintf(tw, "  Kubeconfig:\t%s\n", line)
 	}
 	fmt.Fprintf(tw, "  Namespace:\t%s\n", machine.Namespace)
 	facts := []string{machine.Name, orDash(machine.Status.Phase)}
@@ -507,21 +532,22 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 	fmt.Fprintf(tw, "  Installation:\t%s\n", installationLine)
 	switch {
 	case len(r.keys) > 0:
-		fmt.Fprintf(tw, "  Login:\t%d SSH key(s), for user %s\n", len(r.keys), r.image.Status.Resolved.LoginUser)
+		fmt.Fprintf(tw, "  Login:\t%s, for user %s\n", keyCount(len(r.keys)), r.image.Status.Resolved.LoginUser)
 	case takesKeys:
 		fmt.Fprintf(tw, "  Login:\tnone. Nobody will be able to log in to this OS.\n")
 	default:
 		fmt.Fprintf(tw, "  Login:\tthis image takes no SSH keys; this CLI cannot set up a login for it.\n")
 	}
 	_ = tw.Flush()
-	for _, other := range mine {
-		if mayHaveWritten(other) && other.Name != current {
-			if r.reinstall {
-				fmt.Fprintf(w, "Installation %s failed and may have written the disk, so the Machine may not be running %s any more.\n", other.Name, current)
-			} else {
+	if r.reinstall && stale {
+		fmt.Fprintf(w, "A later install failed and may have written the disk, so the Machine may not be running %s any more.\n", current)
+	}
+	if !r.reinstall {
+		for _, other := range mine {
+			if mayHaveWritten(other) {
 				fmt.Fprintf(w, "The disk may hold an OS from the failed Installation %s.\n", other.Name)
+				break
 			}
-			break
 		}
 	}
 	if r.reinstall {
@@ -537,6 +563,7 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 func readKeys(files []string) ([]string, error) {
 	var keys []string
 	for _, file := range files {
+		before := len(keys)
 		data, err := os.ReadFile(file)
 		if err != nil {
 			return nil, &usageError{err: fmt.Errorf("--ssh-key: %w", err)}
@@ -549,7 +576,7 @@ func readKeys(files []string) ([]string, error) {
 				keys = append(keys, line)
 			}
 		}
-		if len(keys) == 0 {
+		if len(keys) == before {
 			return nil, usagef("--ssh-key %s holds no key", file)
 		}
 	}
@@ -559,4 +586,12 @@ func readKeys(files []string) ([]string, error) {
 		return nil, usagef("%s", message)
 	}
 	return keys, nil
+}
+
+// keyCount is "1 SSH key" or "2 SSH keys".
+func keyCount(n int) string {
+	if n == 1 {
+		return "1 SSH key"
+	}
+	return fmt.Sprintf("%d SSH keys", n)
 }

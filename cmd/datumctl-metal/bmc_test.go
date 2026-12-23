@@ -56,7 +56,7 @@ func TestUsage(t *testing.T) {
 func TestNoSessionAPI(t *testing.T) {
 	pluginEnv(t, nil)
 	code, _, stderr := execute("bmc", "--kubeconfig", filepath.Join(t.TempDir(), "missing"), "machine-a")
-	if code != exitError || !strings.Contains(stderr, "MachineManagementSession") {
+	if code != exitError || !strings.Contains(stderr, "no project API") {
 		t.Fatalf("run = %d %q", code, stderr)
 	}
 }

@@ -50,7 +50,7 @@ type apiOptions struct {
 
 func (o *apiOptions) register(cmd *cobra.Command) {
 	flags := cmd.Flags()
-	flags.StringVar(&o.namespace, "namespace", "default", "namespace of the Machine and its Installations")
+	flags.StringVar(&o.namespace, "namespace", "default", "namespace of the project's Machines, Installations and images")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig of the project's API, instead of the project datumctl selected; skips the Bare Metal access check")
 	flags.StringVar(&o.context, "context", "", "context in --kubeconfig to use; needs --kubeconfig")
 	cmd.ValidArgsFunction = plugin.WithFlagCompletion(nil)

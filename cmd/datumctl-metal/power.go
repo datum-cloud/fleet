@@ -156,9 +156,9 @@ func runAction(cmd *cobra.Command, opts actionOptions, machine string, plan mach
 	if opts.timeout <= 0 {
 		return usagef("--timeout must be positive")
 	}
-	output := outputOf(cmd)
-	if output != "table" && output != "json" && output != "yaml" {
-		return usagef("--output must be table, json or yaml")
+	output, err := checkOutput(cmd)
+	if err != nil {
+		return err
 	}
 	var roots *x509.CertPool
 	if opts.relayCA != "" {

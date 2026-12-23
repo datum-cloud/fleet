@@ -342,8 +342,10 @@ one finishes and has replaced the OS, the second does not run: it fails with
 the disk unchanged. With `--wait`, the second command exits 1:
 
 ```text
-Installation worker-01-5d93ce20 did not run: another installation finished on
-this Machine first. The disk was not written.
+Installation worker-01-5d93ce20 failed (PredecessorMismatch). Another
+installation finished on this Machine after this one was asked for, or at about
+the same time, so this one did not run. …
+The disk was not written.
 The Machine now runs worker-01-a41f0b37. To replace it, run:
   datumctl metal reinstall worker-01 --image debian-12 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
 ```

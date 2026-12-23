@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -326,7 +325,7 @@ func describe(w io.Writer, h *history, installation *fleetv1.Installation) {
 	fmt.Fprintf(tw, "Machine:\t%s (%s)\n", installation.Spec.MachineRef.Name, about)
 	requested := "image " + installation.Spec.ImageRef.Name
 	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
-		requested += fmt.Sprintf(", %d SSH key(s)", n)
+		requested += ", " + keyCount(n)
 	}
 	fmt.Fprintf(tw, "Requested:\t%s\n", requested)
 	installed := "-"
@@ -409,11 +408,14 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	}
 	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
 	image := installation.Spec.ImageRef.Name
-	current, _ := h.current(machine)
+	current, stale := h.current(machine)
 	var command string
 	switch {
 	case slices.Contains(overtaken, reason) || mayHaveWritten(installation):
 		// Act on the Machine as it is now.
+		if reason == "PredecessorUnknown" || stale {
+			fmt.Fprintln(w, "An install on this Machine may have written the disk, so its OS is unknown. Reinstall before using it.")
+		}
 		if current != "" {
 			fmt.Fprintf(w, "The Machine now runs %s. To replace it, run:\n", current)
 		} else {
@@ -488,7 +490,7 @@ func newInstallationsWaitCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return waitAndReport(cmd.Context(), cmd, c, opts, args[0], timeout, output)
+			return waitAndReport(cmd.Context(), cmd, c, opts, args[0], nil, timeout, output)
 		},
 	}
 	opts.register(cmd)
@@ -497,14 +499,16 @@ func newInstallationsWaitCommand() *cobra.Command {
 }
 
 // waitAndReport waits for the Installation, prints the result, and returns
-// the error that carries its exit code. Ctrl-C stops the wait, not the
-// install.
-func waitAndReport(ctx context.Context, cmd *cobra.Command, c client.Client, opts apiOptions, name string, timeout time.Duration, output string) error {
+// the error that carries its exit code. initial, when not nil, is the
+// Installation this command created or found: the wait follows that object
+// and no other of its name. Ctrl-C stops the wait, not the install.
+func waitAndReport(ctx context.Context, cmd *cobra.Command, c client.Client, opts apiOptions, name string, initial *fleetv1.Installation, timeout time.Duration, output string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	scope := opts.scope(cmd)
 	fmt.Fprintf(stderr, "Waiting for Installation %s. Ctrl-C stops waiting; the install continues.\n", name)
-	last, code, err := waitFor(ctx, c, opts.namespace, name, timeout, stderr)
+	last, code, err := waitFor(ctx, c, opts.namespace, name, initial, timeout, stderr, scope)
 	if err != nil {
 		return err
 	}
@@ -524,13 +528,21 @@ func waitAndReport(ctx context.Context, cmd *cobra.Command, c client.Client, opt
 		if output == "table" {
 			fmt.Fprintf(stdout, "Installation %s failed.\n", name)
 		}
-		h, err := readHistory(context.WithoutCancel(ctx), c, opts.namespace)
-		if err != nil {
-			return errors.Join(err, &exitCodeError{code: exitError})
-		}
-		guidance(stderr, h, last, opts.scope(cmd))
+		return failedResult(context.WithoutCancel(ctx), stderr, c, opts, last, scope)
 	}
 	return &exitCodeError{code: code}
+}
+
+// failedResult prints the guidance for a failed Installation and returns
+// exit 1.
+func failedResult(ctx context.Context, w io.Writer, c client.Client, opts apiOptions, installation *fleetv1.Installation, scope string) error {
+	h, err := readHistory(ctx, c, opts.namespace)
+	if err != nil {
+		fmt.Fprintf(w, "Installation %s failed. Its guidance could not be read: %v\n", installation.Name, err)
+		return &exitCodeError{code: exitError}
+	}
+	guidance(w, h, installation, scope)
+	return &exitCodeError{code: exitError}
 }
 
 func readyLine(installation *fleetv1.Installation) string {
@@ -555,46 +567,50 @@ func loginResult(installation *fleetv1.Installation) string {
 }
 
 // waitFor reads the Installation until it finishes, the time runs out or ctx
-// ends. It reports each change of phase or reason on w, and returns the last
-// Installation read and the exit code: 0 ready, 1 failed or missing, 3 timed
-// out or deleted, 130 interrupted. Neither a timeout nor ctx stops the
-// install.
-func waitFor(ctx context.Context, c client.Client, namespace, name string, timeout time.Duration, w io.Writer) (*fleetv1.Installation, int, error) {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	var last *fleetv1.Installation
-	seen, readFailing := "", false
+// ends. It follows one object: initial, or the first one read, and treats
+// another of the same name as its own deletion. It reports each change of
+// phase or reason on w, and returns the last Installation read and the exit
+// code: 0 ready, 1 failed or missing, 3 timed out or deleted, 130
+// interrupted. Neither a timeout nor ctx stops the install.
+func waitFor(ctx context.Context, c client.Client, namespace, name string, initial *fleetv1.Installation, timeout time.Duration, w io.Writer, scope string) (*fleetv1.Installation, int, error) {
+	deadline := time.Now().Add(timeout)
+	follow := fmt.Sprintf("datumctl metal installations wait %s%s", name, scope)
+	interrupted := func(last *fleetv1.Installation) (*fleetv1.Installation, int, error) {
+		fmt.Fprintf(w, "Interrupted. Installation %s continues; follow it with: %s\n", name, follow)
+		return last, exitInterrupted, nil
+	}
+	last := initial
+	seen, readErr := "", error(nil)
 	for {
+		read, cancel := context.WithDeadline(ctx, deadline)
 		installation := &fleetv1.Installation{}
-		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, installation)
+		err := c.Get(read, client.ObjectKey{Namespace: namespace, Name: name}, installation)
+		cancel()
 		switch {
 		case ctx.Err() != nil:
-			fmt.Fprintf(w, "Interrupted. Installation %s continues; follow it with installations wait.\n", name)
-			return last, exitInterrupted, nil
+			return interrupted(last)
+		case err != nil && !time.Now().Before(deadline):
+			// The deadline ends the wait, and any read it cut short.
 		case apierrors.IsNotFound(err) && last == nil:
 			return nil, 0, fmt.Errorf("Installation %q does not exist in namespace %q", name, namespace)
-		case apierrors.IsNotFound(err):
+		case apierrors.IsNotFound(err) || (err == nil && last != nil && last.UID != "" && installation.UID != last.UID):
 			fmt.Fprintf(w, "Installation %s was deleted while waiting. Deleting it does not stop its install, so its outcome is unknown.\n", name)
 			return last, exitNotProven, nil
 		case err != nil:
-			if !readFailing {
+			if readErr == nil {
 				fmt.Fprintf(w, "Reading Installation %s failed, retrying: %v\n", name, err)
 			}
-			readFailing = true
+			readErr = err
 		default:
-			readFailing = false
+			readErr = nil
 			last = installation
 			state := installation.Status.Phase
 			if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
-				state += ": " + ready.Message
+				state += "\x00" + ready.Reason + "\x00" + ready.Message
 			}
 			if state != seen && !finished(installation) {
 				seen = state
-				if installation.Status.Phase == "" {
-					fmt.Fprintln(w, "Not yet seen by the service.")
-				} else {
-					fmt.Fprintln(w, state)
-				}
+				fmt.Fprintln(w, progressLine(installation))
 			}
 			switch installation.Status.Phase {
 			case phaseReady:
@@ -603,14 +619,31 @@ func waitFor(ctx context.Context, c client.Client, namespace, name string, timeo
 				return installation, exitError, nil
 			}
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if readErr != nil {
+				fmt.Fprintf(w, "Stopped waiting after %s while reads of Installation %s were failing, so its state is unknown. The install, if any, continues. Follow it with: %s\n", timeout, name, follow)
+			} else {
+				fmt.Fprintf(w, "Stopped waiting after %s. Installation %s is not finished and continues. Follow it with: %s\n", timeout, name, follow)
+			}
+			return last, exitNotProven, nil
+		}
 		select {
 		case <-ctx.Done():
-			fmt.Fprintf(w, "Interrupted. Installation %s continues; follow it with installations wait.\n", name)
-			return last, exitInterrupted, nil
-		case <-deadline.C:
-			fmt.Fprintf(w, "Stopped waiting after %s. Installation %s continues; it is not finished.\n", timeout, name)
-			return last, exitNotProven, nil
-		case <-time.After(pollInterval):
+			return interrupted(last)
+		case <-time.After(min(pollInterval, remaining)):
 		}
 	}
+}
+
+// progressLine is the phase and the service's sentence.
+func progressLine(installation *fleetv1.Installation) string {
+	if installation.Status.Phase == "" {
+		return "Not yet seen by the service."
+	}
+	line := installation.Status.Phase
+	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil && ready.Message != "" {
+		line += ": " + ready.Message
+	}
+	return line
 }
