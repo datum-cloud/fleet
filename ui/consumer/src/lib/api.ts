@@ -389,11 +389,12 @@ export function toRawInstallation(input: CreateInstallInput): NewInstallation {
 // What the API's refusals of an Installation mean. The one for a bad key also
 // speaks of a private key, so the private key comes first.
 const INSTALL_REFUSALS: [RegExp, string][] = [
-  [/unknown field/i, INSTALL_WORDS.errors.keysUnsupported],
+  // The second is an admission webhook from before #881.
+  [/unknown field|did not read the Secret in spec\.bootstrapConfigRef/i, INSTALL_WORDS.errors.keysUnsupported],
   [/holds a private key/i, INSTALL_WORDS.errors.privateKey],
-  [/sshAuthorizedKeys: Too many/i, INSTALL_WORDS.errors.tooManyKeys],
-  [/sshAuthorizedKeys\[\d+\]: Too long/i, INSTALL_WORDS.errors.keyTooLong],
-  [/Give one SSH public key/i, INSTALL_WORDS.errors.invalidKey],
+  [/sshAuthorizedKeys(: Too many| has \d+ entries)/i, INSTALL_WORDS.errors.tooManyKeys],
+  [/sshAuthorizedKeys(\[\d+\]: Too long| has \d+ characters)/i, INSTALL_WORDS.errors.keyTooLong],
+  [/Give one SSH public key|Entry \d+ of spec\.sshAuthorizedKeys/i, INSTALL_WORDS.errors.invalidKey],
 ];
 
 /**
@@ -407,9 +408,9 @@ function installError(error: unknown): ApiError {
     return new ApiError(error instanceof ApiError ? error.status : 0, errors.unconfirmed);
   }
   const { status, message } = error;
-  if (status === 403) return new ApiError(status, errors.forbidden);
-  const known = status === 400 || status === 422 ? INSTALL_REFUSALS.find(([text]) => text.test(message)) : undefined;
-  return new ApiError(status, known?.[1] ?? errors.refused);
+  // Fleet's admission webhook refuses a key with a 403 too.
+  const known = [400, 403, 422].includes(status) ? INSTALL_REFUSALS.find(([text]) => text.test(message)) : undefined;
+  return new ApiError(status, known?.[1] ?? (status === 403 ? errors.forbidden : errors.refused));
 }
 
 // Strict, so an API that does not know a key field refuses the request. By

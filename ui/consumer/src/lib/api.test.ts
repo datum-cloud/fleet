@@ -68,6 +68,11 @@ describe('a refused install', () => {
     ['an API without the bootstrap field', 400, 'strict decoding error: unknown field "spec.bootstrapConfigRef"', ERRORS.keysUnsupported],
     ['anything else', 422, `${START}spec.imageRef.name: Required value`, ERRORS.refused],
     ['too many requests', 429, 'Too many requests, please try again later.', ERRORS.refused],
+    ['a key the webhook refuses', 403, 'admission webhook "machine.example.test" denied the request: Entry 1 of spec.sshAuthorizedKeys is not a valid OpenSSH public key. Nothing was installed.', ERRORS.invalidKey],
+    ['a private key the webhook refuses', 403, 'admission webhook "machine.example.test" denied the request: Entry 1 of spec.sshAuthorizedKeys holds a private key: give the public key instead, and replace the private key. Nothing was installed.', ERRORS.privateKey],
+    ['too many keys for the webhook', 403, 'admission webhook "machine.example.test" denied the request: spec.sshAuthorizedKeys has 6 entries, and Fleet takes at most 5. Nothing was installed.', ERRORS.tooManyKeys],
+    ['a key too long for the webhook', 403, 'admission webhook "machine.example.test" denied the request: Entry 2 of spec.sshAuthorizedKeys has 5000 characters, and Fleet takes at most 4096. Nothing was installed.', ERRORS.keyTooLong],
+    ['a webhook from before the key field', 403, 'admission webhook "machine.example.test" denied the request: Fleet does not take first-boot data from a Secret, such as a script, on Machines yet, so it did not read the Secret in spec.bootstrapConfigRef or install anything.', ERRORS.keysUnsupported],
     ['no permission', 403, 'installations is forbidden', ERRORS.forbidden],
     ['a gateway error', 502, 'bad gateway', ERRORS.unconfirmed],
   ])('says what %s means', async (_, status, message, words) => {

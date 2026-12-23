@@ -254,8 +254,9 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   server's SSH identity changed. After a failed reinstall it shows the old login
   only when no attempt since may have touched the disk. Fleet writes only the
   user when it can't confirm the address. The slot then names the user, says the
-  address isn't known yet, and shows no command. A user name that isn't plain, or an
-  address that isn't an IP address, is never shown.
+  address isn't known, and shows no command, because Fleet never adds the
+  address later. A user name that isn't plain, or an address that isn't an IP
+  address, is never shown.
 - **Matching.** Installations outlive their Machine and names are reused, so the
   card matches `status.machineUID` to the Machine's UID. While that is empty it
   matches by name, and ignores an Installation older than the Machine.

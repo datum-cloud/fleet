@@ -46,15 +46,18 @@ const formSchema = (machineName: string) =>
 // which reads the field from a listener on the document.
 function KeysField() {
   const [removed, setRemoved] = useState(false);
+  // Only "add a key" is hidden: public keys that stay can still be wrong together.
+  const [empty, setEmpty] = useState(false);
   const check = ({ currentTarget: field }: FormEvent<HTMLTextAreaElement>) => {
     if (holdsPrivateKey(field.value)) {
       field.value = publicKeys(field.value.split(/\r\n|\r|\n/)).join('\n');
       setRemoved(true);
     } else if (field.value.trim()) setRemoved(false);
+    setEmpty(!field.value.trim());
   };
   return (
     <div className="space-y-2">
-      <Form.Field name="keys" label={WORDS.keys} description={WORDS.keysHint} required showErrors={!removed}>
+      <Form.Field name="keys" label={WORDS.keys} description={WORDS.keysHint} required showErrors={!(removed && empty)}>
         <Form.Textarea
           rows={3}
           placeholder={WORDS.keysPlaceholder}

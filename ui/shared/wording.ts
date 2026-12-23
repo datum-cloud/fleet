@@ -435,7 +435,7 @@ export const INSTALL_WORDS = {
   installed: 'Installed',
   addressNote: 'Address at first boot',
   loginMissing: 'No login reported',
-  loginNoAddress: (user: string) => `Log in as ${user}. The address isn't known yet.`,
+  loginNoAddress: (user: string) => `Log in as ${user}. The address isn't known. Contact support to get it.`,
   hostKeyNote: 'If SSH refuses to connect after the reinstall',
   copy: (command: string) => `Copy ${command}`,
   copied: 'Copied',

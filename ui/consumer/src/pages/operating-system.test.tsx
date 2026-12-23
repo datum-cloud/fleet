@@ -278,7 +278,7 @@ describe('the Operating system slot', () => {
     for (const offered of [true, false]) {
       installs.offered = offered;
       const os = await card();
-      expect(os).toHaveTextContent("Log in as debian. The address isn't known yet.");
+      expect(os).toHaveTextContent("Log in as debian. The address isn't known. Contact support to get it.");
       expect(document.body).not.toHaveTextContent(/ssh|undefined|No login reported|203\.0\.113\.7/);
       expect(os.querySelector('[data-login]')).toBeNull();
       expect(buttons(os)).toEqual(offered ? [button] : []);
@@ -947,6 +947,19 @@ describe('the install dialog', () => {
       enter(dialog, `${FIXTURE_KEY}\n${PEM}\n${FIXTURE_KEY} ${PEM.replaceAll('\n', ' ')}`);
       expect(keysOf(dialog)).toHaveValue(FIXTURE_KEY);
       expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expectGone();
+    });
+
+    it('still says what is wrong with the public keys that stay', async () => {
+      onlyImage();
+      const dialog = await openDialog();
+      const six = [...'ABCDEF'].map((letter) => FIXTURE_KEY.replace(/A{42}(?= )/, letter.repeat(42)));
+      expect(new Set(six).size).toBe(6);
+      enter(dialog, [...six, PEM].join('\n'));
+      await submit(dialog);
+      expect(await within(dialog).findByText(INSTALL_WORDS.keys.tooMany)).toBeInTheDocument();
+      expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expect(server.writes).toEqual([]);
       expectGone();
     });
 
