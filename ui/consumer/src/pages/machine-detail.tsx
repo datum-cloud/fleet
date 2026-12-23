@@ -193,7 +193,7 @@ export default function MachineDetail() {
               setRequestOpen(true);
             }}
           />
-          {hasServer(machine) && <Readings machine={machine} />}
+          {hasServer(machine) && <Readings />}
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <Details machine={machine} />
             <History

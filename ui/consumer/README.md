@@ -44,14 +44,10 @@ From the top:
    back, rejected or lost its server (`CustodyLost`) does not.
 3. **Operating system**, one slot for the next step: see
    [Installing an operating system](#installing-an-operating-system).
-4. **Power and cooling**, only while the Machine has a server. Power draw and
-   fan speed over 1 hour, 24 hours or 7 days. **These are sample data**, and the
-   heading says so. No customer metric for either is live yet.
-   `src/lib/readings.ts` makes them up from the Machine's UID and the range,
-   names the later sources, and is the only file to change when they exist. Its
-   types let a reading drop the sample mark only with points from `measured()`.
-   The charts load on demand. They use the plugin's own recharts, so `datum-ui/chart` must not be added to `shared` in
-   `vite.config.ts`: the host does not share recharts.
+4. **Power and cooling**, only while the Machine has a server, and the same
+   whether it is on or off. **Power draw** and **Fan speed** are empty boxes that
+   say "Metrics coming soon", because no customer can read either metric yet. See
+   the [telemetry plan](../../docs/enhancements/hardware-telemetry/consumer-integration.md).
 5. **Details** and **History.** Details has the machine type, class, drives,
    power, location and creation time. It adds an accepted profile that differs
    from the request, GPUs, and the interfaces that have an address or aren't

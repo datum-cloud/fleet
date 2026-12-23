@@ -361,18 +361,8 @@ export const MACHINE_PAGE_WORDS = {
   },
   readings: {
     title: 'Power and cooling',
-    /** Shown for as long as any reading is not measured. */
-    sample: 'Sample data',
-    range: 'Time range',
-    ranges: { '1h': '1 hour', '24h': '24 hours', '7d': '7 days' },
     names: { power: 'Power draw', fan: 'Fan speed' },
-    average: 'Average',
-    peak: 'Peak',
-    now: 'Now',
-    chart: (name: string, range: string, sample: boolean, now: string, average: string, peak: string) =>
-      `${name}, last ${range}${sample ? ', sample data' : ''}. Now ${now}, average ${average}, peak ${peak}.`,
-    chartFailed: "Couldn't load the chart",
-    chartLoading: 'Loading the chart',
+    comingSoon: 'Metrics coming soon',
   },
   details: {
     title: 'Details',
