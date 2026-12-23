@@ -101,6 +101,7 @@ func (c *Client) RAIDStorage(ctx context.Context, sys System) ([]RAIDStorage, er
 			Volumes            link
 			StorageControllers json.RawMessage
 			Controllers        json.RawMessage
+			Actions            json.RawMessage
 		}
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
@@ -109,7 +110,7 @@ func (c *Client) RAIDStorage(ctx context.Context, sys System) ([]RAIDStorage, er
 		if err != nil {
 			return nil, err
 		}
-		if !raid {
+		if !raid && !createsVolumes(storage, doc.Volumes, doc.Actions) {
 			continue
 		}
 		found := RAIDStorage{Path: storage}
