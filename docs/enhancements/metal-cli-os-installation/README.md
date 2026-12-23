@@ -96,18 +96,26 @@ The CLI handles this as follows:
 - The CLI checks each key locally with the service's own rules: an OpenSSH
   public key of an accepted type, at most five in all. A file that holds a
   private key is refused, and the CLI never prints a key file's contents.
-- Before it asks for confirmation, the CLI sends the request as a dry run: the
-  API checks it in full and stores nothing. It uses strict field checking, so
-  an API that does not know the keys refuses the request instead of dropping
-  them. The CLI also checks that the keys are still in the API's answer, so it
-  does not depend on strict checking being enforced. Either failure exits 1
-  before the prompt, says that this Bare Metal API does not accept SSH keys
-  yet, and creates nothing. That is what happens today.
+- With SSH keys, before it asks for confirmation, the CLI sends the request as
+  a dry run: the API runs the checks it makes at write time and stores
+  nothing. That proves the API accepts the request as written and keeps the
+  keys; it does not prove the image or predecessor checks the service makes
+  later. The dry run uses strict field checking, so an API that does not know
+  the keys refuses the request instead of dropping them. The CLI also checks
+  that the keys are still in the API's answer, so it does not depend on strict
+  checking being enforced. Either failure exits 1 before the prompt, says that
+  this Bare Metal API does not accept SSH keys yet, and creates nothing. That
+  is what happens today.
+- The CLI then reads the request's name again and expects nothing there. If
+  the dry run was not honored and the request exists, the CLI exits 3, names
+  it, and does not prompt.
 - The real create uses strict field checking too, and the CLI checks the keys
-  in its answer again. If they are missing there, the CLI exits 1 and says
-  plainly that the Installation was created without SSH keys and cannot be
-  stopped.
-- `--no-ssh-key` says in the plan that nobody will be able to log in.
+  in its answer again. If they are missing there, the CLI exits 3, prints the
+  Installation, and says plainly that it was created without SSH keys, is not
+  failed, and cannot be stopped.
+- `--no-ssh-key` says in the plan that nobody will be able to log in. With an
+  image that takes no keys it is accepted and changes nothing, so one script
+  works for every image.
 
 Why this choice: hiding the flag until the API is ready would need a second
 CLI release and leave scripts unwritten. Sending the keys unchecked risks the
@@ -133,8 +141,11 @@ existing commands, and checks that the project has Bare Metal without ever
 requesting it. `--kubeconfig` and `--context` use a kubeconfig instead of
 datumctl's project, and skip that check.
 
-No `machines` command is added. `installations list --machine MACHINE` shows
-whether a Machine has a current installation and its name, and `install` and
+No `machines` command is added. `datumctl get machines` lists the project's
+Machines, or `kubectl get machines` with a kubeconfig.
+`installations list --machine MACHINE` shows whether a Machine has a current
+installation and its name; for a Machine with no Installations it prints an
+empty table, and for a Machine that does not exist it exits 1. `install` and
 `reinstall` each point to the other when the Machine needs it.
 
 Flags of `install` and `reinstall`:
@@ -228,7 +239,8 @@ does not fit the Machine's server, such as another firmware mode, without
 writing the disk. A request for a Machine that has no server yet waits until
 it has one.
 
-The derived name is the Machine name and a short code made from the Machine's
+The derived name is the Machine name, shortened if needed to keep the whole
+name within 63 characters, and a short code made from the Machine's
 identity, the image and the installation it replaces. The same request gets
 the same name every time, and a Machine deleted and created again under the
 same name gets other names. SSH keys are not part of the name: the same
@@ -252,15 +264,26 @@ succeeded gets exit 0 and the Installation, not a refusal.
 `reinstall` without `--replaces` derives its name from the Machine's current
 installation at the moment it runs. A rerun after the first reinstall finished
 would see the new installation as current. So before it plans, `reinstall`
-checks whether the current installation is the very request this command
-would have made, with the same image, against the installation before it. If
-so, it reports that Installation instead of planning to replace it. To
-reinstall the same image again on purpose, pass `--replaces` with the current
-installation.
+checks whether the current installation is itself a reinstall made by this
+same command: one that replaced another installation, with the same image,
+under the name this command derives for that installation. A first install
+never counts. If it is, the CLI treats it like the name lookup above, and
+otherwise plans as usual:
+
+```text
+Nothing was reinstalled. worker-01 already runs worker-01-a41f0b37, which this
+same request created, completed 2026-11-02 15:41 UTC.
+To reinstall it again, run:
+  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
+```
+
+Scripts always pass `--replaces`, so this applies only at a terminal.
 
 A failed request is never retried under the same name. The failure guidance
-prints the command to try again with a new name, such as
-`--name worker-01-7c2e91d4-2`. Running that command twice finds one request.
+prints the command to try again with the next unused name, such as
+`--name worker-01-7c2e91d4-2`, or `-3` when that exists too. A reinstall retry
+pins `--replaces`. Running that command twice finds one request, and the same
+name with other keys is a conflict, as for a derived name.
 
 ### Replace the OS
 
@@ -346,8 +369,9 @@ No login: this Installation set no SSH keys.
 `wait` reads the Installation until it finishes. On stderr it reports each
 change of phase or reason with the service's own sentence, so an Installation
 that stays pending says what it waits for. It exits 0 when the Installation is
-ready, 1 when it failed or does not exist, 3 when the time runs out, and 130
-when interrupted. Neither a timeout nor Ctrl-C stops the install, and the
+ready, 1 when it failed or does not exist, 3 when the time runs out or the
+Installation is deleted while waiting, and 130 when interrupted. Deleting an
+Installation does not stop its install, so its outcome is then unknown. Neither a timeout nor Ctrl-C stops the install, and the
 message says so. `install --wait` and `reinstall --wait` behave the same once
 the request is created.
 
@@ -356,15 +380,17 @@ the request is created.
 ```text
 $ datumctl metal installations list --machine worker-01
 NAME                  MACHINE    IMAGE      PHASE   DISK            CREATED (UTC)      COMPLETED (UTC)    CURRENT
-worker-01-5d93ce20    worker-01  debian-12  Failed  Unchanged       2026-11-02 15:20   2026-11-02 15:43
+worker-01-5d93ce20    worker-01  debian-12  Failed  Unchanged       2026-11-02 15:20   -
 worker-01-a41f0b37    worker-01  debian-13  Ready   Installed       2026-11-02 15:19   2026-11-02 15:41   yes
 worker-01-7c2e91d4    worker-01  debian-12  Ready   Installed       2026-11-02 13:40   2026-11-02 14:05
 ```
 
-Rows are sorted by creation, newest first. A refused request has no
-completion time, and shows `-`. When an install after the current one failed
-and may have written the disk, CURRENT says `stale`: the Machine's record
-still names that installation, but its OS may be gone.
+Rows are sorted by creation, newest first. A request that was refused or did
+not run has no completion time, and shows `-`. CURRENT says `stale` when
+another Installation of the Machine failed with the disk possibly changed, or
+not reported, and either completed after the current one or has no completion
+time. The Machine's record still names the current installation, but its OS
+may be gone.
 
 `describe` shows what was requested and what was installed, side by side:
 
@@ -385,15 +411,14 @@ Login:         none. This Installation set no SSH keys.
 The installed image is the provider's name for the release. Once the API
 accepts SSH keys, an Installation made with keys shows
 `Login: ssh debian@203.0.113.10`. That address is the one the OS reported on
-its first boot; the service does not update it later. A stale current
-installation's login is marked the same way as in the list.
+its first boot; the service does not update it later. For a stale current
+installation, `describe` adds that the OS behind that login may be gone.
 
 ### When an install fails
 
-Every failure report starts with the service's own sentence. It says why the
-install failed, what is known about the disk, and what to do, and it never
-names provider internals. The CLI adds the disk outcome and, when trying again
-can help, the exact command:
+Every failure report gives the service's reason and its sentence as written:
+why the install failed, what is known about the disk, and what to do. The CLI
+adds the disk outcome and, when trying again can help, the exact command:
 
 | Disk | CLI adds | Command shown |
 | --- | --- | --- |
@@ -402,8 +427,12 @@ can help, the exact command:
 | Not reported | Treated as may have changed. | As above. |
 
 A retry cannot help when the image is withdrawn or does not fit the server, a
-key was refused, or the Machine no longer has this server or is another Machine
-of the same name. Then the CLI shows the service's sentence and no command.
+key was refused, the Machine no longer has this server or is another Machine
+of the same name, or the Machine's allocation or Installation conflicts with
+another. Then the CLI shows the service's sentence and no command. When the
+request did not run because another installation got there first, the CLI
+shows the guidance of [two reinstalls at once](#two-reinstalls-at-once), with
+the Machine's current installation read again.
 The CLI never turns a failed or unknown result into success.
 
 ## Safety rules
@@ -451,14 +480,17 @@ The CLI never turns a failed or unknown result into success.
 | 0 | The request was created or already existed; or the Installation is ready (`wait`, `--wait`, or a rerun that found it ready). |
 | 1 | A check refused the request before writing, the API refused it, the Installation failed, or it does not exist. |
 | 2 | Invalid input, `--yes` missing without terminals, `--replaces` missing with `--yes`, or no SSH key decision. Nothing was sent. |
-| 3 | The create's answer was lost, or a wait ran out of time. The request may exist or may still finish. |
+| 3 | The create's answer was lost, a wait ran out of time or lost its Installation, or the request was created other than as confirmed. The request may exist or may still finish. |
 | 9 | The confirmation was declined or mistyped. Nothing was sent. |
 | 10 to 13 | The project's Bare Metal access is not active, as for every other command. |
-| 130 | Interrupted while waiting or at the prompt. Anything already created continues. Interrupted while the create was in flight exits 3. |
+| 130 | Interrupted before the create was sent, with nothing sent, or while waiting, when anything already created continues. Interrupted while the create was in flight exits 3. |
 
 Exit 1 covers both a refusal before writing and a failed Installation. With
 `-o json`, stdout is empty for the first and holds the Installation for the
 second.
+
+130 is new for the plugin. The existing `power` and `boot` commands keep their
+codes, and the plugin's exit code table gains the new rows.
 
 ## Dependencies
 
