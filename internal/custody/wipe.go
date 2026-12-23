@@ -118,7 +118,7 @@ func validateWipeEvidence(_ ops.Operation, evidence *ops.WipeEvidence) error {
 		if drive.Samples != 0 && (drive.Verify != ops.VerifyCanary || drive.Samples < cleaning.MinSamples || drive.Samples > cleaning.MaxSamples) {
 			return fmt.Errorf("a wiped drive's evidence names %d to %d samples only for a Canary check", cleaning.MinSamples, cleaning.MaxSamples)
 		}
-		if task := drive.BMCTask; task != nil && (len(task.Drive) > maxBMCPath || len(task.Task) > maxBMCPath || len(task.State) > 31 || len(task.Status) > 31) {
+		if task := drive.BMCTask; task != nil && (len(task.Drive) > maxBMCPath || len(task.SerialNumber) > maxBMCPath || len(task.Task) > maxBMCPath || len(task.State) > 31 || len(task.Status) > 31) {
 			return fmt.Errorf("a wiped drive's BMC task evidence names its drive and task in at most %d bytes, and its state and status in at most 31", maxBMCPath)
 		}
 	}
@@ -188,7 +188,8 @@ func WipeProvesDrives(wipe *ops.DeviceWipe, evidence *ops.WipeEvidence) error {
 // or nil when it does. Only a drive planned behind a RAID controller, for a
 // BMCSecureErase checked by the BMC's task, is proven so: the evidence must
 // name the drive the erase was sent to, under the path Fleet sends erases
-// to, and the task the BMC answered with, which must have ended Completed
+// to, listed there by the BMC with the planned serial number and size, and
+// the task the BMC answered with, which must have ended Completed
 // with no Critical status, read after the erase was sent. Nothing reads such
 // a drive back, so the evidence claims no erased or verified bytes.
 func bmcErased(planned ops.PlannedDrive, drive ops.DriveWipeEvidence) error {
@@ -198,6 +199,8 @@ func bmcErased(planned ops.PlannedDrive, drive ops.DriveWipeEvidence) error {
 		return fmt.Errorf("the wipe's evidence shows drive %s erased through the BMC, which its plan does not", planned.Name)
 	case task == nil || task.Task == "" || !redfish.SecureErasable(task.Drive):
 		return fmt.Errorf("the wipe's evidence names no BMC erase task for drive %s under a drive Fleet erases through the BMC", planned.Name)
+	case task.SerialNumber != planned.SerialNumber || task.CapacityBytes != planned.CapacityBytes:
+		return fmt.Errorf("the wipe's evidence shows the BMC's erase task for drive %s sent to a drive listed with another serial number or size", planned.Name)
 	case task.State != "Completed" || task.Status == "Critical":
 		return fmt.Errorf("the wipe's evidence shows the BMC's erase task for drive %s %s, not Completed without a Critical status", planned.Name, orNone(strings.TrimSpace(task.State+" "+task.Status)))
 	case task.SentAt.IsZero() || task.CompletedAt.IsZero() || task.CompletedAt.Before(&task.SentAt):

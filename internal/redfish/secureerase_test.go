@@ -88,6 +88,12 @@ func TestRAIDControllerSignals(t *testing.T) {
 		"off-schema controllers": {func(b *bmcStub) {
 			b.docs[haRAID].(map[string]any)["StorageControllers"] = "broken"
 		}, false},
+		// A volume shows the host a disk, so Fleet no longer knows what the
+		// host sees; the drives are planned as before this signal existed.
+		"the controller holds a volume": {func(b *bmcStub) {
+			b.docs[haRAID+"/Volumes"] = map[string]any{"Members": []any{map[string]string{"@odata.id": haRAID + "/Volumes/1"}}}
+			b.docs[haRAID+"/Volumes/1"] = map[string]any{"RAIDType": "RAID1", "Links": map[string]any{"Drives": []any{map[string]string{"@odata.id": raidBay1}}}}
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := raidStub(t)
@@ -102,6 +108,37 @@ func TestRAIDControllerSignals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A RAID-capable controller in passthrough lists drives the host addresses.
+// Only the HA-RAID storage enclosure layout is read as hidden, so these stay
+// drives the host addresses, as every drive was before discovery read RAID
+// controllers.
+func TestInventoryLeavesPassthroughDrivesOnTheHost(t *testing.T) {
+	const integrated = "/redfish/v1/Systems/1/Storage/RAID.Integrated"
+	b := raidStub(t)
+	b.docs["/redfish/v1/Systems/1/Storage/NVMeSSD"].(map[string]any)["StorageControllers"] = []any{map[string]any{"SupportedRAIDTypes": []string{"RAID0", "RAID1", "RAID10"}}}
+	storage := b.docs["/redfish/v1/Systems/1/Storage"].(map[string]any)
+	storage["Members"] = append(storage["Members"].([]any), map[string]string{"@odata.id": integrated})
+	storage["Members@odata.count"] = 3
+	b.docs[integrated] = map[string]any{
+		"StorageControllers": []any{map[string]any{"SupportedRAIDTypes": []string{"RAID1", "RAID5"}}},
+		"Drives":             []any{map[string]string{"@odata.id": integrated + "/Drives/Disk.0"}},
+	}
+	b.docs[integrated+"/Drives/Disk.0"] = map[string]any{"SerialNumber": "EXAMPLE-JBOD-0001", "Model": "EXAMPLE-JBOD-960", "Protocol": "SATA", "MediaType": "SSD", "CapacityBytes": 960197124096}
+	inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Systems[0].Drives) != 11 {
+		t.Fatalf("drives %+v", inv.Systems[0].Drives)
+	}
+	for _, drive := range inv.Systems[0].Drives {
+		want := drive.ID == strings.TrimPrefix(raidBay0, "/redfish/v1/") || drive.ID == strings.TrimPrefix(raidBay1, "/redfish/v1/")
+		if drive.BehindRAIDController != want {
+			t.Errorf("drive %s: behind a RAID controller %v, want %v", drive.ID, drive.BehindRAIDController, want)
+		}
 	}
 }
 
@@ -137,6 +174,8 @@ func TestSecureErasableNamesOnlyHARAIDDrives(t *testing.T) {
 		"/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0?x=1":      false,
 		"/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/../NVMeSSD.0/Drives/Disk.0": false,
 		"/redfish/v1/Systems/1/Storage/HA-RAID/Drives/Disk.Bay.0":                     false,
+		"/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/NVMeSSD.Bay.0":       false,
+		"/redfish/v1/Chassis/HA-RAID.NVMeSSD.0/Drives/Disk.Bay.0":                     false,
 	} {
 		if got := SecureErasable(path); got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
@@ -164,7 +203,7 @@ func (e *eraseBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		e.posts = append(e.posts, r.URL.Path)
 		e.mu.Unlock()
-		answer(w)
+		answer(originWriter{w, "http://" + r.Host})
 		return
 	}
 	e.mu.Unlock()
@@ -173,6 +212,20 @@ func (e *eraseBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.bmcStub.ServeHTTP(w, r)
+}
+
+// originWriter replaces {origin} in a Location the test sets with the stub's
+// own scheme, host and port.
+type originWriter struct {
+	http.ResponseWriter
+	origin string
+}
+
+func (o originWriter) WriteHeader(code int) {
+	if l := o.Header().Get("Location"); l != "" {
+		o.Header().Set("Location", strings.ReplaceAll(l, "{origin}", o.origin))
+	}
+	o.ResponseWriter.WriteHeader(code)
 }
 
 func eraseClient(t *testing.T, e *eraseBMC) *Client {
@@ -208,8 +261,14 @@ func TestSecureEraseDriveFindsTheTask(t *testing.T) {
 		"task in the body": {reply(http.StatusOK, nil, `{"@odata.id":"/redfish/v1/TaskService/Tasks/7","TaskState":"Running"}`), EraseTask{URI: "/redfish/v1/TaskService/Tasks/7"}, nil},
 		"task in the body of a 202": {reply(http.StatusAccepted, http.Header{"Location": {"/redfish/v1/Other"}}, `{"@odata.id":"/redfish/v1/TaskService/Tasks/9"}`),
 			EraseTask{URI: "/redfish/v1/TaskService/Tasks/9"}, nil},
-		"202 and a task Location": {reply(http.StatusAccepted, http.Header{"Location": {"https://bmc.example.invalid/redfish/v1/TaskService/Tasks/8"}}, ""),
+		"202 and a task Location": {reply(http.StatusAccepted, http.Header{"Location": {"{origin}/redfish/v1/TaskService/Tasks/8"}}, ""),
 			EraseTask{URI: "/redfish/v1/TaskService/Tasks/8"}, nil},
+		"202 and a relative task Location": {reply(http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskService/Tasks/8"}}, ""),
+			EraseTask{URI: "/redfish/v1/TaskService/Tasks/8"}, nil},
+		"a Location on another host": {reply(http.StatusAccepted, http.Header{"Location": {"https://bmc.example.invalid/redfish/v1/TaskService/Tasks/8"}}, ""),
+			EraseTask{}, ErrEraseUnknown},
+		"a Location on another port": {reply(http.StatusAccepted, http.Header{"Location": {"http://127.0.0.1:1/redfish/v1/TaskService/Tasks/8"}}, ""),
+			EraseTask{}, ErrEraseUnknown},
 		"202 and a monitor Location": {reply(http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskService/Tasks/8/Monitor"}}, ""),
 			EraseTask{URI: "/redfish/v1/TaskService/Tasks/8/Monitor", Monitor: true}, nil},
 		"202 and another monitor": {reply(http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/abc"}}, ""),

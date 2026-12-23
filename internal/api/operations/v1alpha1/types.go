@@ -699,6 +699,10 @@ type DriveWipeEvidence struct {
 type BMCTaskEvidence struct {
 	// Drive is the Redfish path of the drive the erase was sent to.
 	Drive string `json:"drive"`
+	// SerialNumber and CapacityBytes are what the BMC listed at Drive when
+	// the site chose to erase it, which must be the planned drive's.
+	SerialNumber  string `json:"serialNumber"`
+	CapacityBytes int64  `json:"capacityBytes"`
 	// Task is the task or task monitor URI the BMC answered with.
 	Task string `json:"task"`
 	// State and Status are the task's TaskState and TaskStatus. A task

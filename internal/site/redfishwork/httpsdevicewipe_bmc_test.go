@@ -17,6 +17,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
 )
 
 const (
@@ -466,6 +467,52 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		r.requireProven(t, result)
 		if posts, _ := raid.sent(); !slices.Equal(posts, raid.paths) {
 			t.Fatalf("posts %v", posts)
+		}
+	})
+	// A process whose task step was journaled done, and whose done step was
+	// not, has no outcome in its journal. It reads the task again, sends no
+	// second erase, and records the task's state.
+	t.Run("stopped between the task and its evidence", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		reached := make(chan struct{})
+		var once sync.Once
+		completed := false
+		raid.task = func(string, int) (int, string) {
+			raid.mu.Lock()
+			defer raid.mu.Unlock()
+			if completed {
+				return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+			}
+			return http.StatusOK, `{"TaskState":"Running"}`
+		}
+		raid.onRead = func(string, int) { once.Do(func() { close(reached) }) }
+		ctx, stop := context.WithCancel(context.Background())
+		go func() { <-reached; stop() }()
+		if result, err := r.start(ctx); err == nil {
+			t.Fatalf("the stopped site process stored %+v", result)
+		}
+		journal, err := r.runner.Store.Journal(r.work.Device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(journal, func(e site.Entry) bool { return e.Step == stepBMCTaskPrefix+"disk-4" })
+		if index < 0 || slices.ContainsFunc(journal, func(e site.Entry) bool { return e.Step == stepBMCDonePrefix+"disk-4" }) {
+			t.Fatalf("journal %+v", journal)
+		}
+		if err := r.runner.Store.Done(r.work.Device, journal[index].Fence, journal[index].Operation, journal[index].Step); err != nil {
+			t.Fatal(err)
+		}
+		raid.mu.Lock()
+		raid.onRead, completed = nil, true
+		raid.mu.Unlock()
+		result := r.finish(t)
+		r.requireProven(t, result)
+		if posts, _ := raid.sent(); !slices.Equal(posts, raid.paths) {
+			t.Fatalf("posts %v", posts)
+		}
+		drives := bmcEvidence(t, result.Evidence)
+		if len(drives) != 2 || drives[0].BMCTask.State != "Completed" || drives[0].BMCTask.SerialNumber != hiddenSerials[0] || drives[0].BMCTask.CapacityBytes != hiddenBytes {
+			t.Fatalf("evidence %+v", drives)
 		}
 	})
 	_ = httpsboot.EraseDone

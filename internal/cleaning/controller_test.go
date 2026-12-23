@@ -230,3 +230,34 @@ func bySerial(plan []ops.PlannedDrive, serial string) ops.PlannedDrive {
 	}
 	return ops.PlannedDrive{}
 }
+
+// A server whose drives sit under a RAID-capable controller in passthrough
+// reports them as drives the host addresses, since discovery marks only the
+// HA-RAID layout hidden. A policy written before the attachment existed, with
+// host rules only, plans such a server as it did before.
+func TestHostOnlyPolicyStillPlansPassthroughDrives(t *testing.T) {
+	passthrough := storage(nvme("SN-A", "EX1.3"), nvme("SN-B", "EX1.3"))
+	for i := range passthrough.Drives {
+		passthrough.Drives[i].ID = "Systems/1/Storage/RAID.Integrated/Drives/" + passthrough.Drives[i].SerialNumber
+	}
+	manifest, err := Manifest(purgePolicy(), passthrough)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BindPlan(purgePolicy(), passthrough)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest) != 2 || len(plan) != 2 || !Cleanable(plan) {
+		t.Fatalf("manifest %+v plan %+v", manifest, plan)
+	}
+	for _, drive := range plan {
+		if drive.State != "" || drive.Attachment != "" || drive.Rule != "nvme-qualified" || len(drive.Methods) == 0 {
+			t.Fatalf("drive %+v", drive)
+		}
+	}
+	replanned, err := Plan(purgePolicy(), manifest, passthrough, nil)
+	if err != nil || !Cleanable(replanned) {
+		t.Fatalf("replanned %+v %v", replanned, err)
+	}
+}

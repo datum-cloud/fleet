@@ -1205,8 +1205,13 @@ does not address while the controller holds them, so the installer cannot
 erase them. A release wipe, and a recovery's wipe, erases such a drive
 through the BMC instead, with the drive's Redfish `SecureErase` action.
 
-Discovery records a drive as `behindRAIDController` when the Redfish
-storage that lists it has a controller that builds RAID volumes. A cleaning
+Discovery records a drive as `behindRAIDController` only when the host
+provably cannot see it: the Redfish storage that lists it has a controller
+that builds RAID volumes, that storage holds no volume, and the drive sits
+under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, the layout the site erases. A
+drive under a RAID-capable controller in passthrough, under a controller that
+holds a volume, or at any other path is still a drive the host addresses, and
+the installer erases or refuses it as before. A cleaning
 policy covers such a drive only with a rule whose match names
 `attachment: RAIDController`. That rule must list only `BMCSecureErase` and
 verify by `BMCTask`; a rule that names no attachment covers only drives the
@@ -1246,19 +1251,22 @@ planned drive is hidden is refused too, because the site erases hidden drives
 only in a wipe that also boots the installer. Disk wipes and installations
 refuse a hidden drive.
 
-The site erases the hidden drives once the boot endpoint has opened the
-window and before it boots the installer, which is given only the drives
+The site erases the hidden drives before it opens the boot window, arms the
+firmware or powers the server, so a refused or failed BMC erase leaves the
+server untouched. The installer, booted afterwards, is given only the drives
 the host addresses. For each drive the site:
 
 1. Finds the drive by serial in the BMC's storage under its RAID
    controller, and checks its size against the plan.
 2. Refuses before sending anything if that storage holds any volume, if the
    drive's path is not under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, if
-   the path is an NVMe backplane drive, or if the BMC's task service has a
-   task that has not finished. Fleet never deletes a volume.
-3. Records the drive and the time before it posts `{}` to the drive's
-   `Drive.SecureErase` action, then records the task the BMC returns, from
-   the body or the `202` answer's `Location`.
+   the path is an NVMe backplane drive or names `NVMeSSD`, or if the BMC's
+   task service has a task that has not finished. Fleet never deletes a
+   volume.
+3. Records the drive, the serial number and size the BMC lists for it, and
+   the time before it posts `{}` to the drive's `Drive.SecureErase` action,
+   then records the task the BMC returns, from the body or the `202`
+   answer's `Location`. A `Location` on another host or port names no task.
 4. Waits for the task, for up to 30 minutes. A task under
    `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
    `Critical` status. Any other path is a task monitor, which is done when
@@ -1268,16 +1276,25 @@ The wipe fails, with the drives the BMC already erased named in its
 evidence, if the BMC returns no task, the task ends in `Exception`,
 `Killed`, `Cancelled` or `Critical`, has no state the site can read, does
 not end in time, or a monitor answers another code. The evidence records
-each hidden drive's task, its state and status, and when the site sent the
-erase and saw it finish. Custody closes the cleaning gate only with the
-installer's evidence for every visible drive and a completed BMC task for
-every hidden one.
+each hidden drive's path, the serial number and size the BMC listed there,
+its task, the task's state and status, and when the site sent the erase and
+saw it finish. Custody closes the cleaning gate only with the installer's
+evidence for every visible drive and, for every hidden one, a completed BMC
+task for a drive listed with that drive's planned serial number and size.
 
-A site that restarts loses its record of the erase. If the window is still
-open and the installer has finished, the site erases the hidden drives
-again, unless the BMC runs a task that has not finished, which fails the
-wipe. A restart during the BMC erase itself leaves the wipe unknown and
-held. Recover it once the BMC shows no running task.
+A site process that stops and runs the wipe again keeps its record: it
+follows the task it recorded, reads it again if it recorded the task as
+followed but not its outcome, and sends no second erase. A site that
+restarts loses its record:
+
+- **During the BMC erase,** before the window opened, the next process
+  finds no window to resume. The wipe ends unknown and the server is held,
+  after one erase sent per drive at most. Recover it once the BMC shows no
+  running task.
+- **Once the window is open,** the next process resumes the installer. When
+  the installer has finished, the site erases the hidden drives again, since
+  it no longer holds their evidence, unless the BMC runs a task that has not
+  finished, which fails the wipe.
 
 ### Who can order a disk wipe
 

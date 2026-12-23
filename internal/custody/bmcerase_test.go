@@ -91,7 +91,7 @@ func bmcErasedDrive(drive ops.PlannedDrive) ops.DriveWipeEvidence {
 	sent := metav1.NewTime(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 	done := metav1.NewTime(sent.Add(9 * time.Second))
 	return ops.DriveWipeEvidence{Name: drive.Name, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes, Method: ops.MethodBMCSecureErase, Verify: ops.VerifyBMCTask,
-		BMCTask: &ops.BMCTaskEvidence{Drive: hiddenBay, Task: "/redfish/v1/TaskService/Tasks/7", State: "Completed", Status: "OK", SentAt: sent, CompletedAt: done}}
+		BMCTask: &ops.BMCTaskEvidence{Drive: hiddenBay, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes, Task: "/redfish/v1/TaskService/Tasks/7", State: "Completed", Status: "OK", SentAt: sent, CompletedAt: done}}
 }
 
 // The Cleaning gate's proof takes the BMC's task for a drive behind a RAID
@@ -117,6 +117,11 @@ func TestABMCEraseProvesAHiddenDriveOnlyByItsCompletedTask(t *testing.T) {
 		"a backplane drive": {func(e *ops.WipeEvidence) {
 			e.Drives[0].BMCTask.Drive = "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0"
 		}, false},
+		// The task must be for the drive the BMC listed with the planned
+		// serial number and size, not any drive under the allowlist.
+		"another drive's serial": {func(e *ops.WipeEvidence) { e.Drives[0].BMCTask.SerialNumber = "SN-R1" }, false},
+		"no serial":              {func(e *ops.WipeEvidence) { e.Drives[0].BMCTask.SerialNumber = "" }, false},
+		"another size":           {func(e *ops.WipeEvidence) { e.Drives[0].BMCTask.CapacityBytes++ }, false},
 		"completed before it was sent": {func(e *ops.WipeEvidence) {
 			e.Drives[0].BMCTask.CompletedAt = metav1.NewTime(time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC))
 		}, false},

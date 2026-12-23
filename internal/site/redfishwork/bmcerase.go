@@ -24,7 +24,10 @@ import (
 // that finds it journaled but not done cannot tell whether the BMC took the
 // erase, so the wipe stops with the outcome unknown. The task step journals
 // the task the BMC named and only reads it, so it is followed again after a
-// stop. The done step journals the task's last state as the drive's evidence.
+// stop. The done step journals the task's last state as the drive's evidence,
+// with the serial number and size the BMC listed at the drive's path; a
+// process that finds the task step done and the done step not reads the task
+// again before it journals the done step.
 //
 // The site store does not outlive the process. A process that resumes a wipe
 // whose journal is lost finds no done step for these drives, and erases them
@@ -47,13 +50,22 @@ const (
 
 type bmcErasePayload struct {
 	Drive  string    `json:"drive"`
+	Listed listed    `json:"listed"`
 	SentAt time.Time `json:"sentAt"`
 }
 
 type bmcTaskPayload struct {
 	Drive  string            `json:"drive"`
+	Listed listed            `json:"listed"`
 	Task   redfish.EraseTask `json:"task"`
 	SentAt time.Time         `json:"sentAt"`
+}
+
+// listed is the serial number and size the BMC listed at the drive's path
+// when the site chose to erase it.
+type listed struct {
+	SerialNumber  string `json:"serialNumber"`
+	CapacityBytes int64  `json:"capacityBytes"`
 }
 
 func (k HTTPSDeviceWipe) bmcEraseWait() time.Duration {
@@ -83,6 +95,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			continue
 		}
 		var path string
+		var at listed
 		var task redfish.EraseTask
 		sent := core.now().UTC()
 		_, sentBefore, err := journalEntry(work, stepBMCErasePrefix+drive.Name)
@@ -101,14 +114,14 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			if json.Unmarshal(followed.Payload, &recorded) != nil {
 				return k.bmcFailed(work, plan, &site.Cause{Message: "the journaled BMC erase task of drive " + drive.Name + " cannot be read; its outcome is unknown"})
 			}
-			path, task, sent = recorded.Drive, recorded.Task, recorded.SentAt
+			path, at, task, sent = recorded.Drive, recorded.Listed, recorded.Task, recorded.SentAt
 		case sentBefore:
 			return k.bmcFailed(work, plan, &site.Cause{Message: "this process began the BMC erase of drive " + drive.Name + " and did not record the task the BMC answered with; its outcome is unknown"})
 		default:
-			if path, err = k.locateBMCDrive(ctx, work, drive); err != nil {
+			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
-			if err := work.Step(ctx, site.Step{Name: stepBMCErasePrefix + drive.Name, Payload: bmcErasePayload{Drive: path, SentAt: sent}, Send: func(ctx context.Context) error {
+			if err := work.Step(ctx, site.Step{Name: stepBMCErasePrefix + drive.Name, Payload: bmcErasePayload{Drive: path, Listed: at, SentAt: sent}, Send: func(ctx context.Context) error {
 				var err error
 				task, err = bmc.SecureEraseDrive(ctx, path)
 				return err
@@ -121,17 +134,27 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			}
 		}
 		var outcome redfish.TaskOutcome
-		if err := work.Step(ctx, site.Step{Name: stepBMCTaskPrefix + drive.Name, Payload: bmcTaskPayload{Drive: path, Task: task, SentAt: sent}, Idempotent: true, Send: func(ctx context.Context) error {
+		followedNow := false
+		follow := func(ctx context.Context) error {
 			var err error
+			followedNow = true
 			outcome, err = k.awaitBMCTask(ctx, work, core, task)
 			return err
-		}}); err != nil {
+		}
+		err = work.Step(ctx, site.Step{Name: stepBMCTaskPrefix + drive.Name, Payload: bmcTaskPayload{Drive: path, Listed: at, Task: task, SentAt: sent}, Idempotent: true, Send: follow})
+		if err == nil && !followedNow {
+			// The task step was done and its outcome not journaled, because
+			// the done step stopped after it. The task is read again, which
+			// only reads.
+			err = follow(ctx)
+		}
+		if err != nil {
 			if errors.Is(err, site.ErrLeft) {
 				return err
 			}
 			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err, k.bmcEraseWait())), Err: err})
 		}
-		evidence := ops.BMCTaskEvidence{Drive: path, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
+		evidence := ops.BMCTaskEvidence{Drive: path, SerialNumber: at.SerialNumber, CapacityBytes: at.CapacityBytes, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
 		if err := work.Step(ctx, site.Step{Name: stepBMCDonePrefix + drive.Name, Payload: evidence, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
 			return err
 		}
@@ -142,7 +165,15 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 // locateBMCDrive finds the planned drive among the drives the BMC's RAID
 // controllers list now, by its serial number and size, and returns its path.
 // It reads only.
-func (k HTTPSDeviceWipe) locateBMCDrive(ctx context.Context, work *site.Work, drive ops.PlannedDrive) (string, error) {
+func (k HTTPSDeviceWipe) locateBMCDrive(ctx context.Context, work *site.Work, drive ops.PlannedDrive) (string, listed, error) {
+	path, err := k.findBMCDrive(ctx, work, drive)
+	if err != nil {
+		return "", listed{}, err
+	}
+	return path, listed{SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes}, nil
+}
+
+func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, drive ops.PlannedDrive) (string, error) {
 	bmc := conn(work).BMC
 	storages, err := bmc.RAIDStorage(ctx, conn(work).System)
 	if err != nil {

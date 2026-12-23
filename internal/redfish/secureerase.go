@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -41,14 +42,15 @@ var (
 // signal says which drives a RAID controller hides; this says which of them
 // the BMC is known to erase. A drive on an NVMe backplane is never sent one:
 // on at least one AST2600 firmware that task stays Starting until the BMC
-// restarts, and the host erases those drives itself.
+// restarts, and the host erases those drives itself. Nor is any path that
+// names NVMeSSD, wherever it sits.
 var secureErasable = regexp.MustCompile(`^/redfish/v1/Chassis/HA-RAID\.[A-Za-z0-9._-]+/Drives/[A-Za-z0-9._-]+$`)
 
 // SecureErasable reports whether Fleet may send Drive.SecureErase to the
 // drive at path, a path under the service root.
 func SecureErasable(path string) bool {
 	p, err := cleanPath(path)
-	return err == nil && p == path && secureErasable.MatchString(p) && !strings.Contains(p, "/Chassis/NVMe")
+	return err == nil && p == path && secureErasable.MatchString(p) && !strings.Contains(p, "/Chassis/NVMe") && !strings.Contains(p, "NVMeSSD")
 }
 
 const tasksPrefix = "/redfish/v1/TaskService/Tasks/"
@@ -171,7 +173,7 @@ func (c *Client) SecureEraseDrive(ctx context.Context, path string) (EraseTask, 
 	}
 	if resp.StatusCode == http.StatusAccepted {
 		if location := resp.Header.Get("Location"); location != "" {
-			if task, ok := taskAt(location); ok {
+			if task, ok := taskAt(location, c.config.Endpoint); ok {
 				return task, nil
 			}
 		}
@@ -197,16 +199,42 @@ func bodyTask(body []byte) (EraseTask, bool) {
 
 // taskAt is the task a Location header names, as a path under the service
 // root. A Location under the TaskService's tasks is a task; any other is a
-// task monitor.
-func taskAt(location string) (EraseTask, bool) {
-	if i := strings.Index(location, "/redfish/v1/"); i > 0 {
-		location = location[i:]
+// task monitor. An absolute Location must name the BMC's own scheme, host and
+// port; one that names another names no task Fleet follows.
+func taskAt(location, endpoint string) (EraseTask, bool) {
+	u, err := url.Parse(location)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return EraseTask{}, false
 	}
-	p, err := cleanPath(location)
-	if err != nil || !strings.HasPrefix(p, "/redfish/v1/") {
+	if u.Scheme != "" || u.Host != "" {
+		if !sameOrigin(u, endpoint) {
+			return EraseTask{}, false
+		}
+	}
+	p, err := cleanPath(u.Path)
+	if err != nil || p != u.Path || !strings.HasPrefix(p, "/redfish/v1/") {
 		return EraseTask{}, false
 	}
 	return EraseTask{URI: p, Monitor: !strings.HasPrefix(p, tasksPrefix) || strings.HasSuffix(p, "/Monitor")}, true
+}
+
+// sameOrigin reports whether u names the scheme, host and port of endpoint,
+// counting a missing port as the scheme's default.
+func sameOrigin(u *url.URL, endpoint string) bool {
+	e, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	port := func(v *url.URL) string {
+		if p := v.Port(); p != "" {
+			return p
+		}
+		if v.Scheme == "http" {
+			return "80"
+		}
+		return "443"
+	}
+	return u.Scheme == e.Scheme && u.Hostname() == e.Hostname() && port(u) == port(e)
 }
 
 // TaskOutcome is one read of an erase task. Done is set once the task ended

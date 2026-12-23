@@ -419,10 +419,11 @@ type ObservedDrive struct {
 	// address it directly.
 	InVolume bool `json:"inVolume,omitempty"`
 	Absent   bool `json:"absent,omitempty"`
-	// BehindRAIDController means a Storage whose controller builds RAID
-	// volumes lists the drive. Such a controller shows the host only its
-	// volumes, so a drive in none is hidden from the host and only the BMC
-	// can erase it.
+	// BehindRAIDController means the host cannot see the drive, so only the
+	// BMC can erase it: a Storage whose controller builds RAID volumes, and
+	// that holds none, lists it under a HA-RAID storage enclosure. A drive
+	// under a RAID-capable controller in passthrough, or at any other path,
+	// is not marked.
 	BehindRAIDController bool `json:"behindRAIDController,omitempty"`
 }
 

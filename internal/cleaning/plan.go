@@ -27,8 +27,9 @@ var virtualMediaModels = []string{"Virtual Cdrom Device", "Virtual HDisk Device"
 const MaxDrives = 16
 
 // AttachmentOf is how the host reaches a drive discovery reports: through a
-// RAID controller when one lists it, and directly otherwise. A drive that
-// backs a volume is never planned, so its attachment decides nothing.
+// RAID controller only when discovery says that controller hides it from the
+// host, and directly otherwise, as every drive was planned before. A drive
+// that backs a volume is never planned, so its attachment decides nothing.
 func AttachmentOf(d inventory.ObservedDrive) ops.DriveAttachment {
 	if d.BehindRAIDController {
 		return ops.AttachmentRAIDController

@@ -110,9 +110,11 @@ type Drive struct {
 	// InVolume means a Volume with a RAID type links the drive.
 	InVolume bool
 	Absent   bool
-	// BehindRAIDController means a Storage whose controller reports a RAID
-	// type it supports lists the drive. Such a controller shows the host
-	// only the volumes it builds.
+	// BehindRAIDController means the host cannot see the drive: a Storage
+	// whose controller reports a RAID type it supports, and that holds no
+	// volume, lists it under a HA-RAID storage enclosure, the layout Fleet
+	// erases through the BMC. A RAID-capable controller in passthrough, or a
+	// drive at any other path, is one the host addresses.
 	BehindRAIDController bool
 }
 
@@ -509,7 +511,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	out := []Drive{}
 	index := map[string]int{}
 	held := map[string]bool{}
-	var volumeCollections []string
+	var volumes []string
 	for _, storage := range storages {
 		var doc struct {
 			Drives  []link
@@ -527,11 +529,29 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		if err != nil {
 			return nil, err
 		}
+		var members []string
+		if doc.Volumes.ID != "" {
+			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
+				return nil, errors.New("redfish: Volumes outside its Storage")
+			}
+			if members, err = exactMembers(api, doc.Volumes.ID, MaxInventoryDrives); err != nil {
+				return nil, err
+			}
+			volumes = append(volumes, members...)
+		}
+		// A RAID controller with no volume shows the host nothing, so the
+		// drives it lists are hidden. Fleet says so only for the layout it
+		// knows: a drive under a HA-RAID storage enclosure, the drives it
+		// erases through the BMC. A controller in passthrough, or with a
+		// volume, or a drive anywhere else, leaves the drive one the host
+		// addresses, which the installer erases or refuses as before.
+		hides := raid && len(members) == 0
 		for _, d := range doc.Drives {
 			p, err := cleanPath(d.ID)
 			if err != nil {
 				return nil, errors.New("redfish: Drive outside its System")
 			}
+			hidden := hides && SecureErasable(p)
 			id, ok := strings.CutPrefix(p, owner+"/")
 			if !ok {
 				if err := enclosed(api, owner, doc.Links.Enclosures, p, held); err != nil {
@@ -540,7 +560,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 				id = strings.TrimPrefix(p, "/redfish/v1/")
 			}
 			if i, seen := index[p]; seen {
-				out[i].BehindRAIDController = out[i].BehindRAIDController || raid
+				out[i].BehindRAIDController = out[i].BehindRAIDController || hidden
 				continue
 			}
 			if len(out) == MaxInventoryDrives {
@@ -550,41 +570,29 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if err != nil {
 				return nil, err
 			}
-			found.BehindRAIDController = raid
+			found.BehindRAIDController = hidden
 			index[p] = len(out)
 			out = append(out, found)
 		}
-		if doc.Volumes.ID != "" {
-			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
-				return nil, errors.New("redfish: Volumes outside its Storage")
-			}
-			volumeCollections = append(volumeCollections, doc.Volumes.ID)
-		}
 	}
-	for _, collection := range volumeCollections {
-		volumes, err := exactMembers(api, collection, MaxInventoryDrives)
-		if err != nil {
+	for _, v := range volumes {
+		var volume struct {
+			RAIDType string
+			Links    struct{ Drives []link }
+		}
+		if err := readDoc(api, v, &volume, "Volume"); err != nil {
 			return nil, err
 		}
-		for _, v := range volumes {
-			var volume struct {
-				RAIDType string
-				Links    struct{ Drives []link }
+		if volume.RAIDType == "" || volume.RAIDType == "None" {
+			continue
+		}
+		for _, d := range volume.Links.Drives {
+			p, err := cleanPath(d.ID)
+			if err != nil {
+				return nil, errors.New("redfish: a Volume links an invalid Drive")
 			}
-			if err := readDoc(api, v, &volume, "Volume"); err != nil {
-				return nil, err
-			}
-			if volume.RAIDType == "" || volume.RAIDType == "None" {
-				continue
-			}
-			for _, d := range volume.Links.Drives {
-				p, err := cleanPath(d.ID)
-				if err != nil {
-					return nil, errors.New("redfish: a Volume links an invalid Drive")
-				}
-				if i, ok := index[p]; ok {
-					out[i].InVolume = true
-				}
+			if i, ok := index[p]; ok {
+				out[i].InVolume = true
 			}
 		}
 	}
