@@ -5,6 +5,10 @@ stage: alpha
 
 # Reserve planned machines before delivery
 
+> Proposed replacement: [Device placement](../device-placement/README.md)
+> anchors capacity to the device instead of the slot, and records planned
+> hardware as a planned device. This design stays implemented until that one is.
+
 [Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 - [Summary](#summary)
