@@ -1207,7 +1207,9 @@ through the BMC instead, with the drive's Redfish `SecureErase` action.
 
 Discovery records a drive as `behindRAIDController` only when the host
 provably cannot see it: the Redfish storage that lists it has a controller
-that builds RAID volumes, that storage holds no volume, and the drive sits
+that builds RAID volumes (it lists a RAID type other than `None`, or the
+storage offers an OEM `CreateVolume` action under itself, as a Supermicro
+HA-RAID controller does), that storage holds no volume, and the drive sits
 under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, the layout the site erases. A
 drive under a RAID-capable controller in passthrough, under a controller that
 holds a volume, or at any other path is still a drive the host addresses, and

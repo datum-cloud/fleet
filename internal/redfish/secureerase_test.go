@@ -82,6 +82,21 @@ func TestRAIDControllerSignals(t *testing.T) {
 			b.docs[haRAID+"/Controllers"] = map[string]any{"Members": []any{map[string]string{"@odata.id": haRAID + "/Controllers/0"}}}
 			b.docs[haRAID+"/Controllers/0"] = map[string]any{"SupportedRAIDTypes": []string{"RAID1"}}
 		}, true},
+		// A Supermicro HA-RAID controller, as its BMC serves it: no RAID
+		// types anywhere, and an OEM action that creates a volume.
+		"a CreateVolume action and no RAID types": {func(b *bmcStub) { supermicroHARAID(b, haRAID) }, true},
+		"a CreateVolume action outside the Storage": {func(b *bmcStub) {
+			supermicroHARAID(b, "/redfish/v1/Systems/1/Storage/NVMeSSD")
+		}, false},
+		"a CreateVolume action and no Volumes": {func(b *bmcStub) {
+			supermicroHARAID(b, haRAID)
+			delete(b.docs[haRAID].(map[string]any), "Volumes")
+		}, false},
+		"a CreateVolume action and a volume": {func(b *bmcStub) {
+			supermicroHARAID(b, haRAID)
+			b.docs[haRAID+"/Volumes"] = map[string]any{"Members": []any{map[string]string{"@odata.id": haRAID + "/Volumes/1"}}}
+			b.docs[haRAID+"/Volumes/1"] = map[string]any{"RAIDType": "RAID1", "Links": map[string]any{"Drives": []any{map[string]string{"@odata.id": raidBay1}}}}
+		}, false},
 		"only None": {func(b *bmcStub) {
 			b.docs[haRAID].(map[string]any)["StorageControllers"] = []any{map[string]any{"SupportedRAIDTypes": []string{"None"}}}
 		}, false},
@@ -109,6 +124,18 @@ func TestRAIDControllerSignals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// supermicroHARAID gives the HA-RAID Storage the shape a Supermicro BMC
+// serves: a Controllers collection whose controller lists no RAID types, and
+// an OEM CreateVolume action targeted under target.
+func supermicroHARAID(b *bmcStub, target string) {
+	doc := b.docs[haRAID].(map[string]any)
+	delete(doc, "StorageControllers")
+	doc["Controllers"] = map[string]string{"@odata.id": haRAID + "/Controllers"}
+	doc["Actions"] = map[string]any{"Oem": map[string]any{"#SmcStorage.CreateVolume": map[string]string{"target": target + "/Actions/Oem/SmcStorage.CreateVolume"}}}
+	b.docs[haRAID+"/Controllers"] = map[string]any{"Members": []any{map[string]string{"@odata.id": haRAID + "/Controllers/1"}}}
+	b.docs[haRAID+"/Controllers/1"] = map[string]any{"Model": "EXAMPLE-RAID", "SupportedRAIDTypes": nil, "SupportedDeviceProtocols": []string{"SATA", "SAS"}}
 }
 
 // A RAID-capable controller in passthrough lists drives the host addresses.
@@ -159,6 +186,22 @@ func TestRAIDStorageReadsTheControllerDrivesAndVolumes(t *testing.T) {
 	}
 	if b.count("POST") != 0 || b.count("PATCH") != 0 {
 		t.Fatal("reading the controllers sent something")
+	}
+}
+
+// The site finds a Supermicro HA-RAID controller from its CreateVolume
+// action, as discovery does, and no controller without one.
+func TestRAIDStorageReadsASupermicroHARAIDController(t *testing.T) {
+	b := raidStub(t)
+	supermicroHARAID(b, haRAID)
+	client := stubClient(t, b, 5*time.Second)
+	storages, err := client.RAIDStorage(context.Background(), raidSystem())
+	if err != nil || len(storages) != 1 || storages[0].Path != haRAID || len(storages[0].Drives) != 2 {
+		t.Fatalf("storages %+v %v", storages, err)
+	}
+	delete(b.docs[haRAID].(map[string]any), "Actions")
+	if storages, err = client.RAIDStorage(context.Background(), raidSystem()); err != nil || len(storages) != 0 {
+		t.Fatalf("a controller with no RAID types and no CreateVolume is not RAID: %+v %v", storages, err)
 	}
 }
 

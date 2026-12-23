@@ -521,6 +521,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			// nothing: it reads as no RAID controller.
 			StorageControllers json.RawMessage
 			Controllers        json.RawMessage
+			Actions            json.RawMessage
 		}
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
@@ -529,6 +530,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		if err != nil {
 			return nil, err
 		}
+		raid = raid || (doc.Volumes.ID != "" && createsVolumes(storage, doc.Actions))
 		var members []string
 		if doc.Volumes.ID != "" {
 			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
@@ -632,6 +634,36 @@ func raidController(api *gofish.APIClient, storage string, inline, collection js
 		}
 	}
 	return false, nil
+}
+
+// createsVolumes reports whether a Storage offers an action that creates a
+// RAID volume, targeted under the Storage itself: the standard
+// Volume collection's create is not an action, so this reads the OEM actions
+// a BMC adds, such as Supermicro's SmcStorage.CreateVolume. A Supermicro
+// HA-RAID controller lists no SupportedRAIDTypes and offers only this action.
+// Actions that do not decode read as none.
+func createsVolumes(storage string, actions json.RawMessage) bool {
+	var doc struct {
+		Oem map[string]json.RawMessage
+	}
+	if json.Unmarshal(actions, &doc) != nil {
+		return false
+	}
+	for name, raw := range doc.Oem {
+		if !strings.HasSuffix(name, ".CreateVolume") {
+			continue
+		}
+		var action struct {
+			Target string `json:"target"`
+		}
+		if json.Unmarshal(raw, &action) != nil {
+			continue
+		}
+		if p, err := cleanPath(action.Target); err == nil && strings.HasPrefix(p, storage+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildsRAID(types []string) bool {
