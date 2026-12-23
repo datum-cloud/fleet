@@ -39,7 +39,7 @@ const (
 
 var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, enrollRoot: custody.DiskWipeEnrollRoot, powerOff: custody.DiskWipePowerOff,
 	arm: custody.DiskWipeArm, powerOn: custody.DiskWipePowerOn, restore: custody.DiskWipeRestore, close: custody.DiskWipeClose,
-	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe"}
+	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe", armOn: true}
 
 type wipePlan struct {
 	spec ops.DeviceDiskWipeSpec

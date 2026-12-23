@@ -64,14 +64,12 @@ func restartType(offers []string) string {
 	return ""
 }
 
-// armsOn picks the arm mode from one read of the boot settings and the
-// reset types the BMC offers. A server read on is armed on whenever the BMC
-// offers a restart, since its boot settings read reliably only then: a
-// BMC that hides HttpBootUri while the server is off can still report it
-// just after a power off, and take only part of an arm sent then. A server
-// read off is armed on only when the BMC leaves HttpBootUri out of that
-// read and offers a power on and a restart. Any other read is armed off, as
-// a BMC that reports HttpBootUri while the server is off is.
+// armsOn picks the arm mode from one read of the boot settings, taken with
+// the server off, and the reset types the BMC offers. The server is armed
+// on only when the BMC leaves HttpBootUri out of that read and offers a
+// power on and a restart. Any other read is armed off. A server read on is
+// never armed on from that read: it is powered off first and read again.
+// Only a flow that arms on asks.
 func armsOn(settings redfish.BootSettings, offers []string) bool {
 	return settings.URIState == redfish.URIAbsent && settings.PowerState == "Off" && armableOn(offers)
 }
@@ -196,6 +194,8 @@ func (k HTTPSInstall) armOnceOff(ctx context.Context, work *site.Work, plan inst
 		case settings.URIState != redfish.URIAbsent || settings.PowerState != "Off":
 			// The arm reads the server again and refuses what changed.
 			return record, nil
+		case !flow.armOn:
+			return record, refuse(ReasonUnsupportedTarget, hidesURIOff+"; nothing was armed")
 		case !armableOn(connection.System.ResetTypes):
 			return record, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri while the server is off, and the BMC offers no power on and ForceRestart or GracefulRestart to arm the HTTP boot with the server on and restart it; nothing was armed")
 		}
@@ -481,8 +481,10 @@ func (k HTTPSInstall) restart(ctx context.Context, work *site.Work, plan install
 			return answer
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
+			// Only a consumed override counts: one that reads anything
+			// else may have been changed by someone, and proves nothing.
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
-			if err == nil && settings.OverrideEnabled != "Once" {
+			if err == nil && settings.OverrideEnabled == "Disabled" && settings.OverrideTarget == "UefiHttp" {
 				return true, nil
 			}
 			if status, found, readErr := k.endpoint().Window(ctx, plan.key); readErr == nil && found && window.holds(status) && bootFetched(status) {
@@ -592,7 +594,7 @@ func (k HTTPSInstall) clearHiddenURI(ctx context.Context, work *site.Work, plan 
 	if !work.Journaled(flow.restore+uriHidden) || work.Journaled(flow.restore+uriClearedOn) {
 		return
 	}
-	bounded, cancel := context.WithTimeout(ctx, k.armReadyWait())
+	bounded, cancel := context.WithDeadline(ctx, minTime(k.now().Add(k.armReadyWait()), work.Deadline))
 	defer cancel()
 	for {
 		settings, err := connection.BMC.BootSettings(bounded, connection.System)

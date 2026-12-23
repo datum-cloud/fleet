@@ -65,9 +65,16 @@ func TestArmsOnPicksTheModeFromWhatTheBMCReports(t *testing.T) {
 	}
 }
 
+// newArmOnInstall is an install run on a BMC that hides HttpBootUri while
+// the server is off, with the install's steps in a flow that arms on as the
+// wipes and the burn-in do. The install itself never arms on; these runs
+// test the steps the flows share, with the install's harness.
 func newArmOnInstall(t *testing.T) *installRun {
 	t.Helper()
 	r := newInstallRun(t)
+	flow := installFlow
+	flow.armOn = true
+	r.worker.flow = &flow
 	r.bmc.likeAST2600()
 	r.worker.ArmReady = 5 * time.Second
 	r.worker.ShutdownWait = 300 * time.Millisecond
@@ -210,6 +217,40 @@ func TestHTTPSInstallRefusesAnHTTPBootURIItCannotArm(t *testing.T) {
 	}
 }
 
+// TestHTTPSInstallRefusesABMCThatHidesTheURIWhileOff is the install on a
+// BMC that hides HttpBootUri while the server is off. It never arms on: the
+// power on would boot the OS on the disk and the restart reset it, while the
+// customer's other disks hold data. Found off, it is refused with nothing
+// sent; found on, it is powered off as before, read again and refused with
+// nothing armed.
+func TestHTTPSInstallRefusesABMCThatHidesTheURIWhileOff(t *testing.T) {
+	for name, test := range map[string]struct {
+		power  string
+		resets []string
+	}{
+		"found-off": {"Off", nil},
+		"found-on":  {"On", []string{"GracefulShutdown"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInstallRun(t)
+			r.bmc.likeAST2600()
+			r.worker.ShutdownWait = 300 * time.Millisecond
+			r.bmc.lab.power = test.power
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != ReasonUnsupportedTarget || !strings.HasPrefix(result.Message, hidesURIOff) {
+				t.Fatalf("%+v", result)
+			}
+			patches, resets := r.bootRequests()
+			if armPatches(patches) != 0 || !slices.Equal(resets, test.resets) {
+				t.Fatalf("%d arms, resets %v", armPatches(patches), resets)
+			}
+			if slices.Contains(r.journal(t), stepInstallArm+armPowerOnSuffix) {
+				t.Fatalf("journal %v", r.journal(t))
+			}
+		})
+	}
+}
+
 // TestHTTPSInstallArmedOnFailsWithoutARestart covers the arm sent with the
 // server on: a precondition that no longer holds sends nothing, an arm
 // whose answer is lost is unknown, and neither restarts the server. The
@@ -300,6 +341,33 @@ func TestHTTPSInstallResumesBetweenTheArmAndTheRestart(t *testing.T) {
 		patches, resets := r.bootRequests()
 		if result.Phase != ops.PhaseSucceeded || armPatches(patches) != 1 || !slices.Equal(resets, []string{"On", "ForceRestart", "On"}) {
 			t.Fatalf("%+v after %d arms and resets %v", result, armPatches(patches), resets)
+		}
+	})
+	t.Run("restart-override-changed", func(t *testing.T) {
+		// The restart's answer is lost and the override then reads set to
+		// another target, as a person's change leaves it. That is not a
+		// consumed HTTP boot, so the restart is not shown taken.
+		r := newArmOnInstall(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		var once sync.Once
+		r.bmc.resetStatus = map[string]int{"ForceRestart": http.StatusGatewayTimeout}
+		r.bmc.onReset = func(kind string) {
+			if kind == "ForceRestart" {
+				r.bmc.diagBMC.mu.Lock()
+				r.bmc.set("Disabled", "Pxe", nil)
+				r.bmc.diagBMC.mu.Unlock()
+				once.Do(cancel)
+			}
+		}
+		if _, err := r.runWith(ctx); err == nil {
+			t.Fatal("a stopped worker stored a result")
+		}
+		r.bmc.onReset = nil
+		result, _ := r.run(t)
+		_, resets := r.bootRequests()
+		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, "was sent and was not shown taken") ||
+			!slices.Equal(resets, []string{"On", "ForceRestart"}) {
+			t.Fatalf("%+v after resets %v", result, resets)
 		}
 	})
 	t.Run("restart-unobserved", func(t *testing.T) {

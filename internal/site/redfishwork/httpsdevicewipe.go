@@ -61,7 +61,7 @@ const (
 
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
 	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
-	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe"}
+	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe", armOn: true}
 
 // eraseMethods maps each method this site runs to the installer's name for it.
 var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}

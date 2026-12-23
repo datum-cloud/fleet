@@ -172,7 +172,17 @@ type bootFlow struct {
 	removeRoot  string
 	// noun names the run in a message, and purpose what staff asked for.
 	noun, purpose string
+	// armOn lets the flow arm with the server on. Its power on boots the
+	// OS on the disk with no override, and the restart after the arm then
+	// resets it, so only the flows that erase the server or run no OS of
+	// the customer's take it, never an install, whose other disks keep the
+	// customer's data.
+	armOn bool
 }
+
+// hidesURIOff refuses a flow that does not arm on, on a BMC that hides
+// HttpBootUri while the server is off.
+const hidesURIOff = "this BMC hides HttpBootUri while the server is off; Fleet arms it with the server on only for wipes and burn-ins, so it cannot be armed for an install"
 
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
@@ -1180,7 +1190,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	}
 	offers := connection.System.ResetTypes
 	hidden := settings.URIState == redfish.URIAbsent
-	armOn := armsOn(settings, offers)
+	armOn := k.as().armOn && armsOn(settings, offers)
 	switch {
 	case settings.PowerState == "":
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the BMC reports no power state, so the server cannot be shown off")
@@ -1190,6 +1200,8 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
 	case hidden && settings.PowerState != "Off":
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri, even with the server on")
+	case hidden && !k.as().armOn:
+		return installRecord{}, refuse(ReasonUnsupportedTarget, hidesURIOff)
 	case hidden && !armOn:
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri while the server is off, and the BMC offers no power on and ForceRestart or GracefulRestart to arm the HTTP boot with the server on and restart it")
 	// A BiosSetup target, armed or already consumed by a boot into firmware
