@@ -236,7 +236,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, run.record, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {

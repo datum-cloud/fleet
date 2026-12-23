@@ -779,9 +779,11 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The server is made ready inside the open window. A failure here
 	// closes the window, and a server powered off stays off.
 	if !closed && !armed {
-		if err := k.ready(ctx, work, record, window, &unsent.root); err != nil {
+		if record, err = k.ready(ctx, work, plan, record, window, &unsent); err != nil {
 			return nil, err
 		}
+	} else {
+		record = k.armedOnceOff(work, record)
 	}
 	var closeFailedAt time.Time
 	if closed && plan.pinnedBootMAC {
@@ -1120,7 +1122,7 @@ func (k HTTPSInstall) reread(ctx context.Context, work *site.Work, plan installP
 	if err != nil {
 		return record, err
 	}
-	if !record.sameBoot(now) {
+	if !record.sameBoot(now) && !(now.URIState == redfish.URIAbsent && record.sameBootButURI(now)) {
 		return record, refuse(ReasonUnsupportedTarget, "the boot settings changed after they were recorded; the resumed worker sent nothing more and left them in place")
 	}
 	record.read, record.powered, record.enroll = true, now.powered, now.enroll
@@ -1316,18 +1318,21 @@ func rootRemovalWaits(work *site.Work, rootSHA256, power string, now func() time
 // is journaled when the server needs no change. rootUnsent is set when the
 // worker knows the BMC took no enrollment. A loader URL too long for some
 // BMCs is refused before either.
-func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, record installRecord, window installWindow, rootUnsent *bool) error {
+func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow, unsent *unsentWrites) (installRecord, error) {
 	if length := len(k.BootURL.WindowURL(window.BootSecret)); length > httpsboot.MaxWindowURLLength {
-		return refuse(ReasonUnsupportedTarget, fmt.Sprintf("the boot endpoint opened a window whose loader URL is %d characters long, and Fleet arms none over %d, because a longer one can stop a BMC from showing its boot settings until it restarts; the server was not armed. Update the boot endpoint to this site's version", length, httpsboot.MaxWindowURLLength))
+		return record, refuse(ReasonUnsupportedTarget, fmt.Sprintf("the boot endpoint opened a window whose loader URL is %d characters long, and Fleet arms none over %d, because a longer one can stop a BMC from showing its boot settings until it restarts; the server was not armed. Update the boot endpoint to this site's version", length, httpsboot.MaxWindowURLLength))
 	}
-	if err := k.enrollRoot(ctx, work, rootUnsent); err != nil {
-		return err
+	if err := k.enrollRoot(ctx, work, &unsent.root); err != nil {
+		return record, err
 	}
 	if record.ArmOn {
 		// The server stays on: it is armed on and restarted.
-		return nil
+		return record, nil
 	}
-	return k.powerOff(ctx, work)
+	if err := k.powerOff(ctx, work); err != nil {
+		return record, err
+	}
+	return k.armOnceOff(ctx, work, plan, record, window, unsent)
 }
 
 // enrollPayload is journaled before the enrollment: the boot root's

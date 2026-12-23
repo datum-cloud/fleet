@@ -337,7 +337,7 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 		return nil, err
 	}
 	plan.opened = true
-	if err := core.ready(ctx, work, run.record, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {

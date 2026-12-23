@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,8 +45,8 @@ func TestArmsOnPicksTheModeFromWhatTheBMCReports(t *testing.T) {
 		"off-hidden":           {redfish.BootSettings{PowerState: "Off", URIState: redfish.URIAbsent}, restart, true},
 		"off-hidden-no-on":     {redfish.BootSettings{PowerState: "Off", URIState: redfish.URIAbsent}, []string{"ForceOff", "ForceRestart"}, false},
 		"off-hidden-no-reboot": {redfish.BootSettings{PowerState: "Off", URIState: redfish.URIAbsent}, []string{"On", "ForceOff"}, false},
-		"on-reported":          {redfish.BootSettings{PowerState: "On", URIState: redfish.URINull}, restart, true},
-		"on-graceful-only":     {redfish.BootSettings{PowerState: "On", URIState: redfish.URIEmpty}, []string{"On", "GracefulRestart"}, true},
+		"on-reported":          {redfish.BootSettings{PowerState: "On", URIState: redfish.URINull}, restart, false},
+		"on-graceful-only":     {redfish.BootSettings{PowerState: "On", URIState: redfish.URIEmpty}, []string{"On", "GracefulRestart"}, false},
 		"on-no-restart":        {redfish.BootSettings{PowerState: "On", URIState: redfish.URINull}, []string{"On", "GracefulShutdown"}, false},
 		"on-hidden":            {redfish.BootSettings{PowerState: "On", URIState: redfish.URIAbsent}, restart, false},
 		"no-power-state":       {redfish.BootSettings{URIState: redfish.URINull}, restart, false},
@@ -70,14 +71,28 @@ func newArmOnInstall(t *testing.T) *installRun {
 	r.bmc.likeAST2600()
 	r.worker.ArmReady = 5 * time.Second
 	r.worker.ShutdownWait = 300 * time.Millisecond
+	// The power on with no override boots the OS already on the disk, which
+	// holds no report token for this window: only the installed OS reports.
+	var wrote atomic.Bool
+	if installer := r.bmc.installer; installer != nil {
+		r.bmc.installer = func(l *installLab) { wrote.Store(true); installer(l) }
+	}
+	if disk := r.bmc.disk; disk != nil {
+		r.bmc.disk = func(l *installLab) {
+			if wrote.Load() {
+				disk(l)
+			}
+		}
+	}
 	return r
 }
 
 // TestHTTPSInstallArmsInThePowerStateTheBMCReportsIn runs an install on a
 // BMC that hides HttpBootUri while the server is off and on one that does
-// not, from each power state. A BMC that hides it is armed with the server
-// on and restarted; one that reports it with the server off is armed off as
-// before.
+// not, from each power state. A server found on is powered off as before
+// and read again. A BMC that hides the URI with the server off is armed
+// with the server on and restarted; one that reports it is armed off as
+// before, also when it offers a restart.
 func TestHTTPSInstallArmsInThePowerStateTheBMCReportsIn(t *testing.T) {
 	for name, test := range map[string]struct {
 		setup   func(*installRun)
@@ -88,8 +103,8 @@ func TestHTTPSInstallArmsInThePowerStateTheBMCReportsIn(t *testing.T) {
 		"hidden-found-off": {setup: func(r *installRun) {}, resets: []string{"On", "ForceRestart", "On"},
 			journal: []string{stepInstallArm + armPowerOnSuffix, stepInstallRestore + uriHidden, stepInstallRestore + uriClearedOn},
 			absent:  []string{stepInstallPowerOff}},
-		"hidden-found-on": {setup: func(r *installRun) { r.bmc.lab.power = "On" }, resets: []string{"ForceRestart", "On"},
-			absent: []string{stepInstallPowerOff, stepInstallArm + armPowerOnSuffix}},
+		"hidden-found-on": {setup: func(r *installRun) { r.bmc.lab.power = "On" }, resets: []string{"GracefulShutdown", "On", "ForceRestart", "On"},
+			journal: []string{stepInstallPowerOff, stepInstallArm + armPowerOnSuffix, stepInstallRestore + uriHidden, stepInstallRestore + uriClearedOn}},
 		"hidden-graceful-restart": {setup: func(r *installRun) {
 			r.bmc.resetTypes = []string{"On", "ForceOff", "GracefulShutdown", "GracefulRestart"}
 		}, resets: []string{"On", "GracefulRestart", "On"}, journal: []string{stepInstallArm + armPowerOnSuffix}},
@@ -99,6 +114,13 @@ func TestHTTPSInstallArmsInThePowerStateTheBMCReportsIn(t *testing.T) {
 			r.bmc.hideURIOff = false
 			r.bmc.uri = json.RawMessage(`""`)
 		}, resets: []string{"On", "On"}, absent: []string{stepInstallArm + armPowerOnSuffix, stepInstallRestore + uriHidden}},
+		// A server found on whose BMC reports HttpBootUri with it off is
+		// shut down and armed off, as before, though the BMC offers a
+		// restart.
+		"reported-found-on": {setup: func(r *installRun) {
+			r.bmc.hideURIOff = false
+			r.bmc.lab.power = "On"
+		}, resets: []string{"GracefulShutdown", "On", "On"}, journal: []string{stepInstallPowerOff}, absent: []string{stepInstallArm + armPowerOnSuffix, stepInstallRestore + uriHidden}},
 		// With no restart offered, a server found on is powered off and
 		// armed off, as before.
 		"reported-found-on-no-restart": {setup: func(r *installRun) {
@@ -218,14 +240,14 @@ func TestHTTPSInstallArmedOnFailsWithoutARestart(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newArmOnInstall(t)
-			r.bmc.lab.power = "On"
 			test.setup(r)
 			result, _ := r.run(t)
 			if result.Phase != ops.PhaseFailed || result.Reason != test.reason || !strings.HasPrefix(result.Message, test.prefix) {
 				t.Fatalf("%+v", result)
 			}
+			// The one power on is the one that let the BMC show the URI.
 			patches, resets := r.bootRequests()
-			if armPatches(patches) != test.patches || slices.ContainsFunc(resets, isRestart) || slices.Contains(resets, "On") {
+			if armPatches(patches) != test.patches || slices.ContainsFunc(resets, isRestart) || !slices.Equal(slices.DeleteFunc(slices.Clone(resets), func(s string) bool { return s != "On" }), []string{"On"}) {
 				t.Fatalf("%d arms, resets %v", armPatches(patches), resets)
 			}
 			if name != "settings-changed" && !r.restored() {

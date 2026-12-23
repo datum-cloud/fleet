@@ -62,8 +62,8 @@ worker enroll the root or power the server off.
 | 1 | `install-record` | Reads only. Records the boot settings to restore and the MACs the window will serve, after checking power, the boot override, Secure Boot, `Boot.Certificates` and the endpoint's loader |
 | 2 | `install-window` | Builds and validates the window request, then opens the install window at the boot endpoint with a fresh report token, and keeps the digest of the boot secret the endpoint minted for it in the window record. Nothing has been sent to the server yet |
 | | `install-enroll-root` | The first write to the server, and only when `Boot.Certificates` does not hold the boot root. One POST adds it, then the collection is read for up to 10 seconds until it shows the root's fingerprint. Nothing is deleted or replaced |
-| | `install-arm-power-on` | Only when the server is off and its BMC leaves `HttpBootUri` out, before the window opens. `Reset On` with no override, then waits up to 10 minutes for the BMC to show the HTTP boot settings; see [Arming with the server on](#arming-with-the-server-on) |
-| | `install-power-off` | Only when the server is powered on and is [armed off](#arming-with-the-server-on). `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
+| | `install-arm-power-on` | Only when the server is off and its BMC leaves `HttpBootUri` out: before the window opens for a server found off, after `install-power-off` for one found on. `Reset On` with no override, then waits up to 10 minutes for the BMC to show the HTTP boot settings; see [Arming with the server on](#arming-with-the-server-on) |
+| | `install-power-off` | Only when the server is powered on. `GracefulShutdown` with a 2-minute wait if the BMC offers it, then `ForceOff`, read back for up to 30 seconds |
 | 3 | `install-arm` | One ETag-guarded PATCH: `Once`, `UefiHttp`, `UEFI`, `HttpBootUri` set to the boot URL, sent with the server off or on as the arm mode says. Its journal entry pins the window by the digest of its boot secret |
 | 4 | `install-power-on` | Armed on, one `ForceRestart` or `GracefulRestart`, never sent again. Armed off, `Reset On`, [sent again while the BMC answers HTTP 503](#a-power-on-the-bmc-answers-with-http-503), read back for up to 10 seconds, then waits for the installer to report `written` and the server to power off |
 | 5 | `install-restore` | One ETag-guarded PATCH clearing the override and the URI, then reads it cleared twice over a minute. A BMC that hides the URI while the server is off is read with the override cleared and the URI cleared later, as `install-restore uri` |
@@ -340,46 +340,48 @@ after a failure. The root stays too, for the next install, as
 
 ### Arming with the server on
 
-The worker arms the one-time HTTP boot in one of two modes, and picks one
-from the read of the System that `install-record` makes and the reset types
-the BMC offers. It never picks one from a vendor or model name.
+The worker arms the one-time HTTP boot in one of two modes. It picks one
+from what the BMC reports with the server off, and the reset types it
+offers, never from a vendor or model name.
 
-- **Armed off.** The worker powers the server off, as above, arms it while it
-  is off, and boots it with `Reset On`. This is the mode for a server read
-  off whose BMC reports `HttpBootUri`, null or a value, and for a server read
-  on whose BMC offers neither `ForceRestart` nor `GracefulRestart`.
-- **Armed on.** The worker arms the server while it is on, then restarts it
-  into the HTTP boot with `ForceRestart`, or `GracefulRestart` when the BMC
-  offers only that. `install-power-off` is not run, and the restart takes the
-  place of the power on, under the `install-power-on` step. This is the mode
-  for a server read on whose BMC offers a restart, and for a server read off
-  whose BMC leaves `HttpBootUri` out of the System and offers `On` and a
-  restart.
+- **Armed off.** The worker arms the server while it is off and boots it
+  with `Reset On`. This is the mode whenever the BMC reports `HttpBootUri`,
+  null or a value, with the server off.
+- **Armed on.** The worker powers the server on with no override, arms it
+  while it is on, then restarts it into the HTTP boot with `ForceRestart`,
+  or `GracefulRestart` when the BMC offers only that. The restart takes the
+  place of the power on, under the `install-power-on` step. This is the
+  mode when the BMC leaves `HttpBootUri` out of the System with the server
+  off and offers `On` and a restart.
 
 Some BMCs, such as one AST2600-based board's, leave `HttpBootUri` out of the
 System while the server is off and report it null while it is on. Sent while
 the server is off, the arm is taken in part: the read back shows `Once`
-without `UefiHttp` or the URI. Such a BMC can also report the URI just after
-a power off, so a server read on is armed on whenever the BMC offers a
-restart, even on a BMC that reports the URI while off.
-This mode stops the running OS with a restart rather than the 2-minute
-graceful shutdown the armed-off mode tries first.
+without `UefiHttp` or the URI.
 
-A server read off whose BMC leaves the URI out is first powered on with no
-override, as `install-arm-power-on`, before the window opens. The worker
-waits up to 10 minutes for the BMC to show the server on, `HttpBootUri`, the
-firmware's HTTP boot option when the BMC lists device paths, and a
-`Boot.Certificates` collection it can read whole. It then clears an override
-an earlier Fleet run left that the BMC hid while the server was off, journaled
-as the leftover clear's step with ` on` added, and reads the server again.
-That read is the record, and every check above applies to it. The power on
-is sent only while a read shows the server off with no active override and
-the boot settings the plan read. A resumed worker observes it and never sends
-it again. A failure after it, before the window opens, forces the server off
-again and journals `install-arm-power-on undo`; the message says whether the
-server read off afterwards. The operation's deadline must leave room for that
-wait, the prepare steps and the 10 minutes of fetch window, or the install is
-refused with nothing sent.
+A server found on is powered off first, as above, in both modes: the graceful
+shutdown and then `ForceOff`, inside the window. The worker then reads the
+System again. A BMC that reports the URI is armed off, exactly as before. One
+that leaves it out is armed on. A server found off is read once, before the
+window opens, and one whose BMC leaves the URI out is powered on then, as
+`install-arm-power-on`. A server found on is powered on after its power off,
+under the same step, inside the window.
+
+After that power on the worker waits for the BMC to show the server on,
+`HttpBootUri`, the firmware's HTTP boot option when the BMC lists device
+paths, and a `Boot.Certificates` collection it can read whole. Before the
+window opens it waits up to 10 minutes, and the operation's deadline must
+leave room for that wait, the prepare steps and the 10 minutes of fetch
+window. Inside the window it waits only for what the fetch window leaves
+after those 10 minutes, and refuses when that is too little to wait at all.
+It then clears an override an earlier Fleet run left that the BMC hid while
+the server was off, journaled as the leftover clear's step with ` on` added,
+and reads the server again with every check above. The power on is sent
+only while a read shows the server off with no active override and the boot
+settings the worker recorded. A resumed worker observes it and never sends
+it again. A failure after it and before the arm forces the server off again
+and journals `install-arm-power-on undo`; the message says whether the
+server read off afterwards.
 
 The arm is the same ETag-guarded PATCH in both modes. Armed on, the worker
 sends it only while the server reads on with the settings it recorded,
@@ -588,12 +590,12 @@ root and the System. It has sent no write:
 - the spec names a bootstrap Secret, and the site holds no payload for it or
   one that does not match the digest custody recorded (`InputMismatch`);
 - the BMC reports no power state, or the server is powered on and the BMC
-  offers neither `GracefulShutdown`, `ForceOff`, `ForceRestart` nor
-  `GracefulRestart`;
+  offers neither `GracefulShutdown` nor `ForceOff`;
 - the System leaves out `HttpBootUri` while the server is on, or while it is
   off on a BMC that does not offer `On` and either `ForceRestart` or
   `GracefulRestart`, as [Arming with the server on](#arming-with-the-server-on)
-  needs;
+  needs. A server found on is refused for the second only after its power
+  off;
 - a boot override or an HTTP boot URI is already pending. That includes a
   `BiosSetup` target in any state, armed or already consumed by a boot into
   firmware setup: clear it by hand by setting `BootSourceOverrideEnabled` to
@@ -740,7 +742,7 @@ endpoint never handed out the installer's config, and the worker powered the
 server on, it powers it off again, as it was before the install:
 `GracefulShutdown` with the 2-minute wait, then `ForceOff`. It leaves the
 power alone when the server was on before the install, since the install
-powered it off or restarted it and firmware may have booted the old OS, and when a newer
+powered it off and firmware may have booted the old OS, and when a newer
 operation holds the Device. Just before the power off it reads the closed
 window again, and leaves the power alone if the config was handed out or the
 installer reported after all, or if it cannot read the window as closed. The

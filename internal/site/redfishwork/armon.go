@@ -73,14 +73,13 @@ func restartType(offers []string) string {
 // read and offers a power on and a restart. Any other read is armed off, as
 // a BMC that reports HttpBootUri while the server is off is.
 func armsOn(settings redfish.BootSettings, offers []string) bool {
-	restart := restartType(offers) != ""
-	switch {
-	case settings.URIState == redfish.URIAbsent:
-		return settings.PowerState == "Off" && restart && contains(offers, resetOn)
-	case settings.PowerState != "Off" && settings.PowerState != "":
-		return restart
-	}
-	return false
+	return settings.URIState == redfish.URIAbsent && settings.PowerState == "Off" && armableOn(offers)
+}
+
+// armableOn reports a BMC that offers what arming on takes: a power on and
+// a restart.
+func armableOn(offers []string) bool {
+	return restartType(offers) != "" && contains(offers, resetOn)
 }
 
 // inactiveOverride reports an override that cannot boot the server, read
@@ -126,7 +125,7 @@ func (k HTTPSInstall) readyToArmOn(ctx context.Context, work *site.Work, plan in
 	if err := k.armPowerOn(ctx, work, record, &sent, &unsent.armPowerOn); err != nil {
 		return fail(err)
 	}
-	if err := k.awaitArmReady(ctx, work, plan, record); err != nil {
+	if err := k.awaitArmReady(ctx, work, plan, record, k.armReadyWait()); err != nil {
 		return fail(err)
 	}
 	if err := k.clearLeftover(ctx, work, flow.record+clearLeftoverSuffix+armOnSuffix); err != nil {
@@ -136,9 +135,10 @@ func (k HTTPSInstall) readyToArmOn(ctx context.Context, work *site.Work, plan in
 	switch {
 	case err != nil:
 		return fail(err)
-	case !now.powered || !now.ArmOn:
+	case !now.powered:
 		return fail(refuse(ReasonUnsupportedTarget, "the server did not stay on after the worker powered it on to read its HTTP boot settings; nothing was armed"))
 	}
+	now.ArmOn = true
 	return now, nil
 }
 
@@ -147,19 +147,102 @@ func connResetTypes(work *site.Work) []string { return conn(work).System.ResetTy
 // armOnWait bounds readyToArmOn as firmwareWait bounds the firmware
 // preparation, with the prepare steps that follow it.
 func (k HTTPSInstall) armOnWait(resetTypes []string, record installRecord) time.Duration {
+	wait := k.armReadyWait() + k.armOnOverhead()
+	ready := record
+	ready.powered = true
+	return wait + k.prepareWait(resetTypes, ready)
+}
+
+// armOnOverhead is what readyToArmOn and armOnceOff take besides the wait
+// for the BMC to show the HTTP boot settings.
+func (k HTTPSInstall) armOnOverhead() time.Duration {
 	const request = site.BMCRequestTimeout
 	overshoot := k.poll() + request
 	// The read before the power on, the power on and its read back.
 	wait := 2*request + powerOnObserve + overshoot
-	// The wait: each round reads the System, the BootOptions and the
-	// certificates.
-	wait += k.armReadyWait() + 3*overshoot
+	// Each round of the wait reads the System, the BootOptions and the
+	// certificates, and the last can run past its end.
+	wait += 3 * overshoot
 	// The leftover's read and the record read again, each counted as one
 	// request as firmwareWait counts them.
-	wait += 2 * request
-	ready := record
-	ready.powered = true
-	return wait + k.prepareWait(resetTypes, ready)
+	return wait + 2*request
+}
+
+// armOnceOff is the arm mode of a server found on: ready has powered it
+// off as the armed-off mode does, and it is read again off. A BMC that
+// reports HttpBootUri with the server off is armed off, as before. One
+// that leaves it out is armed on, as a server found off is: powered on
+// with no boot override, waited for until the BMC shows the HTTP boot
+// settings, cleared of an earlier Fleet run's override and read again. The
+// window is open by then, so the wait is what the fetch window leaves
+// after the time firmware needs to boot the loader, never that time. A
+// failure after the power on powers the server off again.
+func (k HTTPSInstall) armOnceOff(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow, unsent *unsentWrites) (installRecord, error) {
+	flow, connection := k.as(), conn(work)
+	name := flow.arm + armPowerOnSuffix
+	entry, begun, err := journalEntry(work, name)
+	if err != nil {
+		return record, err
+	}
+	if !begun {
+		if _, off, err := journalEntry(work, flow.powerOff); err != nil || !off {
+			// Found off: prepare picked the mode.
+			return record, err
+		}
+		settings, err := connection.BMC.BootSettings(ctx, connection.System)
+		switch {
+		case err != nil:
+			return record, &site.Cause{Message: "the boot settings could not be read after the server was powered off", Err: err}
+		case settings.URIState != redfish.URIAbsent || settings.PowerState != "Off":
+			// The arm reads the server again and refuses what changed.
+			return record, nil
+		case !armableOn(connection.System.ResetTypes):
+			return record, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri while the server is off, and the BMC offers no power on and ForceRestart or GracefulRestart to arm the HTTP boot with the server on and restart it; nothing was armed")
+		}
+	}
+	wait := min(k.armReadyWait(), window.Request.FetchExpires.Sub(k.now())-k.minFetch()-k.armOnOverhead())
+	if !begun && wait < k.powerPoll() {
+		return record, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the BMC hides HttpBootUri while the server is off, and the fetch window leaves too little time to power the server on and read its HTTP boot settings before firmware must boot the loader; nothing was armed"}
+	}
+	sent := begun && entry.State == site.StepDone
+	fail := func(err error) (installRecord, error) {
+		return record, k.armPowerUndo(ctx, work, record, err, sent)
+	}
+	if err := k.armPowerOn(ctx, work, record, &sent, &unsent.armPowerOn); err != nil {
+		return fail(err)
+	}
+	if err := k.awaitArmReady(ctx, work, plan, record, max(wait, 0)); err != nil {
+		return fail(err)
+	}
+	if err := k.clearLeftover(ctx, work, flow.record+clearLeftoverSuffix+armOnSuffix); err != nil {
+		return fail(err)
+	}
+	now, err := k.prepare(ctx, work, plan)
+	switch {
+	case err != nil:
+		return fail(err)
+	case !now.powered:
+		return fail(refuse(ReasonUnsupportedTarget, "the server did not stay on after the worker powered it on to read its HTTP boot settings; nothing was armed"))
+	case !record.sameBootButURI(now):
+		return fail(refuse(ReasonUnsupportedTarget, "the boot settings changed after the worker powered the server on to read its HTTP boot settings; nothing was armed"))
+	}
+	return k.armedOnceOff(work, record), nil
+}
+
+// armedOnceOff is the record of a server armed on after its power off, for
+// a resumed worker that finds the arm journaled: its journaled record was
+// read with the server on, before the mode was known.
+func (k HTTPSInstall) armedOnceOff(work *site.Work, record installRecord) installRecord {
+	if _, powered, _ := journalEntry(work, k.as().arm+armPowerOnSuffix); powered {
+		record.ArmOn = true
+	}
+	return record
+}
+
+// sameBootButURI is sameBoot without HttpBootUri.
+func (r installRecord) sameBootButURI(other installRecord) bool {
+	return r.Enabled == other.Enabled && r.Target == other.Target && r.Mode == other.Mode &&
+		r.BootNext == other.BootNext && slices.Equal(r.BootOrder, other.BootOrder)
 }
 
 // armPowerOn powers a server the record arms on on with no boot override,
@@ -259,13 +342,13 @@ type armWatch struct {
 // boot NIC, when its BootOptions carry device paths, and no boot
 // certificate is reported out of sync. The System is read every powerPoll,
 // as awaitFirmware reads it.
-func (k HTTPSInstall) awaitArmReady(ctx context.Context, work *site.Work, plan installPlan, record installRecord) error {
+func (k HTTPSInstall) awaitArmReady(ctx context.Context, work *site.Work, plan installPlan, record installRecord, wait time.Duration) error {
 	connection := conn(work)
 	macs := record.MACs
 	if plan.bootMAC != "" {
 		macs = []string{plan.bootMAC}
 	}
-	end := k.now().Add(k.armReadyWait())
+	end := k.now().Add(wait)
 	var watch armWatch
 	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -285,7 +368,7 @@ func (k HTTPSInstall) awaitArmReady(ctx context.Context, work *site.Work, plan i
 			}
 		}
 		if !k.now().Before(end) {
-			return k.notReadyToArm(watch, err)
+			return notReadyToArm(wait, watch, err)
 		}
 		if err := sleep(ctx, min(k.powerPoll(), max(end.Sub(k.now()), k.poll()))); err != nil {
 			return err
@@ -293,8 +376,8 @@ func (k HTTPSInstall) awaitArmReady(ctx context.Context, work *site.Work, plan i
 	}
 }
 
-func (k HTTPSInstall) notReadyToArm(watch armWatch, err error) error {
-	after := "the server ran for " + k.armReadyWait().String() + " after its power on with no boot override"
+func notReadyToArm(wait time.Duration, watch armWatch, err error) error {
+	after := "the server ran for " + wait.String() + " after its power on with no boot override"
 	switch {
 	case !watch.read:
 		return &site.Cause{Message: after + ", and the BMC could not be read to show its HTTP boot settings; nothing was armed", Err: err}
