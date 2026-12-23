@@ -1206,10 +1206,10 @@ erase them. A release wipe, and a recovery's wipe, erases such a drive
 through the BMC instead, with the drive's Redfish `SecureErase` action.
 
 Discovery records a drive as `behindRAIDController` when the Redfish storage
-that lists it has a controller
-that builds RAID volumes (it lists a RAID type other than `None`, or the
-storage offers an OEM `CreateVolume` action under itself, as a Supermicro
-HA-RAID controller does), that storage holds no volume, and the drive sits
+that lists it has a controller that builds RAID volumes (it lists a RAID type
+other than `None`, or the storage offers an OEM `CreateVolume` action under
+itself, as a Supermicro HA-RAID controller does), that storage holds no
+volume, and the drive sits
 under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, the layout the site erases.
 Discovery does not read the controller's passthrough mode, so a HA-RAID
 controller in passthrough with no volume still marks its drives. Those drives
