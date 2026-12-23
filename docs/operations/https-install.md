@@ -1269,8 +1269,11 @@ the host addresses. For each drive the site:
    answer's `Location`. A `Location` on another host or port names no task.
 4. Waits for the task, for up to 30 minutes. A task under
    `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
-   `Critical` status. Any other path is a task monitor, which is done when
-   it answers `200` or `204` without a task state after its `202`s.
+   `Critical` status. Any other path is a task monitor, followed while it
+   answers `202`. When it answers `200` or `204`, its task state must read
+   `Completed` with no `Critical` status. An answer with no task state is
+   read through the task a `/redfish/v1/TaskService/Tasks/<id>/Monitor`
+   path names, and any other monitor's answer without one fails the wipe.
 
 The wipe fails, with the drives the BMC already erased named in its
 evidence, if the BMC returns no task, the task ends in `Exception`,

@@ -237,9 +237,9 @@ func sameOrigin(u *url.URL, endpoint string) bool {
 	return u.Scheme == e.Scheme && u.Hostname() == e.Hostname() && port(u) == port(e)
 }
 
-// TaskOutcome is one read of an erase task. Done is set once the task ended
-// as the erase needs: TaskState Completed with no Critical TaskStatus, or a
-// monitor that stopped answering 202 with no TaskState.
+// TaskOutcome is one read of an erase task. Done is set only once the BMC
+// reports TaskState Completed with no Critical TaskStatus, read from the task
+// or from the monitor's answer.
 type TaskOutcome struct {
 	State  string
 	Status string
@@ -257,7 +257,10 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // with a Critical status, wraps ErrTaskFailed; an answer with no readable
 // TaskState wraps ErrTaskUnreadable. A task monitor that answers anything
 // but 200, 202 or 204 wraps ErrTaskFailed; one that answers 200 or 204 with
-// a TaskState is read as a task.
+// a TaskState is read as a task. A monitor that answers 200 or 204 with no
+// TaskState is read through its task, when its path names one under the
+// TaskService; otherwise it wraps ErrTaskUnreadable, so a reply that does not
+// report the task completed never counts as an erase.
 func (c *Client) EraseTaskState(ctx context.Context, task EraseTask) (TaskOutcome, error) {
 	p, err := cleanPath(task.URI)
 	if err != nil || p != task.URI || !strings.HasPrefix(p, "/redfish/v1/") {
@@ -305,7 +308,18 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 	if len(strings.TrimSpace(string(body))) > 0 && json.Unmarshal(body, &doc) == nil && doc.TaskState != nil {
 		return taskOutcome(*doc.TaskState, doc.TaskStatus)
 	}
-	return TaskOutcome{State: "Completed", Done: true}, nil
+	task, ok := strings.CutSuffix(path, "/Monitor")
+	if !ok || !strings.HasPrefix(task, tasksPrefix) || len(task) == len(tasksPrefix) || strings.Contains(task[len(tasksPrefix):], "/") {
+		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState and names no task to read", ErrTaskUnreadable, resp.StatusCode)
+	}
+	var state struct {
+		TaskState  string
+		TaskStatus string
+	}
+	if err := getJSON(api, task, &state); err != nil {
+		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState, and its task %s cannot be read: %w", ErrTaskUnreadable, resp.StatusCode, task, err)
+	}
+	return taskOutcome(state.TaskState, state.TaskStatus)
 }
 
 func taskOutcome(state, status string) (TaskOutcome, error) {
