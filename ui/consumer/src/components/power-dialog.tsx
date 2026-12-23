@@ -1,14 +1,24 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
-import { POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS, POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
 import type { PowerState } from '../../../shared/fleet-api';
 import { ApiError, useRestartMachine, useSetMachinePower } from '../lib/api';
 import { powerRequest, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@datum-cloud/datum-ui/dropdown';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
-import { PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
+import { ChevronDownIcon, PowerIcon, PowerOffIcon, RotateCwIcon } from 'lucide-react';
+import { useId, type Ref, type RefObject } from 'react';
 import { useParams } from 'react-router';
+
+const MENUS = MACHINE_PAGE_WORDS.menus;
 
 type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
 
@@ -32,34 +42,67 @@ const DESCRIPTION: Record<PowerState, string> = {
   On: 'The server turns on and stays on until you turn it off.',
 };
 
-function PowerButton({ state, onClick }: { state: PowerState; onClick: () => void }) {
-  return (
-    <Button
-      type="quaternary"
-      theme="outline"
-      size="xs"
-      htmlType="button"
-      data-testid="fleet-plugin-power-button"
-      icon={<Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={12} />}
-      onClick={onClick}>
-      Power {POWER_WORDS[state].customer.toLowerCase()}
-    </Button>
-  );
-}
-
 /**
- * The header buttons that open a PowerDialog: the one next power state, or
- * both when Fleet reports the last request failed, so the customer chooses
- * the state to ask for again.
+ * The header's Power menu: the one next power state, or both when Fleet
+ * reports the last request failed, so the customer chooses the state to ask
+ * for again; and Restart for a server that is on. All are off while an
+ * operating system is installing, because each would stop the installer. The
+ * menu then says so, because a disabled item gets no hover or focus.
  */
-export function PowerButtons({ machine, onPower }: { machine: PowerInput; onPower: (state: PowerState) => void }) {
+export function PowerMenu({
+  machine,
+  installing,
+  buttonRef,
+  onPower,
+  onRestart,
+}: {
+  machine: PowerInput;
+  installing?: boolean;
+  /** Gets the menu's button, for the dialogs to return the focus to. */
+  buttonRef?: Ref<HTMLButtonElement>;
+  onPower: (state: PowerState) => void;
+  onRestart: () => void;
+}) {
+  const noteId = useId();
   const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
   return (
-    <>
-      {states.map((state) => (
-        <PowerButton key={state} state={state} onClick={() => onPower(state)} />
-      ))}
-    </>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger ref={buttonRef} asChild>
+        <Button
+          type="quaternary"
+          theme="outline"
+          size="small"
+          htmlType="button"
+          data-testid="fleet-plugin-power-menu"
+          icon={<Icon icon={PowerIcon} size={14} />}>
+          {MENUS.power}
+          <Icon icon={ChevronDownIcon} size={14} aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : undefined}>
+        {installing && (
+          <DropdownMenuLabel id={noteId} className="text-muted-foreground text-xs font-normal">
+            {INSTALL_WORDS.powerOff}
+          </DropdownMenuLabel>
+        )}
+        {states.map((state) => (
+          <DropdownMenuItem
+            key={state}
+            disabled={installing}
+            data-testid="fleet-plugin-power-button"
+            onSelect={() => onPower(state)}>
+            <Icon icon={state === 'Off' ? PowerOffIcon : PowerIcon} size={14} />
+            {MENUS.turn[state]}
+          </DropdownMenuItem>
+        ))}
+        {machine.powerObserved === 'On' && (
+          <DropdownMenuItem disabled={installing} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
+            <Icon icon={RotateCwIcon} size={14} />
+            {MENUS.restart}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -72,7 +115,7 @@ export function PowerRequestNote({ machine }: { machine: PowerInput }) {
     <Text
       as="p"
       textColor="muted"
-      className="text-right text-xs"
+      className="text-xs"
       data-testid="fleet-plugin-power-request"
       data-state={key}>
       {customer}. {sentence}
@@ -87,6 +130,7 @@ export function PowerDialog({
   name,
   state,
   power,
+  returnFocus,
   onOpenChange,
 }: {
   /** The machine to power on or off; the dialog is closed when absent. */
@@ -94,6 +138,7 @@ export function PowerDialog({
   state: PowerState;
   /** The machine's requested and reported power, to say where a request stands. */
   power?: PowerInput;
+  returnFocus?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -124,24 +169,9 @@ export function PowerDialog({
       confirmLabel={`Power ${word}`}
       confirmValue={name ?? ''}
       confirmType={state === 'Off' ? 'danger' : 'primary'}
+      returnFocus={returnFocus}
       onConfirm={confirm}
     />
-  );
-}
-
-/** The header button that opens a RestartDialog, for a server that is on. */
-export function RestartButton({ onClick }: { onClick: () => void }) {
-  return (
-    <Button
-      type="quaternary"
-      theme="outline"
-      size="xs"
-      htmlType="button"
-      data-testid="fleet-plugin-restart-button"
-      icon={<Icon icon={RotateCwIcon} size={12} />}
-      onClick={onClick}>
-      Restart
-    </Button>
   );
 }
 
@@ -149,10 +179,12 @@ export function RestartButton({ onClick }: { onClick: () => void }) {
 // Errors go to a toast, without the API's text, and the dialog stays open.
 export function RestartDialog({
   name,
+  returnFocus,
   onOpenChange,
 }: {
   /** The machine to restart; the dialog is closed when absent. */
   name: string | undefined;
+  returnFocus?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -182,6 +214,7 @@ export function RestartDialog({
       confirmLabel="Restart"
       confirmValue={name ?? ''}
       confirmType="danger"
+      returnFocus={returnFocus}
       onConfirm={confirm}
     />
   );

@@ -107,8 +107,25 @@ export const MACHINE_WORDS: Record<MachineWordKey, MachineWords> = {
 /** The reason Fleet writes on Bound while the project's reserved server has not been delivered. */
 export const AWAITING_DELIVERY_REASON = 'AwaitingDelivery';
 
+/** The reason Fleet writes on Ready when it binds a server without installing or powering it. */
+export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
+
+/** The reason Fleet writes on Ready when it cannot show that nothing ran on an allocation-only server being released. */
+export const RELEASE_UNPROVEN_REASON = 'ReleaseUnproven';
+
+/** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
+export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
+
+/** The reason Fleet writes on Bound when it no longer holds the server a Machine was given. */
+export const CUSTODY_LOST_REASON = 'CustodyLost';
+
 /** The reason Fleet writes on Bound and Ready once the provider takes a Machine's server back. */
 export const RECLAIMED_REASON = 'ReclaimedByProvider';
+
+/** The same, once staff recovered the server. The customer only reads that it was taken back. */
+export const RECOVERED_REASON = 'RecoveredByStaff';
+
+const TAKEN_BACK_REASONS: ReadonlySet<string> = new Set([RECLAIMED_REASON, RECOVERED_REASON]);
 
 /**
  * The Machine's Bound or Ready condition that says its server was taken back,
@@ -119,7 +136,7 @@ export function reclaimedCondition(conditions: Condition[]): Condition | undefin
   if (findCondition(conditions, 'Bound')?.status === 'True') return undefined;
   return ['Bound', 'Ready']
     .map((type) => findCondition(conditions, type))
-    .find((c) => c && c.status !== 'True' && c.reason === RECLAIMED_REASON);
+    .find((c) => c && c.status !== 'True' && TAKEN_BACK_REASONS.has(c.reason ?? ''));
 }
 
 /**
@@ -130,13 +147,13 @@ export function reclaimedCondition(conditions: Condition[]): Condition | undefin
  */
 export function machineWordKey(conditions: Condition[], deleting = false): MachineWordKey {
   const ready = findCondition(conditions, 'Ready');
-  if (deleting) return ready?.reason === 'ReleaseUnproven' ? 'release-unproven' : 'releasing';
+  if (deleting) return ready?.reason === RELEASE_UNPROVEN_REASON ? 'release-unproven' : 'releasing';
   // Final: a Machine whose server was taken back is never bound again.
   if (reclaimedCondition(conditions)) return 'reclaimed';
   const accepted = findCondition(conditions, 'Accepted');
   if (accepted?.status === 'False') return 'rejected';
   if (ready?.status === 'True') return 'ready';
-  if (findCondition(conditions, 'Bound')?.status === 'True') return ready?.reason === 'AllocationOnly' ? 'allocated' : 'preparing';
+  if (findCondition(conditions, 'Bound')?.status === 'True') return ready?.reason === ALLOCATION_ONLY_REASON ? 'allocated' : 'preparing';
   if (accepted?.status !== 'True') return 'pending';
   return findCondition(conditions, 'Bound')?.reason === AWAITING_DELIVERY_REASON ? 'awaiting-delivery' : 'waiting';
 }
@@ -179,35 +196,29 @@ export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
   unknown: {
     staff: 'Power state unknown',
     customer: 'Power state unknown',
-    sentence: "Fleet can't read the server's power right now, so it can't say whether the server is on or off.",
+    sentence: "The server's power can't be read right now, so it isn't known whether the server is on or off.",
   },
   failed: {
     staff: 'Power request failed',
     customer: 'Power request failed',
-    sentence: "The last power request failed, and Fleet doesn't repeat it. Choose Power on or Power off to ask again.",
+    sentence: "The last power request failed and won't be repeated. Choose Power on or Power off to ask again.",
   },
 };
 
-// ---- Machine progress: the customer's steps ----
+// ---- Getting a machine ready ----
 
-/**
- * The steps a customer's machine page shows, keyed by the Machine condition
- * behind each. `Installed` is not a condition: the page derives it from the
- * Ready condition, and shows it only for a Machine that installs an OS.
- */
-export type MachineStepKey = 'Accepted' | 'Bound' | 'NetworkReady' | 'Installed' | 'Ready';
+/** The Machine conditions a customer waits for, in order. */
+export type MachineStepKey = 'Accepted' | 'Bound' | 'NetworkReady' | 'Ready';
 
 export const MACHINE_STEP_WORDS: Record<MachineStepKey, MachineWords> = {
   Accepted: { staff: 'Accepted', customer: 'Accepted' },
   Bound: { staff: 'Server assigned', customer: 'Server assigned' },
   NetworkReady: { staff: 'Network', customer: 'Network' },
-  Installed: { staff: 'Installing OS', customer: 'Installing OS' },
   Ready: { staff: 'Ready', customer: 'Ready' },
 };
 
-/** What a step says when its reason has no word of its own. */
-export const STEP_STATE_WORDS: Record<'done' | 'current' | 'failed', MachineWords> = {
-  done: { staff: 'Done', customer: 'Done' },
+/** What a Machine waits for, or was refused for, when the reason has no word of its own. */
+export const STEP_STATE_WORDS: Record<'current' | 'failed', MachineWords> = {
   current: { staff: 'In progress', customer: 'In progress' },
   failed: { staff: 'Not accepted', customer: 'Not accepted' },
 };
@@ -268,9 +279,13 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   },
   ExclusiveBinding: { customer: 'Dedicated to you' },
   MachineAllocationCommitted: { customer: 'Dedicated to you' },
-  CustodyLost: { staff: { label: 'Server custody lost', sentence: 'Fleet no longer holds the server this Machine was given.' } },
+  [CUSTODY_LOST_REASON]: { staff: { label: 'Server custody lost', sentence: 'Fleet no longer holds the server this Machine was given.' } },
   [RECLAIMED_REASON]: {
     staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again." },
+    customer: MACHINE_WORDS.reclaimed.customer,
+  },
+  [RECOVERED_REASON]: {
+    staff: { label: MACHINE_WORDS.reclaimed.staff, sentence: "Staff recovered this Machine's server; this Machine will not be bound again." },
     customer: MACHINE_WORDS.reclaimed.customer,
   },
   CleanupBlocked: { customer: 'Release delayed' },
@@ -290,11 +305,328 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
   AttachmentPointUnknown: { staff: { label: 'Network port unknown', sentence: "Fleet does not know which switch port the server's interface uses." } },
   NetworkConfigurationChanged: { staff: { label: 'Network changed', sentence: 'The network configuration changed and is being applied again.' } },
   // Installation (internal/standalone/runner.go writes Installing on Ready)
-  Installing: { customer: MACHINE_STEP_WORDS.Installed.customer },
+  Installing: { customer: 'Installing' },
   // Hand-over
   PoweredOffHandoff: { customer: 'Handed over' },
   ServerHandedOver: { customer: 'Handed over' },
   SyntheticHandoffReady: { customer: 'Handed over' },
+};
+
+// ---- The customer's machine page ----
+
+/** Every word of the page outside the operating system slot. Customer words never name Fleet, which is an internal service. Status words are in MACHINE_WORDS. */
+export const MACHINE_PAGE_WORDS = {
+  dedicatedSince: 'Dedicated to you since',
+  releasingSince: 'Releasing since',
+  /** The server is observed on, and an operating system is installed. */
+  running: 'Running',
+  /** The page offers a first install. */
+  readyForSystem: 'Ready for an operating system',
+  /** The customer holds the server, and nothing is known to run on it. Power is said only when it was observed. */
+  assigned: { On: 'Assigned · on', Off: 'Assigned · off', Unknown: 'Assigned' },
+  menus: { power: 'Power', more: 'More', restart: 'Restart', release: 'Release', turn: { On: 'Power on', Off: 'Power off' } },
+  server: {
+    title: 'Server',
+    processor: 'Processor',
+    memory: 'Memory',
+    storage: 'Storage',
+    network: 'Network',
+    notReported: 'Not reported',
+    requested: 'Requested',
+    dedicated: 'Dedicated to this machine',
+    sizeNotReported: 'Size not reported',
+    addressAtFirstBoot: 'Address set at first boot',
+    cores: (count: number) => (count === 1 ? '1 core' : `${count} cores`),
+    ports: (count: number) => (count === 1 ? '1 port' : `${count} ports`),
+    drives: (count: number, nvme: boolean) => `${count}${nvme ? ' NVMe' : ''} ${count === 1 ? 'drive' : 'drives'}`,
+    /** A server is still to come. */
+    onItsWay: 'Your server is on its way',
+    /** There is no server and none is coming. */
+    none: 'No server assigned',
+    hardwarePending: "The server's hardware isn't reported yet",
+    front: (drives: string) => `Front of the server: ${drives}`,
+    noDrives: 'no drives reported',
+    lightsOn: 'power on',
+    lightsOff: 'lights off',
+  },
+  /** Why a machine has no server, where its status word does not say enough. */
+  hold: {
+    waiting: 'No free server matches this machine type yet. One is assigned as soon as capacity frees up.',
+    'awaiting-delivery': "The server reserved for you hasn't been delivered yet.",
+    custodyLost: 'This machine no longer holds its server.',
+    reclaimed: 'The provider took this server back.',
+    /** Fleet attaches no network to a server that ran a workload before Fleet took it over. */
+    networkNotAttached: "Network: the requested interfaces aren't attached on this server",
+    hint: (name: string) => `Release this machine, or contact support with its name, ${name}.`,
+  },
+  readings: {
+    title: 'Power and cooling',
+    /** Shown for as long as any reading is not measured. */
+    sample: 'Sample data',
+    range: 'Time range',
+    ranges: { '1h': '1 hour', '24h': '24 hours', '7d': '7 days' },
+    names: { power: 'Power draw', fan: 'Fan speed' },
+    average: 'Average',
+    peak: 'Peak',
+    now: 'Now',
+    chart: (name: string, range: string, sample: boolean, now: string, average: string, peak: string) =>
+      `${name}, last ${range}${sample ? ', sample data' : ''}. Now ${now}, average ${average}, peak ${peak}.`,
+    chartFailed: "Couldn't load the chart",
+    chartLoading: 'Loading the chart',
+  },
+  details: {
+    title: 'Details',
+    type: 'Machine type',
+    typeDiffers: (requested: string) => `Differs from the requested ${requested}`,
+    class: 'Class',
+    gpus: 'GPUs',
+    drives: 'Drives',
+    interfaces: 'Interfaces',
+    power: 'Power',
+    powerReported: 'Power reported',
+    location: 'Location',
+    created: 'Created',
+    noAddress: 'No address',
+    notReady: 'Not ready',
+    unnamedInterface: 'Unnamed interface',
+  },
+  history: {
+    title: 'History',
+    incomplete: "This may be incomplete. The machine's installs couldn't be read.",
+    loading: 'Loading installs',
+    created: 'Machine requested',
+    accepted: 'Request accepted',
+    assigned: 'Server assigned',
+    requested: (image: string) => `${image} requested`,
+    /** Fleet took the install on. It may not have begun on the server. */
+    installAccepted: (image: string) => `${image} install accepted`,
+    installed: (image: string) => `${image} installed`,
+    failed: (image: string) => `${image} install failed`,
+    /** The second of two installs asked for at about the same time. */
+    notRun: (image: string) => `${image} install didn't run`,
+    takenBack: (image: string) => `${image} install didn't run because the server was taken back`,
+    /** No record is left of what the install did, so it may have run. */
+    takenBackUnrecorded: (image: string) => `${image} install has no recorded result. The server was taken back.`,
+    released: 'Release requested',
+  },
+} as const;
+
+// ---- Operating system slot and install dialog (customer machine page) ----
+
+/**
+ * Every word of the Operating system slot, the install dialog and the lines
+ * other dialogs add while an install runs. Customer pages never show an
+ * Installation's messages, only these.
+ */
+export const INSTALL_WORDS = {
+  title: 'Operating system',
+  loading: 'Loading the operating system',
+  loadFailed: "Couldn't load the operating system",
+  refreshWhat: 'the operating system',
+  retry: 'Retry',
+  none: 'Not installed',
+  /** With the button of a first install. */
+  start: 'Install an operating system to start using it',
+  startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
+  /** The page offers no installs at all (INSTALLS_OFFERED in ui/consumer). */
+  off: "Operating system installs aren't available yet.",
+  /** Fleet does not install on this server (AllocationOnly). */
+  unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
+  /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
+  releaseUnproven: "This machine is still being released, so nothing can be installed on it.",
+  /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
+  existing: 'Existing system',
+  /** The Machine holds no server, so nothing can be said of a disk. */
+  noServer: 'No server assigned',
+  waiting: 'Waiting',
+  installing: (image: string) => `Installing ${image}`,
+  soFar: (time: string) => `${time} so far`,
+  /** A finished install whose record is gone, so its image and date are not known. */
+  installed: 'Installed',
+  addressNote: 'Address at first boot',
+  loginMissing: 'No login reported',
+  hostKeyNote: 'If SSH refuses to connect after the reinstall',
+  copy: (command: string) => `Copy ${command}`,
+  copied: 'Copied',
+  copyShort: 'Copy',
+  failed: 'Install failed',
+  reinstallFailed: 'Reinstall failed',
+  diskUnchanged: "The disk wasn't changed.",
+  diskChanged: 'The disk may have been changed.',
+  /** The failed install shown left the disk alone, and one before it may not have. */
+  diskChangedEarlier: 'An earlier install may have changed the disk.',
+  previousGone: 'The previous system may be gone.',
+  previousKept: 'The previous system is still installed.',
+  /** The server was taken back, and the install may have run (ServerTakenBack with a changed disk). */
+  takenBackUnrecorded: "The provider took the server back, and there's no record of what this install did.",
+  /** The second of two installs asked for at about the same time. */
+  secondWaiting: 'A second install was also requested. It waits for this one to end.',
+  secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
+  actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
+  powerOff: 'Not available while an operating system is installing',
+  releaseNote: 'An install is running. The release waits until it ends.',
+  dialog: {
+    title: 'Install an operating system',
+    image: 'Image',
+    chooseImage: 'Choose an image',
+    noImages: 'No images are available to this project yet',
+    imagesFailed: "Couldn't load images",
+    imagesLoading: 'Loading images',
+    keys: 'SSH public keys',
+    keysHint: 'One per line, up to 5. Anyone who can view this project can see them.',
+    keysPlaceholder: 'ssh-ed25519 AAAA...',
+    disk: 'Disk',
+    diskValue: "This server's install disk",
+    erased: 'Everything on this disk is erased.',
+    confirm: (machine: string) => `Type ${machine} to confirm`,
+    confirmMismatch: "The name doesn't match.",
+    cancel: 'Cancel',
+    submit: 'Install',
+    submitting: 'Requesting...',
+    requested: (image: string, machine: string) => `Requested ${image} on ${machine}`,
+  },
+  keys: {
+    none: 'Add at least one SSH public key.',
+    tooMany: 'Add at most 5 keys.',
+    private: 'This is a private key. Remove it and paste the public key, from the file that ends in .pub.',
+    options: (line: number) => `Line ${line}: remove the options before the key type.`,
+    type: (line: number) => `Line ${line}: not an SSH public key. It should start with a type such as ssh-ed25519.`,
+    several: (line: number) => `Line ${line}: more than one key. Put each key on its own line.`,
+    rsaSize: (line: number) => `Line ${line}: an RSA key must have 2048 to 16384 bits. Use another key.`,
+    malformed: (line: number) => `Line ${line}: the key is incomplete or damaged. Copy it again.`,
+  },
+  errors: {
+    keysUnsupported: "Installs with SSH keys aren't available here yet. Nothing was requested.",
+    forbidden: "You don't have permission to install on this machine.",
+    refused: "The install wasn't accepted. Nothing was requested.",
+    replaced: (machine: string) => `${machine} was released, and a new machine has its name. Nothing was requested.`,
+    unavailable: (machine: string) => `${machine} has changed, so an operating system can't be installed on it. Nothing was requested.`,
+    unchecked: "This machine couldn't be checked. Nothing was requested. Try again.",
+    unconfirmed: "The install couldn't be confirmed. Check the machine's page before you try again.",
+  },
+  cancel: {
+    done: 'Install request removed',
+    changed: 'The install already started or changed, so it was not cancelled.',
+    forbidden: "You don't have permission to cancel this install.",
+    failed: "Couldn't cancel the install.",
+  },
+} as const;
+
+/** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
+export const INSTALL_WAIT_WORDS: Record<string, string> = {
+  MachineNotBound: 'For a server to be assigned',
+  MachineNotFound: 'For the machine to be ready',
+  MachineDeleting: 'For the machine to be ready',
+  InstallationInProgress: 'For another install to end',
+  PredecessorInstalling: 'For another install to end',
+  ServerBusy: 'For earlier work on the server to end',
+  AwaitingAdmission: 'For the server to be free',
+  AddressUnavailable: 'For a network address',
+  SiteUnavailable: "For the server's site to answer",
+  AuthorizationUnavailable: 'For an access check',
+  InstallationDelayed: 'Delayed, still trying',
+};
+export const INSTALL_WAIT_DEFAULT = 'To start';
+
+const FAILED = {
+  prepared: "The checks for this install didn't pass. Contact support.",
+  network: "The network an install needs couldn't be set up. Contact support.",
+  target: "This server can't be installed right now. Contact support.",
+  connection: "A trusted connection to the server couldn't be made. Contact support.",
+  controller: "The server's management controller couldn't be reached.",
+  delivery: "There's no working way to install on this server. Contact support.",
+  keys: "The first-boot data for this install couldn't be used.",
+  image: "This image can't be installed on this server.",
+  imageGone: "This image isn't available to the project any more.",
+  replaced: 'The machine this install was for was replaced.',
+} as const;
+
+/** The reason Fleet ends an install with when the Machine's server was taken back before it ran. */
+export const SERVER_TAKEN_BACK_REASON = 'ServerTakenBack';
+
+/**
+ * What happened to a failed install, by the reason Fleet writes on it. The
+ * causes follow internal/staging/installation_result.go. A reason that is not
+ * here reads as INSTALL_FAILURE_DEFAULT.
+ */
+export const INSTALL_FAILURE_WORDS: Record<string, string> = {
+  StepFailed: "The installation couldn't be finished.",
+  DeadlineExceeded: "The installation didn't finish in the time allowed.",
+  InvalidEvidence: "The result of the installation couldn't be confirmed.",
+  Withdrawn: 'The installation was withdrawn before it reached the server.',
+  Stale: 'The time for the installation ran out.',
+  Expired: "The installation didn't start in time.",
+  Superseded: 'Newer work on the server replaced this installation.',
+  Stopped: 'The installation was stopped. Contact support.',
+  OlderWorkerRunning: "Earlier work on the server didn't stop in time.",
+  DeviceUnplaced: 'No site was ready to run the installation.',
+  OperationInProgress: 'Other work was running on the server.',
+  HolderMismatch: "It couldn't be confirmed that this machine holds its server. Contact support.",
+  AdoptedDevice: 'The server is protected because it may run an existing workload. Contact support.',
+  DeviceNotActive: "The server isn't in service. Contact support.",
+  DeviceIdentityMismatch: "The server's identity couldn't be confirmed. Contact support.",
+  TargetDisksUnknown: "The server's disks couldn't be confirmed as ready. Contact support.",
+  InstallDownloadUnpinned: FAILED.image,
+  ImageIncompatible: FAILED.image,
+  ImageNotFound: FAILED.imageGone,
+  ImageNotEntitled: FAILED.imageGone,
+  ImageWithdrawn: FAILED.imageGone,
+  TargetUnsupported: FAILED.target,
+  UnsupportedKind: FAILED.target,
+  UnsupportedInstallation: FAILED.target,
+  AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
+  CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
+  MachineReplaced: FAILED.replaced,
+  MachineConflict: FAILED.replaced,
+  CredentialMissing: FAILED.connection,
+  PinNotApproved: FAILED.connection,
+  PublicKeyMismatch: FAILED.connection,
+  SharedPublicKey: FAILED.connection,
+  NotEnrolled: FAILED.connection,
+  BMCUnavailable: FAILED.controller,
+  BMCSystemUnanswered: FAILED.controller,
+  InputMismatch: FAILED.prepared,
+  InputsUnreadable: FAILED.prepared,
+  ServiceInstallInputs: FAILED.prepared,
+  DeliveryInputsMismatch: FAILED.prepared,
+  CreatorNotPermitted: FAILED.prepared,
+  NameMismatch: FAILED.prepared,
+  SnapshotInvalid: FAILED.prepared,
+  BootInterfaceUnknown: FAILED.network,
+  BootAddressUnavailable: FAILED.network,
+  BootAddressClaimMismatch: FAILED.network,
+  UnsupportedBootAddressClaim: FAILED.network,
+  BootNetworkRequired: FAILED.network,
+  BootNetworkUnsupported: FAILED.network,
+  ReportAddressRequired: FAILED.network,
+  DeliveryMethodNotOffered: FAILED.delivery,
+  DeliveryMethodUnqualified: FAILED.delivery,
+  DeliveryMethodMismatch: FAILED.delivery,
+  VirtualMediaTLSUnverified: FAILED.delivery,
+  MediaWindowRefused: FAILED.delivery,
+  SSHKeyInvalid: "One of the SSH keys couldn't be used.",
+  SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
+  [SERVER_TAKEN_BACK_REASON]: 'The provider took the server back before the install started. Nothing was installed.',
+  BootstrapUnsupported: "SSH keys can't be delivered to this server yet.",
+  BootstrapUnavailable: FAILED.keys,
+  BootstrapUnverified: FAILED.keys,
+  BootstrapNotFound: FAILED.keys,
+  BootstrapInvalid: FAILED.keys,
+  BootstrapDigestMismatch: FAILED.keys,
+};
+export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
+
+const OTHER_IMAGE = 'Choose another image.';
+
+/** What to do after a failed install, by its reason. It only helps where the page offers installs. */
+export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
+  InstallDownloadUnpinned: OTHER_IMAGE,
+  ImageIncompatible: OTHER_IMAGE,
+  ImageNotFound: OTHER_IMAGE,
+  ImageNotEntitled: OTHER_IMAGE,
+  ImageWithdrawn: OTHER_IMAGE,
+  SSHKeyInvalid: 'Try again with another key.',
+  [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
 };
 
 // ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----

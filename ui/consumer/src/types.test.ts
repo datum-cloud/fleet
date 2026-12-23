@@ -2,7 +2,7 @@ import {
   machineStatus,
   elapsedMs,
   formatElapsed,
-  machineSteps,
+  machineHold,
   powerRequest,
   isSettling,
   machinePhase,
@@ -11,10 +11,14 @@ import {
   toCatalogOffering,
   toMachineDetail,
   toMachine,
+  serverComing,
+  serverGone,
   type RawMachine,
   type RawMachineProfile,
 } from './types';
 import { FIXTURE_MACHINES, FIXTURE_CLASSES, FIXTURE_PROFILES } from './lib/fixtures';
+import { MACHINE_WORDS, type MachineWordKey } from '../../shared/wording';
+import { fixtureMachine } from '../../shared/wording-fixtures';
 import { describe, expect, it } from 'vitest';
 
 describe('machinePhase', () => {
@@ -58,7 +62,7 @@ describe('toMachine', () => {
       'Pending',
       'Releasing',
       'Bound',
-      'Bound',
+      'Ready',
     ]);
   });
 
@@ -162,10 +166,7 @@ describe('toMachineDetail', () => {
     const detail = toMachineDetail(FIXTURE_MACHINES[0]);
     expect(detail.placement).toBe('us-central-1');
     expect(detail.acceptedProfile).toBe('general-purpose-24c-128g');
-    expect(detail.hardware).toEqual([
-      { label: 'CPU', value: '2 sockets / 24 cores / 48 threads · amd64' },
-      { label: 'Memory', value: '128Gi' },
-    ]);
+    expect(detail.hardware).toMatchObject({ cores: 24, architecture: 'amd64', memory: '128 GiB' });
     expect(detail.conditions.map((c) => [c.type, c.status])).toEqual([
       ['Accepted', 'True'],
       ['Bound', 'True'],
@@ -231,72 +232,45 @@ describe('machineStatus', () => {
   });
 });
 
-describe('machineSteps', () => {
-  it('marks the first condition that is not True as current and the rest as upcoming', () => {
-    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[1]));
-    expect(steps.map((s) => s.state)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
-    expect(steps.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Ready']);
-    expect(steps[1].detail).toBe('Waiting for capacity');
-    expect(steps[2].detail).toBeUndefined();
+describe('machineHold', () => {
+  const hold = (conditions: Parameters<typeof machineHold>[0]['conditions'], word: Parameters<typeof machineHold>[0]['word'] = 'pending') =>
+    machineHold({ word, conditions });
+
+  it('names what the first condition that is not True waits for', () => {
+    expect(machineHold(toMachineDetail(FIXTURE_MACHINES[1]))).toEqual({ word: 'Waiting for capacity', tooltip: undefined });
+    expect(machineHold(toMachineDetail(FIXTURE_MACHINES[3]))?.word).toMatch(/^Network: /);
   });
 
-  it('shows customer words for known reasons on done steps', () => {
-    // Accepted's reason word repeats its label, so it shows no second line.
-    expect(machineSteps(toMachineDetail(FIXTURE_MACHINES[0])).map((s) => s.detail)).toEqual([
-      undefined,
-      'Dedicated to you',
-      'No network requested',
-      'Handed over',
-    ]);
+  it('is absent once the machine is ready, handed over or being released', () => {
+    for (const key of ['ready', 'allocated', 'releasing'] as const) expect(machineHold(toMachineDetail(fixtureMachine(key)))).toBeUndefined();
   });
 
-  it('shows a rejected request as a failed first step', () => {
-    const steps = machineSteps({ conditions: [{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }] });
-    expect(steps[0]).toMatchObject({ state: 'failed', detail: 'Hardware profile not offered' });
+  it('says why a request was rejected', () => {
+    expect(hold([{ type: 'Accepted', status: 'False', reason: 'ProfileNotAllowed' }], 'rejected')?.word).toBe('Hardware profile not offered');
   });
 
   it('gives an unmapped reason a generic word and keeps the reason for the tooltip', () => {
-    const steps = machineSteps({
-      conditions: [
-        { type: 'Accepted', status: 'True', reason: 'SomeNewReason' },
-        { type: 'Bound', status: 'False', reason: 'AnotherNewReason' },
-      ],
-    });
-    expect(steps[0]).toMatchObject({ detail: 'Done', detailTooltip: 'SomeNewReason' });
-    expect(steps[1]).toMatchObject({ detail: 'In progress', detailTooltip: 'AnotherNewReason' });
+    expect(hold([{ type: 'Accepted', status: 'Unknown', reason: 'SomeNewReason' }])).toEqual({ word: 'In progress', tooltip: 'SomeNewReason' });
+    expect(hold([{ type: 'Accepted', status: 'False', reason: 'SomeNewReason' }], 'rejected')).toEqual({ word: 'Not accepted', tooltip: 'SomeNewReason' });
   });
 
-  it('treats a missing condition as still to come, not unknown', () => {
-    expect(machineSteps({ conditions: [] }).map((s) => s.state)).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+  it('treats a missing condition as still to come', () => {
+    expect(hold([])).toEqual({ word: 'In progress', tooltip: undefined });
+  });
+});
+
+describe('serverComing and serverGone', () => {
+  it('has one coming only while pending, waiting or awaiting delivery', () => {
+    const read = (key: MachineWordKey) => toMachineDetail(fixtureMachine(key));
+    const words = Object.keys(MACHINE_WORDS) as MachineWordKey[];
+    expect(words.filter((key) => serverComing(read(key)))).toEqual(['pending', 'waiting', 'awaiting-delivery']);
+    expect(words.filter((key) => serverGone(read(key)))).toEqual(['reclaimed', 'rejected']);
   });
 
-  it('adds Installing OS before Ready for a machine that installs an OS', () => {
-    const bound = [
-      { type: 'Accepted', status: 'True' as const },
-      { type: 'Bound', status: 'True' as const, reason: 'ExclusiveBinding' },
-      { type: 'NetworkReady', status: 'True' as const, reason: 'NoAttachmentsRequired' },
-    ];
-    const installing = machineSteps({
-      installation: 'ubuntu-24-04',
-      conditions: [...bound, { type: 'Ready', status: 'Unknown', reason: 'Installing', lastTransitionTime: '2026-12-08T09:14:00Z' }],
-    });
-    expect(installing.map((s) => s.label)).toEqual(['Accepted', 'Server assigned', 'Network', 'Installing OS', 'Ready']);
-    expect(installing.map((s) => s.state)).toEqual(['done', 'done', 'done', 'current', 'upcoming']);
-    // The reason word repeats the label, so the step shows no second line.
-    expect(installing[3]).toMatchObject({ detail: undefined, at: '2026-12-08T09:14:00Z' });
-
-    const ready = machineSteps({ installation: 'ubuntu-24-04', conditions: [...bound, { type: 'Ready', status: 'True', reason: 'SyntheticHandoffReady' }] });
-    expect(ready.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
-  });
-
-  it('shows the Installing OS step from the Ready reason alone', () => {
-    const steps = machineSteps({ conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Installing' }] });
-    expect(steps.map((s) => s.type)).toContain('Installed');
-  });
-
-  it('leaves the install step out for an allocation-only machine', () => {
-    const steps = machineSteps(toMachineDetail(FIXTURE_MACHINES[0]));
-    expect(steps.map((s) => s.type)).not.toContain('Installed');
+  it('has none coming once custody is lost, which reads as waiting', () => {
+    const lost = { word: 'waiting' as const, conditions: [{ type: 'Bound', status: 'False' as const, reason: 'CustodyLost' }] };
+    expect(serverComing(lost)).toBe(false);
+    expect(serverGone(lost)).toBe(true);
   });
 });
 
@@ -415,20 +389,19 @@ describe('a Machine whose status is partly written', () => {
     expect(read({ ...full.status, allocatedHardware: undefined })).toMatchObject({ assigned: false, hardware: undefined });
   });
 
-  it('leaves out null CPU counts and the names of unnamed parts', () => {
+  it('leaves out null CPU fields and the names of unnamed parts', () => {
     const hardware = {
-      cpu: { sockets: null, cores: 24, threads: null },
+      cpu: { sockets: null, cores: 24, threads: null, model: null },
       gpus: [{ model: 'example' }],
       disks: [{ capacity: '1Ti' }, { name: 'data' }],
       interfaces: [{ speed: '25G' }],
     };
-    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toEqual([
-      { label: 'CPU', value: '24 cores' },
-      { label: 'GPU', value: 'example' },
-      { label: 'Disk', value: '1Ti' },
-      { label: 'Disk data', value: '—' },
-      { label: 'NIC', value: '25G' },
-    ]);
+    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toMatchObject({
+      cores: 24,
+      gpus: ['1 × example'],
+      drives: [{ bytes: 2 ** 40 }, { bytes: undefined }],
+      ports: 1,
+    });
   });
 
   it('has no placement until it names a location', () => {

@@ -1,13 +1,15 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
 import { ApiError, useReleaseMachine } from '../lib/api';
+import { INSTALL_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Trash2Icon } from 'lucide-react';
+import type { RefObject } from 'react';
+import { useParams } from 'react-router';
 
 /** The one icon Release uses, in the list row and on the machine's page. */
 export const RELEASE_ICON = Trash2Icon;
-import { useParams } from 'react-router';
 
 /** The row button that opens a ReleaseDialog. */
 export function ReleaseButton({ name, onClick }: { name: string; onClick: () => void }) {
@@ -27,12 +29,21 @@ export function ReleaseButton({ name, onClick }: { name: string; onClick: () => 
 // Releasing deletes the machine after the user types its name. The machine stays,
 // listed as Releasing, until Fleet finishes. Errors go to a toast, without the
 // API's text, and the dialog stays open to retry.
+//
+// Releasing during an install is safe: the install runs to its end, then Fleet
+// wipes the server and frees it. The dialog says the release takes that long.
 export function ReleaseDialog({
   name,
+  installRunning = false,
+  returnFocus,
   onOpenChange,
 }: {
   /** The machine to release; the dialog is closed when absent. */
   name: string | undefined;
+  /** A server job is installing on it, or about to. */
+  installRunning?: boolean;
+  /** The menu button that led here. */
+  returnFocus?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   const { projectId } = useParams<{ projectId: string }>();
@@ -58,9 +69,10 @@ export function ReleaseDialog({
       open={!!name}
       onOpenChange={onOpenChange}
       title={`Release ${name ?? ''}?`}
-      description="You lose the server and the data on it. This can't be undone."
+      description={`You lose the server and the data on it. This can't be undone.${installRunning ? ` ${INSTALL_WORDS.releaseNote}` : ''}`}
       confirmLabel="Release"
       confirmValue={name ?? ''}
+      returnFocus={returnFocus}
       onConfirm={release}
     />
   );

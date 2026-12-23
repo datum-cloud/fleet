@@ -8,15 +8,19 @@ import type {
   MachineProfile as RawMachineProfile,
   NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
+import { toServerHardware, type ServerHardware } from './hardware';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
+  ADOPTED_REASONS,
+  CUSTODY_LOST_REASON,
+  MACHINE_PAGE_WORDS,
   MACHINE_STEP_WORDS,
   type PowerRequestKey,
   MACHINE_WORDS,
   REASON_WORDS,
   STEP_STATE_WORDS,
   machineWordKey,
-  type MachineStepKey,
+  reclaimedCondition,
   type MachineWordKey,
 } from '../../shared/wording';
 
@@ -36,7 +40,7 @@ export interface Machine {
   /** Requested power state (spec). */
   // powerIntent is absent when the Machine leaves its power unmanaged.
   powerIntent?: 'On' | 'Off';
-  /** Observed power state (status); absent until reported. */
+  /** Observed power state (status); absent until reported, and without a server. */
   powerObserved?: 'On' | 'Off' | 'Unknown';
   /**
    * True when Fleet reports the last power request failed. Nothing sets it
@@ -52,8 +56,8 @@ export interface Machine {
   /** Every interface address Fleet reports, in interface order. */
   addresses: string[];
   createdAt?: string;
-  /** The Installation the Machine runs or asked for; absent for an allocation-only Machine. */
-  installation?: string;
+  /** Tells this Machine from an earlier one of the same name. */
+  uid?: string;
 }
 
 // Ready is 'ok', drawn in a neutral colour: green is kept for verified
@@ -151,12 +155,13 @@ export function toMachine(raw: RawMachine): Machine {
     machineProfile: raw.spec.machineProfileRef.name,
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
-    powerObserved: raw.status?.power?.state,
+    // What was last read of a server says nothing once the Machine has none.
+    powerObserved: hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) ? raw.status?.power?.state : undefined,
     cpu: cpu.filter(Boolean).join(' · ') || undefined,
     memory: requested?.memory?.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
     createdAt: raw.metadata.creationTimestamp,
-    installation: raw.status?.currentInstallationRef?.name ?? raw.spec.initialInstallationRef?.name,
+    uid: raw.metadata.uid,
     word,
   };
 }
@@ -247,39 +252,16 @@ export interface MachineDetail extends Machine {
   placement?: string;
   /** True once Fleet has given the Machine a server, even before its hardware is reported. */
   assigned: boolean;
-  /** Allocated hardware, one line per part; absent until there is a part to show. */
-  hardware?: { label: string; value: string }[];
+  /** The server's hardware; absent until there is a part to show. */
+  hardware?: ServerHardware;
+  /** What was asked for, shown until the server's own hardware is reported. */
+  requested?: ServerHardware;
   hardwareObservedAt?: string;
   interfaces: MachineInterface[];
+  /** The name of the Installation the server runs. Fleet sets it on success only. */
+  currentInstallation?: string;
   /** The four lifecycle conditions, in order; others are not shown. */
   conditions: MachineCondition[];
-}
-
-const partLabel = (kind: string, name?: string) => (name ? `${kind} ${name}` : kind);
-
-function hardwareLines(hw: NonNullable<NonNullable<RawMachine['status']>['allocatedHardware']>['hardware']) {
-  const lines: { label: string; value: string }[] = [];
-  const cpu = hw.cpu;
-  if (cpu) {
-    const counts = [
-      cpu.sockets != null && `${cpu.sockets} sockets`,
-      cpu.cores != null && `${cpu.cores} cores`,
-      cpu.threads != null && `${cpu.threads} threads`,
-    ].filter(Boolean);
-    const value = [cpu.model, counts.join(' / '), cpu.architecture].filter(Boolean).join(' · ');
-    if (value) lines.push({ label: 'CPU', value });
-  }
-  if (hw.memory?.capacity) lines.push({ label: 'Memory', value: hw.memory.capacity });
-  for (const gpu of hw.gpus ?? []) {
-    lines.push({ label: partLabel('GPU', gpu.name), value: [gpu.vendor, gpu.model, gpu.memory].filter(Boolean).join(' · ') || '—' });
-  }
-  for (const disk of hw.disks ?? []) {
-    lines.push({ label: partLabel('Disk', disk.name), value: [disk.capacity, disk.media, disk.interface].filter(Boolean).join(' · ') || '—' });
-  }
-  for (const nic of hw.interfaces ?? []) {
-    lines.push({ label: partLabel('NIC', nic.name), value: [nic.type, nic.speed].filter(Boolean).join(' · ') || '—' });
-  }
-  return lines.length > 0 ? lines : undefined;
 }
 
 export function toMachineDetail(raw: RawMachine): MachineDetail {
@@ -291,7 +273,8 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     acceptedProfile: status.acceptedProfileRef?.name,
     placement: status.placement?.locationRef?.name,
     assigned: !!status.allocatedHardware,
-    hardware: hardwareLines(status.allocatedHardware?.hardware ?? {}),
+    hardware: toServerHardware(status.allocatedHardware?.hardware),
+    requested: toServerHardware(status.requestedHardware),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({
       name: i.name || undefined,
@@ -299,6 +282,7 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
       addresses: interfaceAddresses(i),
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,
     })),
+    currentInstallation: status.currentInstallationRef?.name,
     // An absent condition is Unknown. The message is dropped here so no
     // component can render it.
     conditions: MACHINE_CONDITIONS.map((type) => {
@@ -309,60 +293,67 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
   };
 }
 
-// ---- Progress: the four lifecycle conditions as ordered steps ----
+// ---- Why a Machine is not ready ----
 
-export type StepState = 'done' | 'current' | 'upcoming' | 'failed';
+const HOLD = MACHINE_PAGE_WORDS.hold;
 
-export interface MachineStep {
-  type: MachineStepKey;
-  label: string;
-  state: StepState;
-  /** A customer word for the condition's reason; blank on upcoming steps. */
-  detail?: string;
+export interface MachineHold {
+  /** A customer word for what it waits for, or why it was refused. */
+  word: string;
   /** The raw reason, when it has no customer word and is a plain token. */
-  detailTooltip?: string;
-  at?: string;
+  tooltip?: string;
 }
 
-// The reason Fleet writes on Ready while an Installation runs.
-const INSTALLING_REASON = 'Installing';
-
-/** True when the page shows the Installing OS step for this Machine. */
-export function installs(machine: Pick<MachineDetail, 'installation' | 'conditions'>): boolean {
-  return !!machine.installation || machine.conditions.some((c) => c.type === 'Ready' && c.reason === INSTALLING_REASON);
+/**
+ * What a Machine waits for: the first lifecycle condition that is not True.
+ * Absent once it is ready, handed over or being released. Messages are never
+ * shown (see reasonText).
+ */
+export function machineHold(machine: Pick<MachineDetail, 'word' | 'conditions'>): MachineHold | undefined {
+  const { word: status, conditions } = machine;
+  if (isCustodyLost(conditions)) return { word: HOLD.custodyLost };
+  if (!serverGone(machine)) {
+    // Nothing is being prepared on a server that Fleet took over as it was.
+    if (isExistingSystem(machine)) {
+      return findCondition(conditions, 'NetworkReady')?.status === 'False' ? { word: HOLD.networkNotAttached } : undefined;
+    }
+    if (!['pending', 'waiting', 'awaiting-delivery', 'preparing'].includes(status)) return undefined;
+  } else if (reclaimedCondition(conditions)) return { word: HOLD.reclaimed };
+  const type = MACHINE_CONDITIONS.find((t) => findCondition(conditions, t)?.status !== 'True');
+  if (!type) return undefined;
+  const state = serverGone(machine) ? 'failed' : 'current';
+  const { word, tooltip } = reasonText(findCondition(conditions, type)?.reason, STEP_STATE_WORDS[state].customer);
+  return { word: type === 'NetworkReady' ? `${MACHINE_STEP_WORDS[type].customer}: ${word}` : word, tooltip };
 }
 
-// A Machine that installs an OS has an Installing OS step before Ready. No
-// condition of its own backs it: Fleet says Installing on Ready while the
-// install runs, and Ready True once it is verified.
-function installStep(ready: MachineCondition | undefined): MachineCondition {
-  if (ready?.status === 'True') return { type: 'Installed', status: 'True', lastTransitionTime: ready.lastTransitionTime };
-  if (ready?.reason === INSTALLING_REASON) return { type: 'Installed', status: 'Unknown', reason: INSTALLING_REASON, lastTransitionTime: ready.lastTransitionTime };
-  return { type: 'Installed', status: 'Unknown' };
-}
+type Conditions = Pick<MachineDetail, 'conditions'>;
 
-// A condition Fleet hasn't written yet is a step still to come, not "Unknown".
-// The first step that isn't True is the current one; a False Accepted means
-// the request was rejected. Messages are never shown (see reasonText).
-export function machineSteps(machine: Pick<MachineDetail, 'installation' | 'conditions'>): MachineStep[] {
-  const { conditions } = machine;
-  const ready = conditions.find((c) => c.type === 'Ready');
-  const types: MachineStepKey[] = installs(machine)
-    ? ['Accepted', 'Bound', 'NetworkReady', 'Installed', 'Ready']
-    : ['Accepted', 'Bound', 'NetworkReady', 'Ready'];
-  let reachedCurrent = false;
-  return types.map((type) => {
-    const c = type === 'Installed' ? installStep(ready) : conditions.find((x) => x.type === type);
-    const label = MACHINE_STEP_WORDS[type].customer;
-    if (reachedCurrent) return { type, label, state: 'upcoming' };
-    const state: StepState =
-      c?.status === 'True' ? 'done' : type === 'Accepted' && c?.status === 'False' ? 'failed' : 'current';
-    if (state !== 'done') reachedCurrent = true;
-    const { word, tooltip } = reasonText(c?.reason, STEP_STATE_WORDS[state].customer);
-    // A reason word that repeats the step's label adds nothing.
-    return { type, label, state, detail: word === label ? undefined : word, detailTooltip: tooltip, at: c?.lastTransitionTime };
+const isCustodyLost = (conditions: MachineCondition[]) =>
+  ['Bound', 'Ready'].some((type) => {
+    const condition = findCondition(conditions, type);
+    return condition?.status !== 'True' && condition?.reason === CUSTODY_LOST_REASON;
   });
-}
+
+/** The server ran a workload before Fleet took it over, and an install would erase it. */
+export const isExistingSystem = ({ conditions }: Conditions) =>
+  ADOPTED_REASONS.has(findCondition(conditions, 'Ready')?.reason ?? '');
+
+/**
+ * Whether the Machine was refused, or lost its server, also while it is being
+ * released. What was reported of that server is no longer its own. These
+ * reasons also replace the one that marks an existing system, so nothing may
+ * then be said of a disk.
+ */
+export const serverGone = ({ conditions }: Conditions) =>
+  !!reclaimedCondition(conditions) || findCondition(conditions, 'Accepted')?.status === 'False' || isCustodyLost(conditions);
+
+/** Whether a server is still to come. One taken back, refused or lost is not replaced. */
+export const serverComing = (machine: Pick<MachineDetail, 'word' | 'conditions'>) =>
+  ['pending', 'waiting', 'awaiting-delivery'].includes(machine.word) && !serverGone(machine);
+
+/** Whether the Machine has a server now. When it has none, the server card says so. */
+export const hasServer = (machine: Pick<MachineDetail, 'word' | 'conditions' | 'assigned'>) =>
+  !serverGone(machine) && !serverComing(machine) && (machine.assigned || isConditionTrue(machine.conditions, 'Bound'));
 
 /**
  * How long the Machine has been getting ready: from its creation to `now`.
