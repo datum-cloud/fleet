@@ -11,7 +11,7 @@ stage: alpha
 - [Status](#status)
 - [Why a separate document](#why-a-separate-document)
 - [Goals and non-goals](#goals-and-non-goals)
-- [Blocking dependency: logging in](#blocking-dependency-logging-in)
+- [Logging in](#logging-in)
 - [Commands](#commands)
 - [Journeys](#journeys)
 - [Safety rules](#safety-rules)
@@ -38,8 +38,8 @@ and the result with what happened to the disk.
 The commands below are implemented in the plugin as designed here, and tested
 against a fake project API. No release has published them, and no live project
 has run them. The [implementation status](../../development/README.md) lists
-what is tested. Customer use stays blocked on
-[logging in](#blocking-dependency-logging-in).
+what is tested. The API accepts SSH keys for [logging in](#logging-in); no live
+install with a key has been run through the plugin yet.
 
 ## Why a separate document
 
@@ -75,20 +75,19 @@ Non-goals:
   today.
 - Anything inside the installed OS.
 
-## Blocking dependency: logging in
+## Logging in
 
-An installed OS is only useful if someone can log in to it. The service can
-put SSH public keys on the OS for the image's login user, but the public API
-does not accept them yet, on purpose: a service component that did not know
-about keys would ignore them, erase the disk, and install an OS nobody can log
-in to. The API gains the keys only once every component reads them. Customer
-bootstrap data is refused for the same reason.
+An installed OS is only useful if someone can log in to it. The service puts
+SSH public keys on the OS for the image's login user. An Installation with
+keys also carries a fixed marker that names no Secret. Service releases that do
+not read keys refuse any bootstrap reference before they touch the disk, so the
+marker keeps such a release, after a rollback, from installing an OS nobody can
+reach. The API refuses keys without the marker, and the marker without keys.
+The CLI sets the marker whenever it sends keys; the user never types it.
 
-**Until the API accepts SSH keys, every install produces an OS that nobody can
-log in to. That blocks customer use.** The commands are still useful to test
-the install path, and they are ready for the day the API accepts keys.
+Customer bootstrap data, such as a cloud-init script, is still refused.
 
-The CLI handles this as follows:
+The CLI handles logging in as follows:
 
 - For an image that takes SSH keys, `install` and `reinstall` require a
   decision: one or more `--ssh-key FILE`, or `--no-ssh-key`. With neither, they
@@ -104,28 +103,30 @@ The CLI handles this as follows:
   a dry run: the API runs the checks it makes at write time and stores
   nothing. That proves the API accepts the request as written and keeps the
   keys; it does not prove the image or predecessor checks the service makes
-  later. The dry run uses strict field checking, so an API that does not know
-  the keys refuses the request instead of dropping them. The CLI also checks
-  that the keys are still in the API's answer, so it does not depend on strict
-  checking being enforced. Either failure exits 1 before the prompt, says that
-  this Bare Metal API does not accept SSH keys yet, and creates nothing. That
-  is what happens today.
+  later. The dry run uses strict field checking, so an older API that does not
+  know the keys refuses the request instead of dropping them. The CLI also
+  checks that the keys are still in the API's answer, so it does not depend on
+  strict checking being enforced. Either failure exits 1 before the prompt,
+  says that this Bare Metal API does not accept SSH keys yet, and creates
+  nothing. Any other refusal shows the API's own reason.
 - The CLI then reads the request's name again and expects nothing there. If
   the dry run was not honored and the request exists, the CLI exits 3, names
   it, and does not prompt.
 - The real create uses strict field checking too, and the CLI checks the keys
   in its answer again. If they are missing there, the CLI exits 3, prints the
-  Installation, and says plainly that it was created without SSH keys, is not
-  failed, and cannot be stopped.
+  Installation, and says it was created without SSH keys. The marker stays, so
+  the service refuses that request before it writes the disk.
+- The keys and the marker are part of the request. The same command run again
+  finds the same request; the same name with other keys is a conflict.
 - `--no-ssh-key` says in the plan that nobody will be able to log in. With an
   image that takes no keys it is accepted and changes nothing, so one script
   works for every image.
 
-Why this choice: hiding the flag until the API is ready would need a second
-CLI release and leave scripts unwritten. Sending the keys unchecked risks the
-very failure the API protects against. The dry run asks the API itself, right
-before the write, so the answer cannot go stale. If the API gains the field as
-designed, the same command works with no new CLI release.
+Why this choice: sending keys unchecked risks the very failure the marker
+protects against. The dry run asks the API itself, right before the write, so
+the answer cannot go stale, and an older API is caught before the prompt. If
+the marker is later replaced by a general way for a request to name what the
+service must support, the CLI changes with it.
 
 ## Commands
 
@@ -157,7 +158,7 @@ Flags of `install` and `reinstall`:
 | Flag | Meaning |
 | --- | --- |
 | `--image IMAGE` | Required. The image to install. |
-| `--ssh-key FILE` | An OpenSSH public key file, repeatable. See [logging in](#blocking-dependency-logging-in). |
+| `--ssh-key FILE` | An OpenSSH public key file, repeatable. See [logging in](#logging-in). |
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Required with `--yes`. |
@@ -192,25 +193,25 @@ same facts for one image, with the published digest.
 
 ### Install the first OS
 
-Today, with no SSH keys:
+With an SSH key:
 
 ```text
-$ datumctl metal install worker-01 --image debian-12 --no-ssh-key --project project-a
+$ datumctl metal install worker-01 --image debian-12 --ssh-key ~/.ssh/id_ed25519.pub --project project-a
 Install an OS on Machine worker-01
   Project:       project-a
   Namespace:     default
   Machine:       worker-01, Ready, amd64, UEFI, no installation recorded
   Image:         debian-12 (debian 12.8, amd64, UEFI)
   Installation:  worker-01-7c2e91d4
-  Login:         none. Nobody will be able to log in to this OS.
+  Login:         1 SSH key, for user debian
 The install writes the Machine's install disk. Anything on it is lost.
 Type the Machine name to continue: worker-01
 Installation worker-01-7c2e91d4 created. The service installs it next.
 Follow it with: datumctl metal installations wait worker-01-7c2e91d4 --project project-a
 ```
 
-Once the API accepts SSH keys, `--ssh-key ~/.ssh/id_ed25519.pub` replaces
-`--no-ssh-key`, and the plan says `Login: 1 SSH key, for user debian`.
+With `--no-ssh-key` instead, the plan says `Login: none. Nobody will be able
+to log in to this OS.`
 
 The plan and the prompt go to stderr. The result line goes to stdout.
 "Created" means the service has the request, not that anything is installed.
@@ -470,7 +471,7 @@ The CLI never turns a failed or unknown result into success.
   as invalid input or no permission, exits 1. An answer that the name already
   exists sends the CLI back to the lookup. The CLI never repeats the write by
   itself.
-- **Never drop SSH keys silently.** See [logging in](#blocking-dependency-logging-in).
+- **Never drop SSH keys silently.** See [logging in](#logging-in).
 
 ## Output
 
@@ -506,7 +507,7 @@ codes, and the plugin's exit code table gains the new rows.
 
 | Dependency | Effect until it lands |
 | --- | --- |
-| The API accepts SSH keys on an Installation | Every install produces an OS nobody can log in to. Blocks customer use. |
+| The installed OS reports its address | The login shows the user, and the address only when the service can confirm it. |
 | Customer bootstrap data | Not offered by the CLI. The service refuses it. |
 | The publisher keeps each project's copy of an image current when the provider withdraws or unpublishes it | The CLI may show an image as available that the service then refuses, with the disk unchanged. |
 | A way to stop an install | No cancel command. Ctrl-C and timeouts do not stop an install. |

@@ -97,6 +97,14 @@ func (w *apiWorld) create(ctx context.Context, c client.WithWatch, object client
 		}
 		installation.Spec.SSHAuthorizedKeys = nil
 	}
+	if ok && w.keysAccepted {
+		// The CRD's rule: keys need the fixed bootstrap name, and the name
+		// needs keys.
+		named := installation.Spec.BootstrapConfigRef != nil && installation.Spec.BootstrapConfigRef.Name == fleetv1.SSHKeysBootstrapName
+		if named != (len(installation.Spec.SSHAuthorizedKeys) > 0) {
+			return apierrors.NewInvalid(fleetv1.GroupVersion.WithKind("Installation").GroupKind(), installation.Name, nil)
+		}
+	}
 	if ok && !dryRun && w.dropKeysOnCreate {
 		installation.Spec.SSHAuthorizedKeys = nil
 	}
@@ -454,9 +462,9 @@ func TestInstallLostAnswer(t *testing.T) {
 	}
 }
 
-// Today's API has no SSH key field: strict checking refuses keys in the dry
+// An API older than the SSH key field: strict checking refuses keys in the dry
 // run, before the prompt, and nothing is created.
-func TestInstallSSHKeysRefusedToday(t *testing.T) {
+func TestInstallSSHKeysRefusedByAnOlderAPI(t *testing.T) {
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true))
 	code, stdout, stderr := executeWith(context.Background(), "worker-01\n", "install", "worker-01", "--image", "debian-12", "--ssh-key", keyFile(t))
 	if code != exitError || stdout != "" || !strings.Contains(stderr, "does not accept SSH keys yet") || strings.Contains(stderr, "Type the Machine name") {
@@ -494,13 +502,27 @@ func TestInstallDryRunNotHonored(t *testing.T) {
 func TestInstallSSHKeysOnceAccepted(t *testing.T) {
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true))
 	w.keysAccepted = true
-	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--ssh-key", keyFile(t), "--yes")
+	key := keyFile(t)
+	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--ssh-key", key, "--yes")
 	if code != 0 || !strings.Contains(stderr, "1 SSH key, for user debian") {
 		t.Fatalf("install = %d %q %q", code, stdout, stderr)
 	}
 	items := w.installations()
 	if len(items) != 1 || len(items[0].Spec.SSHAuthorizedKeys) != 1 || !strings.HasPrefix(items[0].Spec.SSHAuthorizedKeys[0], "ssh-ed25519 ") {
 		t.Fatalf("installations = %+v", items)
+	}
+	if ref := items[0].Spec.BootstrapConfigRef; ref == nil || ref.Name != fleetv1.SSHKeysBootstrapName {
+		t.Fatalf("bootstrapConfigRef = %+v, want %s", ref, fleetv1.SSHKeysBootstrapName)
+	}
+
+	// The same command again finds the same request, fixed name and all.
+	if code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--ssh-key", key, "--yes"); code != 0 || !strings.Contains(stdout, "already exists") || w.creates != 1 {
+		t.Fatalf("rerun = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+	}
+	// Another key is another request: a conflict that names the keys, and
+	// not the fixed name as bootstrap data.
+	if code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--ssh-key", keyFile(t), "--yes"); code != exitError || !strings.Contains(stderr, "1 SSH key") || strings.Contains(stderr, "bootstrap data") || w.creates != 1 {
+		t.Fatalf("other key = %d %q, creates %d", code, stderr, w.creates)
 	}
 
 	// Keys dropped by the real create are reported as created other than
@@ -509,7 +531,7 @@ func TestInstallSSHKeysOnceAccepted(t *testing.T) {
 	w.keysAccepted, w.dropKeysOnCreate = true, true
 	code, stdout, stderr = execute("install", "worker-01", "--image", "debian-12", "--ssh-key", keyFile(t), "--yes", "-o", "json")
 	var created fleetv1.Installation
-	if code != exitNotProven || !strings.Contains(stderr, "WITHOUT the SSH keys") || json.Unmarshal([]byte(stdout), &created) != nil || created.Name == "" {
+	if code != exitNotProven || !strings.Contains(stderr, "WITHOUT the SSH keys") || !strings.Contains(stderr, "before it writes the disk") || json.Unmarshal([]byte(stdout), &created) != nil || created.Name == "" {
 		t.Fatalf("install = %d %q %q", code, stdout, stderr)
 	}
 }
@@ -934,6 +956,7 @@ func TestInstallCreateRace(t *testing.T) {
 	}
 	theirs := installation(name, "worker-01", noPredecessor, "debian-12", "", "", t0)
 	theirs.Spec.SSHAuthorizedKeys = keys
+	theirs.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}
 	w.client = fake.NewClientBuilder().WithScheme(w.client.Scheme()).WithObjects(machine("worker-01", ""), image("debian-12", imageAvailable, true)).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
 			if err := c.Create(ctx, theirs.DeepCopyObject().(*fleetv1.Installation)); err != nil {

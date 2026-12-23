@@ -139,8 +139,8 @@ against a simulated session**; no release has published the plugin yet.
 Its OS install commands, `images`, `install`, `reinstall` and
 `installations`, are **implemented and tested against a fake project API**,
 as [OS installs from the plugin](bmc-management-sessions.md#os-installs-from-the-plugin)
-describes. The API does not accept SSH keys yet, so an install from the plugin
-produces an OS nobody can log in to.
+describes. With `--ssh-key`, the plugin sends the keys with the fixed
+`bootstrapConfigRef.name: ssh-authorized-keys` the CRD requires.
 The smoke's `session` phase opens a session with the real connector, power
 cycles the simulated server, sets a one-time network boot, and deletes the
 Machine, which stops the session before the release's wipe. No physical site

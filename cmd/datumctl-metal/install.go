@@ -46,10 +46,10 @@ func newInstallCommand() *cobra.Command {
 			"first; without a terminal, pass --yes. It creates an Installation request\n" +
 			"and returns; --wait waits for the result. Running the same command again\n" +
 			"finds the same request.\n\n" +
-			"The Bare Metal API does not accept SSH keys yet, so an install today makes\n" +
-			"an OS nobody can log in to. Pass --ssh-key, which the API refuses until it\n" +
-			"accepts keys, or --no-ssh-key.",
-		Example: "  datumctl metal install worker-01 --image debian-12 --no-ssh-key",
+			"For an image that takes SSH keys, pass --ssh-key with your public key to\n" +
+			"log in as the image's login user, or --no-ssh-key to install an OS nobody\n" +
+			"can log in to.",
+		Example: "  datumctl metal install worker-01 --image debian-12 --ssh-key ~/.ssh/id_ed25519.pub",
 		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInstall(cmd, &opts, args[0], false)
@@ -117,6 +117,11 @@ func (r *request) installation() *fleetv1.Installation {
 			SSHAuthorizedKeys:   r.keys,
 		},
 	}
+	if len(r.keys) > 0 {
+		// The API takes keys only with this fixed name, which keeps a
+		// manager that does not read the keys from running the request.
+		installation.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}
+	}
 	if r.predecessor != noPredecessor {
 		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: r.predecessor}
 	}
@@ -129,9 +134,16 @@ func (r *request) same(existing *fleetv1.Installation) bool {
 	return existing.Spec.MachineRef == want.Spec.MachineRef &&
 		existing.Spec.ExpectedPredecessor == want.Spec.ExpectedPredecessor &&
 		existing.Spec.ImageRef == want.Spec.ImageRef &&
-		existing.Spec.BootstrapConfigRef == nil &&
+		sameReference(existing.Spec.BootstrapConfigRef, want.Spec.BootstrapConfigRef) &&
 		slices.Equal(existing.Spec.SSHAuthorizedKeys, want.Spec.SSHAuthorizedKeys) &&
 		belongs(existing, r.machine)
+}
+
+func sameReference(a, b *fleetv1.LocalReference) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // derivedName is the Machine's name and a code made from the Machine's
@@ -338,7 +350,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		if output != "table" {
 			_ = printObject(stdout, output, typed(created, "Installation"))
 		}
-		fmt.Fprintf(stderr, "Installation %s was created WITHOUT the SSH keys you gave: the API dropped them. It is not failed, and it cannot be stopped; nobody will be able to log in to the OS it installs.\n", created.Name)
+		fmt.Fprintf(stderr, "Installation %s was created WITHOUT the SSH keys you gave: the API dropped them. The service refuses an install with no keys under the SSH key name, before it writes the disk, so expect it to fail. Check it with: datumctl metal installations get %s%s\n", created.Name, created.Name, scope)
 		return &exitCodeError{code: exitNotProven}
 	}
 	if opts.wait {
@@ -397,7 +409,7 @@ func describeRequest(installation *fleetv1.Installation) string {
 	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
 		text += ", " + keyCount(n)
 	}
-	if installation.Spec.BootstrapConfigRef != nil {
+	if installation.Spec.NamesBootstrapSecret() {
 		text += ", bootstrap data"
 	}
 	return text

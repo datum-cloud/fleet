@@ -267,9 +267,12 @@ the tests do not exercise. On Unix, where datumctl replaces itself with the
 plugin, the shell sees 130. A `wait` follows the one Installation it started
 with, so one deleted and created again under the same name exits 3.
 
-The Installation CRD has no SSH key field, so `--ssh-key` exits 1 at its dry
-run today, and an install with `--no-ssh-key` produces an OS nobody can log
-in to.
+With `--ssh-key`, the plugin sets `spec.bootstrapConfigRef.name` to
+`ssh-authorized-keys` with the keys, as the CRD requires, and counts both as
+part of the request when a rerun looks for it. Against an API without the SSH
+key field, `--ssh-key` exits 1 at its dry run. The tests use a fake API that
+applies the CRD's rule for the two fields; no live API server has run the
+plugin's install yet.
 
 ### Releases
 
