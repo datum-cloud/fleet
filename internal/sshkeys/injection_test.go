@@ -97,7 +97,7 @@ func TestNothingBesideAnAcceptedKeyReachesTheServer(t *testing.T) {
 		"a form feed":             func(k string) string { return k + "\fruncmd: [INJECT]" },
 		"a zero byte":             func(k string) string { return k + " \x00INJECT" },
 		"an escape and bad UTF-8": func(k string) string { return k + " \x1b[31m\xff\xfeINJECT" },
-		"a very long comment":     func(k string) string { return k + " " + strings.Repeat("INJECT ", 5000) },
+		"a very long comment":     func(k string) string { return k + " " + strings.Repeat("INJECT ", 180) },
 	}
 	for name, key := range acceptedKeys(t) {
 		for how, change := range spacing {

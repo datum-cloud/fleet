@@ -6,8 +6,8 @@
 // MachineImage as a consumer project reads them, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml.
 //
-// NOT IN THE CRD YET: an Installation's spec.sshAuthorizedKeys. The CRD gets it
-// last, once every manager reads it.
+// NOT HERE YET: spec.bootstrapConfigRef. The CRD takes sshAuthorizedKeys only
+// when its name is ssh-authorized-keys.
 
 import type { Condition } from './conditions';
 import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-api';
@@ -27,7 +27,7 @@ export interface InstallationSpec {
   machineRef: LocalReference;
   imageRef: LocalReference;
   expectedPredecessor: ExpectedPredecessor;
-  /** OpenSSH public keys, one per entry. Not in the CRD yet. */
+  /** OpenSSH public keys, one per entry. */
   sshAuthorizedKeys?: string[];
 }
 

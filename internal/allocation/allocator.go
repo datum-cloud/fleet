@@ -1054,19 +1054,16 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 			return nil, err
 		}
 	}
-	if (installation.Spec.BootstrapConfigRef != nil) != (request.Bootstrap != nil) {
+	if installation.Spec.NamesBootstrapSecret() != (request.Bootstrap != nil) {
 		return nil, fmt.Errorf("%w: the bootstrap data is not read", ErrUnsupported)
 	}
 	predecessor := installation.Spec.ExpectedPredecessor
 	if (request.Current == "" && predecessor.Type != "None") || (request.Current != "" && (predecessor.Type != "Installation" || predecessor.Name != request.Current)) {
 		return nil, ErrPredecessor
 	}
-	userData, err := sshkeys.UserData(installation.Spec.SSHAuthorizedKeys)
+	userData, err := sshkeys.ForInstallation(&installation.Spec)
 	if err != nil {
 		return nil, &catalog.Refusal{Reason: sshkeys.ReasonInvalid, Message: err.Error()}
-	}
-	if userData != "" && request.Bootstrap != nil {
-		return nil, fmt.Errorf("%w: an installation takes SSH keys or a bootstrap Secret, not both", ErrUnsupported)
 	}
 	image := request.Image
 	if image.Name == "" || image.Definition.Digest == "" {
@@ -1079,7 +1076,7 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		// OS's first boot reports UEFI.
 		hardware.Firmware = &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}
 	}
-	if err := catalog.Compatible(image.Definition, hardware, installation.Spec.BootstrapConfigRef != nil); err != nil {
+	if err := catalog.Compatible(image.Definition, hardware, installation.Spec.NamesBootstrapSecret()); err != nil {
 		return nil, err
 	}
 	if userData != "" {

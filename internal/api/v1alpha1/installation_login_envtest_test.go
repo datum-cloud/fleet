@@ -4,21 +4,22 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-// TestAnAPIServerStoresTheLoginAndNotTheKeys installs the packaged CRDs. The
-// status and image fields of SSH login are stored and bounded. The key field
-// is not served yet, so a key is dropped, or the create refused under strict
-// validation, which is what the portal asks for.
-func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
+// TestAnAPIServerStoresTheKeysAndTheLogin installs the packaged CRDs. The
+// fields of SSH login are stored and bounded, and keys and the fixed
+// bootstrapConfigRef are taken only together.
+func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
@@ -37,10 +38,11 @@ func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
 	installation := func(name string) *Installation {
 		return &Installation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: InstallationSpec{
 			MachineRef: MachineReference{Name: "machine"}, ImageRef: LocalReference{Name: "image"}, ExpectedPredecessor: InstallationPredecessor{Type: "None"},
-			SSHAuthorizedKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"}}}
+			BootstrapConfigRef: &LocalReference{Name: SSHKeysBootstrapName}, SSHAuthorizedKeys: []string{key}}}
 	}
 	get := func(name string) *Installation {
 		t.Helper()
@@ -51,37 +53,83 @@ func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
 		return &stored
 	}
 
-	dropped := installation("dropped")
-	if err := api.Create(ctx, dropped); err != nil {
+	strict := client.WithFieldValidation(api, metav1.FieldValidationStrict)
+	if err := strict.Create(ctx, installation("keys")); err != nil {
 		t.Fatal(err)
 	}
-	if keys := get("dropped").Spec.SSHAuthorizedKeys; keys != nil {
-		t.Fatalf("the API server kept %q", keys)
+	if spec := get("keys").Spec; !slices.Equal(spec.SSHAuthorizedKeys, []string{key}) || spec.BootstrapConfigRef == nil || spec.BootstrapConfigRef.Name != SSHKeysBootstrapName {
+		t.Fatalf("stored %+v", spec)
 	}
-	err = client.WithFieldValidation(api, metav1.FieldValidationStrict).Create(ctx, installation("strict"))
-	if !apierrors.IsBadRequest(err) || !strings.Contains(err.Error(), "spec.sshAuthorizedKeys") {
-		t.Fatalf("a strict create: %v", err)
+	const marker = "PRIVATE-MARKER"
+	const needsName, needsKeys = "also set spec.bootstrapConfigRef.name to ssh-authorized-keys", "Add at least one SSH public key, or remove spec.bootstrapConfigRef"
+	for name, test := range map[string]struct {
+		change func(*InstallationSpec)
+		want   string
+	}{
+		"keys-alone":        {func(s *InstallationSpec) { s.BootstrapConfigRef = nil }, needsName},
+		"keys-and-a-secret": {func(s *InstallationSpec) { s.BootstrapConfigRef.Name = "example-bootstrap" }, needsName},
+		"keys-and-no-name":  {func(s *InstallationSpec) { s.BootstrapConfigRef.Name = "" }, needsName},
+		"name-alone":        {func(s *InstallationSpec) { s.SSHAuthorizedKeys = nil }, needsKeys},
+		"six-keys":          {func(s *InstallationSpec) { s.SSHAuthorizedKeys = slices.Repeat([]string{marker}, 6) }, "must have at most 5 items"},
+		"a-key-over-4096":   {func(s *InstallationSpec) { s.SSHAuthorizedKeys[0] = marker + strings.Repeat("a", 4097-len(marker)) }, "spec.sshAuthorizedKeys[0]"},
+		"a-secret-beside-it": {func(s *InstallationSpec) {
+			s.BootstrapConfigRef.Name, s.SSHAuthorizedKeys[0] = "example-bootstrap", marker
+		}, needsName},
+	} {
+		refused := installation(name)
+		test.change(&refused.Spec)
+		if err := strict.Create(ctx, refused); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), marker) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	if err := api.Get(ctx, client.ObjectKey{Namespace: "default", Name: "strict"}, &Installation{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("a refused create stored an object: %v", err)
+	// omitempty drops an empty list, so this one is sent as it is.
+	empty := &unstructured.Unstructured{Object: map[string]any{"apiVersion": GroupVersion.String(), "kind": "Installation", "metadata": map[string]any{"name": "name-and-an-empty-list", "namespace": "default"},
+		"spec": map[string]any{"machineRef": map[string]any{"name": "machine"}, "imageRef": map[string]any{"name": "image"}, "expectedPredecessor": map[string]any{"type": "None"},
+			"bootstrapConfigRef": map[string]any{"name": SSHKeysBootstrapName}, "sshAuthorizedKeys": []any{}}}}
+	if err := api.Create(ctx, empty); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), needsKeys) {
+		t.Errorf("the name and an empty list: %v", err)
+	}
+	for name, change := range map[string]func(*InstallationSpec){
+		"no-keys":     func(s *InstallationSpec) { s.BootstrapConfigRef, s.SSHAuthorizedKeys = nil, nil },
+		"longest-key": func(s *InstallationSpec) { s.SSHAuthorizedKeys[0] = key + " " + strings.Repeat("a", 4096-len(key)-1) },
+		// The manager refuses it, as it did before SSH keys.
+		"a-secret": func(s *InstallationSpec) { s.BootstrapConfigRef.Name, s.SSHAuthorizedKeys = "example-bootstrap", nil },
+	} {
+		taken := installation(name)
+		change(&taken.Spec)
+		if err := strict.Create(ctx, taken); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A manager that does not know the key field writes back an object without
+	// it. The keys stay, and its refusal is stored.
+	older := installation("keys")
+	older.ResourceVersion, older.Spec.SSHAuthorizedKeys = get("keys").ResourceVersion, nil
+	older.Status = InstallationStatus{Phase: "Failed", Disk: DiskUnchanged}
+	if err := api.Status().Update(ctx, older); err != nil {
+		t.Fatal(err)
+	}
+	if stored := get("keys"); stored.Status.Phase != "Failed" || len(stored.Spec.SSHAuthorizedKeys) != 1 {
+		t.Fatalf("stored %+v", stored)
 	}
 
 	for _, disk := range []string{DiskUnchanged, DiskMayHaveChanged, DiskInstalled} {
-		current := get("dropped")
+		current := get("keys")
 		current.Status = InstallationStatus{Phase: "Ready", Disk: disk, Login: &InstallationLogin{User: "debian", Address: "2001:db8::22"}}
 		if err := api.Status().Update(ctx, current); err != nil {
 			t.Fatalf("%s: %v", disk, err)
 		}
-		if status := get("dropped").Status; status.Disk != disk || status.Login == nil || *status.Login != (InstallationLogin{User: "debian", Address: "2001:db8::22"}) {
+		if status := get("keys").Status; status.Disk != disk || status.Login == nil || *status.Login != (InstallationLogin{User: "debian", Address: "2001:db8::22"}) {
 			t.Fatalf("stored %+v", status)
 		}
 	}
-	current := get("dropped")
+	current := get("keys")
 	current.Status.Login = &InstallationLogin{User: "debian"}
 	if err := api.Status().Update(ctx, current); err != nil {
 		t.Fatalf("a login with no address: %v", err)
 	}
-	if login := get("dropped").Status.Login; login == nil || *login != (InstallationLogin{User: "debian"}) {
+	if login := get("keys").Status.Login; login == nil || *login != (InstallationLogin{User: "debian"}) {
 		t.Fatalf("stored login %+v", login)
 	}
 	for name, status := range map[string]InstallationStatus{
@@ -93,7 +141,7 @@ func TestAnAPIServerStoresTheLoginAndNotTheKeys(t *testing.T) {
 		"an address for a shell":   {Login: &InstallationLogin{User: "debian", Address: "192.0.2.10;b"}},
 		"a login address too long": {Login: &InstallationLogin{User: "debian", Address: strings.Repeat("1", 46)}},
 	} {
-		current := get("dropped")
+		current := get("keys")
 		current.Status = status
 		if err := api.Status().Update(ctx, current); !apierrors.IsInvalid(err) {
 			t.Errorf("%s: %v", name, err)

@@ -84,10 +84,10 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		}
 	}
 	// The request is immutable, so waiting for a Machine would not help.
-	if installation.Spec.BootstrapConfigRef != nil {
+	if installation.Spec.NamesBootstrapSecret() {
 		return h.refused(ctx, &installation, custody.ReasonBootstrapUnsupported, custody.CustomerBootstrapUnsupported)
 	}
-	if _, err := sshkeys.UserData(installation.Spec.SSHAuthorizedKeys); err != nil {
+	if _, err := sshkeys.ForInstallation(&installation.Spec); err != nil {
 		return h.refused(ctx, &installation, sshkeys.ReasonInvalid, err.Error())
 	}
 	var machine fleetv1.Machine

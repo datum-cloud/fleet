@@ -152,17 +152,25 @@ func TestCustomerPreflightNamesFirstBootData(t *testing.T) {
 	}
 }
 
-// TestCustomerChecksRefuseABadSSHKey applies the manager's key check at create.
+// TestCustomerChecksRefuseABadSSHKey applies the manager's key check at create,
+// and takes keys and the fixed name only together.
 func TestCustomerChecksRefuseABadSSHKey(t *testing.T) {
-	request := func(key string) admission.Request {
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"
+	const named = `,"bootstrapConfigRef":{"name":"ssh-authorized-keys"}`
+	request := func(fields string) admission.Request {
 		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "ns",
 			Resource: metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "installations"},
-			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineRef":{"name":"machine"},"imageRef":{"name":"image"},"sshAuthorizedKeys":["` + key + `"]}}`)}}}
+			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineRef":{"name":"machine"},"imageRef":{"name":"image"}` + fields + `}}`)}}}
 	}
-	if _, err := customerChecks(request("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB")); err != nil {
+	if _, err := customerChecks(request(`,"sshAuthorizedKeys":["` + key + `"]` + named)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := customerChecks(request("not-a-key")); err == nil || strings.Contains(err.Error(), "not-a-key") {
+	if _, err := customerChecks(request(`,"sshAuthorizedKeys":["not-a-key"]` + named)); err == nil || strings.Contains(err.Error(), "not-a-key") {
 		t.Fatalf("a bad key: %v", err)
+	}
+	for name, fields := range map[string]string{"keys alone": `,"sshAuthorizedKeys":["` + key + `"]`, "the name alone": named} {
+		if _, err := customerChecks(request(fields)); err == nil || !strings.Contains(err.Error(), "ssh-authorized-keys") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }

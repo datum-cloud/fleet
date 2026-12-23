@@ -104,21 +104,37 @@ as `spec.image.digest` and the Installation reports it as
 
 ## SSH public keys
 
-Status: **implemented in the manager, and not offered to customers yet**. No
-install with keys has run on hardware.
+Status: **implemented, and not offered in the customer portal yet**. No install
+with keys has run on hardware.
 
 An Installation's `spec.sshAuthorizedKeys` lists at most five OpenSSH public
-keys. The field is in the Go type only. **The CRD does not have it, on
-purpose:** a manager that does not know the field would ignore it, erase the
-disk and install an OS nobody can log in to. The CRD gets the field last; see
-[the rollout order](#rollout-order).
+keys. It needs a fixed name beside it:
 
+```yaml
+spec:
+  bootstrapConfigRef: {name: ssh-authorized-keys}
+  sshAuthorizedKeys: ["ssh-ed25519 AAAA..."]
+```
+
+- **Why the fixed name.** It names no Secret. An older manager could ignore the
+  keys, but every release that can install refuses any `bootstrapConfigRef` before
+  it creates a DeviceInstallation. The name therefore travels with the request,
+  and also stops one that was accepted before a rollback. A new required field
+  would not, because an older manager ignores every field it does not know. The
+  cost is a constant in each request, and an older manager's message that speaks
+  of a Secret.
+- **Only together.** The CRD refuses keys without the name, and the name without
+  keys. The manager and the customer preflight refuse both too, as
+  `SSHKeyInvalid` in the manager. An API server without the key field drops the
+  keys and leaves the name, so the manager must check. Any other name is refused
+  `BootstrapUnsupported`.
 - **The keys.** `internal/sshkeys` checks them. Each entry is one Ed25519, ECDSA,
   security-key or RSA public key on one line. Line breaks, options, a second key,
   certificates, DSA keys and RSA keys under 2048 or over 16384 bits are refused.
   The key is written again from what was parsed, so the comment is dropped. A
   refusal is `SSHKeyInvalid`. It names the entry by its position and never quotes
-  it.
+  it. An entry has at most 4096 characters with its comment, in the CRD and in
+  Go. The largest key accepted takes under 2800.
 - **What is installed.** The keys become a cloud-config file with only
   `ssh_authorized_keys`, in the operation's
   [`spec.publicUserData`](https-install-contract.md#public-user-data). It is at
@@ -219,12 +235,28 @@ source, is planned and is needed before customers outside the provider use this.
    Follow [the steps](../operations/site-execution.md#ssh-from-the-internet), then
    set the site to `Tested`. Until then an Installation with keys fails there and
    nothing is installed.
-4. In a later change, `sshAuthorizedKeys` in the Installation CRD, once no older
-   manager runs.
+4. `sshAuthorizedKeys` in the Installation CRD, and the manager that takes the
+   fixed name. They can come together, in either order. Offer keys in the portal
+   only after both. No deployment root has the customer preflight webhook today.
+   Where it runs, upgrade `fleet-registration` too before you offer keys: an
+   older one refuses every create with a `bootstrapConfigRef`, so nothing is
+   stored. Rolling it back blocks new Installations with keys in the same way.
 
-To roll the manager back, remove `sshAuthorizedKeys` from the CRD first. Then let
-every installation with keys end, as
-[device custody](device-custody.md#public-user-data) explains.
+A bundle that applies the CRDs before the manager serves the field while the
+earlier manager still runs. An Installation with keys created in between is
+safe, but it does not wait for the new manager:
+
+| CRD | Manager | An Installation with keys |
+| --- | --- | --- |
+| New | Earlier | Fails as `BootstrapUnsupported`, or `UnsupportedInstallation` before v0.0.21. No DeviceInstallation exists and nothing was installed. That is final, so create a new one after the rollout |
+| Earlier | New | A strict create is refused. Otherwise the API server drops the keys, and the manager fails it as `SSHKeyInvalid` |
+| New | New | Runs |
+
+To roll the manager back, first let every Installation with keys that has a
+DeviceInstallation end, as
+[device custody](device-custody.md#public-user-data) explains. The fixed name
+does not stop an operation that exists. The older manager refuses the
+Installations that have none, so the CRD can keep the field.
 
 ## Publish an approved release to one Milo project
 
@@ -337,8 +369,9 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
 
 ## Not implemented yet
 
-- Bootstrap data on a customer's Installation. The customer admission webhook
-  refuses to create an Installation that sets `spec.bootstrapConfigRef`.
+- Bootstrap data from a Secret on a customer's Installation. The customer
+  admission webhook refuses to create an Installation whose
+  `spec.bootstrapConfigRef` has any name but `ssh-authorized-keys`.
   Where that webhook does not run, the manager fails it with
   `BootstrapUnsupported`. Neither reads the Secret, whatever
   `--bootstrap-payloads` is set to. That flag covers staff installations. The

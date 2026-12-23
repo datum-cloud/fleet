@@ -207,7 +207,7 @@ func (r Runner) install(ctx context.Context, installationName string) error {
 		}
 		image, err := r.catalog().Resolve(ctx, r.consumerOf(first), &installation)
 		var bootstrap *sealed.Payload
-		if ref := installation.Spec.BootstrapConfigRef; err == nil && ref != nil {
+		if ref := installation.Spec.BootstrapConfigRef; err == nil && installation.Spec.NamesBootstrapSecret() {
 			// The fixture reads the Secret with its own identity, standing in
 			// for the Installation creator's authority.
 			var payload sealed.Payload

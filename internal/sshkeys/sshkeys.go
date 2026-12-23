@@ -10,14 +10,20 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/crypto/ssh"
+
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
 
 const (
 	// MaxKeys is the most keys one Installation carries.
 	MaxKeys = 5
+	// MaxKeyLength is the most characters one entry has, its comment
+	// included. The largest key Fleet accepts takes under 2800.
+	MaxKeyLength = 4096
 	// MaxUserData is the most characters a DeviceInstallation's
 	// spec.publicUserData holds.
 	MaxUserData = 8192
@@ -35,6 +41,22 @@ var keyTypes = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519, ssh.KeyAlgoECD
 
 const certificateSuffix = "-cert-v01@openssh.com"
 
+// ForInstallation is UserData for the keys an Installation sets. It also
+// refuses keys without the fixed bootstrapConfigRef that keeps older managers
+// from running the request, and that name without keys. The CRD refuses both
+// too. An API server that does not know the key field drops the keys and leaves
+// the name, so the manager must not install then.
+func ForInstallation(spec *fleetv1.InstallationSpec) (string, error) {
+	named := spec.BootstrapConfigRef != nil && spec.BootstrapConfigRef.Name == fleetv1.SSHKeysBootstrapName
+	switch {
+	case named && len(spec.SSHAuthorizedKeys) == 0:
+		return "", errors.New("spec.bootstrapConfigRef.name is " + fleetv1.SSHKeysBootstrapName + ", but spec.sshAuthorizedKeys has no keys. Nothing was installed. Create a new Installation with at least one SSH public key, or without spec.bootstrapConfigRef.")
+	case !named && len(spec.SSHAuthorizedKeys) > 0:
+		return "", errors.New("spec.sshAuthorizedKeys needs spec.bootstrapConfigRef.name to be " + fleetv1.SSHKeysBootstrapName + ". Nothing was installed. Create a new Installation with both.")
+	}
+	return UserData(spec.SSHAuthorizedKeys)
+}
+
 // UserData returns the cloud-config that lets the keys' owners log in as the
 // image's default user, or "" for no keys. The same keys always give the same
 // text: a retry compares it with the operation that exists. A customer reads
@@ -51,6 +73,9 @@ func UserData(entries []string) (string, error) {
 		SSHAuthorizedKeys []string `yaml:"ssh_authorized_keys"`
 	}{}
 	for index, entry := range entries {
+		if length := utf8.RuneCountInString(entry); length > MaxKeyLength {
+			return "", fmt.Errorf("Entry %d of spec.sshAuthorizedKeys has %d characters, and Fleet takes at most %d. Nothing was installed.", index+1, length, MaxKeyLength)
+		}
 		key, err := canonical(entry)
 		if err != nil {
 			return "", fmt.Errorf("Entry %d of spec.sshAuthorizedKeys %w. Nothing was installed.", index+1, err)
