@@ -85,6 +85,13 @@ strands a release with `WipeFailed`, refuses a recovery with a stale fence,
 and recovers the server; no run of it has passed yet. No portal creates recoveries
 yet, and no run on a physical site has verified one.
 
+[Erasing drives behind a RAID controller](../operations/https-install.md#drives-behind-a-raid-controller)
+is **implemented and unit tested** against a fake BMC: discovery records a
+drive behind a RAID controller, a cleaning rule for that attachment plans a
+BMC `SecureErase`, the site sends it before the installer and waits for the
+task, and custody proves the drive only from a completed task. It has not
+run on a physical server.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the

@@ -110,6 +110,12 @@ type Drive struct {
 	// InVolume means a Volume with a RAID type links the drive.
 	InVolume bool
 	Absent   bool
+	// BehindRAIDController means the host cannot see the drive: a Storage
+	// whose controller reports a RAID type it supports, and that holds no
+	// volume, lists it under a HA-RAID storage enclosure, the layout Fleet
+	// erases through the BMC. A RAID-capable controller in passthrough, or a
+	// drive at any other path, is one the host addresses.
+	BehindRAIDController bool
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -505,21 +511,47 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	out := []Drive{}
 	index := map[string]int{}
 	held := map[string]bool{}
-	var volumeCollections []string
+	var volumes []string
 	for _, storage := range storages {
 		var doc struct {
 			Drives  []link
 			Volumes link
 			Links   struct{ Enclosures []link }
+			// Decoded on their own, so an off-schema controller list fails
+			// nothing: it reads as no RAID controller.
+			StorageControllers json.RawMessage
+			Controllers        json.RawMessage
 		}
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
 		}
+		raid, err := raidController(api, storage, doc.StorageControllers, doc.Controllers)
+		if err != nil {
+			return nil, err
+		}
+		var members []string
+		if doc.Volumes.ID != "" {
+			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
+				return nil, errors.New("redfish: Volumes outside its Storage")
+			}
+			if members, err = exactMembers(api, doc.Volumes.ID, MaxInventoryDrives); err != nil {
+				return nil, err
+			}
+			volumes = append(volumes, members...)
+		}
+		// A RAID controller with no volume shows the host nothing, so the
+		// drives it lists are hidden. Fleet says so only for the layout it
+		// knows: a drive under a HA-RAID storage enclosure, the drives it
+		// erases through the BMC. A controller in passthrough, or with a
+		// volume, or a drive anywhere else, leaves the drive one the host
+		// addresses, which the installer erases or refuses as before.
+		hides := raid && len(members) == 0
 		for _, d := range doc.Drives {
 			p, err := cleanPath(d.ID)
 			if err != nil {
 				return nil, errors.New("redfish: Drive outside its System")
 			}
+			hidden := hides && SecureErasable(p)
 			id, ok := strings.CutPrefix(p, owner+"/")
 			if !ok {
 				if err := enclosed(api, owner, doc.Links.Enclosures, p, held); err != nil {
@@ -527,7 +559,8 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 				}
 				id = strings.TrimPrefix(p, "/redfish/v1/")
 			}
-			if _, seen := index[p]; seen {
+			if i, seen := index[p]; seen {
+				out[i].BehindRAIDController = out[i].BehindRAIDController || hidden
 				continue
 			}
 			if len(out) == MaxInventoryDrives {
@@ -537,44 +570,72 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if err != nil {
 				return nil, err
 			}
+			found.BehindRAIDController = hidden
 			index[p] = len(out)
 			out = append(out, found)
 		}
-		if doc.Volumes.ID != "" {
-			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
-				return nil, errors.New("redfish: Volumes outside its Storage")
-			}
-			volumeCollections = append(volumeCollections, doc.Volumes.ID)
-		}
 	}
-	for _, collection := range volumeCollections {
-		volumes, err := exactMembers(api, collection, MaxInventoryDrives)
-		if err != nil {
+	for _, v := range volumes {
+		var volume struct {
+			RAIDType string
+			Links    struct{ Drives []link }
+		}
+		if err := readDoc(api, v, &volume, "Volume"); err != nil {
 			return nil, err
 		}
-		for _, v := range volumes {
-			var volume struct {
-				RAIDType string
-				Links    struct{ Drives []link }
+		if volume.RAIDType == "" || volume.RAIDType == "None" {
+			continue
+		}
+		for _, d := range volume.Links.Drives {
+			p, err := cleanPath(d.ID)
+			if err != nil {
+				return nil, errors.New("redfish: a Volume links an invalid Drive")
 			}
-			if err := readDoc(api, v, &volume, "Volume"); err != nil {
-				return nil, err
-			}
-			if volume.RAIDType == "" || volume.RAIDType == "None" {
-				continue
-			}
-			for _, d := range volume.Links.Drives {
-				p, err := cleanPath(d.ID)
-				if err != nil {
-					return nil, errors.New("redfish: a Volume links an invalid Drive")
-				}
-				if i, ok := index[p]; ok {
-					out[i].InVolume = true
-				}
+			if i, ok := index[p]; ok {
+				out[i].InVolume = true
 			}
 		}
 	}
 	return out, nil
+}
+
+// raidController reports whether a Storage's controllers build RAID volumes:
+// one of them lists a supported RAID type other than None, inline in
+// StorageControllers or, when the Storage lists none inline, in its
+// Controllers collection, which must sit under the Storage. A controller
+// list that does not decode reads as none, so the drive is planned as one the
+// host addresses and the installer refuses it if the host cannot find it.
+func raidController(api *gofish.APIClient, storage string, inline, collection json.RawMessage) (bool, error) {
+	var controllers []struct{ SupportedRAIDTypes []string }
+	if json.Unmarshal(inline, &controllers) == nil && len(controllers) > 0 {
+		return slices.ContainsFunc(controllers, func(c struct{ SupportedRAIDTypes []string }) bool { return buildsRAID(c.SupportedRAIDTypes) }), nil
+	}
+	var linked link
+	if json.Unmarshal(collection, &linked) != nil || linked.ID == "" {
+		return false, nil
+	}
+	if p, err := cleanPath(linked.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
+		return false, errors.New("redfish: Controllers outside its Storage")
+	}
+	members, err := exactMembers(api, linked.ID, maxInventoryStorage)
+	if err != nil {
+		return false, err
+	}
+	for _, member := range members {
+		var controller struct{ SupportedRAIDTypes json.RawMessage }
+		if err := readDoc(api, member, &controller, "StorageController"); err != nil {
+			return false, err
+		}
+		var types []string
+		if json.Unmarshal(controller.SupportedRAIDTypes, &types) == nil && buildsRAID(types) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func buildsRAID(types []string) bool {
+	return slices.ContainsFunc(types, func(t string) bool { return t != "" && t != "None" })
 }
 
 // enclosed checks that drive sits under one of the Chassis a Storage names

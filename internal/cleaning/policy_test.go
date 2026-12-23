@@ -84,11 +84,11 @@ func TestValidateRejects(t *testing.T) {
 
 func TestMatchAndQualifiedMethods(t *testing.T) {
 	spec := purgePolicy()
-	rule := Match(spec, Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3"})
+	rule := Match(spec, Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3", ""})
 	if rule == nil || rule.Name != "nvme-qualified" {
 		t.Fatalf("matching rule: got %v", rule)
 	}
-	if rule := Match(spec, Drive{ops.ProtocolSATA, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3"}); rule != nil {
+	if rule := Match(spec, Drive{ops.ProtocolSATA, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3", ""}); rule != nil {
 		t.Fatalf("another protocol matched %s", rule.Name)
 	}
 	cases := []struct {
@@ -97,12 +97,12 @@ func TestMatchAndQualifiedMethods(t *testing.T) {
 		edit  func(*ops.CleaningPolicySpec)
 		want  []ops.CleaningMethod
 	}{
-		{"qualified", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3"}, nil, []ops.CleaningMethod{ops.MethodCryptographicErase, ops.MethodBlockErase}},
-		{"unqualified firmware", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX0.9"}, nil, nil},
-		{"unqualified model", Drive{ops.ProtocolNVMe, ops.MediaSSD, "OTHER", "EX1.3"}, nil, nil},
-		{"method not qualified", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3"},
+		{"qualified", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3", ""}, nil, []ops.CleaningMethod{ops.MethodCryptographicErase, ops.MethodBlockErase}},
+		{"unqualified firmware", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX0.9", ""}, nil, nil},
+		{"unqualified model", Drive{ops.ProtocolNVMe, ops.MediaSSD, "OTHER", "EX1.3", ""}, nil, nil},
+		{"method not qualified", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3", ""},
 			func(s *ops.CleaningPolicySpec) { s.Qualified[0].Methods = []ops.CleaningMethod{ops.MethodBlockErase} }, []ops.CleaningMethod{ops.MethodBlockErase}},
-		{"crypto erase without always-on encryption", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3"},
+		{"crypto erase without always-on encryption", Drive{ops.ProtocolNVMe, ops.MediaSSD, "EXAMPLE-NVME-3840", "EX1.3", ""},
 			func(s *ops.CleaningPolicySpec) { s.Qualified[0].AlwaysEncrypts = false }, []ops.CleaningMethod{ops.MethodBlockErase}},
 	}
 	for _, tc := range cases {
@@ -115,7 +115,7 @@ func TestMatchAndQualifiedMethods(t *testing.T) {
 		}
 	}
 	clear := clearPolicy()
-	if got := Methods(clear, clear.Rules[0], Drive{ops.ProtocolNVMe, ops.MediaSSD, "any", "any"}); len(got) != 2 {
+	if got := Methods(clear, clear.Rules[0], Drive{ops.ProtocolNVMe, ops.MediaSSD, "any", "any", ""}); len(got) != 2 {
 		t.Errorf("Clear methods need no qualification: got %v", got)
 	}
 }

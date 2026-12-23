@@ -1,0 +1,322 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
+)
+
+// The release wipe erases a drive that sits behind a RAID controller, which
+// the host cannot address, through the BMC: one Redfish Drive.SecureErase per
+// drive, each followed to the end of the task the BMC answers with. It runs
+// before the installer boots, and the installer is never told of those
+// drives.
+//
+// Each drive takes three journaled steps. The erase step journals the drive's
+// path and the send time before the POST. It is never sent again: a process
+// that finds it journaled but not done cannot tell whether the BMC took the
+// erase, so the wipe stops with the outcome unknown. The task step journals
+// the task the BMC named and only reads it, so it is followed again after a
+// stop. The done step journals the task's last state as the drive's evidence,
+// with the serial number and size the BMC listed at the drive's path; a
+// process that finds the task step done and the done step not reads the task
+// again before it journals the done step.
+//
+// The site store does not outlive the process. A process that resumes a wipe
+// whose journal is lost finds no done step for these drives, and erases them
+// again once the installer has erased the others, but only while the BMC
+// lists no task that has not ended: a task an earlier process left running
+// stops the wipe instead.
+
+const (
+	stepBMCErasePrefix = "devicewipe-bmc-erase-"
+	stepBMCTaskPrefix  = "devicewipe-bmc-task-"
+	stepBMCDonePrefix  = "devicewipe-bmc-done-"
+	// stepReleaseBMCErased is journaled once every drive behind a RAID
+	// controller is erased.
+	stepReleaseBMCErased = "devicewipe-bmc-erased"
+
+	// bmcEraseWait bounds how long one BMC erase task is followed. The
+	// erases Fleet sends finish in seconds.
+	bmcEraseWait = 30 * time.Minute
+)
+
+type bmcErasePayload struct {
+	Drive  string    `json:"drive"`
+	Listed listed    `json:"listed"`
+	SentAt time.Time `json:"sentAt"`
+}
+
+type bmcTaskPayload struct {
+	Drive  string            `json:"drive"`
+	Listed listed            `json:"listed"`
+	Task   redfish.EraseTask `json:"task"`
+	SentAt time.Time         `json:"sentAt"`
+}
+
+// listed is the serial number and size the BMC listed at the drive's path
+// when the site chose to erase it.
+type listed struct {
+	SerialNumber  string `json:"serialNumber"`
+	CapacityBytes int64  `json:"capacityBytes"`
+}
+
+func (k HTTPSDeviceWipe) bmcEraseWait() time.Duration {
+	if k.BMCEraseWait > 0 {
+		return k.BMCEraseWait
+	}
+	return bmcEraseWait
+}
+
+// eraseBMC erases every planned drive behind a RAID controller that this
+// process's journal does not show erased. Before it sends anything it
+// checks the server's identity, reads every RAID controller's drives and
+// volumes, and requires that the BMC run no task: it sends no erase while a
+// controller holds a volume, while the BMC runs a task, or to a drive the
+// controller does not list exactly once by its serial number and size under
+// a path the allowlist names.
+func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan) error {
+	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
+		return nil
+	}
+	if err := k.sameServer(ctx, work, core, "before the BMC erases", 0); err != nil {
+		return err
+	}
+	bmc := conn(work).BMC
+	for _, drive := range plan.bmc {
+		if work.Journaled(stepBMCDonePrefix + drive.Name) {
+			continue
+		}
+		var path string
+		var at listed
+		var task redfish.EraseTask
+		sent := core.now().UTC()
+		_, sentBefore, err := journalEntry(work, stepBMCErasePrefix+drive.Name)
+		if err != nil {
+			return err
+		}
+		followed, followedBefore, err := journalEntry(work, stepBMCTaskPrefix+drive.Name)
+		if err != nil {
+			return err
+		}
+		switch {
+		case followedBefore:
+			// This process sent the erase and journaled the task; it follows
+			// the task again.
+			var recorded bmcTaskPayload
+			if json.Unmarshal(followed.Payload, &recorded) != nil {
+				return k.bmcFailed(work, plan, &site.Cause{Message: "the journaled BMC erase task of drive " + drive.Name + " cannot be read; its outcome is unknown"})
+			}
+			path, at, task, sent = recorded.Drive, recorded.Listed, recorded.Task, recorded.SentAt
+		case sentBefore:
+			return k.bmcFailed(work, plan, &site.Cause{Message: "this process began the BMC erase of drive " + drive.Name + " and did not record the task the BMC answered with; its outcome is unknown"})
+		default:
+			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
+				return k.bmcFailed(work, plan, err)
+			}
+			if err := work.Step(ctx, site.Step{Name: stepBMCErasePrefix + drive.Name, Payload: bmcErasePayload{Drive: path, Listed: at, SentAt: sent}, Send: func(ctx context.Context) error {
+				var err error
+				task, err = bmc.SecureEraseDrive(ctx, path)
+				return err
+			}}); err != nil {
+				why := "the BMC erase of drive " + drive.Name + " may have been sent, and its outcome is unknown"
+				if errors.Is(err, redfish.ErrEraseRefused) {
+					why = "the BMC erase of drive " + drive.Name + " was not sent"
+				}
+				return k.bmcFailed(work, plan, &site.Cause{Message: why, Err: err})
+			}
+		}
+		var outcome redfish.TaskOutcome
+		followedNow := false
+		follow := func(ctx context.Context) error {
+			var err error
+			followedNow = true
+			outcome, err = k.awaitBMCTask(ctx, work, core, task)
+			return err
+		}
+		err = work.Step(ctx, site.Step{Name: stepBMCTaskPrefix + drive.Name, Payload: bmcTaskPayload{Drive: path, Listed: at, Task: task, SentAt: sent}, Idempotent: true, Send: follow})
+		if err == nil && !followedNow {
+			// The task step was done and its outcome not journaled, because
+			// the done step stopped after it. The task is read again, which
+			// only reads.
+			err = follow(ctx)
+		}
+		if err != nil {
+			if errors.Is(err, site.ErrLeft) {
+				return err
+			}
+			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err, k.bmcEraseWait())), Err: err})
+		}
+		evidence := ops.BMCTaskEvidence{Drive: path, SerialNumber: at.SerialNumber, CapacityBytes: at.CapacityBytes, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
+		if err := work.Step(ctx, site.Step{Name: stepBMCDonePrefix + drive.Name, Payload: evidence, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
+			return err
+		}
+	}
+	return work.Step(ctx, site.Step{Name: stepReleaseBMCErased, Idempotent: true, Send: func(context.Context) error { return nil }})
+}
+
+// locateBMCDrive finds the planned drive among the drives the BMC's RAID
+// controllers list now, by its serial number and size, and returns its path.
+// It reads only.
+func (k HTTPSDeviceWipe) locateBMCDrive(ctx context.Context, work *site.Work, drive ops.PlannedDrive) (string, listed, error) {
+	path, err := k.findBMCDrive(ctx, work, drive)
+	if err != nil {
+		return "", listed{}, err
+	}
+	return path, listed{SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes}, nil
+}
+
+func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, drive ops.PlannedDrive) (string, error) {
+	bmc := conn(work).BMC
+	storages, err := bmc.RAIDStorage(ctx, conn(work).System)
+	if err != nil {
+		return "", &site.Cause{Message: "the BMC's RAID controllers could not be read; no BMC erase was sent for drive " + drive.Name, Err: err}
+	}
+	var found []string
+	for _, storage := range storages {
+		for _, listed := range storage.Drives {
+			if listed.SerialNumber != drive.SerialNumber {
+				continue
+			}
+			if len(storage.Volumes) > 0 {
+				return "", &site.Cause{Message: fmt.Sprintf("the RAID controller that lists drive %s holds %d volumes, and Fleet erases no drive of a controller with a volume and deletes no volume; nothing was sent", drive.Name, len(storage.Volumes))}
+			}
+			if listed.CapacityBytes != drive.CapacityBytes {
+				return "", &site.Cause{Message: fmt.Sprintf("the BMC reports drive %s with another size than its plan; nothing was sent", drive.Name)}
+			}
+			found = append(found, listed.Path)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return "", &site.Cause{Message: "no RAID controller the BMC reports lists drive " + drive.Name + " by its serial number; nothing was sent"}
+	case len(found) > 1:
+		return "", &site.Cause{Message: "the BMC's RAID controllers list drive " + drive.Name + " more than once; nothing was sent"}
+	case !redfish.SecureErasable(found[0]):
+		return "", &site.Cause{Message: "drive " + drive.Name + " is listed at " + found[0] + ", which is not under a HA-RAID storage enclosure, and Fleet sends Drive.SecureErase only there; nothing was sent"}
+	}
+	running, err := bmc.RunningTask(ctx)
+	switch {
+	case err != nil:
+		return "", &site.Cause{Message: "the BMC's tasks could not be read; no BMC erase was sent for drive " + drive.Name, Err: err}
+	case running != "":
+		return "", &site.Cause{Message: "the BMC runs task " + running + ", which has not ended, so no BMC erase was sent for drive " + drive.Name + "; a BMC whose erase task stays Starting needs a restart"}
+	}
+	return found[0], nil
+}
+
+// awaitBMCTask follows the task until it ends, the wait bound passes, or the
+// worker stops. A task that ended without completing, one the BMC reports
+// no state for, and one still running at the bound are each a failure: the
+// erase's outcome is not shown.
+func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core HTTPSInstall, task redfish.EraseTask) (redfish.TaskOutcome, error) {
+	until := core.now().Add(k.bmcEraseWait())
+	for {
+		outcome, err := conn(work).BMC.EraseTaskState(ctx, task)
+		switch {
+		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable)):
+			return outcome, err
+		case err == nil && outcome.Done:
+			return outcome, nil
+		case !core.now().Before(until):
+			return outcome, fmt.Errorf("%w: %s did not end in %s (last read %s)", errTaskWait, task.URI, k.bmcEraseWait(), orUnread(outcome.State, err))
+		}
+		select {
+		case <-work.Leaving():
+			return outcome, site.ErrLeft
+		default:
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return outcome, err
+		}
+	}
+}
+
+// taskWhy says why a followed task does not show its erase done.
+func taskWhy(err error, wait time.Duration) string {
+	switch {
+	case errors.Is(err, redfish.ErrTaskFailed):
+		return "did not complete, so the drive is not shown erased"
+	case errors.Is(err, redfish.ErrTaskUnreadable):
+		return "did not complete readably: the BMC reports no state Fleet can read, so its outcome is unknown"
+	case errors.Is(err, errTaskWait):
+		return "did not end in " + wait.String() + ", so its outcome is unknown"
+	}
+	return "could not be followed to its end, so its outcome is unknown"
+}
+
+var errTaskWait = errors.New("the task did not end in time")
+
+func orUnread(state string, err error) string {
+	if err != nil || state == "" {
+		return "unread"
+	}
+	return state
+}
+
+// bmcFailed fails the wipe with the evidence of the drives the BMC erased
+// so far, so the result shows what was done.
+func (k HTTPSDeviceWipe) bmcFailed(work *site.Work, plan releasePlan, err error) error {
+	if errors.Is(err, site.ErrLeft) {
+		return err
+	}
+	drives := k.bmcEvidence(work, plan)
+	if len(drives) == 0 {
+		return err
+	}
+	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, Steps: releaseSteps(work)}
+	for _, drive := range drives {
+		evidence.Drives = append(evidence.Drives, drive)
+		evidence.WipedDisks = append(evidence.WipedDisks, drive.Name)
+	}
+	names := make([]string, 0, len(drives))
+	for _, drive := range drives {
+		names = append(names, drive.Name)
+	}
+	var cause *site.Cause
+	message := err.Error()
+	if errors.As(err, &cause) {
+		message = cause.Message
+	}
+	return &site.FailedWith{Err: &site.Cause{Message: message + "; the BMC erased " + strings.Join(names, ", ") + " before it", Err: err}, Evidence: evidence}
+}
+
+// bmcEvidence is the evidence of each planned drive behind a RAID controller
+// whose done step this process journaled, in the plan's order.
+func (k HTTPSDeviceWipe) bmcEvidence(work *site.Work, plan releasePlan) []ops.DriveWipeEvidence {
+	var out []ops.DriveWipeEvidence
+	for _, drive := range plan.bmc {
+		entry, found, err := journalEntry(work, stepBMCDonePrefix+drive.Name)
+		if err != nil || !found || !work.Journaled(stepBMCDonePrefix+drive.Name) {
+			continue
+		}
+		var task ops.BMCTaskEvidence
+		if json.Unmarshal(entry.Payload, &task) != nil {
+			continue
+		}
+		method, _ := drive.BMCMethod(ops.MethodBMCSecureErase)
+		out = append(out, ops.DriveWipeEvidence{Name: drive.Name, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes,
+			Method: method, Verify: ops.VerifyBMCTask, BMCTask: &task})
+	}
+	return out
+}
+
+// withInstallerEvidence fails the wipe with the evidence the installer and
+// the BMC recorded, in place of the BMC's alone.
+func withInstallerEvidence(err error, evidence ops.WipeEvidence) error {
+	var failed *site.FailedWith
+	if errors.As(err, &failed) {
+		return &site.FailedWith{Err: failed.Err, Evidence: evidence}
+	}
+	if errors.Is(err, site.ErrLeft) {
+		return err
+	}
+	return &site.FailedWith{Err: err, Evidence: evidence}
+}

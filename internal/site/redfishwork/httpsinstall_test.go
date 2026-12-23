@@ -541,11 +541,17 @@ type installLab struct {
 	armFault   string
 
 	systemReads atomic.Int64
+	// extra, when set, answers a request before anything else and reports
+	// whether it did, such as the storage and tasks of a BMC erase.
+	extra func(w http.ResponseWriter, r *http.Request) bool
 }
 
 const systemPath = "/redfish/v1/Systems/A"
 
 func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if l.extra != nil && l.extra(w, r) {
+		return
+	}
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	if r.Method == http.MethodGet && path == systemPath {
 		l.systemReads.Add(1)

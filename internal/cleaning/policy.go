@@ -26,20 +26,34 @@ const (
 )
 
 // method is what Fleet knows about one cleaning method: the assurance it can
-// reach, the protocols it applies to, and the checks it may use.
+// reach, the protocols it applies to, the checks it may use, and how the
+// drives it erases must be attached.
 type method struct {
-	assurance ops.Assurance
-	protocols []ops.DriveProtocol
-	verify    []ops.VerifyMode
+	assurance   ops.Assurance
+	protocols   []ops.DriveProtocol
+	verify      []ops.VerifyMode
+	attachments []ops.DriveAttachment
 }
 
+var (
+	allProtocols = []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS}
+	host         = []ops.DriveAttachment{ops.AttachmentHost}
+)
+
+// BMCSecureErase is Purge, so a Purge policy can list it, and like every Purge
+// method it runs only on the models and firmware a policy qualifies for it:
+// what the controller does to the media is the controller's, and nothing
+// reads the drive back. The qualification is the operator's claim that the
+// controller purges that model; the BMC's completed task is the only proof
+// of each erase.
 var methods = map[ops.CleaningMethod]method{
-	ops.MethodCryptographicErase: {ops.AssurancePurge, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyCanary}},
-	ops.MethodBlockErase:         {ops.AssurancePurge, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}},
-	ops.MethodSanitizeOverwrite:  {ops.AssurancePurge, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}},
-	ops.MethodFormat:             {ops.AssuranceClear, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}},
-	ops.MethodSecureErase:        {ops.AssuranceClear, []ops.DriveProtocol{ops.ProtocolSATA}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}},
-	ops.MethodOverwrite:          {ops.AssuranceClear, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyFull}},
+	ops.MethodCryptographicErase: {ops.AssurancePurge, allProtocols, []ops.VerifyMode{ops.VerifyCanary}, host},
+	ops.MethodBlockErase:         {ops.AssurancePurge, allProtocols, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}, host},
+	ops.MethodSanitizeOverwrite:  {ops.AssurancePurge, allProtocols, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}, host},
+	ops.MethodFormat:             {ops.AssuranceClear, []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSAS}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}, host},
+	ops.MethodSecureErase:        {ops.AssuranceClear, []ops.DriveProtocol{ops.ProtocolSATA}, []ops.VerifyMode{ops.VerifyCanary, ops.VerifyFull}, host},
+	ops.MethodOverwrite:          {ops.AssuranceClear, allProtocols, []ops.VerifyMode{ops.VerifyFull}, host},
+	ops.MethodBMCSecureErase:     {ops.AssurancePurge, allProtocols, []ops.VerifyMode{ops.VerifyBMCTask}, []ops.DriveAttachment{ops.AttachmentRAIDController}},
 }
 
 // AssuranceOf returns the assurance a method can reach, or "" for an unknown
@@ -100,6 +114,8 @@ func Validate(spec ops.CleaningPolicySpec) error {
 				errs = append(errs, fmt.Errorf("%s: method %s reaches only %s, below the policy's %s", at, m, known.assurance, spec.Assurance))
 			case !slices.Contains(known.verify, rule.Verify.Mode):
 				errs = append(errs, fmt.Errorf("%s: method %s cannot use %s verification", at, m, rule.Verify.Mode))
+			case !slices.Contains(known.attachments, rule.Match.Attachment.OrHost()):
+				errs = append(errs, fmt.Errorf("%s: method %s does not erase a drive attached to the %s", at, m, attachmentNoun(rule.Match.Attachment)))
 			}
 			seen[m] = true
 		}
@@ -112,8 +128,12 @@ func Validate(spec ops.CleaningPolicySpec) error {
 			if rule.Verify.Samples < MinSamples || rule.Verify.Samples > MaxSamples {
 				errs = append(errs, fmt.Errorf("%s: Canary verification takes %d to %d samples", at, MinSamples, MaxSamples))
 			}
+		case ops.VerifyBMCTask:
+			if rule.Verify.Samples != 0 {
+				errs = append(errs, fmt.Errorf("%s: samples apply only to Canary verification", at))
+			}
 		default:
-			errs = append(errs, fmt.Errorf("%s: verification mode %q is not Full or Canary", at, rule.Verify.Mode))
+			errs = append(errs, fmt.Errorf("%s: verification mode %q is not Full, Canary or BMCTask", at, rule.Verify.Mode))
 		}
 	}
 	errs = append(errs, validateQualified(spec.Qualified)...)
@@ -153,22 +173,35 @@ func validateMatch(at string, match ops.DriveMatch) []error {
 	if match.MediaType != ops.MediaSSD && match.MediaType != ops.MediaHDD {
 		errs = append(errs, fmt.Errorf("%s: media type %q is not SSD or HDD", at, match.MediaType))
 	}
+	if match.Attachment != "" && match.Attachment != ops.AttachmentHost && match.Attachment != ops.AttachmentRAIDController {
+		errs = append(errs, fmt.Errorf("%s: attachment %q is not Host or RAIDController", at, match.Attachment))
+	}
 	return errs
 }
 
+func attachmentNoun(a ops.DriveAttachment) string {
+	if a.OrHost() == ops.AttachmentRAIDController {
+		return "host only through a RAID controller"
+	}
+	return "host directly"
+}
+
 // Drive is what Fleet knows about one drive when it matches a policy.
+// Attachment is empty or Host for a drive the host addresses.
 type Drive struct {
-	Protocol  ops.DriveProtocol
-	MediaType ops.MediaType
-	Model     string
-	Firmware  string
+	Protocol   ops.DriveProtocol
+	MediaType  ops.MediaType
+	Model      string
+	Firmware   string
+	Attachment ops.DriveAttachment
 }
 
 // Match returns the first rule that matches the drive, or nil when none
-// does.
+// does. A rule matches only drives of the attachment it names, Host when it
+// names none.
 func Match(spec ops.CleaningPolicySpec, drive Drive) *ops.CleaningRule {
 	for i, rule := range spec.Rules {
-		if rule.Match.Protocol == drive.Protocol && rule.Match.MediaType == drive.MediaType {
+		if rule.Match.Protocol == drive.Protocol && rule.Match.MediaType == drive.MediaType && rule.Match.Attachment.OrHost() == drive.Attachment.OrHost() {
 			return &spec.Rules[i]
 		}
 	}
@@ -177,10 +210,14 @@ func Match(spec ops.CleaningPolicySpec, drive Drive) *ops.CleaningRule {
 
 // Methods returns the rule's methods Fleet may plan for the drive, in order:
 // every Clear method, and each Purge method the policy qualifies for the
-// drive's model and firmware.
+// drive's model and firmware, of those that erase a drive attached as this
+// one is.
 func Methods(spec ops.CleaningPolicySpec, rule ops.CleaningRule, drive Drive) []ops.CleaningMethod {
 	var planned []ops.CleaningMethod
 	for _, m := range rule.Methods {
+		if !slices.Contains(methods[m].attachments, drive.Attachment.OrHost()) {
+			continue
+		}
 		if AssuranceOf(m) != ops.AssurancePurge || qualified(spec, drive, m) {
 			planned = append(planned, m)
 		}

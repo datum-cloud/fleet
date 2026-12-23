@@ -1,0 +1,512 @@
+{
+  "_comment": "Synthetic, redacted Redfish storage tree modeled on an AST2600 BMC: a HA-RAID controller with no volume listing two boot drives the host cannot see, and an NVMe backplane Storage listing eight drives the host addresses. Keys are request paths.",
+  "docs": {
+    "/redfish/v1/": {
+      "@odata.id": "/redfish/v1",
+      "@odata.type": "#ServiceRoot.v1_11_0.ServiceRoot",
+      "Systems": {
+        "@odata.id": "/redfish/v1/Systems"
+      },
+      "Chassis": {
+        "@odata.id": "/redfish/v1/Chassis"
+      },
+      "Tasks": {
+        "@odata.id": "/redfish/v1/TaskService"
+      }
+    },
+    "/redfish/v1/Systems": {
+      "@odata.id": "/redfish/v1/Systems",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Systems/1"
+        }
+      ],
+      "Members@odata.count": 1
+    },
+    "/redfish/v1/Systems/1": {
+      "@odata.id": "/redfish/v1/Systems/1",
+      "@odata.type": "#ComputerSystem.v1_20_0.ComputerSystem",
+      "Id": "1",
+      "UUID": "00000000-0000-4000-8000-000000000003",
+      "Manufacturer": "Example Systems",
+      "Model": "EX-GPU-1",
+      "SerialNumber": "EXAMPLE-SYS-0003",
+      "PowerState": "Off",
+      "Storage": {
+        "@odata.id": "/redfish/v1/Systems/1/Storage"
+      },
+      "Links": {
+        "Chassis": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/1/Storage": {
+      "@odata.id": "/redfish/v1/Systems/1/Storage",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Systems/1/Storage/HA-RAID"
+        },
+        {
+          "@odata.id": "/redfish/v1/Systems/1/Storage/NVMeSSD"
+        }
+      ],
+      "Members@odata.count": 2
+    },
+    "/redfish/v1/Systems/1/Storage/HA-RAID": {
+      "@odata.id": "/redfish/v1/Systems/1/Storage/HA-RAID",
+      "@odata.type": "#Storage.v1_13_0.Storage",
+      "Id": "HA-RAID",
+      "Name": "HA-RAID",
+      "StorageControllers": [
+        {
+          "@odata.id": "/redfish/v1/Systems/1/Storage/HA-RAID#/StorageControllers/0",
+          "MemberId": "0",
+          "Name": "HA-RAID controller",
+          "Status": {
+            "State": "Enabled",
+            "Health": "OK"
+          },
+          "SupportedControllerProtocols": [
+            "PCIe"
+          ],
+          "SupportedDeviceProtocols": [
+            "NVMe"
+          ],
+          "SupportedRAIDTypes": [
+            "RAID0",
+            "RAID1"
+          ]
+        }
+      ],
+      "Drives": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.1"
+        }
+      ],
+      "Drives@odata.count": 2,
+      "Volumes": {
+        "@odata.id": "/redfish/v1/Systems/1/Storage/HA-RAID/Volumes"
+      },
+      "Links": {
+        "Enclosures": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/1/Storage/HA-RAID/Volumes": {
+      "@odata.id": "/redfish/v1/Systems/1/Storage/HA-RAID/Volumes",
+      "Members": [],
+      "Members@odata.count": 0
+    },
+    "/redfish/v1/Systems/1/Storage/NVMeSSD": {
+      "@odata.id": "/redfish/v1/Systems/1/Storage/NVMeSSD",
+      "@odata.type": "#Storage.v1_13_0.Storage",
+      "Id": "NVMeSSD",
+      "Name": "NVMe SSD",
+      "Drives": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.1"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.2"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.3"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.4"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.5"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.6"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.7"
+        }
+      ],
+      "Drives@odata.count": 8,
+      "Links": {
+        "Enclosures": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis": {
+      "@odata.id": "/redfish/v1/Chassis",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/1"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane"
+        }
+      ]
+    },
+    "/redfish/v1/Chassis/1": {
+      "@odata.id": "/redfish/v1/Chassis/1",
+      "Id": "1",
+      "ChassisType": "RackMount",
+      "Links": {
+        "ComputerSystems": [
+          {
+            "@odata.id": "/redfish/v1/Systems/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0": {
+      "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0",
+      "Id": "HA-RAID.0.StorageEnclosure.0",
+      "ChassisType": "StorageEnclosure",
+      "Drives": {
+        "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives"
+      },
+      "Links": {
+        "ComputerSystems": [
+          {
+            "@odata.id": "/redfish/v1/Systems/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives": {
+      "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.1"
+        }
+      ],
+      "Members@odata.count": 2
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane",
+      "Id": "NVMeSSD.0.Group.0.StorageBackplane",
+      "ChassisType": "StorageEnclosure",
+      "Drives": {
+        "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives"
+      },
+      "Links": {
+        "ComputerSystems": [
+          {
+            "@odata.id": "/redfish/v1/Systems/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.1"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.2"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.3"
+        }
+      ],
+      "Members@odata.count": 4
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane",
+      "Id": "NVMeSSD.1.Group.0.StorageBackplane",
+      "ChassisType": "StorageEnclosure",
+      "Drives": {
+        "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives"
+      },
+      "Links": {
+        "ComputerSystems": [
+          {
+            "@odata.id": "/redfish/v1/Systems/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.4"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.5"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.6"
+        },
+        {
+          "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.7"
+        }
+      ],
+      "Members@odata.count": 4
+    },
+    "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0": {
+      "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.0",
+      "Name": "Disk.Bay.0",
+      "SerialNumber": "EXAMPLE-RAID-0001",
+      "Model": "EXAMPLE-BOOT-1920",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 1920383410176,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.0/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.1": {
+      "@odata.id": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.1",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.1",
+      "Name": "Disk.Bay.1",
+      "SerialNumber": "EXAMPLE-RAID-0002",
+      "Model": "EXAMPLE-BOOT-1920",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 1920383410176,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0/Drives/Disk.Bay.1/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.0",
+      "Name": "Disk.Bay.0",
+      "SerialNumber": "EXAMPLE-NVME-0001",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.0/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.1": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.1",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.1",
+      "Name": "Disk.Bay.1",
+      "SerialNumber": "EXAMPLE-NVME-0002",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.1/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.2": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.2",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.2",
+      "Name": "Disk.Bay.2",
+      "SerialNumber": "EXAMPLE-NVME-0003",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.2/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.3": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.3",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.3",
+      "Name": "Disk.Bay.3",
+      "SerialNumber": "EXAMPLE-NVME-0004",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.0.Group.0.StorageBackplane/Drives/Disk.Bay.3/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.4": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.4",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.4",
+      "Name": "Disk.Bay.4",
+      "SerialNumber": "EXAMPLE-NVME-0005",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.4/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.5": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.5",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.5",
+      "Name": "Disk.Bay.5",
+      "SerialNumber": "EXAMPLE-NVME-0006",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.5/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.6": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.6",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.6",
+      "Name": "Disk.Bay.6",
+      "SerialNumber": "EXAMPLE-NVME-0007",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.6/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.7": {
+      "@odata.id": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.7",
+      "@odata.type": "#Drive.v1_17_0.Drive",
+      "Id": "Disk.Bay.7",
+      "Name": "Disk.Bay.7",
+      "SerialNumber": "EXAMPLE-NVME-0008",
+      "Model": "EXAMPLE-NVME-3840",
+      "Revision": "EX10",
+      "Protocol": "NVMe",
+      "MediaType": "SSD",
+      "CapacityBytes": 3840755982336,
+      "Status": {
+        "State": "Enabled",
+        "Health": "OK"
+      },
+      "Actions": {
+        "#Drive.SecureErase": {
+          "target": "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.7/Actions/Drive.SecureErase"
+        }
+      }
+    },
+    "/redfish/v1/TaskService": {
+      "@odata.id": "/redfish/v1/TaskService",
+      "Id": "TaskService",
+      "ServiceEnabled": true,
+      "Tasks": {
+        "@odata.id": "/redfish/v1/TaskService/Tasks"
+      }
+    },
+    "/redfish/v1/TaskService/Tasks": {
+      "@odata.id": "/redfish/v1/TaskService/Tasks",
+      "Members": [
+        {
+          "@odata.id": "/redfish/v1/TaskService/Tasks/1"
+        }
+      ],
+      "Members@odata.count": 1
+    },
+    "/redfish/v1/TaskService/Tasks/1": {
+      "@odata.id": "/redfish/v1/TaskService/Tasks/1",
+      "@odata.type": "#Task.v1_4_3.Task",
+      "Id": "1",
+      "Name": "Storage-Disk Erase",
+      "TaskState": "Completed",
+      "TaskStatus": "OK",
+      "StartTime": "2000-01-01T00:00:00+00:00",
+      "EndTime": "2000-01-01T00:00:09+00:00"
+    }
+  }
+}

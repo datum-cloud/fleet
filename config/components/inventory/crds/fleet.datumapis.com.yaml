@@ -726,6 +726,7 @@ spec:
                                       capacityBytes: {type: integer, minimum: 0}
                                       encryptionStatus: {type: string, maxLength: 63}
                                       inVolume: {type: boolean}
+                                      behindRAIDController: {type: boolean}
                                       absent: {type: boolean}
                             processors:
                               type: object

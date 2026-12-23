@@ -349,6 +349,8 @@ func checkTargetSerial(device *inventory.Device, serial string) *Refusal {
 		return refuse(ReasonTargetDisks, "discovery reports %d drives with serial %s", len(matched), serial)
 	case matched[0].InVolume:
 		return refuse(ReasonTargetDisks, "drive %s backs a RAID volume, so the host does not address it", serial)
+	case matched[0].BehindRAIDController:
+		return refuse(ReasonTargetDisks, "drive %s sits behind a RAID controller, so the host does not address it", serial)
 	}
 	return nil
 }
