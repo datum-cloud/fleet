@@ -7,6 +7,7 @@ for f in "$root"/hack/multiplane/*.sh; do bash -n "$f"; done
 python3 -m py_compile "$root"/hack/multiplane/*.py
 python3 "$root"/hack/multiplane/test-k8s-evidence.py "$root"
 python3 "$root"/hack/multiplane/test-scenarios.py "$root"
+python3 "$root"/hack/multiplane/test-recovery.py "$root"
 python3 "$root"/hack/multiplane/test-redfish.py "$root"
 python3 "$root"/hack/multiplane/test-media.py "$root"
 python3 "$root"/hack/multiplane/test-interrupt.py "$root"
@@ -325,13 +326,24 @@ with tempfile.TemporaryDirectory() as tmp:
           and '--group "$FLEET_MULTIPLANE_GROUP"' in workflow and '[ "$RESULT" = success ]' in workflow)
     # Each group gates exactly its scenarios in both suites; the rest run in every group.
     import re as _re
-    for suite in ('acceptance.sh', 'acceptance-redfish.sh'):
+    release_group = ['reflection-faults', 'release', 'release-status-a', 'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit',
+                     'machine-delete', 'deadline-failed', 'release-b', 'deadline-released', 'release-status-b', 'wrong-location', 'boot-denials']
+    # The Redfish suite checks consumer A's ordinary release wipe as soon as
+    # the release ends, and after the libvirt sequence runs a later cycle of
+    # the server whose stranded release a staff recovery finishes.
+    recovered_group = release_group[:2] + ['release-wiped'] + release_group[2:] + [
+        'recycle-machine', 'reallocate-b', 'install-b', 'release-strand', 'release-recovery-stale', 'release-recovery', 'release-recovered']
+    for suite, want in (('acceptance.sh', release_group), ('acceptance-redfish.sh', recovered_group)):
         text = (root / 'hack/multiplane' / suite).read_text()
         blocks = {g: [l.split()[1] for l in b.strip().splitlines()] for g, b in _re.findall(r'^if runs (\w+); then\n(.*?)^fi$', text, _re.M | _re.S)}
         check(suite + ' flux group', 'flux' not in blocks, str(blocks.get('flux')))
-        check(suite + ' release group', blocks.get('release') == ['reflection-faults', 'release', 'release-status-a', 'reuse', 'reuse-status', 'delivery-faults', 'deadline-admit',
-                                                                  'machine-delete', 'deadline-failed', 'release-b', 'deadline-released', 'release-status-b', 'wrong-location', 'boot-denials'],
-              str(blocks.get('release')))
+        check(suite + ' release group', blocks.get('release') == want, str(blocks.get('release')))
+    redfish_text = (root / 'hack/multiplane/acceptance-redfish.sh').read_text()
+    for name, command in (('release-wiped', 'released'), ('recycle-machine', 'machine'), ('release-strand', 'strand'), ('release-recovery-stale', 'stale'), ('release-recovery', 'recover')):
+        check('recovery phase runs its step: ' + name, _re.search(r'^ ph %s \d+ python3 hack/multiplane/recovery_steps.py %s "\$state"$' % (name, command), redfish_text, _re.M) is not None)
+    for name, command in (('release', 'release'), ('reallocate-b', 'reallocate-b'), ('install-b', 'install-b'), ('release-recovered', 'release-b')):
+        check('host phase runs its command: ' + name, _re.search(r'^ ph %s \d+ "\$host" %s --config "\$state/acceptance.json"$' % (name, command), redfish_text, _re.M) is not None)
+    check('the later cycle runs only after consumer B\'s release and the boot denials', redfish_text.index('step boot-denials') < redfish_text.index('ph recycle-machine'))
     for name in order:
         if name in ('custody-crd-rules', 'commission', 'allocate', 'admit-install', 'install', 'install-repeat', 'release', 'reuse', 'release-b', 'reflection-faults', 'evidence'):
             continue

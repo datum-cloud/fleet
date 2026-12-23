@@ -126,6 +126,19 @@ describe('Server page: header and cards', () => {
     expect(card('operations').getByRole('link', { name: C.operations.all })).toHaveAttribute('href', '/plugins/metal/operations');
   });
 
+  it('shows a qualification as Passed, Failed with why, or Refused, and leaves other kinds as they were', () => {
+    const at = { createdAt: '2026-12-10T10:00:00Z', admittedAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z' };
+    show(HEALTHY, { operations: [
+      { kind: 'DeviceCommissioning', name: 'passed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Passed' } },
+      { kind: 'DeviceCommissioning', name: 'failed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Failed', failedPhase: 'Inspect', mismatches: ['memory 384Gi'] } },
+      { kind: 'DeviceCommissioning', name: 'refused', device: HEALTHY, phase: 'Failed', createdAt: at.createdAt, message: 'no current plan' },
+      { kind: 'DeviceCommissioning', name: 'running', device: HEALTHY, phase: 'Dispatched', createdAt: at.createdAt },
+      { kind: 'DeviceWipe', name: 'wipe', device: HEALTHY, phase: 'Succeeded', ...at },
+    ] });
+    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
+    for (const pattern of [/^QualificationPassed/, /^QualificationFailed.*Failed the hardware inspection: memory 384Gi$/, /^QualificationRefused.*no current plan$/, /^QualifyingDispatched/, /^WipeSucceeded/]) expect(rows.filter(row => pattern.test(row))).toHaveLength(1);
+  });
+
   it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {
     show(NO_SUMMARY);
     expect(badges()).toHaveTextContent(new RegExp(`${HEALTH_WORDS.unknown.staff}$`));
@@ -146,11 +159,11 @@ describe('Server page: header and cards', () => {
 });
 
 describe('Server page: header', () => {
-  it('offers only Power: no sale, edit, refresh or More', () => {
+  it('offers only Power and Qualify: no sale, edit, refresh or More', () => {
     show(HEALTHY);
     const actions = within(screen.getByTestId('fleet-plugin-server-actions'));
-    // The power control is the only thing the action group holds (it renders nothing while power is not offered).
-    for (const button of actions.queryAllByRole('button')) expect(button).toHaveTextContent(/^Power/);
+    // Each control renders nothing while its permission is not granted.
+    for (const button of actions.queryAllByRole('button')) expect(button).toHaveTextContent(/^(Power|Qualify)/);
     const header = within(screen.getByTestId('fleet-plugin-server-header'));
     for (const name of ['Edit record', 'More server actions', 'Put up for sale', 'Take off sale', 'Refresh inventory']) expect(header.queryByRole('button', { name })).toBeNull();
     expect(screen.queryByText(/Managed elsewhere/)).toBeNull();

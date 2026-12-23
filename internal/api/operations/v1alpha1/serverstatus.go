@@ -113,6 +113,10 @@ type ServerStatusStatus struct {
 	// Location and Pool are the sale record's Location and pool label.
 	Location string `json:"location,omitempty"`
 	Pool     string `json:"pool,omitempty"`
+	// BurnInImageDigest is the digest a commissioning plan pins to run the
+	// burn-in image that the server's site serves, as the site reports it.
+	// It is empty when the site serves none or does not say.
+	BurnInImageDigest string `json:"burnInImageDigest,omitempty"`
 	// ComputedAt is when the projector derived this summary. A reader
 	// should treat a summary much older than the projector's pass interval
 	// as Unknown.

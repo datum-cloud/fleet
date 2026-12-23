@@ -13,6 +13,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/milo"
+	"go.datum.net/fleet/internal/sshkeys"
 	services "go.miloapis.com/service-catalog/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authorization "k8s.io/api/authorization/v1"
@@ -134,6 +135,9 @@ func customerChecks(request admission.Request) ([]authorization.ResourceAttribut
 		}
 		if object.Spec.BootstrapConfigRef != nil {
 			return nil, errors.New(custody.CustomerBootstrapUnsupported)
+		}
+		if _, err := sshkeys.UserData(object.Spec.SSHAuthorizedKeys); err != nil {
+			return nil, err
 		}
 		checks = append(checks, attributes("install", "machines", request.Namespace, object.Spec.MachineRef.Name), attributes("use", "machineimages", request.Namespace, object.Spec.ImageRef.Name))
 	default:

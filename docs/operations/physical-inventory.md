@@ -181,7 +181,8 @@ in the provider project. The plugin never writes.
 | `deviceTypeRef` is required and names a `DeviceType` in the same namespace | DeviceClaim | The plan names its model from the hardware catalog. The model's class says what the slot is for; see [Device class and function](#device-class-and-function). |
 | `expectedSerial` is optional | DeviceClaim | It is usually unknown at plan time. |
 | `lifecycle` is required and is `Installation` | DeviceClaim | Every claim describes one installation. |
-| `placement.scope` is required and names exactly its reference: `Facility` takes `facilityRef`; `RackMembership`, `RackUnits` and `NonRackUnitMount` take `rackRef`. Only `RackUnits` takes `position`, `height` and `face`, all three required; only `NonRackUnitMount` takes `mount`, and requires it | DeviceClaim | Partial placement cannot assert rack units. |
+| `placement.scope` is required and names exactly its reference: `Facility` takes `facilityRef`; `RackMembership`, `RackUnits` and `ZeroU` take `rackRef`. Only `RackUnits` takes `position` and `height`, and it requires them and `face`. `ZeroU` may take `face` and `side` (`left` or `right`), and `side` needs `face`. No other scope takes `face` or `side` | DeviceClaim | Partial placement cannot assert rack units, and a side means nothing without the face it is seen from. |
+| `reportedPlacement.side` (`left` or `right`) reports zero-U equipment; it needs `rackRef` and `face` and excludes `position`, `height` and `fullDepth` | Device | A zero-U report names a side strip, not rack units. |
 | `placement` is immutable | DeviceClaim | Moving an installation is a new claim, not an edit. |
 | Interface names are unique; MACs are lowercase and colon-separated, appear at most once per Device, and are either mapped to an interface or listed in `unmappedMACAddresses`, not both | Both | Malformed or ambiguous facts are rejected. |
 | The system UUID is in lowercase canonical form | Device | One spelling per identity. |
@@ -200,7 +201,8 @@ which `config/milo` installs. A create, or an update that changes
 - the DeviceType exists in the claim's namespace and is not being deleted; and
 - for `RackUnits` placement, `height` equals the model's
   `modelShape.heightUnits`, when the model records one. A zero-U model cannot
-  take rack units.
+  take rack units; and
+- for `ZeroU` placement, the model records a height of 0, or no height.
 
 Other claim updates do not reach the webhook, except on a claim stored without
 a `deviceTypeRef`: every update to it does. While the registration service is
@@ -290,8 +292,10 @@ authenticated, complete NIC mapping before any network path depends on it.
    DeviceType if the catalog lacks it, giving the model its class. Then set
    `DeviceClaim.spec.lifecycle: Installation`, `deviceTypeRef` and typed
    placement. Use `Facility` when only the premises are known,
-   `RackMembership` when the rack is known, or explicitly reviewed `RackUnits`
-   with position, height and face. Never guess a rack position. Use a new record
+   `RackMembership` when the rack is known, explicitly reviewed `RackUnits`
+   with position, height and face, or `ZeroU` for equipment such as a
+   vertical PDU that takes no rack units, with its face and side when known.
+   Never guess a rack position or side. Use a new record
    only for a genuinely new installation, not to evade an existing immutable binding.
 4. Register an actual Device against that claim only when its identity is known.
    A manual Device requires a real serial or system UUID. If neither exists or
@@ -362,6 +366,28 @@ half-depth device mounted on one face's rails but pointing into the rack is
 not representable. That mount is rare, and adding a second field for it would
 make every other record ambiguous until both fields were set.
 
+**Zero-U side strips.** Zero-U equipment, such as a vertical PDU, hangs in
+a side channel and takes no rack units. A `ZeroU` claim, or a placement report
+with a `side`, records it. `face` is then the rack face whose side channel
+holds it, and `side` is `left` or `right` as seen from that face, so the rear
+left strip is on the right as seen from the front. This face does not say
+which way the chassis points, so it gives no component a rack face.
+
+The elevation draws zero-U equipment as a thin full-height strip on its side
+of its face. Equipment with no recorded side or face waits in a
+"zero-U, side not recorded" tray under the rack; no side is ever assumed.
+Equipment counts as zero-U in three cases:
+
+- It has a `ZeroU` claim or a reported side, and nothing records a height
+  above zero for it.
+- Its report names the rack, and perhaps a face, with no side or units, and
+  either the Device records a height of 0, or it fills a `ZeroU` claim and
+  nothing records a height above zero.
+- It is placed in a rack with no position or height, and its model and every
+  registered Device record a height of 0.
+
+Anything else with no position is flagged as missing one.
+
 **Depth.** Depth uses the existing optional `modelShape.fullDepth` boolean on
 both Device and DeviceType. It has no default on either kind: unset means
 unknown. A Device value overrides its DeviceType. Readers resolve a Device's
@@ -403,7 +429,8 @@ needs the template's `face`, is catalog data only, and has no Device override.
 See [faceplate layout](../development/hardware-catalog.md#faceplate-layout-implemented).
 
 **Conflicts.** Two placements whose units overlap on the same rack face are
-shown as "records disagree". Two half-depth devices on opposite faces of the
+shown as "records disagree", and so are two zero-U placements on the same
+side strip. Two half-depth devices on opposite faces of the
 same units do not disagree. Admission never blocks an overlap, because
 placement is reported and not verified. A Cable whose two ends land on
 opposite rack faces gets a soft "Check" note in the connection view, never an
@@ -499,6 +526,12 @@ whose effective function is network, power or passive; an unset one is still
 offered. The registration service does not read either field yet: a capacity
 still needs the identity and BMC checks in
 [capacity registration](../development/inventory-capacity-registration.md).
+
+`DeviceType.spec.hardware` is separate from the class: an optional summary
+staff declare (a family name, CPU sockets, GPU count and model) so a model
+reads as a kind of hardware before discovery runs. It is for display only.
+Allocation, matching and registration never read it; see the
+[hardware catalog](../development/hardware-catalog.md#implemented-contracts).
 
 ## Replacing hardware
 

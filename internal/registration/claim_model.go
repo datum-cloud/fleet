@@ -19,7 +19,8 @@ const ClaimModelPath = "/validate-deviceclaim-model"
 // checkClaimModel admits a DeviceClaim create, or an update that changes its
 // DeviceType, only when the DeviceType exists in the claim's namespace, is
 // not being deleted, and fits the claim's placement: a RackUnits placement
-// spans the model's recorded height. An update that keeps the reference,
+// spans the model's recorded height, and a ZeroU placement names a model
+// that records no height above zero. An update that keeps the reference,
 // including one to a stored claim that has none, is admitted. For a claim
 // that names a model, the packaged webhook routes no other update, so an
 // outage never blocks an edit that keeps it, such as a finalizer removal. A

@@ -1,0 +1,24 @@
+# Opt-in: no root includes this component. Bind the Role
+# fleet.datumapis.com-commissioning-plan-guard to the registration service's
+# project identity on every provider project before registering it, or every
+# plan create and delete is refused. See
+# docs/development/inventory-capacity-registration.md#commissioning-plans.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: fleet-commissioning-plan
+webhooks:
+  - name: plans.commissioning.fleet.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 10
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-commissioning-plan
+    rules:
+      - apiGroups: [fleet.datumapis.com]
+        apiVersions: ['*']
+        operations: [CREATE, DELETE]
+        resources: [devicecommissioningplans]
+        scope: Namespaced

@@ -1,0 +1,15 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-commissioning-plan-guard
+  annotations:
+    kubernetes.io/display-name: Fleet Commissioning Plan Guard
+    kubernetes.io/description: Everything the commissioning plan guard reads to tell whether a plan create or delete takes a qualified server off sale. It is read access to every Device, plan, commissioning and MachineAllocation in the project, so bind it only to fleet-registration's project identity, on every provider project, before registering the guard's webhook.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    - fleet.datumapis.com/devices.list
+    - fleet.datumapis.com/devicecommissioningplans.list
+    - fleet.datumapis.com/devicecommissionings.list
+    - metal.datumapis.com/machineallocations.list
+    - core.miloapis.com/namespaces.get

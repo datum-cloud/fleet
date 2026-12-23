@@ -1,17 +1,13 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router';
-import type { Device } from '../../../shared/fleet-api';
 import type { Inventory } from '../inventory';
-import type { EquipmentPlacement } from '../lib/device-placement';
+import { placementDevice, type EquipmentPlacement } from '../lib/device-placement';
 import { countsWords, deviceDrawingModel, portProblemCounts } from './faceplate-drawing';
 import type { SlotMark } from './inventory-location';
 import { HEALTH_WORDS, RACK_WORDS } from '../../../shared/wording';
 
-/** The one Device a slot draws: the reported Device, or a claim's only registration. */
-function slotDevice(slot: EquipmentPlacement): Device | undefined {
-  if (slot.kind === 'Device') return slot.record as Device;
-  return slot.devices.length === 1 ? slot.devices[0] : undefined;
-}
+/** The one Device a slot draws, as the elevation names it. */
+const slotDevice = placementDevice;
 
 /**
  * What the elevation draws inside a recorded unit span: the device's name
@@ -29,7 +25,8 @@ export function RackSlotDevice({ slot, name, label, side, overlap, far, to, sele
   name: string;
   /** Name, range, height, basis and depth: the tooltip and accessible name. */
   label: string;
-  side: 'front' | 'rear';
+  /** The face drawn; unset in the zero-U tray, where no face is recorded. */
+  side?: 'front' | 'rear';
   overlap: boolean;
   /** Drawn on the face opposite the mounted face: the chassis rear. */
   far: boolean;
@@ -47,7 +44,7 @@ export function RackSlotDevice({ slot, name, label, side, overlap, far, to, sele
   const countsText = counts ? countsWords(counts) : '';
   const health = mark && HEALTH_WORDS[mark.health].staff;
   const markWords = mark && RACK_WORDS.mark(mark.stage ?? RACK_WORDS.servers.noStage, !!mark.fromRecords, health!);
-  const accessible = [`Review ${label}, ${side}`, planned ? RACK_WORDS.planned : undefined, markWords, countsText].filter(Boolean).join(', ');
+  const accessible = [`Review ${label}${side ? `, ${side}` : ''}`, planned ? RACK_WORDS.planned : undefined, markWords, countsText].filter(Boolean).join(', ');
   const attention = overlap || (counts?.conflict ?? 0) > 0 ? 'conflict' : (counts?.unavailable ?? 0) > 0 ? 'unavailable' : undefined;
   const title = [label, planned ? RACK_WORDS.planned : undefined, markWords, countsText].filter(Boolean).join(' · ');
   return <Link title={title} to={to} aria-label={accessible} aria-current={selected ? 'true' : undefined} data-slot-key={slot.key} data-attention={attention}>

@@ -339,9 +339,14 @@ update). A retry finds the same allocation by its name.
     on with its gates. After the allocation is `Released` or deleted, the
     release reads custody once more, and undoes a claim that landed in between.
 
-  An undo returns the Device to `None`, and only while the fence shows that no
-  operation was admitted since the Device was free, so no wipe is skipped.
-  Otherwise the Device stays held and the manager reports an error. The undo
+  An undo returns the Device to `None`, and only while custody shows that no
+  operation was admitted since the Device was free, so no wipe is skipped: the
+  claim records custody's fence on the holder as `claimFence`, and the undo
+  needs the fence unchanged and no operation running. Otherwise the Device
+  stays held, the manager reports an error, and staff
+  [recover it](#staff-recovery-of-a-stranded-server). The undo reads the
+  allocation itself after custody, and changes nothing while the allocation
+  still holds the Device, so it is safe to retry at any time. The undo
   keeps the [mark of a used server](#a-used-server-is-remembered), so a server
   nobody used then counts as used, and under unverified handoff needs a verified
   wipe.
@@ -354,15 +359,20 @@ update). A retry finds the same allocation by its name.
   then fails to write, reads again, and leaves the server to the new allocation.
   The label stays on a free server, where nothing reads it.
 
-  Three rare orders still leave the Device held, and never free it by mistake.
-  A manager claims after the release ended, then stops or loses the API server
-  before it reads the allocation again. A claim whose answer was lost is stored
-  only after the undo looked. Or the release's last read before it ends saw
-  another holder, which left before a late claim landed, and the claiming
-  manager did not undo that claim itself.
+  Three rarer orders used to leave the Device held: a manager claims after the
+  release ended, then stops or loses the API server before it reads the
+  allocation again; a claim whose answer was lost is stored only after the
+  undo looked; or the release's last read before it ends saw another holder,
+  which left before a late claim landed. The reclaimer now retries the undo
+  from watches: an allocation that becomes `Released` or is deleted, and a
+  custody change that names an allocation, wake it, and it finds the custody
+  that holds the allocation through a field index. There is no timer.
+  A claim made before `claimFence` existed records none, so it is never undone
+  by itself and needs a recovery.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
-  `Pending` with reason `CustodyLost`, and an operator resolves it.
+  `Pending` with reason `CustodyLost`. Once its release is asked for, or its
+  project departed, staff [recover it](#staff-recovery-of-a-stranded-server).
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
   Installation UID, which its `fleet.datumapis.com/installation-uid` label
   records. Its predecessor must be the Machine's current installation, and no
@@ -374,7 +384,9 @@ update). A retry finds the same allocation by its name.
   result is unknown. One created before the annotation existed is refused
   unless the other finished more than the clock-skew margin before it was
   created.
-  Bootstrap data goes through the [sealed store](machine-images.md).
+  Bootstrap data from a Secret goes through the
+  [sealed store](machine-images.md). [Public user-data](#public-user-data)
+  does not.
 - **Release.** The allocation's holder moves to `Release` with all six gates
   open. Then:
   - Access closes at once.
@@ -541,7 +553,8 @@ simulator site. Only synthetic staging runs the reclaimer.
   the Machine and is terminal, so the Machine is never bound again, even if
   the server is reserved for its project again, and the reason stays: the
   handler reads it from the allocation before it checks any grant. Deleting
-  the Machine then completes at once.
+  the Machine then completes at once. Its Installations that never ran fail as
+  [`ServerTakenBack`](README.md#a-server-taken-back).
 
 ### Adopted capacity
 
@@ -576,8 +589,9 @@ Machine, and Fleet still starts nothing on it by itself.
   keeps every other check a candidate passes: an `Active`, identified
   Device of the registered incarnation, custody with no holder and no
   active operation, no allocation still naming the Device, no shared
-  identity, every site serving it reporting that it runs release wipes, and
-  the declared hardware matching the Machine's profile. The
+  identity, every site serving it reporting that its release wipe erases
+  the drives the release would plan, and the declared hardware matching the
+  Machine's profile. The
   normal search never offers adopted capacity, ordinary Machines of the
   project included, and another project's Machine never binds it. The
   quota claim is taken as for any Machine.
@@ -1172,7 +1186,8 @@ shape checks and before the delivery and network checks, the coordinator:
 An installation refused after step 4 still shows `status.resolvedBootstrap`,
 stamped with the refusal time. One refused earlier shows none, and one that
 names no Secret is not affected by any of this: no Secret read, no key use,
-no sealed store call, no snapshot field and no status field.
+no sealed store call and no status field. Its snapshot gets no field either,
+unless it sets [public user-data](#public-user-data).
 
 - **Proof.** A success needs `installerVerifiedBootstrap` equal to the digest
   in custody's snapshot. A result of any phase may carry no digest, or one
@@ -1189,6 +1204,76 @@ no sealed store call, no snapshot field and no status field.
   and never the key. Replacing the key takes a restart.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
   and `sealedpayloads.create`, and no other verb on Secrets.
+
+### Public user-data
+
+A customer's HTTPS `DeviceInstallation` may carry cloud-init text in
+`spec.publicUserData`, 1 to 8192 characters. Admission does not look at what the
+text says: any cloud-config passes, `runcmd` included. No Secret or sealed
+payload is involved, and anyone who can read the installation can read the text,
+so it must hold no secret. How it reaches the disk is in the
+[install contract](https-install-contract.md#public-user-data). The manager sets
+it from an Installation's [SSH public keys](machine-images.md#ssh-public-keys),
+after it has made the site check below itself, so a refusal normally leaves no
+operation. Admission refuses:
+
+| Condition | Reason |
+| --- | --- |
+| It is set beside `spec.bootstrap` or `spec.bootstrapSecretRef` | `ServiceInstallInputs` |
+| It is set on a staff installation, or without `spec.httpsInstall` | `BootstrapUnsupported` |
+| A site serving the Device does not report `publicUserData: true` | `BootstrapUnsupported` |
+| Any installation's spec is over 16 KiB as JSON | `ServiceInstallInputs` |
+
+- **The site's report.** A site that would ignore the field would install
+  without the data and say nothing. So each site reports whether it carries it,
+  beside `releaseWipe`, and a site that does not say does not carry it. Where
+  no site reports at all, as when the site runs in the manager's process, the
+  answer is no. The simulator and VM sites report no. While the site cannot be
+  asked, the installation waits as `Pending`.
+- **The snapshot's digest.** Admission records the text's digest in custody's
+  snapshot as `bootstrapDigest`, the field a bootstrap Secret's digest uses.
+  It also records `bootstrapDigestKey` as `00000000`, which means that no key
+  made the digest. The fields that name a Secret stay unset, no payload is
+  expected, and `status.resolvedBootstrap` stays empty, because no Secret was
+  read.
+- **An older site refuses the job.** A site build that predates the field
+  ignores the text. But it refuses every allocation installation whose snapshot
+  has `bootstrapDigest`. It does so before it reads a BMC credential or touches
+  the server, so the disk is not erased. The installation ends `Failed` with
+  `BootstrapUnsupported`. This covers an installation the site has not started.
+  If the site is rolled back while one runs, the outcome is unknown and the disk
+  may already be written.
+- **A current site checks the digest.** It takes the text only when the
+  snapshot has exactly this record: the text's digest, the key `00000000` and
+  no Secret. Any other record, no record, or a record without the text is
+  `BootstrapUnsupported`, also before it touches the server.
+- **The courier asks again.** It hands the installation to no site that
+  reports no when it delivers. The installation then stays admitted and
+  undelivered until the site reports yes or the deadline passes. This does not
+  catch a site rolled back to an older build, which can leave an earlier `true`
+  in its report. The snapshot's digest does.
+- **The size limit.** A site takes at most 16 KiB of inputs
+  (`custody.MaxAssignmentInputs`). JSON writes some characters, such as `<`, as
+  six bytes and a line break as two, so 8192 characters can come to 48 KiB.
+  Without this check the server would be held for the hour until the deadline.
+- **Proof.** Evidence of any phase may carry the text's digest or none. A
+  success needs the digest.
+- **SSH from the internet is not checked here.** Only the manager asks for it,
+  before it creates the operation. The site reports `internetSSH` beside
+  `publicUserData`, from a
+  [setting](../operations/site-execution.md#ssh-from-the-internet).
+- **Rollout.** Update the CRD first, then the sites and the manager. This field
+  needs no order between those two: a site that does not report it does not carry
+  it, and an older manager ignores the report. See
+  [the whole order](machine-images.md#rollout-order). An API server with the
+  older CRD drops the field. A site can be rolled back: it
+  refuses these installations, as above, even while its report still says
+  `true`. Before rolling the manager back, let every installation with public
+  user-data end, including one that is still `Pending`: an older manager could
+  admit that one and install without the data. An older manager also expects
+  no verified digest and can record a success as `Failed` with
+  `InvalidEvidence`. It can still expire or stop the installation. Meanwhile it
+  shows a `status.resolvedBootstrap` that names no Secret.
 
 ### Admission
 
@@ -1293,7 +1378,7 @@ no sealed store call, no snapshot field and no status field.
 | Kind | Deadline |
 | --- | --- |
 | `DeviceInstallation` | 40 minutes, the Redfish executor's install bound |
-| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held |
+| `DeviceWipe` | The time its plan allows for the drives, one after the other: each drive's capacity times the cleaning policy's `timePerTiB`. Booting the server before them and shutting it down after them get 40 minutes more. 16 TiB at 6 hours per TiB is 96 hours and 40 minutes. A plan that comes to more than 7 days in all is refused with `WipeTooLong`, and the server stays held. A hardware site's installer erases the drives at once, so this is more than the drives need together; it is kept as the sum so that every drive still gets its own planned time |
 | `DevicePowerOperation` | 8 minutes: two minutes for delivery and the site's checks, four BMC requests of at most 30 seconds, the three-minute observation of the outcome, and a minute of margin. A graceful restart gets 15 minutes, because the site observes it for ten |
 | `DeviceManagementSession` | Its `ttl`, at most one hour. A stop keeps the deadline. |
 
@@ -1353,7 +1438,9 @@ remains.
 
 - The **device operations viewer** reads custody and operations, but not
   MachineAllocations, so it does not see which customer holds a server.
-- Bootstrap data lives in the [sealed store](machine-images.md). Only the
+- Bootstrap data from a Secret lives in the [sealed store](machine-images.md).
+  [Public user-data](#public-user-data) does not: anyone who can read the
+  installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
   a staff installation's bootstrap Secret. A test walks every role the
@@ -1481,10 +1568,13 @@ lab's targets each have one emulated NVMe drive.
   `Failed` with that reason. The `Cleaning` gate stays open, so the server is
   not reused. Staff replace or remove the drive, and release continues when
   discovery reports a drive the plan covers.
-- **Sites.** Every site cleans only by overwriting each planned drive and
-  reading it back, and refuses any other plan before sending anything. A
-  hardware site matches each planned drive on the server by its serial number
-  and size; see [the release wipe worker](#the-release-wipe-worker). VM and
+- **Sites.** The simulator, VM and virtual media sites clean only by
+  overwriting each planned drive and reading it back, and refuse any other
+  plan before sending anything. A hardware site also runs an NVMe block
+  erase, read back in full or, when the drive's rule names `Canary`
+  verification, checked by Canary samples. It matches each planned drive on
+  the server by its serial number and size; see
+  [the release wipe worker](#the-release-wipe-worker). VM and
   virtual media sites match planned drives to their enrolled disks by name,
   and fixture drives' serial numbers sort in enrollment order so the names
   agree.
@@ -1494,16 +1584,24 @@ lab's targets each have one emulated NVMe drive.
   release starts the next step. The clean handoff makes the same check. A
   list of names only repeats the plan, so a physical server needs more: its
   evidence lists each planned drive in `drives` by name, serial number and
-  size, the method that erased it, and as many bytes erased and read back as
-  the drive holds. The method is `Overwrite` or `BlockErase`, one the drive's
-  plan lists, with `Full` verification. The coordinator refuses a success
-  whose `drives` do not match the plan exactly.
+  size, the method that erased it, the verification, and as many bytes erased
+  as the drive holds. The method is `Overwrite` or `BlockErase`, one the
+  drive's plan lists, and the verification is the one the drive's rule
+  names. For `Full` verification the evidence shows as many bytes read back
+  as the drive holds. `Canary` verification counts only for `BlockErase`: the
+  evidence names the rule's `samples` and shows as many bytes read back as
+  those samples hold, which is `samples - 1` ranges of 1 MiB and the drive's
+  last range. Full evidence for a drive planned with `Canary`, Canary evidence
+  for a drive planned with `Full`, a Canary `Overwrite`, and other samples
+  than planned are all refused. The coordinator refuses a success whose
+  `drives` do not match the plan exactly.
   The release reads the evidence of a physical server's wipe again and keeps
   the server held without it, and so do the bind and the check before an
   installation.
 
-Not implemented yet: drive inventory from commissioning, and the in-band
-methods other than overwrite and block erase, and their evidence.
+Not implemented yet: drive inventory from commissioning, the in-band methods
+other than overwrite and block erase, their evidence, and Canary verification
+of any method but a block erase.
 
 ### Cutover decisions
 
@@ -1538,6 +1636,40 @@ person.
   address and boot NIC claims until a later operation on the Device
   succeeds, which proves every earlier DHCP reservation withdrawn.
   `TestAnUnconfirmedWithdrawalKeepsItsBootClaims` covers it.
+- **Staff recovery of a stranded server.** <a id="staff-recovery-of-a-stranded-server"></a>
+  A `DeviceReleaseRecovery` is a staff request, like an `AssetNote` is a
+  record: custody never admits it as an operation, and the release controller
+  is the only writer of its status. Its spec names the Device, its system
+  UUID, the allocation, and custody's holder and fence as the staff member
+  read them; the `device-uid` label pins the Device's incarnation and the
+  optional `allocation-uid` label the allocation's. No spec names an object
+  UID. The release controller decides it from live reads, and refuses a
+  server a customer's live Machine uses, one whose release goes on, and one
+  only a replaced drive or a Device recorded again can free. For a server
+  whose custody was lost it reads the Machine live from the consumer's
+  project, through the project incarnation the allocation records: the
+  allocation's `CustodyLost` condition says only that a release ran once. The
+  release was asked for when the Machine is being deleted or is gone, or the
+  reservation was released under the `Reclaim` policy; otherwise only a
+  departed project is recovered, and a Machine it cannot read keeps the
+  recovery waiting. It writes its
+  acceptance, with the input digest, the fence, the states it found and the
+  cleaning policy, drives and boot interface it will wipe with, before any
+  effect. One coordinator write then makes custody a release of the
+  allocation that names the recovery in `holder.recovery`. While a recovery
+  holds a Device, only the recovery's own proven wipe closes its Cleaning
+  gate: `CloseGate` refuses that gate. A wipe that names a recovery in
+  `spec.recovery` is admitted only when custody names that recovery, its name
+  is `<recovery>-wipe-<step>`, and its plan is the one the acceptance and
+  current discovery give. The recovery makes up to three wipes of its own,
+  then lets the allocation's release finish. A recovery that failed keeps the
+  Device held; a later one takes it over. The Machine's Installations that never
+  ran fail as [`ServerTakenBack`](README.md#a-server-taken-back). See
+  [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
+  A server bound allocation-only is not covered: no wipe can clean it.
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
+  `go test ./internal/staging -run TestARecoveryReadsTheMachineLive` cover
+  it.
 - **Lost custody stays held.** An allocation that never held its Device is
   deleted and the allocator selects again, because it exposed nothing. When a
   Device's custody record is missing, the coordinator creates it again. If an
@@ -1602,7 +1734,7 @@ these seams. Each is decided here.
 | 2 | Pending replacement is scoped to the kind and the authority | A newer pending operation replaces only an older one of the same kind under the same authority. A power request never cancels a pending installation. | Implemented and inert |
 | 3 | Kinds add bounded snapshot fields | `SnapshotExtra` adds up to 16 camelCase fields of at most 256 bytes each. The snapshot goes to the operation, the active operation and the site. | Implemented and inert |
 | 5 | Kinds register their refusal reasons | Each reason is declared with where it is raised. The registry refuses a malformed name, a shared name, a duplicate, or a missing source. A coordinator refusal, or a site result, with an undeclared reason is recorded as `UndeclaredReason`.  The site framework's own reasons are shared, and the Redfish workers' reasons are declared on their kinds. | Implemented and inert |
-| 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse 14 forbidden writes, eleven of them to the commissioning kinds, and removes them. | Implemented and verified in the local end-to-end runs |
+| 7 | End-to-end proof that Milo enforces the CRD rules | The `custody-crd-rules` phase of both local end-to-end runs installs only these CRDs into the provider project, requires the project API to refuse 16 forbidden writes, eleven of them to the commissioning kinds and two to `DeviceReleaseRecovery`, and removes them. | Implemented and verified in the local end-to-end runs; the two `DeviceReleaseRecovery` writes have not run end to end yet |
 | 8 | Journal steps carry a kind's payload | A step records a payload of at most 1 KiB, such as the send time or the power state before, journaled before it is sent. A later observation reads it back. | Implemented and inert |
 | 9 | Delivery carries the admission time, and the site records that it began | The site writes a begun record to the assignment's handoff status before a kind runs. A worker with no journal and no record runs before the deadline and ends `Stale` after it, with nothing sent. A kind that must not run twice implements `Recoverer`: found with a record and no journal, or with a journal after the deadline, it is handed to `Recover`, which undoes what an earlier process left and always reports the outcome unknown. See [the begun record](#the-begun-record). The start-by window this replaced is removed. | Implemented and verified |
 | 10 | The TLS and identity check is separate from install capabilities | The framework verifies the pin and the System only, through the Redfish client's identity walk. Each kind checks the capabilities it uses, such as the Pxe and Hdd boot targets, and drives the System through a connection bound to it. | Implemented and inert |
@@ -1645,6 +1777,35 @@ which a test pins, because the coordinator lists every registered kind.
   selects, and revoking it restores the old plan. `supersedes` names plans,
   so a plan re-created under a superseded name stays superseded. That fails
   closed: the supersession still covers the name.
+- **Plan guard.** `fleet-registration` refuses a plan create or delete that
+  would take a qualified server off sale, and names every such server. It is
+  opt-in: see [what the guard needs](inventory-capacity-registration.md#commissioning-plans).
+  A server counts as qualified when the projector would call it `Prepared`
+  before the write, unless discovery found another identity than the Device
+  records, or current discovery shows another BMC key than commissioning
+  recorded. A server a customer holds counts, and so
+  does one whose discovery is only old. A Device that is `Retired`, is being
+  deleted or has no hardware ID does not.
+  - *Going ahead.* To create the plan on purpose, set
+    `fleet.datumapis.com/takes-off-sale` on it to the names of all the
+    servers in the refusal, comma-separated. `commissioning-request
+    burnin-plan --take-off-sale` writes it. Extra names are allowed. A delete
+    has no override: first create a plan that supersedes the old one and every
+    plan that one supersedes, directly or through another, then delete the old
+    one. Where the delete would bring back a plan the old one
+    supersedes beside a newer plan, delete that older plan first. State that cannot be read refuses the write, with or
+    without the annotation. A create under a stored plan's name is left to
+    the API server, which answers `AlreadyExists`.
+  - *Not guarded.* The standalone and multi-plane setups do not run
+    `fleet-registration`, so nothing guards plans there. Nor does the guard
+    see a Device's labels or identity change, or a commissioning fail. A plan
+    update needs no guard, since the spec is immutable. The contents of a
+    namespace that is being deleted are deleted freely.
+  - *Races left.* The guard checks, and then the API server stores. A
+    commissioning that passes, or a Device that is relabelled, in between is
+    not seen. Two plans written at once do not see each other. In each case a
+    server can go off sale without a refusal. It is then not `Prepared`, so
+    it is not sold; qualify it again.
 - **Admission.** One staff row, from `None`. The kind refuses a Device that is not `Active`, one
   without a `primary` interface MAC (`BootInterfaceUnknown`), a plan that is
   missing, re-created or not qualified (`PlanNotQualified`), a copied
@@ -1722,7 +1883,9 @@ one disk and a firmware inventory. No production site registers it yet.
 - **Disks.** Drives come from `Storage`, or from `SimpleStorage` when
   `Storage` yields no disk, as on a BMC that links an empty `Storage`
   collection. A drive may sit under the System or under a Chassis, and a
-  drive linked twice counts once.
+  drive linked twice counts once. A Storage drive under a Chassis counts
+  only when its Storage names that Chassis as an enclosure that links back
+  to the System.
 - **Memory.** An `Absent` or `Disabled` module does not count.
 - **Burn-in.** The site serves one burn-in image, and a plan that names
   another digest is refused before anything is sent. The worker powers the
@@ -1793,10 +1956,16 @@ inputs, and nothing else writes them.
     has not reported does not wipe. The allocator skips such a server and says
     why; a Machine waiting for an adopted one waits with that reason. A server
     already bound keeps its Machine. A site that cannot be asked leaves
-    `Available` `Unknown` with `ReleaseWipeUnknown`. The site answers for
-    itself, not for each server: a server whose drives its worker refuses, such
-    as one with a drive that is not NVMe, is still given out, and its release
-    then holds it.
+    `Available` `Unknown` with `ReleaseWipeUnknown`.
+  - `DrivesNotErasable`: a site serving the server wipes released servers,
+    but would refuse this server's drives. The projector plans the drives as
+    a bind now would, under the capacity's cleaning policy and what discovery
+    reports, and checks them against what each serving site reports it
+    erases. The message names the first drive the site would refuse and why,
+    such as a drive that is not NVMe. The allocator makes the same check
+    before it binds, skips the server and says why; a Machine waiting for an
+    adopted one waits with that reason. A server whose policy does not
+    resolve or cover its drives reads the cleaning reason instead.
 - **Grants.** Every identity that evaluates capacity, the Metal provider and
   the projector, lists Devices across the provider project, because a
   duplicate in any namespace withdraws an offer.
@@ -2345,7 +2514,7 @@ has no worker for it.
 | Rows | Staff, with `serviceRequest`, from holder `None`, under a generated name. |
 | Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. Only installations that ran count: admitted, and ended `Succeeded` or `Failed`. The newest is the latest to finish, then the latest created, then the last by name. When that install, or the newest succeeded one the check falls back to, names its disk another way than one drive serial, such as a path, a drive ID or several disks, the disk holding the installed OS is unknown, and `DiskWipeTargetMismatch` refuses the wipe. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
 | No install on record | When the Device has no install on record, the requester alone chooses the disks and the install target: nothing checks which drive the server booted from, because a new server's old OS is what the wipe exists to clear. The evidence's `bootEntry` shows when the disk the firmware booted from was wiped. |
-| Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. Discovery reads a System's Chassis drives only when its Storage lists none, so a BMC whose Storage lists some drives while others appear only under a Chassis leaves those others out of the record, and the install and the wipe both refuse them. Fleet keeps that rule: reading both would change the drive manifest existing allocations pinned and the disk count commissioning checks, and a drive a BMC lists in both places would become two drives with one serial, which both checks refuse. |
+| Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. Discovery reads a Chassis's own Drives collection only when the System's Storage lists none, so a BMC whose Storage lists some drives while others appear only under a Chassis leaves those others out of the record, and the install and the wipe both refuse them. A drive that a Storage links under a Chassis it names as its enclosure, as on Supermicro BMCs, is a Storage drive and is recorded with the rest. Fleet keeps that rule: reading both would change the drive manifest existing allocations pinned and the disk count commissioning checks, and a drive a BMC lists in both places would become two drives with one serial, which both checks refuse. |
 | Snapshot | `serialNumber`, `systemID`, the requester's username and UID, and the evidence fields this coordinator reads: `wipeEvidenceBootRoot`, `wipeEvidenceBootEntry` and `wipeEvidenceDropped`. The worker takes who ordered the wipe from here, never from the site. |
 | Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, how many kinds each of those lists left out, the `bootEntry` of at most one disk, and the power at the end. `bootEntry` is four uppercase hex digits, the `Boot####` the firmware's first disk boot entry used when it started from that disk. Custody accepts evidence without it. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
 | Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
@@ -2553,22 +2722,60 @@ A hardware site registers `HTTPSDeviceWipe` for `DeviceWipe`. It erases
 nothing until the site's `FLEET_DEVICE_WIPE` setting is `Enabled`; see
 [release wipes](../operations/site-execution.md#release-wipes). Off, it refuses
 each wipe with `UnsupportedKind`, as a site with no worker does.
-The site reports whether it runs release wipes with each Device's report, and
-in the site API: only with a worker that is on and has HTTPS boot settings it
-can use. The manager gives out no server whose release would wipe it unless
-every site serving it reports that it does; see `NoReleaseWipe` under
-[capacity status](#capacity-status).
+The site reports what its release wipe erases with each Device's report, and
+in the site API: the drive protocols, the cleaning methods it runs with a
+`Full` read-back, the methods it runs with a `Canary` check
+(`canaryMethods`), the most drives one wipe takes, and whether it hands the
+drives to the HTTPS installer. It reports this only with a worker that is on
+and has HTTPS boot settings it can use; otherwise it reports nothing, which
+erases nothing. A hardware site reports NVMe, `Overwrite` and `BlockErase`
+with a full read-back, `BlockErase` alone with a Canary check, 16 drives, and
+the installer. The simulator, local VM and virtual media sites report every
+protocol, `Overwrite` and 16 drives, no Canary method and no installer. A
+site from before Canary checks reports no `canaryMethods`, so a drive whose
+rule names `Canary` verification is not erasable there: the bind refuses the
+server with `DrivesNotErasable`, and no Canary plan is ever sent to it.
+
+**The bind and the wipe make one check.** One function decides whether a
+wipe with a reported capability erases a set of planned drives. The manager's
+bind runs it on the drives a release would plan, against each serving site's
+report, counting only the methods whose evidence this manager takes. Each
+site worker runs it on the admitted plan before anything is sent. It refuses
+a plan with no drive or more than the site takes, a drive of a protocol the
+site does not erase, a drive with no planned method the site runs with the
+check its rule names (a `Full` read-back, or a `Canary` check for which only
+`BlockErase` counts), a Canary check of fewer than 16 or more than 1024
+samples or of a drive with fewer 1 MiB ranges than samples, a drive with no
+serial number or no size, and two drives that share a serial number. Only for a site that hands its drives to the
+installer does it also refuse a serial number the installer cannot name, such
+as one with a space or over 56 characters. So the manager gives out no server
+the site would refuse at release; see `NoReleaseWipe` and `DrivesNotErasable`
+under [capacity status](#capacity-status). The check sees only the drives and
+the site's report at the bind. A drive discovered after the bind, or firmware
+that changes the methods a drive offers, can still make the release refuse
+its wipe. Such a server strands, and once the drive or the policy is fixed, a
+[staff recovery](#staff-recovery-of-a-stranded-server) wipes and releases it.
+The bind does not check the boot NIC MAC and system UUID that the wipe's
+admission snapshot needs: admission copies them from discovery when the
+release admits the wipe, after the bind, and a server without them is refused
+before any drive is written.
 
 The worker boots the installer once in an
 [erase window](https-install-contract.md#erase-windows), with the steps it
 shares with the install worker under `devicewipe-` names. It refuses a plan
-before it sends anything when a drive has no serial number or size, shares its
-serial number with another, or is not NVMe. Each drive is erased by the first
-method its plan lists, in the rule's order, that the worker runs: `BlockErase`
-or `Overwrite`, both with a `Full` read back. It counts `BlockErase` only
-when the coordinator that admitted the wipe takes its evidence, and refuses a
-drive whose plan lists neither. The window serves only the boot MAC the
-snapshot records.
+before it sends anything when the shared check refuses it. Each drive is
+erased by the first method its plan lists, in the rule's order, that the
+worker runs with the check the drive's rule names: `BlockErase` or
+`Overwrite` with a `Full` read back, or `BlockErase` with a `Canary` check.
+It counts `BlockErase` only when the coordinator that admitted the wipe takes
+its evidence (`wipeEvidenceBlockErase: accepted` in the admitted snapshot),
+and a Canary check only when it takes Canary evidence too
+(`wipeEvidenceCanary: accepted`). It refuses a drive whose plan lists no
+method it may run. The erase config names each disk's method, and for a
+Canary disk `"verify": "Canary"` and its `samples`. Before it authorizes the
+erase, and on each read after, it requires the installer to report each
+disk's check and samples exactly as planned. The window serves only the boot
+MAC the snapshot records.
 
 **The installer writes nothing until it is let.** It finds each planned disk
 by serial number, refuses a server with a missing, extra, duplicated or
@@ -2581,8 +2788,9 @@ or any attached namespace other than the planned one, and a drive whose answer
 it cannot read. A drive without namespace management has only the namespaces
 it shipped with, and is refused only for a second one. A namespace that
 native NVMe multipath reaches through several controllers is checked through
-each of them. It asks again each time it checks the disks, before each disk
-is erased. The worker then checks,
+each of them. It asks again each time it checks the disks: once more after
+the site authorizes the erase, before any disk is written, and once after
+every disk's erase ended. The worker then checks,
 in this order, that:
 
 - the operation's fence is still the Device's highest, and it clears its own
@@ -2598,24 +2806,67 @@ Only then does it authorize the erase. The authorization names the operation,
 the fence, the boot secret's digest and the run, and the endpoint takes it for
 no other. A report from another run, or from an earlier window, is refused.
 
-**The erase.** The installer overwrites one disk at a time with random data,
-flushes it, reads all of it back and compares. A disk whose plan names a
-block erase is not written by the installer. Before it posts `ready`, the
-installer requires that the drive's controller supports a Sanitize block
-erase and that the namespace says its erased blocks read as zeros or as
-`0xFF`. When the disk's turn comes, it waits out any sanitize the drive still
-runs, starts its own block erase, polls the drive's sanitize status, and then
-reads every byte back as the erased value. A block erase that fails leaves the
-drive refusing reads and writes until another sanitize succeeds. A sanitize carries on through a power loss,
-so a later try waits for it before it starts another. It checks the server's whole
-disk set again before each disk. Any difference or mismatch ends the erase.
-It posts its progress every minute, and starts no write later than five minutes
-after the last post the endpoint took. Data it wrote before that may still go
-from the server's memory to the drive, because it flushes a disk only once it
-wrote all of it. After the five minutes it pauses, and after 30 minutes without
-an accepted post it gives up. It also gives up 10 minutes before the operation's
-deadline, however long the server took to boot: the endpoint tells it the time
-left when it serves the config.
+**The erase.** Once authorized, the installer checks the server's whole disk
+set again and then erases every planned disk at once, one goroutine for each,
+overwrites and block erases alike. The first disk whose erase fails stops the
+others, and its code is the erase's; the others' progress stays as far as it
+came, and the erase is not complete. Once every disk's erase ended, the
+installer checks the disk set a last time, and a change fails the erase with
+`wipe-disk-changed` or the code of what changed, even though every disk was
+erased. The disks share one record of progress and one lease, so progress
+posts never overlap and each disk goes on only within the lease of the last
+post the endpoint took.
+
+An overwrite writes random data over the disk, flushes it, reads all of it
+back and compares. A disk whose plan names a block erase is written by the
+installer only for its Canary markers. Before it posts `ready`, the installer
+requires that the drive's controller supports a Sanitize block erase and that
+the namespace says its erased blocks read as zeros or as `0xFF`, and it
+checks that again once authorized. The block erase opens the disk
+exclusively before it sends the drive anything, waits out any sanitize the
+drive still runs, starts its own block erase, polls the drive's sanitize
+status, and then checks the disk:
+
+- **Full** reads every byte back as the erased value.
+- **Canary** writes a random marker to `samples` ranges of 1 MiB before the
+  sanitize and reads exactly those ranges back after it. The disk is cut into
+  ranges of 1 MiB from its first byte, the last one shorter when the size is
+  not a multiple of 1 MiB. The first and the last range are always sampled,
+  and the rest are drawn without repeats from `crypto/rand`. Each marker is
+  the AES-256 counter-mode key stream under a fresh key from `crypto/rand`,
+  so the installer can tell a surviving marker from other data without
+  holding the markers in memory. It flushes the markers to the drive and
+  reads each back before it sends the sanitize, and a marker that does not
+  read back fails the erase with `erase-readback-mismatch` before the drive
+  is sent anything. After the sanitize every byte of every sampled range must
+  be the erased value: a surviving marker, or any other byte, fails the erase
+  with `erase-readback-mismatch`. The markers are written after any earlier
+  sanitize ended, so only this erase's own sanitize can remove them. 1 MiB is
+  a multiple of every logical block size, and the largest check, 1024
+  samples, writes and reads 1 GiB of each disk. A Canary disk counts as done
+  once the sanitize covered it and every sampled byte read back; it does not
+  claim that the rest of the disk was read.
+
+A block erase that fails leaves the drive refusing reads and writes until
+another sanitize succeeds. A sanitize carries on through a power loss, so a
+later try waits for it before it starts another. Any mismatch ends the erase.
+It posts its progress every minute, and starts no write later than five
+minutes after the last post the endpoint took. Data it wrote before that may
+still go from the server's memory to the drive, because it flushes a disk only
+once it wrote all of it. After the five minutes it pauses, and after 30
+minutes without an accepted post it gives up. It also gives up 10 minutes
+before the operation's deadline, however long the server took to boot: the
+endpoint tells it the time left when it serves the config. The deadline is
+still planned as if the drives were erased one after the other, so a parallel
+erase has more time than it needs.
+
+What is verified, and what is not: the parallel erase, the Canary check and
+the refusals around them are verified by unit tests against fake NVMe
+controllers and disks in memory, under the race detector, and the erase
+window's Canary fields by tests against a real API server with the
+`BootWindow` CRD. No Canary check and no parallel erase has run on hardware.
+How long a 10-drive server takes is therefore not measured, and neither is
+whether a drive's block erase leaves any marker in place.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the
 BMC not at all, because some BMCs stop answering after about 780 reads of the

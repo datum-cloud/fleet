@@ -44,7 +44,7 @@ const (
 type Refusal struct {
 	Reason  string
 	Message string
-	Wait bool
+	Wait    bool
 }
 
 func (r *Refusal) Error() string { return r.Reason + ": " + r.Message }
@@ -186,6 +186,25 @@ func Compatible(definition fleetv1.ImageDefinition, hardware fleetv1.Hardware, b
 	}
 	if bootstrap && len(definition.BootstrapFormats) == 0 {
 		return refuse(ReasonImageIncompatible, "the image takes no bootstrap data")
+	}
+	return nil
+}
+
+// loginUser is a valid Linux user name. A customer pastes it into a command.
+var loginUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+// ValidLoginUser reports whether an image's login user is a valid Linux user
+// name.
+func ValidLoginUser(name string) bool { return loginUser.MatchString(name) }
+
+// TakesSSHKeys checks that an image can put a customer's SSH keys on its login
+// user: it reads a bootstrap format, and names that user.
+func TakesSSHKeys(definition fleetv1.ImageDefinition) error {
+	if len(definition.BootstrapFormats) == 0 {
+		return refuse(ReasonImageIncompatible, "This image cannot take SSH keys. Nothing was installed. Create a new Installation with another image.")
+	}
+	if !ValidLoginUser(definition.LoginUser) {
+		return refuse(ReasonImageIncompatible, "This image does not say which user SSH keys are for. Nothing was installed. Create a new Installation with another image.")
 	}
 	return nil
 }

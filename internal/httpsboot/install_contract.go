@@ -1107,6 +1107,9 @@ func DecodeOpenedWindow(r io.Reader) (OpenedWindow, error) {
 	return opened, nil
 }
 
+// ValidDigest reports whether value is a "sha256:<hex>" digest.
+func ValidDigest(value string) bool { return validDigest(value) }
+
 func validDigest(value string) bool { return sha256Value.MatchString(value) }
 
 // validRoot accepts exactly one PEM CA certificate.

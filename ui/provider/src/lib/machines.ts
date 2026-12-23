@@ -8,7 +8,7 @@
 import type { Condition } from '../../../shared/conditions';
 import type { Device, Machine as RawMachine, ObjectMeta } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, listAllPages, proxyFetch, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from './api';
-import { capacityLabel } from './display-names';
+import { serverRowLabel } from './display-names';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { machineState, type MachineState } from './machine-state';
 import { allocationRecords, customerProjects, useCapacityDevices, useProjectLabels, withBinding, type AllocationRecord } from './reservation';
@@ -294,7 +294,7 @@ export function useMachinesView(project?: string): MachinesView {
         const linkable = (capacity?.namespace ?? allocation?.spec.machineCapacityRef.namespace) === INVENTORY_NAMESPACE;
         const device = capacity?.device ?? allocation?.spec.deviceRef.name;
         const label = capacity
-          ? capacityLabel(capacity, linkable && capacity.device ? devices.get(capacity.device) : undefined)
+          ? serverRowLabel(capacity, linkable && capacity.device ? devices.get(capacity.device) : undefined).label
           : (allocation?.spec.machineCapacityRef.name ?? '');
         return { label, capacity, device: linkable ? device : undefined };
       },

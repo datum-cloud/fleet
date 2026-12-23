@@ -31,6 +31,7 @@ const item = (stage: StageKey, health: 'ok' | 'needs-action' | 'unknown', facili
     reason: health === 'ok' ? undefined : { key: 'Other', label: 'Other' },
     rack: undefined,
     facility: facility ? { key: facility, label: facility } : undefined,
+    hardware: undefined,
     model: undefined,
     offering: undefined,
     held: { key: 'none', label: 'No one' },

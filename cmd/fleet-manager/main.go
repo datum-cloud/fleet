@@ -198,7 +198,7 @@ func main() {
 		must(err)
 		providerConfig, err := projectdiscovery.ProjectRESTConfig(selection.ProjectConfig, providerProject.RouteName)
 		must(err)
-		allocator, loop, discover, err := providerCustody(ctx, scheme, providerConfig, flags, physical, customers(selection.Discovery))
+		allocator, loop, discover, releaseConfig, err := providerCustody(ctx, scheme, providerConfig, flags, physical, customers(selection.Discovery))
 		must(err)
 		// Both need the leader lease: one coordinator writes custody.
 		if physical != nil {
@@ -223,6 +223,18 @@ func main() {
 				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
 				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
+				// The recoverer reads recoveries and wipes as the release
+				// controller, which writes them.
+				// A recovery reads a Machine live to tell whether its
+				// release was asked for.
+				allocator.Machines = staging.MachineReleases(projects)
+				releaseCluster, err := ctrlcluster.New(releaseConfig, func(options *ctrlcluster.Options) {
+					options.Scheme = scheme
+					options.Cache = eventmanager.ProjectCacheOptions()
+				})
+				must(err)
+				must(staging.SetupRecovery(ctx, mgr.GetLocalManager(), providerCluster, releaseCluster, allocator,
+					&staging.Departures{Customers: customers(selection.Discovery), Consumers: miloProjects{reader: rootMiloClient}}))
 				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}
 				// A session's route and pin come from its operation; its relay

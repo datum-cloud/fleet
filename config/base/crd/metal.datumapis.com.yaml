@@ -909,6 +909,17 @@ spec:
                 properties:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+              login:
+                type: object
+                description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it, until its Machine gives up the server.
+                required: [user]
+                properties:
+                  user: {type: string, minLength: 1, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]*$', description: The image's login user.}
+                  address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes.}
+              disk:
+                type: string
+                description: What this Installation did to the install disk. MayHaveChanged means that Fleet cannot rule out a change.
+                enum: [Unchanged, MayHaveChanged, Installed]
               completedAt: {type: string, format: date-time}
               conditions:
                 type: array
@@ -1059,6 +1070,12 @@ spec:
                     maxItems: 1
                     x-kubernetes-list-type: set
                     items: {type: string, enum: [NoCloud]}
+                  loginUser:
+                    type: string
+                    description: The image's default cloud-init user, who gets an Installation's SSH keys. An image without one takes no SSH keys.
+                    minLength: 1
+                    maxLength: 32
+                    pattern: '^[a-z_][a-z0-9_-]*$'
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
               source:
                 type: object

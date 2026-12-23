@@ -15,12 +15,16 @@
 //
 //	commissioning-request approval    --plan plan.json --username NAME [--uid UID]
 //	commissioning-request commission  --plan plan.json --device device.json --username NAME [--uid UID] --reason TEXT [--preflight preflight.json]
-//	commissioning-request burnin-plan --name NAME --namespace NAMESPACE --username NAME [--uid UID] --select KEY=VALUE (--site-image IMAGE | --image-digest sha256:...) --duration 10m --architecture amd64 --cores N --memory 256Gi --disks N --min-disk 400Gi --interfaces N
+//	commissioning-request burnin-plan --name NAME --namespace NAMESPACE --username NAME [--uid UID] --select KEY=VALUE (--site-image IMAGE | --image-digest sha256:...) --duration 10m --architecture amd64 --cores N --memory 256Gi --disks N --min-disk 400Gi --interfaces N [--supersedes PLAN]... [--take-off-sale SERVER,...]
 //	commissioning-request boot-digests --site-image IMAGE
 //
 // burnin-plan prints the DeviceCommissioningPlan of an HTTPSBootBurnIn. It
 // and commission refuse a burn-in duration outside 1 minute to 30 minutes.
 // An HTTPSBootBurnIn plan takes no approval.
+//
+// --supersedes names a plan the new one replaces. Where Fleet guards plans,
+// it refuses one that would take a qualified server off sale, and kubectl
+// prints the refusal; --take-off-sale names the servers to go ahead with.
 //
 // An HTTPSBootDiagnostic plan needs --preflight: the person's record of every
 // manual preflight check. A record that is stale, for another Device, misses

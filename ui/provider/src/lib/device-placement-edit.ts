@@ -1,5 +1,6 @@
 import type { Device, PhysicalRecord, ReportedPlacement } from '../../../shared/fleet-api';
 import { ApiError, PROVIDER_PROJECT, proxyFetch } from './api';
+import { fleetRefusal } from './failure';
 import { inventoryPermission, INVENTORY_FIELD_MANAGER } from './inventory-management';
 import type { InventoryOperation } from './inventory-operation';
 import { readInventoryReference } from './inventory-read-access';
@@ -13,7 +14,8 @@ export interface PlacementFields {
   height: string;
   face: string;
   fullDepth: string;
-  mount: string;
+  /** A zero-U side, left or right as seen from `face`; blank when not zero-U or unknown. */
+  side: string;
   observedAt: string;
   reason: string;
   reference: string;
@@ -26,7 +28,7 @@ export function canCorrectPlacement(device: Device): boolean {
 }
 
 export function placementFields(report?: ReportedPlacement): PlacementFields {
-  return { facility: report?.facilityRef?.name ?? '', rack: report?.rackRef?.name ?? '', position: report?.position?.toString() ?? '', height: report?.height?.toString() ?? '', face: report?.face ?? '', fullDepth: report?.fullDepth?.toString() ?? '', mount: report?.mount ?? '', observedAt: new Date().toISOString(), reason: '', reference: '' };
+  return { facility: report?.facilityRef?.name ?? '', rack: report?.rackRef?.name ?? '', position: report?.position?.toString() ?? '', height: report?.height?.toString() ?? '', face: report?.face ?? '', fullDepth: report?.fullDepth?.toString() ?? '', side: report?.side ?? '', observedAt: new Date().toISOString(), reason: '', reference: '' };
 }
 
 export function placementPayload(original: Device, fields: PlacementFields, now = new Date().toISOString()): ReportedPlacement {
@@ -53,13 +55,14 @@ export function placementPayload(original: Device, fields: PlacementFields, now 
     if (!['true', 'false'].includes(fields.fullDepth)) invalid('Choose full depth, partial depth, or unknown.');
     report.fullDepth = fields.fullDepth === 'true';
   }
-  if (fields.mount.trim()) {
-    if (fields.mount.trim().length > 253) invalid('Mount is too long.');
-    report.mount = fields.mount.trim();
+  if (fields.side) {
+    if (fields.side !== 'left' && fields.side !== 'right') invalid('Choose left, right, or not zero-U.');
+    report.side = fields.side as 'left' | 'right';
   }
-  const units = report.position !== undefined || report.height !== undefined || report.face !== undefined || report.fullDepth !== undefined;
-  if ((units || report.mount) && !report.rackRef) invalid('Geometry requires a rack.');
-  if (units && report.mount) invalid('Non-unit mount and unit geometry cannot be combined.');
+  const units = report.position !== undefined || report.height !== undefined || report.fullDepth !== undefined;
+  if ((units || report.face || report.side) && !report.rackRef) invalid('Geometry requires a rack.');
+  if (report.side && !report.face) invalid('A zero-U side needs the face it is seen from.');
+  if (report.side && units) invalid('Zero-U equipment takes no position, height or depth.');
   if (report.position !== undefined && report.height !== undefined && report.position + report.height > 101) invalid('Geometry exceeds supported rack bounds.');
   return report;
 }
@@ -98,7 +101,8 @@ export async function correctDevicePlacement(original: Device, fields: Placement
   operation.dispatch();
   const saved = await proxyFetch<Device>(PROVIDER_PROJECT, path, { method: 'PATCH', contentType: 'application/json-patch+json', body: patch }).catch(error => {
     operation.assertCurrent();
-    if (error instanceof ApiError && error.status === 422) throw new ApiError(409, 'Patch preconditions or admission rejected this baseline. Reopen the form.');
+    // A failed `test` answers 422, and so can admission: keep Fleet's own reason.
+    if (error instanceof ApiError && error.status === 422 && !fleetRefusal(error)) throw new ApiError(409, 'Patch preconditions rejected this baseline. Reopen the form.');
     throw error;
   });
   operation.assertCurrent();

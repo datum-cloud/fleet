@@ -327,8 +327,10 @@ func TestEvidenceClientDrivesTheLargestErase(t *testing.T) {
 	post := ErasePost{Run: eraseRun, State: EraseReady}
 	for index := range MaxEraseDisks {
 		serial := strings.Repeat("S", 55) + string(rune('a'+index))
-		request.Erase.Disks = append(request.Erase.Disks, EraseDisk{Serial: serial, SizeBytes: 1 << 46})
-		post.Disks = append(post.Disks, ErasedDisk{Serial: serial, SizeBytes: 1 << 46})
+		// The widest disk the contract names: a block erase with the
+		// largest Canary check.
+		request.Erase.Disks = append(request.Erase.Disks, EraseDisk{Serial: serial, SizeBytes: 1 << 46, Method: EraseBlockErase, Verify: EraseVerifyCanary, Samples: MaxCanarySamples})
+		post.Disks = append(post.Disks, ErasedDisk{Serial: serial, SizeBytes: 1 << 46, Method: EraseBlockErase, Verify: EraseVerifyCanary, Samples: MaxCanarySamples})
 	}
 	key := WindowKey(eraseOp)
 	if opened := f.open(request); opened.code != http.StatusOK {
@@ -356,7 +358,7 @@ func TestEvidenceClientDrivesTheLargestErase(t *testing.T) {
 	}
 	post.State = EraseDone
 	for index := range post.Disks {
-		post.Disks[index].WrittenBytes, post.Disks[index].VerifiedBytes = 1<<46, 1<<46
+		post.Disks[index].WrittenBytes, post.Disks[index].VerifiedBytes = 1<<46, CanarySampleBytes(1<<46, MaxCanarySamples)
 	}
 	if code := w.post(post); code != http.StatusNoContent {
 		t.Fatalf("erased: %d", code)

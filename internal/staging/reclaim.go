@@ -25,6 +25,10 @@ import (
 // name of the capacity they were made on.
 const allocationCapacityIndex = "spec.machineCapacityRef.name"
 
+// custodyHolderIndex indexes the provider's DeviceCustody by the allocation
+// their holder names.
+const custodyHolderIndex = "spec.holder.allocationRef.name"
+
 // errReclaiming means a reclaim's release has not finished; the request is
 // retried with backoff, and custody and allocation events wake it sooner.
 var errReclaiming = errors.New("the reclaim's release is in progress")
@@ -34,8 +38,14 @@ var errReclaiming = errors.New("the reclaim's release is in progress")
 // the provider's own objects: its MachineAllocations, MachineCapacities and
 // DeviceCustody. Nothing a consumer writes is read, so a consumer can
 // neither cause nor block a reclaim.
+//
+// It also undoes a claim that landed for an allocation after its release
+// ended, when the allocation is Released or deleted and custody shows that
+// nothing ran since the claim.
 type Reclaimer struct {
 	Allocator *allocation.Allocator
+	// Custody lists custody from the provider cache by holder.
+	Custody client.Reader
 }
 
 func (r Reclaimer) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
@@ -45,7 +55,17 @@ func (r Reclaimer) Reconcile(ctx context.Context, request reconcile.Request) (re
 	if request.Namespace != r.Allocator.Namespace {
 		return reconcile.Result{}, nil
 	}
-	done, err := r.Allocator.Reclaim(ctx, request.NamespacedName)
+	var held []string
+	if r.Custody != nil {
+		var custodies ops.DeviceCustodyList
+		if err := r.Custody.List(ctx, &custodies, client.InNamespace(request.Namespace), client.MatchingFields{custodyHolderIndex: request.Name}); err != nil {
+			return reconcile.Result{}, err
+		}
+		for index := range custodies.Items {
+			held = append(held, custodies.Items[index].Name)
+		}
+	}
+	done, err := r.Allocator.Reclaim(ctx, request.NamespacedName, held...)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -58,8 +78,11 @@ func (r Reclaimer) Reconcile(ctx context.Context, request reconcile.Request) (re
 // SetupReclaim wires the Reclaimer on the provider project's cache. It is
 // woken by an allocation's own changes, by a spec change of its capacity
 // (the reservation or its release policy), and by custody changes of the
-// Device it holds, which is how the release's steps report progress. There
-// is no periodic resync. It runs under the manager's leader lease.
+// Device it holds, which is how the release's steps report progress. A
+// claim custody writes for an allocation that is over, and an allocation
+// that becomes Released or is deleted, wake it too, so a late claim is
+// undone. There is no periodic resync. It runs under the manager's leader
+// lease.
 func SetupReclaim(ctx context.Context, mgr ctrl.Manager, provider ctrlcluster.Cluster, allocator *allocation.Allocator) error {
 	if mgr == nil || provider == nil || allocator == nil || allocator.Namespace == "" {
 		return fmt.Errorf("the reclaimer requires a manager, the provider project and an allocator")
@@ -73,18 +96,63 @@ func SetupReclaim(ctx context.Context, mgr ctrl.Manager, provider ctrlcluster.Cl
 	}); err != nil {
 		return err
 	}
+	if err := provider.GetFieldIndexer().IndexField(ctx, &ops.DeviceCustody{}, custodyHolderIndex, func(object client.Object) []string {
+		state, ok := object.(*ops.DeviceCustody)
+		if !ok || state.Spec.Holder.AllocationRef == nil || state.Spec.Holder.AllocationRef.Name == "" {
+			return nil
+		}
+		return []string{state.Spec.Holder.AllocationRef.Name}
+	}); err != nil {
+		return err
+	}
 	reader := provider.GetClient()
 	namespace := allocator.Namespace
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fleet-synthetic-reservation-reclaim").
-		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
-			return reclaimableAllocation(namespace, object)
-		}))).
+		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), allocationEvents(namespace))).
 		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
 			return allocationsOn(ctx, reader, namespace, object)
 		}), predicate.GenerationChangedPredicate{})).
 		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&ops.DeviceCustody{}), custodyHolders(namespace))).
-		Complete(Reclaimer{Allocator: allocator})
+		Complete(Reclaimer{Allocator: allocator, Custody: reader})
+}
+
+// allocationEvents maps an allocation's changes to itself when a reclaim may
+// release it, or when it is over, so a late claim of it is undone: once it is
+// Released, and once it is deleted.
+func allocationEvents(namespace string) handler.TypedEventHandler[client.Object, reconcile.Request] {
+	over := func(object client.Object, deleted bool) []reconcile.Request {
+		held, ok := object.(*fleetv1.MachineAllocation)
+		if !ok || held.Namespace != namespace {
+			return nil
+		}
+		if deleted || held.Status.Phase == fleetv1.AllocationReleased {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: held.Namespace, Name: held.Name}}}
+		}
+		return reclaimableAllocation(namespace, object)
+	}
+	return handler.TypedFuncs[client.Object, reconcile.Request]{
+		CreateFunc: func(_ context.Context, e event.TypedCreateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			for _, request := range over(e.Object, false) {
+				q.Add(request)
+			}
+		},
+		UpdateFunc: func(_ context.Context, e event.TypedUpdateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			for _, request := range over(e.ObjectNew, false) {
+				q.Add(request)
+			}
+		},
+		DeleteFunc: func(_ context.Context, e event.TypedDeleteEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			for _, request := range over(e.Object, true) {
+				q.Add(request)
+			}
+		},
+		GenericFunc: func(_ context.Context, e event.TypedGenericEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			for _, request := range over(e.Object, false) {
+				q.Add(request)
+			}
+		},
+	}
 }
 
 // reclaimableAllocation maps an allocation to itself when it was made

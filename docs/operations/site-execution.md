@@ -775,20 +775,39 @@ How it works and what it checks is in
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 
 **Off, the site's servers are not given out.** The site reports to the manager
-whether it runs release wipes: only with the setting on and its HTTPS boot
-settings in place. Every release wipes its server, unless nothing could have
-run on it: capacity bound allocation-only. So the manager gives no Machine a
-server whose release would wipe it at a site that does not report that it
-wipes. That is every adopted server and every server with an install target.
-Its capacity reads `Available=False` with `NoReleaseWipe`, and a Machine that
-would get it waits and says why. A server bound before keeps its Machine.
-The site answers for itself, not for each server, so check the drives first:
-a server with a drive the worker refuses is still given out, and its release
-then holds it.
+what its release wipe erases: NVMe drives, by overwrite or block erase read
+back in full, or by block erase checked by Canary samples, up to 16 in one
+wipe, all erased at once. It reports this only with the setting on and its HTTPS boot
+settings in place, and reports nothing otherwise. Every release wipes its
+server, unless nothing could have run on it: capacity bound allocation-only.
+So the manager gives no Machine a server whose release would wipe it at a site
+that reports nothing. That is every adopted server and every server with an
+install target. Its capacity reads `Available=False` with `NoReleaseWipe`, and
+a Machine that would get it waits and says why. A server bound before keeps
+its Machine.
 
-Roll out the sites before the manager. A site of an earlier build reports
-nothing, and the manager takes that as no release wipes, so it stops giving
-out that site's servers until the site is updated.
+**A server whose drives the site would refuse is not given out either.** The
+manager plans each server's drives as its release would, and checks them
+against what the site reports, by the same check the site's wipe makes. A
+server with a SATA or SAS drive, a drive whose cleaning policy plans no
+method the site runs with the check its rule names, a full read-back or
+Canary samples of a block erase, a drive with no serial number or size, more than 16 drives, two drives that share a serial number, or a serial
+number the installer cannot take, such as one with a space, reads
+`Available=False` with `DrivesNotErasable`.
+The message names the drive and why. Replace the drive, or change the cleaning
+policy, and the server is given out again. The check runs at the bind, so a
+drive found later, or firmware that changes what a drive offers, can still
+make the site refuse the release's wipe. The release then stops with
+`WipeFailed`; fix the drive or the policy, then
+[recover the server](#recovering-a-stranded-server).
+
+**Roll out the sites and the manager together.** A site of an earlier build
+reports only whether it wipes, not what it erases, and the manager of this
+build reads that as a site that erases nothing. A manager of an earlier build
+asks a site of this build the old question and gets no answer. Whichever side
+goes first, every server whose release would wipe it is withheld, with
+`NoReleaseWipe`, until both run this build. Nothing is given out that should
+not be, so roll the sites and the manager out in one change.
 
 **Before you turn it on:**
 
@@ -799,7 +818,7 @@ out that site's servers until the site is updated.
    is written once and read once. A wipe that runs out of time fails, and its
    next step starts from the beginning.
 3. Check which drives your servers have. Only NVMe drives can be wiped.
-4. Roll out every site serving the servers before the manager of this build,
+4. Roll out every site serving the servers with the manager of this build,
    and turn the setting on, or the manager stops giving out those servers.
 5. List the held releases and read what they wait for:
 
@@ -932,7 +951,12 @@ See [a wipe's proof follows its drives](../development/device-custody.md#a-wipes
 drive in its plan is refused before anything is sent, and stays held. An
 overwrite reaches only the one namespace each drive exposes, not the blocks the
 drive has retired or keeps in reserve. A block erase reaches those too, and is
-used for a drive whose cleaning plan lists `BlockErase` first; see
+used for a drive whose cleaning plan lists `BlockErase` first. A block erase
+is read back in full, unless the drive's rule names `Canary` verification:
+then the installer marks sampled 1 MiB ranges before the erase and reads only
+those back, which takes minutes where a full read of a large drive takes
+hours. The drives of a server are erased at once. Neither has run on hardware
+yet; see
 [the release wipe worker](../development/device-custody.md#the-release-wipe-worker).
 A drive with capacity outside that
 namespace, or with another namespace, is refused before anything is written,
@@ -940,6 +964,65 @@ because a namespace a customer deleted or detached can still hold their data.
 Each such try fails at once, so the release uses its three tries and the server
 stays held, as for any failed wipe. The size the BMC reports for a drive must
 equal the size the server sees to the byte, or the wipe is refused.
+
+### SSH from the internet
+
+A customer can give SSH public keys with an Installation only at a site where
+staff have tested SSH from the internet. Otherwise the customer could erase a
+server and be given a login that does not work. A site says so with
+`FLEET_INTERNET_SSH`, from key `mode` of the optional ConfigMap
+`fleet-site-internet-ssh`. Absent or empty, it is off. `Tested` turns it on. Any
+other value stops the site at start.
+
+The site reports the setting to the manager. Where it is off, an Installation
+with keys fails with "SSH login isn't available at this location yet. Nothing
+was installed." No server job is created. An Installation without keys is not
+affected.
+
+The setting also decides whether a customer sees the server's address. Fleet knows
+only where the first-boot report came from. If the site's servers share a public
+address, that can be another server, and the customer would accept its host key.
+This test is what rules that out.
+
+**The first test.** Customers cannot install with keys here until the setting is
+on, so staff test with an install of their own:
+
+1. Check how the site gives out addresses. A server must keep its address for as
+   long as a customer holds it. One test server is enough if every server has its
+   own reserved public address and no NAT is in front of them. Otherwise do steps
+   4 to 8 on at least two servers, installed at the same time.
+2. Choose a free server at the site that no customer holds, or two. The install
+   erases the target disk.
+3. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
+   site run with `--bootstrap-payloads`, and the manager has a
+   [digest key](../development/device-custody.md#resolving-a-bootstrap-secret).
+4. In the provider project, create a Secret of type
+   `fleet.datumapis.com/cloud-init` with the one key `user-data`: a
+   `#cloud-config` file whose `ssh_authorized_keys` lists your public key.
+5. Create a [staff DeviceInstallation](../development/https-install-contract.md#the-request)
+   for the server that names the Secret in `spec.bootstrapSecretRef`. Use an
+   image that reads cloud-init.
+6. When it has succeeded, read the address in
+   `status.evidence.firstBoot.from`.
+7. From a network outside the site, and not over a VPN into it, log in with SSH
+   at that address as the image's default user.
+8. Check that this is the same server: compare the serial number that
+   `sudo dmidecode -s system-serial-number` prints with the Device's. Two
+   servers must also have different addresses and different host keys.
+9. Set `mode: Tested` in the ConfigMap and restart the site. The site reads the
+   setting only at start.
+10. Delete the Secret, and wipe each server before you give it out: your key is on
+    its disk.
+
+**What it does not prove.** The setting is a statement by staff, true on the day
+of the test. Nothing checks it again. It does not show that every server at the
+site can be reached, or that a later firewall, routing or address change left
+SSH working. Record the date of the test with the environment. When the site's
+network changes, remove the setting, restart the site, and test again. An
+installation that has already started is not stopped. Fleet then
+[removes the addresses](../development/machine-images.md#what-the-installation-reports)
+that it shows for the site's servers, and does not show them again after the new
+test.
 
 ### A server that stays out of use
 
@@ -959,10 +1042,10 @@ namespace that holds the servers:
    kubectl get machineallocations -o custom-columns='NAME:.metadata.name,SERVER:.spec.deviceRef.name,PHASE:.status.phase,WHY:.status.conditions[?(@.type=="Cleaning")].message'
    ```
 
-3. Who custody says holds the server:
+3. Who custody says holds the server, and its fence:
 
    ```sh
-   kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{"\n"}'
+   kubectl get devicecustody <server> -o jsonpath='{.spec.holder}{" fence "}{.spec.fence}{"\n"}'
    ```
 
 Each needs a role in the provider project:
@@ -971,30 +1054,130 @@ Each needs a role in the provider project:
 | --- | --- |
 | `serverstatuses` | `fleet.datumapis.com-server-status-viewer` |
 | `machineallocations` | `metal.datumapis.com-provider`. It can also change capacities and offerings; no staff role only reads allocations |
-| `devicecustodies`, `devicewipes` | `fleet.datumapis.com-device-operations-viewer` |
+| `devicecustodies`, `devicewipes`, `devicereleaserecoveries` | `fleet.datumapis.com-device-operations-viewer` |
 | `devices` | `fleet.datumapis.com-inventory-viewer` |
 
 Never edit custody or an allocation's status to free a server. That can hand
-one customer's disks to another.
+one customer's disks to another. Where the table says to recover the server,
+create a [recovery](#recovering-a-stranded-server) instead.
 
 | Reason | Meaning | Command | What staff can do today |
 | --- | --- | --- | --- |
-| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
-| `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Keep it held. Fleet cannot wipe it again yet |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server) |
+| `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what kept the evidence short, then [recover it](#recovering-a-stranded-server) |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
 | `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
 | `DriveMissing` | The ten minutes are over and the drive is still missing. Fleet now makes wipes, which fail | 2, then `kubectl get device <server> -o yaml` | Put the same drive back before the third wipe fails. After that the reason is `WipeFailed` |
 | `DriveUncovered` | The same, for a drive that no method covers | 2 | Correct the drive, or what discovery reads from it, in the same time |
 | `NoDriveToWipe` | The plan covers no drive | 2 | Check the drives. The release goes on once discovery reports one |
-| `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted: keep it out of use |
+| `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted, or its project departed: [recover it](#recovering-a-stranded-server) |
 | `DeviceRecreated` | The Device was recorded again during the release | 2 | Keep it out of use. Do not delete a Device that is held |
-| `HolderEnded` | Custody names an allocation that is over, so no release is running | 3 | Keep it held. Fleet cannot free it yet |
+| `HolderEnded` | Custody names an allocation that is over, so no release is running | 3 | When the next step is empty, wait: nothing ran since the claim, and Fleet gives the server back by itself. Otherwise [recover it](#recovering-a-stranded-server) |
 | `StillAllocated` | Custody has no holder, and an allocation that has not ended names the server | 2 and 3 | Wait, because this normally passes. If it lasts, keep the server out of use |
 | `CleaningStopped` | A release stopped for a reason that this version of the status does not know | 2 | Read the message. Keep the server held |
-| `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it |
+| `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it. Or [recover it](#recovering-a-stranded-server): its allocation is then Released and its quota returned |
 | `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
 | `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
+| `DrivesNotErasable` | Its release would wipe it, and its site would refuse one of its drives. The message names the drive | 1 | Replace the drive, or change the cleaning policy; see [release wipes](#release-wipes) |
+| `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
+| `RecoveryFailed` | The last staff recovery of the server failed | 1, then the recovery | Read its reason and message, fix the cause, and create a new recovery |
+
+#### Recovering a stranded server
+
+A `DeviceReleaseRecovery` asks the release controller to wipe a stranded
+server and finish its release. It is a staff request with a reason; custody
+never admits it as an operation. The release controller decides it from live
+reads, records what it accepted in the recovery's status before it changes
+anything, and then:
+
+1. moves custody to a release of the allocation that the recovery holds;
+2. lets the allocation's release close its other gates, so the server leaves
+   the customer's networks first;
+3. wipes the server with up to three wipes of its own, named
+   `<recovery>-wipe-<step>`, each planned from the cleaning policy and drives
+   it accepted. While the recovery holds the server, only its own proven wipe
+   closes the Cleaning gate;
+4. lets the release finish: the allocation becomes Released, its quota is
+   returned, and custody returns the server to no holder.
+
+It recovers a server whose release stopped with `WipeFailed` or
+`WipeUnproven`, one held for an allocation that is over (`HolderEnded`), one
+whose custody was lost while its Machine was being deleted or its project
+departed (`CustodyLost`), and one whose project is gone or is no longer a
+customer (`NotACustomer`). For lost custody the release controller reads the
+Machine from the project itself; while it cannot, the recovery waits. A project departed when it is gone, or when two
+reads of the customers at least 30 seconds apart did not name it. A recovery
+also takes over a server that an earlier, failed recovery still holds.
+
+It refuses, and changes nothing, when:
+
+| Reason | Why |
+| --- | --- |
+| `HolderChanged` | Custody's holder, fence or allocation is not what the recovery expects. Read custody again and create a new recovery |
+| `SystemUUIDMismatch`, `DeviceIdentityMismatch`, `AllocationMismatch` | The recovery names another server or allocation than custody does |
+| `CreatorNotPermitted` | The creator is a Fleet identity. Only staff recover a server |
+| `HeldByCustomer`, `ReleaseNotRequested` | A customer's live Machine still uses the server |
+| `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
+| `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
+| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
+| `Expired` | The release controller did not accept it within five minutes |
+
+A recovery does not cover a server bound allocation-only: no wipe can clean
+it. Nor does it remove the finalizer of a Machine in a project that is still a
+customer.
+
+To recover a server, read custody with step 3 and the allocation with step 2,
+then create the recovery in the provider project's device namespace. The
+`expectedHolder` and `expectedFence` are custody's as you read them; the fence
+only rises, so a server that changed hands since is refused. The
+`fleet.datumapis.com/device-uid` label is the Device's UID. The example uses
+synthetic values:
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceReleaseRecovery
+metadata:
+  name: node7-recovery-1
+  namespace: fleet-provider
+  labels:
+    fleet.datumapis.com/device-uid: 00000000-0000-4000-8000-000000000007
+spec:
+  creator:
+    username: alice@example.com
+  deviceRef:
+    name: node7
+  authority:
+    serviceRequest:
+      reason: Every release wipe failed on a drive that was replaced
+  expectedSystemUUID: 00000000-0000-4000-8000-0000000000a7
+  allocationRef:
+    name: alloc-0123456789abcdef
+  expectedHolder: Release
+  expectedFence: 12
+```
+
+Then watch it:
+
+```sh
+kubectl get devicereleaserecovery node7-recovery-1 -o custom-columns='PHASE:.status.phase,REASON:.status.reason,MESSAGE:.status.message,WIPES:.status.wipes[*].name'
+```
+
+It goes `Pending`, `Accepted`, `Wiping`, `Releasing` and ends `Succeeded`,
+`Failed` or `Cancelled`. A `Pending` recovery with the reason `Undecided` waits
+for a second read of the customers. A failed recovery that still holds the
+server keeps it out of use; create a new one once its cause is fixed.
+
+Creating a recovery needs the `fleet.datumapis.com-device-release-recovery-operator`
+role, which also reads custody and operations. The creator webhook requires
+`spec.creator` to be the caller, and the spec cannot change once created.
+
+**Claims made before this version.** A claim that lands after its allocation's
+release ended is now undone by itself, once the allocation is Released or
+deleted, when custody shows nothing ran since the claim. A claim made before
+this version records no claim fence, so custody cannot show that. Such a
+server stays `HolderEnded`, and needs a recovery.
 
 ### Commissioning at a hardware cell
 

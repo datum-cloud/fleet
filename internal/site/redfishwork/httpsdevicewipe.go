@@ -20,9 +20,11 @@ import (
 // server once from the HTTPS boot endpoint into the installer, which finds
 // every planned drive by its serial number, waits until the worker has
 // rechecked the fence, the BMC, the server and the boot window, and then
-// erases each drive and reads it back. A drive is overwritten, or has the
-// drive block erase itself when its plan prefers that and the manager that
-// admitted the wipe takes the evidence. The evidence records the method the
+// erases every drive at once and checks it. A drive is overwritten and read
+// back in full, or has the drive block erase itself when its plan prefers
+// that and the manager that admitted the wipe takes the evidence. A block
+// erase is read back in full, or by a Canary check of sampled ranges when
+// the drive's plan names one and the manager takes Canary evidence. The evidence records the method the
 // installer reports for each drive, so a site process that takes over a wipe
 // another build began records what that build asked for. The erase goes on without the
 // worker: a worker that stops leaves it running, and the next one follows it.
@@ -59,7 +61,7 @@ const (
 
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
 	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
-	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe"}
+	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe", armOn: true}
 
 // eraseMethods maps each method this site runs to the installer's name for it.
 var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
@@ -84,6 +86,7 @@ type releasePlan struct {
 	// process opened the window, so disks is what the installer was told.
 	disks  []httpsboot.EraseDisk
 	runs   []ops.CleaningMethod
+	canary []ops.CleaningMethod
 	opened bool
 	boot   installPlan
 }
@@ -145,27 +148,24 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	if refusal := custody.NoBootNetwork(spec.BootNetwork); refusal != nil {
 		return releasePlan{}, refusal
 	}
-	disksUnknown := func(message string) *custody.Refusal {
-		return &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: message}
-	}
-	runs := []ops.CleaningMethod{ops.MethodOverwrite}
+	// The site runs block erase only where the manager that admitted the
+	// wipe takes its evidence.
+	// Its Canary check likewise runs only where that manager takes Canary
+	// evidence.
+	accepted := []ops.CleaningMethod{ops.MethodOverwrite}
 	if assignment.Snapshot.Extra[custody.SnapshotWipeBlockErase] == custody.WipeBlockEraseAccepted {
-		runs = append(runs, ops.MethodBlockErase)
+		accepted = append(accepted, ops.MethodBlockErase)
 	}
-	plan := releasePlan{spec: spec, runs: runs}
-	for _, drive := range spec.Drives {
-		if drive.Protocol != ops.ProtocolNVMe {
-			return releasePlan{}, disksUnknown("drive " + drive.Name + " is not an NVMe drive, and this site erases no other")
-		}
-		method, ok := drive.FullMethod(runs...)
-		if !ok {
-			return releasePlan{}, disksUnknown("the plan holds drive " + drive.Name + ", which this site cannot erase and read back in full by a method the plan allows and the manager that admitted the wipe accepts")
-		}
-		plan.disks = append(plan.disks, httpsboot.EraseDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes, Method: eraseMethods[method]})
+	var canary []ops.CleaningMethod
+	if assignment.Snapshot.Extra[custody.SnapshotWipeCanary] == custody.WipeCanaryAccepted {
+		canary = custody.ProvenCanaryMethods
 	}
-	if err := httpsboot.ValidateEraseDisks(plan.disks); err != nil {
-		return releasePlan{}, disksUnknown(strings.TrimPrefix(err.Error(), "httpsboot: "))
+	capability := httpsEraseCapability.Accepting(accepted...).AcceptingCanary(canary...)
+	disks, err := custody.PlanErase(capability, spec.Drives)
+	if err != nil {
+		return releasePlan{}, &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: err.Error()}
 	}
+	plan := releasePlan{spec: spec, runs: capability.Methods, canary: capability.CanaryMethods, disks: disks}
 	systemUUID := strings.ToLower(assignment.Snapshot.SystemUUID)
 	if systemUUID == "" {
 		return releasePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot names no system UUID"}
@@ -177,6 +177,27 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	plan.boot = installPlan{key: httpsboot.WindowKey(assignment.Key()), systemUUID: systemUUID, bootMAC: bootMAC}
 	return plan, nil
 }
+
+// httpsEraseCapability is what the HTTPS release wipe erases: NVMe drives,
+// by overwrite or by the drive's block erase, each read back in full, or a
+// block erase checked by Canary samples, as many as one erase config names,
+// each named to the installer.
+var httpsEraseCapability = custody.WipeCapability{
+	Protocols:     []ops.DriveProtocol{ops.ProtocolNVMe},
+	Methods:       []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
+	CanaryMethods: []ops.CleaningMethod{ops.MethodBlockErase},
+	MaxDrives:     httpsboot.MaxEraseDisks,
+	Installer:     true,
+}
+
+// WipeCapability is what the worker erases. The site reports it while the
+// worker is Enabled, and plan refuses exactly what custody.PlanErase refuses
+// for it.
+func (k HTTPSDeviceWipe) WipeCapability() custody.WipeCapability {
+	return httpsEraseCapability.Clone()
+}
+
+var _ site.WipeCapable = HTTPSDeviceWipe{}
 
 // Enabled reports whether the worker wipes released servers: the site's
 // setting for it is on and its HTTPS boot settings are complete.
@@ -269,7 +290,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 
 func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, evidence any, err error) (any, error) {
 	if err == nil {
-		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" {
+		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.hiddenURINote(work)); note != "" {
 			return site.Noted{Evidence: evidence, Message: note}, nil
 		}
 		return evidence, nil
@@ -316,13 +337,13 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 		return nil, err
 	}
 	plan.opened = true
-	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, releaseFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+	if err := core.bootArmed(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
 	secret := httpsboot.SecretSHA256(window.BootSecret)
@@ -451,9 +472,15 @@ func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
 	}
 	for index, disk := range disks {
 		method, known := erasedBy(disk)
+		runs := plan.runs
+		if disk.Verify == httpsboot.EraseVerifyCanary {
+			runs = plan.canary
+		}
 		switch {
-		case !known || !slices.Contains(plan.runs, method) || !slices.Contains(plan.spec.Drives[index].Methods, method):
+		case !known || !slices.Contains(runs, method) || !slices.Contains(plan.spec.Drives[index].Methods, method):
 			return &site.Cause{Message: "the installer reports erasing drive " + disk.Serial + " by a method its plan does not list or the manager that admitted the wipe does not accept"}
+		case disk.Verify != plan.disks[index].Verify || disk.Samples != plan.disks[index].Samples:
+			return &site.Cause{Message: "the installer reports checking drive " + disk.Serial + " another way than its plan says"}
 		case plan.opened && disk.Method != plan.disks[index].Method:
 			return &site.Cause{Message: "the installer reports erasing drive " + disk.Serial + " by another method than this site asked for"}
 		}
@@ -658,8 +685,12 @@ func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status http
 	}
 	for index, disk := range status.Erase.Disks {
 		planned := plan.spec.Drives[index]
+		verify := ops.VerifyFull
+		if disk.Verify == httpsboot.EraseVerifyCanary {
+			verify = ops.VerifyCanary
+		}
 		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: planned.Name, SerialNumber: disk.Serial, CapacityBytes: disk.SizeBytes,
-			Method: evidenceMethod(disk), Verify: ops.VerifyFull, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
+			Method: evidenceMethod(disk), Verify: verify, Samples: disk.Samples, OverwrittenBytes: disk.WrittenBytes, VerifiedBytes: disk.VerifiedBytes})
 		if disk.Complete() {
 			evidence.WipedDisks = append(evidence.WipedDisks, planned.Name)
 		}
@@ -723,7 +754,7 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 	if _, armed, _ := journalEntry(work, releaseFlow.arm); armed || run.adopted {
 		switch err := work.Step(undo, core.restoreStep(work, run.record.Style, secret)); {
 		case err == nil:
-			notes = append(notes, "the boot override was cleared")
+			notes = append(notes, core.clearedNote(work))
 		case errors.Is(err, redfish.ErrBootChanged):
 			notes = append(notes, "someone else's boot settings were left in place")
 		default:

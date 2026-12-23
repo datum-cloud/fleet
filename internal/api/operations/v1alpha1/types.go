@@ -7,6 +7,11 @@
 // coordinator is the only writer of operation status. Requesters write an
 // operation's spec once, at create; it is immutable afterwards.
 //
+// DeviceReleaseRecovery is a request, not an operation, as an AssetNote is a
+// record: custody never admits it. The release controller consumes it and is
+// the only writer of its status; every custody change it makes goes through
+// the coordinator.
+//
 // Nothing here sends anything to a BMC. These kinds live only in the provider
 // project and are never served to consumer projects.
 package v1alpha1
@@ -137,6 +142,17 @@ const AnnotationPredecessor = "fleet.datumapis.com/predecessor"
 // after that Installation is deleted.
 const AnnotationInstallationName = "fleet.datumapis.com/installation-name"
 
+// AnnotationTakesOffSale, on a new DeviceCommissioningPlan, names the Devices
+// its author means to take off sale, comma-separated. Admission refuses a
+// plan that takes any other qualified Device off sale.
+const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
+
+// AnnotationLoginUser records, on a DeviceInstallation that carries a
+// customer's SSH keys, the login user of the image it installs. The
+// Installation reports it on success, even if the image is withdrawn or
+// deleted by then. The site does not read it.
+const AnnotationLoginUser = "fleet.datumapis.com/login-user"
+
 type LocalReference struct {
 	Name string `json:"name"`
 }
@@ -147,6 +163,14 @@ type Holder struct {
 	Type          HolderType      `json:"type"`
 	AllocationRef *LocalReference `json:"allocationRef,omitempty"`
 	OpenGates     []ReleaseGate   `json:"openGates,omitempty"`
+	// Recovery is set only on a Release holder that a DeviceReleaseRecovery
+	// took. Only that recovery closes the Cleaning gate.
+	Recovery *LocalReference `json:"recovery,omitempty"`
+	// ClaimFence is custody's fence when the claim took the Device, set only
+	// on an Allocation holder. While the fence is unchanged nothing was
+	// admitted since, so a claim for an allocation that is over can be
+	// undone without a wipe.
+	ClaimFence *int64 `json:"claimFence,omitempty"`
 }
 
 // OperationReference names an operation by kind and name. Custody always
@@ -360,6 +384,14 @@ type DeviceInstallationSpec struct {
 	// the requester, reads and seals it. An installation sets at most one of
 	// Bootstrap and BootstrapSecretRef.
 	BootstrapSecretRef *BootstrapSecretReference `json:"bootstrapSecretRef,omitempty"`
+	// PublicUserData is cloud-init user-data for the installed OS, 1 to
+	// 8192 characters. Fleet checks its size and not what it says: any
+	// cloud-init text passes, commands that run as root included. The whole
+	// spec is at most 16 KiB as JSON. The text is not sealed, and
+	// anyone who can read the installation can read it, so it must hold no
+	// secret. Only an allocation's HTTPS installation sets it, and never
+	// beside Bootstrap or BootstrapSecretRef.
+	PublicUserData string `json:"publicUserData,omitempty"`
 	// Hostname is the installed OS's default hostname, which bootstrap data
 	// can override. An allocation's installation carries its Machine's name,
 	// or none when that name is not a valid hostname. A staff installation
@@ -615,6 +647,10 @@ type DeviceWipeSpec struct {
 	// before it existed stay valid.
 	BootInterface string            `json:"bootInterface,omitempty"`
 	BootNetwork   *BootNetworkInput `json:"bootNetwork,omitempty"`
+	// Recovery names the DeviceReleaseRecovery the wipe is for. Its name is
+	// then the recovery's and its step's, and admission plans it from the
+	// recovery's acceptance, not from the allocation.
+	Recovery *LocalReference `json:"recovery,omitempty"`
 }
 
 // WipeEvidence is the result evidence of a DeviceWipe.
@@ -632,17 +668,26 @@ type WipeEvidence struct {
 }
 
 // DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity
-// erased by Method, and every byte read back and compared. For Overwrite,
+// erased by Method, and read back as Verify says. For Overwrite,
 // OverwrittenBytes counts the bytes written; for BlockErase, the bytes the
 // drive's own sanitize covered, which is all of them once it reports done.
+// Full verification reads every byte back; Canary reads back the Samples
+// ranges that held random markers before a block erase.
 type DriveWipeEvidence struct {
-	Name             string         `json:"name"`
-	SerialNumber     string         `json:"serialNumber"`
-	CapacityBytes    int64          `json:"capacityBytes"`
-	Method           CleaningMethod `json:"method"`
-	Verify           VerifyMode     `json:"verify"`
-	OverwrittenBytes int64          `json:"overwrittenBytes"`
-	VerifiedBytes    int64          `json:"verifiedBytes"`
+	Name          string         `json:"name"`
+	SerialNumber  string         `json:"serialNumber"`
+	CapacityBytes int64          `json:"capacityBytes"`
+	Method        CleaningMethod `json:"method"`
+	Verify        VerifyMode     `json:"verify"`
+	// Samples is how many ranges a Canary verification checked. It is
+	// zero for Full verification.
+	Samples int32 `json:"samples,omitempty"`
+	// OverwrittenBytes is how much of the drive was erased: written by an
+	// overwrite, or covered by the drive's own block erase.
+	OverwrittenBytes int64 `json:"overwrittenBytes"`
+	// VerifiedBytes is how much was read back: every byte of the drive for
+	// Full verification, and the bytes of the sampled ranges for Canary.
+	VerifiedBytes int64 `json:"verifiedBytes"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }
@@ -686,6 +731,9 @@ func addKnown(s *runtime.Scheme) error {
 		return err
 	}
 	if err := addNotes(s); err != nil {
+		return err
+	}
+	if err := addRecovery(s); err != nil {
 		return err
 	}
 	metav1.AddToGroupVersion(s, GroupVersion)

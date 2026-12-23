@@ -343,6 +343,42 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 		storetest.Run(t, c.store, storetest.Options{RaceRounds: 5, Racers: 16})
 	})
 
+	t.Run("the API server refuses an erase that did not finish its check", func(t *testing.T) {
+		namespace := c.namespace(t)
+		store := c.process(t, namespace)
+		const size = 1<<42 + 4096
+		samples := httpsboot.CanarySampleBytes(size, 64)
+		canary := httpsboot.ErasedDisk{Serial: "SERIAL-EXAMPLE-4", SizeBytes: size, Method: httpsboot.EraseBlockErase, Verify: httpsboot.EraseVerifyCanary, Samples: 64,
+			WrittenBytes: size, VerifiedBytes: samples}
+		authorized, last := storetest.Now.Add(time.Minute), storetest.Now.Add(2*time.Minute)
+		for index, test := range []struct {
+			name   string
+			change func(*httpsboot.ErasedDisk)
+			stored bool
+		}{
+			{"a Canary block erase with every sample read", func(*httpsboot.ErasedDisk) {}, true},
+			{"a Canary disk read back as if in full", func(d *httpsboot.ErasedDisk) { d.VerifiedBytes = size }, false},
+			{"a Canary disk with a sample unread", func(d *httpsboot.ErasedDisk) { d.VerifiedBytes = samples - 1 }, false},
+			{"a Canary overwrite", func(d *httpsboot.ErasedDisk) { d.Method = httpsboot.EraseOverwrite }, false},
+			{"a Canary check with no samples", func(d *httpsboot.ErasedDisk) { d.Samples, d.VerifiedBytes = 0, size }, false},
+			{"samples of a full check", func(d *httpsboot.ErasedDisk) { d.Verify, d.VerifiedBytes = httpsboot.EraseVerifyFull, size }, false},
+		} {
+			key := fmt.Sprintf("canary-%d", index)
+			window := storetest.Window(key, fmt.Sprintf("default/erase-%d", index), fmt.Sprintf("aa:aa:aa:aa:ab:%02x", index))
+			window.Kind, window.Erase = httpsboot.WindowKindErase, &httpsboot.EraseStatus{}
+			created, err := store.Create(ctx, window, storetest.Secrets(key), admission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk := canary
+			test.change(&disk)
+			*created.Erase = httpsboot.EraseStatus{Run: "0011223344556677", State: httpsboot.EraseDone, Disks: []httpsboot.ErasedDisk{disk}, AuthorizedAt: &authorized, LastStatusAt: &last}
+			if _, err := store.Update(ctx, created); (err == nil) != test.stored {
+				t.Errorf("%s: stored = %v, %v", test.name, err == nil, err)
+			}
+		}
+	})
+
 	t.Run("a store that has not loaded its state says so", func(t *testing.T) {
 		store, err := New(c.endpoint, Options{Namespace: c.namespace(t)})
 		if err != nil {

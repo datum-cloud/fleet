@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"go.datum.net/fleet/internal/controller"
@@ -148,5 +149,20 @@ func TestCustomerPreflightNamesFirstBootData(t *testing.T) {
 		if response.Allowed || response.Result.Message != custody.CustomerBootstrapUnsupported {
 			t.Fatalf("%s: %+v", secret, response.Result)
 		}
+	}
+}
+
+// TestCustomerChecksRefuseABadSSHKey applies the manager's key check at create.
+func TestCustomerChecksRefuseABadSSHKey(t *testing.T) {
+	request := func(key string) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "ns",
+			Resource: metav1.GroupVersionResource{Group: "metal.datumapis.com", Version: "v1alpha1", Resource: "installations"},
+			Object:   runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"request","namespace":"ns"},"spec":{"machineRef":{"name":"machine"},"imageRef":{"name":"image"},"sshAuthorizedKeys":["` + key + `"]}}`)}}}
+	}
+	if _, err := customerChecks(request("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := customerChecks(request("not-a-key")); err == nil || strings.Contains(err.Error(), "not-a-key") {
+		t.Fatalf("a bad key: %v", err)
 	}
 }

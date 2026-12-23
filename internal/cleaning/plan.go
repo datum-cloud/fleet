@@ -174,6 +174,17 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 	return out, nil
 }
 
+// BindPlan is the plan a release would hold for a server bound now: its
+// manifest under the policy, planned against the same drives. It returns
+// Manifest's error for a server the policy does not cover.
+func BindPlan(policy ops.CleaningPolicySpec, storage *inventory.ObservedStorage) ([]ops.PlannedDrive, error) {
+	manifest, err := Manifest(policy, storage)
+	if err != nil {
+		return nil, err
+	}
+	return Plan(policy, manifest, storage, nil)
+}
+
 // Cleanable reports whether every planned drive can be cleaned.
 func Cleanable(plan []ops.PlannedDrive) bool {
 	return !slices.ContainsFunc(plan, func(d ops.PlannedDrive) bool { return d.State != "" })

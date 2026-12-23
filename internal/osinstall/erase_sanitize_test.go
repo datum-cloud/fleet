@@ -90,8 +90,9 @@ func TestBlockEraseRefusesADriveItCannotProveBeforeAnythingIsSent(t *testing.T) 
 func TestBlockEraseRefusesADiskSomethingElseHoldsBeforeTheDriveIsSentAnything(t *testing.T) {
 	l, _ := blockEraseLab(t)
 	// The installer opens and closes each disk when it plans the erase and
-	// again before each disk's erase, so the fourth open of the block erased
-	// disk is the block erase's own. Something takes the disk just before it.
+	// again once authorized, before every disk's erase begins, so the third
+	// open of the block erased disk is the block erase's own. Something
+	// takes the disk just before it.
 	opens := 0
 	l.host.beforeOpen = func(opened string) {
 		if opened != "/dev/nvme1n1" {
@@ -99,7 +100,7 @@ func TestBlockEraseRefusesADiskSomethingElseHoldsBeforeTheDriveIsSentAnything(t 
 		}
 		opens++
 		l.host.openErr = nil
-		if opens == 4 {
+		if opens == 3 {
 			l.host.openErr = errors.New("device or resource busy")
 		}
 	}
@@ -130,8 +131,10 @@ func TestBlockEraseThatDoesNotFinishLeavesTheDiskUnproven(t *testing.T) {
 			if err := l.install(); RefusalCode(err) != test.code || !MayHaveWritten(test.code) {
 				t.Fatalf("erase: %v; want %s", err, test.code)
 			}
+			// The overwrite of the other disk runs at the same time and
+			// stops with the failure, wherever it had come to.
 			last := l.last()
-			if last.State != httpsboot.InstallerFailed || last.Code != test.code || !last.Disks[0].Complete() || last.Disks[1].Complete() {
+			if last.State != httpsboot.InstallerFailed || last.Code != test.code || last.Disks[1].Complete() {
 				t.Fatalf("last post %+v", last)
 			}
 			if l.host.poweroff != 0 {

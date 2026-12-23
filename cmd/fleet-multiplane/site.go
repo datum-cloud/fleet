@@ -245,6 +245,16 @@ type siteOptions struct {
 	relay sessionwork.RelayConfig
 }
 
+// burnInDigest asks the boot endpoint which burn-in image it serves. It is nil
+// at a site whose commissionings boot no HTTPS burn-in.
+func burnInDigest(runner *site.Runner) func(context.Context) (string, error) {
+	burnIn, ok := runner.Kinds["DeviceCommissioning"].(redfishwork.HTTPSBurnIn)
+	if !ok {
+		return nil
+	}
+	return burnIn.ImageDigest
+}
+
 // siteStopGrace is how long the manager waits, once it stops, for workers
 // it cancelled: a cancelled burn-in undoes its run before it returns.
 const siteStopGrace = 150 * time.Second
@@ -318,7 +328,12 @@ func serveSite(ctx context.Context, config *rest.Config, options siteOptions) er
 		Relay: func() (string, error) { return relayEndpoint, nil },
 		// The manager binds and offers no server whose release this site
 		// could not wipe.
-		ReleaseWipes: func() bool { return runner.Runs(site.KindReleaseWipe) },
+		ReleaseWipe:  runner.ReleaseWipe,
+		BurnInDigest: burnInDigest(runner),
+		// Only the HTTPS install worker carries public user-data, and only
+		// while its settings let it run.
+		PublicUserData: runner.CarriesPublicUserData,
+		InternetSSH:    func() bool { return runner.InternetSSH },
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
@@ -425,6 +440,10 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 		if err != nil {
 			return nil, nil, err
 		}
+		sshTested, err := internetSSH(os.Getenv)
+		if err != nil {
+			return nil, nil, err
+		}
 		if options.credentialDir == "" {
 			return nil, nil, errors.New("a hardware site needs a BMC credential directory")
 		}
@@ -440,6 +459,7 @@ func siteRunner(config *rest.Config, options siteOptions, store *site.Store) (*s
 			ctrl.Log.Info("FLEET_BMC_NETWORKS is unset: the site refuses every BMC assignment until it names the BMC management networks")
 		}
 		runner := hardware.Runner(options.cell, store, results, options.credentialDir, proxy, networks)
+		runner.InternetSSH = sshTested
 		runner.Access = withColdReset(withControllerResets(runner.Access, resets), coldReset)
 		runner.Kinds["DevicePowerOperation"] = powerwork.Power{}
 		runner.Kinds[bmcwork.Kind] = bmcwork.Reset{}

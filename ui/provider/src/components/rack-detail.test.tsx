@@ -37,12 +37,12 @@ describe('rack page tabs', () => {
     fireEvent.click(within(tabs).getByRole('tab', { name: /^Devices\b/ }));
     expect(search().get('tab')).toBe('equipment');
     expect(screen.queryByRole('list', { name: 'front recorded placements' })).not.toBeInTheDocument();
-    // One dense table, top of rack first; non-unit mounts sort last and read as their mount.
+    // One dense table, top of rack first; zero-U equipment sorts last and reads as its side.
     const equipment = screen.getByRole('table', { name: 'Rack equipment' });
     expect(within(equipment).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['U', 'Device', 'Model', 'Face', 'Depth', 'Ports', 'Power', 'Serial', 'Asset tag']);
     const rows = within(equipment).getAllByRole('row').slice(1).map(row => [...row.querySelectorAll('td')].map(cell => cell.textContent));
     expect(rows[0].slice(0, 2)).toEqual(['U42', 'Patch panel a01']);
-    expect(rows.at(-1)!.slice(0, 2)).toEqual(['Rear left vertical', 'PDU a01 (rear left)']);
+    expect(rows.at(-1)!.slice(0, 4)).toEqual(['0U left', 'PDU a01 (rear left)', expect.any(String), 'rear']);
     expect(rows.find(row => row[1] === 'Compute a01-05')!.slice(3, 7)).toEqual(['front', 'Full', expect.stringMatching(/^\d+ \/ \d+$/), 'Feed A']);
     // The page states facility and rack once; rows do not repeat them, and nothing reads Active per row.
     expect(within(equipment).queryByText(/Example Facility One|Rack A01|Reported placement ·|^Active$/)).not.toBeInTheDocument();
@@ -104,12 +104,62 @@ describe('tab counts', () => {
   });
 });
 
+describe('zero-U equipment', () => {
+  const strip = (face: string, side: string) => within(screen.getByRole('list', { name: `${face} recorded placements` })).queryByRole('listitem', { name: `${face} ${side} zero-U strip` });
+
+  it('draws a recorded side as a full-height strip on that side of that face only', () => {
+    open(RACK());
+    const left = strip('rear', 'left')!;
+    expect(left).toHaveStyle({ gridRow: '1 / -1', gridColumn: '2' });
+    const pdu = within(left).getByRole('link', { name: /PDU a01/ });
+    expect(pdu).toHaveAccessibleName(/0U rear left · Reported placement, rear/);
+    expect(pdu).not.toHaveAttribute('data-attention');
+    expect(strip('rear', 'right')).toBeNull();
+    expect(strip('front', 'left')).toBeNull();
+    expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link', { name: /PDU a01/ })).toBeNull();
+    expect(screen.queryByTestId('rack-zero-u-tray')).toBeNull();
+    // The strip selects like a unit does.
+    fireEvent.click(pdu);
+    expect(search().get('selected')).toBe('example-pdu-a01');
+    expect(within(screen.getByTestId('rack-device-panel')).getByText(/0U rear left/)).toBeInTheDocument();
+  });
+
+  it('flags two devices on one strip as disagreeing records', () => {
+    open(RACK('example-rack-a02'));
+    const right = strip('front', 'right')!;
+    expect(right).toHaveStyle({ gridColumn: '-2' });
+    const pdus = within(right).getAllByRole('link');
+    expect(pdus).toHaveLength(2);
+    for (const pdu of pdus) {
+      expect(pdu).toHaveAttribute('data-attention', 'conflict');
+      expect(pdu.getAttribute('title')).toMatch(/more than one device on this zero-U strip/);
+    }
+    const issues = screen.getByRole('region', { name: 'Rack issues' });
+    expect(within(issues).getByText(/2 placements disagree on the front right zero-U strip/)).toBeInTheDocument();
+    expect(within(issues).getByRole('link', { name: 'PDU a02-01' })).toBeInTheDocument();
+  });
+
+  it('keeps zero-U equipment with no recorded side in the tray, never on an invented strip', () => {
+    open(RACK('example-rack-a03'));
+    for (const face of ['front', 'rear']) for (const side of ['left', 'right']) expect(strip(face, side)).toBeNull();
+    const tray = screen.getByTestId('rack-zero-u-tray');
+    expect(within(tray).getByRole('heading', { name: 'Zero-U, side not recorded' })).toBeInTheDocument();
+    const pdu = within(tray).getByRole('link', { name: /PDU a03-01/ });
+    expect(pdu).toHaveAccessibleName(/^Review PDU a03-01 \(side not recorded\) · 0U · side not recorded · Reported placement$/);
+    // It is not counted as missing a position; the 1U server without one still is.
+    const issues = screen.getByRole('region', { name: 'Rack issues' });
+    expect(within(issues).getByText(/1 in this rack without a usable unit position/)).toBeInTheDocument();
+    expect(within(issues).queryByRole('link', { name: /PDU a03-01/ })).toBeNull();
+  });
+});
+
 describe('issue banners', () => {
   it('flags overlapping placements without blocking them and jumps to the devices', () => {
     open(RACK('example-rack-a02'));
     const issues = screen.getByRole('region', { name: 'Rack issues' });
     expect(within(issues).getByText(/2 placements disagree at U20–U21/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /2 placements disagree/ })).toBeInTheDocument();
+    // The badge counts every disagreeing placement: the two units and the two PDUs on one strip.
+    expect(screen.getByRole('link', { name: /4 placements disagree/ })).toBeInTheDocument();
     // Both remain drawn and flagged.
     expect(within(screen.getByRole('list', { name: 'front recorded placements' })).getAllByRole('link', { name: /overlapping placements/ })).toHaveLength(2);
     fireEvent.click(within(issues).getByRole('link', { name: 'Compute a02-02' }));

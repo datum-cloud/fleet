@@ -36,7 +36,8 @@ import (
 // windowClient stands in for the boot endpoint's window client.
 type windowClient struct{}
 
-func (windowClient) HoldsLoader(context.Context, string) error { return nil }
+func (windowClient) BurnInDigest(context.Context) (string, error) { return "sha256:served", nil }
+func (windowClient) HoldsLoader(context.Context, string) error    { return nil }
 func (windowClient) OpenWindow(context.Context, string, httpsboot.OpenRequest) (httpsboot.OpenedWindow, error) {
 	return httpsboot.OpenedWindow{}, nil
 }
@@ -323,6 +324,9 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	if err != nil || result.Phase != ops.PhaseFailed || result.Reason != site.ReasonUnsupportedKind || !strings.Contains(result.Message, "no HTTPS boot settings") {
 		t.Fatalf("a burn-in at a site without HTTPS boot settings = %+v, %v", result, err)
 	}
+	if digest, err := burnInDigest(runner)(t.Context()); err != nil || digest != "" {
+		t.Fatalf("a site without HTTPS boot settings reports the burn-in image %q, %v", digest, err)
+	}
 	withWindowClient(t)
 	for key, value := range installEnv(t) {
 		t.Setenv(key, value)
@@ -330,6 +334,12 @@ func TestAHardwareSiteRunsTheHTTPSInstallOnlyWhenConfigured(t *testing.T) {
 	runner, _, err = siteRunner(nil, options, site.NewStore(nil))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if digest, err := burnInDigest(runner)(t.Context()); err != nil || digest != "sha256:served" {
+		t.Fatalf("the site reports the burn-in image %q, %v, not its endpoint's", digest, err)
+	}
+	if burnInDigest(&site.Runner{Kinds: map[string]site.Kind{}}) != nil {
+		t.Fatal("a site with no burn-in worker asks an endpoint for its image")
 	}
 	// The site's handoff controller is the record of begun assignments.
 	runner.Begun = &site.ProcessBeginnings{}

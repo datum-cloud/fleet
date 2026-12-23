@@ -134,7 +134,6 @@ func (p *Projector) Evaluate(ctx context.Context, capacity *metal.MachineCapacit
 }
 
 func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity) (custody.CapacityInputs, error) {
-	now := p.now()
 	in := custody.CapacityInputs{Generation: capacity.Generation, AllocationPolicyEnabled: capacity.Spec.AllocationPolicy == "Enabled" && capacity.DeletionTimestamp.IsZero()}
 	resolve := p.Cleaning
 	if resolve == nil {
@@ -176,17 +175,7 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		in.DeviceUnidentified = true
 		return in, nil
 	}
-	in.DeviceUID = string(device.UID)
-	in.DeviceSerial, in.DeviceSystemUUID = device.Spec.Identity.Serial, device.Spec.Identity.SystemUUID
 	in.DeviceActive = inventory.LifecycleOf(device) == inventory.DeviceActive && device.DeletionTimestamp.IsZero()
-	maxAge := p.DiscoveryMaxAge
-	if maxAge <= 0 {
-		maxAge = custody.DefaultDiscoveryMaxAge
-	}
-	in.Discovery.Current = custody.DiscoveryCurrent(device, now, maxAge)
-	if discovery := device.Status.Discovery; discovery != nil && discovery.TLS != nil {
-		in.Discovery.KeyDigest = discovery.TLS.PublicKeySHA256
-	}
 	state := &ops.DeviceCustody{}
 	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(device), state); err == nil {
 		if state.Labels[ops.LabelDeviceUID] == string(device.UID) && !custody.Ending(state) {
@@ -195,31 +184,11 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	} else if !apierrors.IsNotFound(err) {
 		return in, err
 	}
-	plan, reason, err := custody.CurrentPlan(ctx, p.Reader, device)
-	if plan == nil && reason == "" && err != nil {
-		return in, err
-	}
-	in.CurrentPlan = custody.CurrentPlanInput{Plan: plan, Reason: reason}
-	if plan != nil {
-		reference, err := custody.PlanReferenceOf(plan)
-		if err != nil {
-			return in, err
-		}
-		in.CurrentPlan.Reference = custody.ExecutionReference(reference, plan)
-	}
-	if in.Commissioning, err = latestCommissioning(ctx, p.Reader, device); err != nil {
+	var err error
+	if err = p.qualification(ctx, device, &in); err != nil {
 		return in, err
 	}
 	if in.Duplicate, err = Duplicate(ctx, p.Reader, device); err != nil {
-		return in, err
-	}
-	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); apierrors.IsForbidden(err) {
-		// Whether an allocation adopted the server is unknown, and an
-		// adopted server must not re-pool on an older commissioning, so
-		// no capacity is Prepared until the role grants the read. The
-		// other conditions and the status still write.
-		in.AdoptedAt, in.AllocationsUnreadable = nil, true
-	} else if err != nil {
 		return in, err
 	}
 	if !in.AllocationsUnreadable {
@@ -233,11 +202,92 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	allocationOnly := (p.PhysicalHTTPS && capacity.Spec.HTTPSInstall == nil) || (p.AllocationOnly != nil && p.AllocationOnly(device.Name))
 	if capacity.Spec.Adoption != nil || !allocationOnly {
 		// A site that cannot be read leaves Available Unknown, never True.
-		runs, err := custody.ReleaseWipesRun(ctx, p.Sites, device)
-		in.ReleaseWipeUnknown = err != nil
-		in.NoReleaseWipe = err == nil && !runs
+		capabilities, err := custody.ReleaseWipeCapabilities(ctx, p.Sites, device)
+		switch {
+		case errors.Is(err, custody.ErrNoReleaseWipe):
+			in.NoReleaseWipe = true
+		case err != nil:
+			in.ReleaseWipeUnknown = true
+		case len(capabilities) > 0:
+			drives, planned, err := p.bindPlan(ctx, capacity, device)
+			switch {
+			case err != nil:
+				in.ReleaseWipeUnknown = true
+			case planned:
+				var refused *custody.NotErasable
+				if errors.As(custody.ErasableBy(capabilities, drives), &refused) {
+					in.DrivesNotErasable = refused.Why
+				}
+			}
+		}
 	}
 	return in, nil
+}
+
+// qualification fills the inputs that decide Prepared and Healthy: the
+// Device's identity, discovery, current plan, latest commissioning and
+// adoption. It reads only lists. The commissioning plan guard calls it too.
+func (p *Projector) qualification(ctx context.Context, device *inventory.Device, in *custody.CapacityInputs) error {
+	in.DeviceUID = string(device.UID)
+	in.DeviceSerial, in.DeviceSystemUUID = device.Spec.Identity.Serial, device.Spec.Identity.SystemUUID
+	maxAge := p.DiscoveryMaxAge
+	if maxAge <= 0 {
+		maxAge = custody.DefaultDiscoveryMaxAge
+	}
+	in.Discovery.Current = custody.DiscoveryCurrent(device, p.now(), maxAge)
+	if discovery := device.Status.Discovery; discovery != nil && discovery.TLS != nil {
+		in.Discovery.KeyDigest = discovery.TLS.PublicKeySHA256
+	}
+	plan, reason, err := custody.CurrentPlan(ctx, p.Reader, device)
+	if plan == nil && reason == "" && err != nil {
+		return err
+	}
+	in.CurrentPlan = custody.CurrentPlanInput{Plan: plan, Reason: reason}
+	if plan != nil {
+		reference, err := custody.PlanReferenceOf(plan)
+		if err != nil {
+			return err
+		}
+		in.CurrentPlan.Reference = custody.ExecutionReference(reference, plan)
+	}
+	if in.Commissioning, err = latestCommissioning(ctx, p.Reader, device); err != nil {
+		return err
+	}
+	if in.AdoptedAt, err = adoptedAt(ctx, p.Reader, device); apierrors.IsForbidden(err) {
+		// Whether an allocation adopted the server is unknown, and an
+		// adopted server must not re-pool on an older commissioning, so
+		// no capacity is Prepared until the role grants the read. The
+		// other conditions and the status still write.
+		in.AdoptedAt, in.AllocationsUnreadable = nil, true
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// bindPlan is the plan the server's release would hold were it bound now,
+// under its capacity's cleaning policy. It reports false, with no error, when
+// the policy does not resolve or does not cover the server: the allocator
+// refuses those for that reason, not for what the site erases.
+func (p *Projector) bindPlan(ctx context.Context, capacity *metal.MachineCapacity, device *inventory.Device) ([]ops.PlannedDrive, bool, error) {
+	name := capacity.Spec.CleaningPolicyRef.Name
+	if name == "" {
+		return nil, false, nil
+	}
+	policy := &ops.CleaningPolicy{}
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: capacity.Namespace, Name: name}, policy); apierrors.IsNotFound(err) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	if cleaning.Validate(policy.Spec) != nil {
+		return nil, false, nil
+	}
+	drives, err := cleaning.BindPlan(policy.Spec, cleaning.StorageOf(device))
+	if err != nil {
+		return nil, false, nil
+	}
+	return drives, true, nil
 }
 
 // adoptedAt returns when the latest allocation that adopted this Device

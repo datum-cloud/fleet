@@ -74,6 +74,13 @@ type Handler struct {
 	// waits is, by Machine UID, why its adopted server could not be bound
 	// when that was last logged. Without it every pass logs.
 	waits *sync.Map
+	// siteAsks is, by Installation UID, when its site was last asked whether
+	// SSH from the internet is tested. Without it every pass asks.
+	siteAsks *sync.Map
+	// siteWaits is, by Installation UID, when its site was first asked for a
+	// finished operation whose result waits for the answer. Without it only
+	// the operation's own time counts.
+	siteWaits *sync.Map
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -116,9 +123,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	// A reclaimed allocation is terminal and named for this Machine, so the
-	// Machine is never allocated again and keeps saying why.
-	if existing != nil && allocation.Reclaimed(existing) {
+	// A reclaimed or recovered allocation is terminal and named for this
+	// Machine, so the Machine is never allocated again and keeps saying why.
+	if existing != nil && (allocation.Reclaimed(existing) || allocation.Recovered(existing)) {
 		return h.reclaimed(ctx, &claim, existing)
 	}
 	allocate := allocation.Request{Machine: h.machine(&claim), Location: claim.Spec.LocationRef.Name, Authority: authority,
@@ -201,7 +208,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		if waiting {
 			return h.pending(ctx, &claim, fleetv1.ReasonAwaitingDelivery, fmt.Sprintf("A server reserved for this project in Location %q has not been delivered or is not yet available.", claim.Spec.LocationRef.Name), nil)
 		}
-		if errors.Is(err, allocation.ErrNoReleaseWipe) && !errors.Is(err, allocation.ErrCleaningUncovered) {
+		if (errors.Is(err, allocation.ErrNoReleaseWipe) || errors.Is(err, allocation.ErrDrivesNotErasable)) && !errors.Is(err, allocation.ErrCleaningUncovered) {
 			return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q: the matching servers are at a site that cannot yet wipe a server when it is released.", claim.Spec.LocationRef.Name), nil)
 		}
 		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
@@ -593,24 +600,38 @@ const ReasonAdoptedNetwork = "AdoptedNetworkNotAttached"
 const (
 	reclaimingMessage = "The provider is taking this Machine's server back because its reservation was removed; this Machine will not be bound again."
 	reclaimedMessage  = "The provider took this Machine's server back when its reservation was removed; this Machine will not be bound again."
+	recoveringMessage = "The provider is taking this Machine's server back; this Machine will not be bound again."
+	recoveredMessage  = "The provider took this Machine's server back; this Machine will not be bound again."
 )
 
-// reclaimed reports a Machine whose allocation the provider reclaimed: it
-// is no longer bound and holds no hardware. The Machine itself is left in
-// place for its owner to delete.
+// reclaimed reports a Machine whose allocation the provider reclaimed, or
+// staff recovered: it is no longer bound and holds no hardware. The Machine
+// itself is left in place for its owner to delete. Its login goes first, so a
+// Machine that already says this shows none and is not checked again.
 func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) manager.Outcome {
-	message := reclaimedMessage
+	reason, message := allocation.ReasonReclaimedByProvider, reclaimedMessage
 	if record.Status.Phase != fleetv1.AllocationReleased {
 		message = reclaimingMessage
 	}
+	// A staff recovery is said without naming why: the customer sees only
+	// that the server is gone.
+	if !allocation.Reclaimed(record) {
+		reason, message = allocation.ReasonRecoveredByStaff, recoveredMessage
+		if record.Status.Phase != fleetv1.AllocationReleased {
+			message = recoveringMessage
+		}
+	}
 	status := fleetv1.MachineStatus{Phase: "Pending", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}}, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
-		condition("Bound", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
-		condition("Ready", metav1.ConditionFalse, claim.Generation, allocation.ReasonReclaimedByProvider, message),
+		condition("Bound", metav1.ConditionFalse, claim.Generation, reason, message),
+		condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message),
 	}}
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
 		return manager.Outcome{}
+	}
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: err}
 	}
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
@@ -692,6 +713,9 @@ func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest
 		// A Machine that is still there has events of its own.
 		return manager.Outcome{RetryError: err}
 	}
+	if err := h.clearLogins(ctx, request.Namespace, request.UID); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -708,6 +732,9 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		// A claim that never reached allocation needs no release. One that
 		// did and lost its finalizer is released once it is gone.
 		return manager.Outcome{}
+	}
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: err}
 	}
 	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
@@ -845,7 +872,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits = &sync.Map{}
+		handler.waits, handler.siteAsks, handler.siteWaits = &sync.Map{}, &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}

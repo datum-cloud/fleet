@@ -565,7 +565,38 @@ type InstallationSpec struct {
 	ExpectedPredecessor InstallationPredecessor `json:"expectedPredecessor"`
 	ImageRef            LocalReference          `json:"imageRef"`
 	BootstrapConfigRef  *LocalReference         `json:"bootstrapConfigRef,omitempty"`
+	// SSHAuthorizedKeys are at most five OpenSSH public keys that may log in
+	// to the installed OS as the image's login user. They are public: anyone
+	// who can read the Installation can read them.
+	//
+	// The CRD does not have this field yet, on purpose, so no customer can
+	// set it. A manager that does not know the field would ignore it, erase
+	// the disk and install an OS nobody can log in to. The CRD gets the field
+	// last, once every manager reads it.
+	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys,omitempty"`
 }
+
+// What an Installation did to the server's install disk, as status.disk says.
+const (
+	// DiskUnchanged: Fleet has proof that this Installation did not write the
+	// install disk.
+	DiskUnchanged = "Unchanged"
+	// DiskMayHaveChanged: Fleet cannot rule out that it did.
+	DiskMayHaveChanged = "MayHaveChanged"
+	// DiskInstalled: the installed OS started from the disk.
+	DiskInstalled = "Installed"
+)
+
+// InstallationLogin is how to log in to an installed OS with SSH.
+type InstallationLogin struct {
+	// User is the image's login user.
+	User string `json:"user"`
+	// Address is the public IP address the OS reported its first boot from.
+	// It is empty when Fleet cannot confirm one, and it is not updated when
+	// the server's address changes.
+	Address string `json:"address,omitempty"`
+}
+
 type InstallationStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// MachineUID is the Machine this Installation is for, recorded the first
@@ -583,9 +614,16 @@ type InstallationStatus struct {
 	// predecessor.
 	LastRunUID string `json:"lastRunUID,omitempty"`
 	// ResolvedImage is the provider image and digest Fleet admitted.
-	ResolvedImage *ResolvedImage     `json:"resolvedImage,omitempty"`
-	CompletedAt   *metav1.Time       `json:"completedAt,omitempty"`
-	Conditions    []metav1.Condition `json:"conditions,omitempty"`
+	ResolvedImage *ResolvedImage `json:"resolvedImage,omitempty"`
+	// Login is how to log in. Only an Installation that succeeded and set SSH
+	// keys has it. It is written together with the result, and removed when
+	// the Machine gives up its server.
+	Login *InstallationLogin `json:"login,omitempty"`
+	// Disk is what this Installation did to the install disk: Unchanged,
+	// MayHaveChanged or Installed. It is written together with the result.
+	Disk        string             `json:"disk,omitempty"`
+	CompletedAt *metav1.Time       `json:"completedAt,omitempty"`
+	Conditions  []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type ResolvedImage struct {
@@ -633,6 +671,9 @@ type ImageDefinition struct {
 	Architecture     string                 `json:"architecture"`
 	FirmwareModes    []string               `json:"firmwareModes"`
 	BootstrapFormats []string               `json:"bootstrapFormats,omitempty"`
+	// LoginUser is the image's default cloud-init user, such as debian, who
+	// gets an Installation's SSH keys. An image without one takes no keys.
+	LoginUser string `json:"loginUser,omitempty"`
 	// Digest is the digest of the image's artifact manifest.
 	Digest string `json:"digest"`
 }

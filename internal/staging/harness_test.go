@@ -75,6 +75,8 @@ type stack struct {
 	projector *capacity.Projector
 	kinds     map[string]site.Kind
 	plan      *ops.DeviceCommissioningPlan
+	// runner is the one site's worker, whose settings the site API reports.
+	runner *site.Runner
 }
 
 func stackScheme(t *testing.T) *runtime.Scheme {
@@ -166,6 +168,7 @@ func startStack(t *testing.T) *stack {
 	s.create(approval)
 	s.servers = enrollment
 	s.kinds = runner.Kinds
+	s.runner = runner
 	s.sites = sites
 	s.offering = exampleOffering()
 	s.create(s.offering)
@@ -347,7 +350,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now, waits: &sync.Map{}}
+	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now, waits: &sync.Map{}, siteAsks: &sync.Map{}, siteWaits: &sync.Map{}}
 }
 
 // claim creates a powered-off Machine in the default consumer's default

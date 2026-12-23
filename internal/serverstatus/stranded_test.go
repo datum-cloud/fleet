@@ -24,7 +24,8 @@ import (
 func TestTheGaugeCountsEachReasonAsItsOwnState(t *testing.T) {
 	want := map[string]string{"WipeFailed": "wipe_failed", "WipeUnproven": "wipe_unproven", "NoWipeMethod": "no_wipe_method", "DriveMissing": "drive_missing", "DriveUncovered": "drive_uncovered",
 		"NoDriveToWipe": "no_drive_to_wipe", "CustodyLost": "custody_lost", "DeviceRecreated": "device_recreated", "HolderEnded": "holder_ended", "NotACustomer": "not_a_customer",
-		"WipeProofEnded": "wipe_proof_ended", "WipeRequired": "wipe_required", "NoReleaseWipe": "no_release_wipe"}
+		"WipeProofEnded": "wipe_proof_ended", "WipeRequired": "wipe_required", "NoReleaseWipe": "no_release_wipe", "DrivesNotErasable": "drives_not_erasable",
+		"Recovering": "recovering", "RecoveryFailed": "recovery_failed"}
 	for reason := range stops {
 		if want[reason] == "" {
 			t.Errorf("%s has no state", reason)

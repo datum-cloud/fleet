@@ -14,14 +14,15 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 )
 
 // Assignment is the handoff payload: one admitted operation, its fence and
 // deadline, the Device snapshot the coordinator captured at admission, and
-// the exact inputs. Bootstrap data is never in the assignment: the inputs
-// carry its sealed reference and digest, and the payload arrives beside the
-// assignment.
+// the exact inputs. Sealed bootstrap data is never in the assignment: the
+// inputs carry its reference and digest, and the payload arrives beside the
+// assignment. Public user-data is part of the inputs.
 type Assignment struct {
 	// Device is "<namespace>/<name>" in the provider project.
 	Device      string                 `json:"device"`
@@ -59,8 +60,6 @@ func (a Assignment) Run() Assignment {
 	return run
 }
 
-const maxInputs = 16 << 10
-
 // Key names this admission at the site: the journal, results and boot
 // records are keyed by it.
 func (a Assignment) Key() string { return custody.OperationKey(a.Operation, a.Fence) }
@@ -85,7 +84,7 @@ func (a Assignment) Validate() error {
 		return errors.New("site: an assignment names one operation")
 	case a.Fence < 1 || a.AdmittedAt.IsZero() || a.Deadline.IsZero() || !a.AdmittedAt.Before(a.Deadline) || a.InputDigest == "":
 		return errors.New("site: an assignment carries a fence, its admission time, a later deadline and an input digest")
-	case len(a.Inputs) == 0 || len(a.Inputs) > maxInputs:
+	case len(a.Inputs) == 0 || len(a.Inputs) > custody.MaxAssignmentInputs:
 		return errors.New("site: an assignment carries bounded inputs")
 	case a.Snapshot.BMCEndpoint == "" || a.Snapshot.SystemUUID == "" || a.Snapshot.BMCPublicKeySHA256 == "":
 		return errors.New("site: an assignment carries the Device snapshot")
@@ -178,16 +177,65 @@ type Switchable interface {
 // KindReleaseWipe is the kind a release wipes a server with.
 const KindReleaseWipe = "DeviceWipe"
 
-// Runs reports whether the runner has a worker for the kind that is turned
-// on. A site reports it for release wipes, so the manager binds and offers no
-// server whose release it could not wipe.
-func (r *Runner) Runs(kind string) bool {
-	worker, ok := r.Kinds[kind]
-	if !ok {
-		return false
+// WipeCapable is a release wipe worker that says what it erases. Its own
+// checks refuse exactly what custody.PlanErase refuses for that capability,
+// so the manager binds no server whose release the worker would refuse.
+type WipeCapable interface {
+	WipeCapability() custody.WipeCapability
+}
+
+// OverwriteWipe is what a release wipe erases that overwrites each planned
+// drive and reads it back, whatever the drive's protocol, as the simulator,
+// local VM and virtual media sites do.
+var OverwriteWipe = custody.WipeCapability{
+	Protocols: []ops.DriveProtocol{ops.ProtocolNVMe, ops.ProtocolSATA, ops.ProtocolSAS},
+	Methods:   []ops.CleaningMethod{ops.MethodOverwrite},
+	MaxDrives: cleaning.MaxDrives,
+}
+
+// CheckErase refuses, with the reason given, a wipe whose planned drives the
+// capability cannot erase, by the same check the manager's bind makes.
+func CheckErase(capability custody.WipeCapability, drives []ops.PlannedDrive, reason string) *custody.Refusal {
+	if _, err := custody.PlanErase(capability, drives); err != nil {
+		return &custody.Refusal{Reason: reason, Message: err.Error()}
 	}
-	switchable, ok := worker.(Switchable)
-	return !ok || switchable.Enabled()
+	return nil
+}
+
+// ReleaseWipe returns what the runner's release wipe worker erases: nothing
+// when it has none, when its site setting turns it off, or when it does not
+// say what it erases. A site reports it, so the manager binds and offers no
+// server whose release it could not wipe.
+func (r *Runner) ReleaseWipe() custody.WipeCapability {
+	worker, ok := r.Kinds[KindReleaseWipe]
+	if !ok {
+		return custody.WipeCapability{}
+	}
+	if switchable, ok := worker.(Switchable); ok && !switchable.Enabled() {
+		return custody.WipeCapability{}
+	}
+	capable, ok := worker.(WipeCapable)
+	if !ok {
+		return custody.WipeCapability{}
+	}
+	return capable.WipeCapability().Clone()
+}
+
+// PublicUserDataCarrier is an installation Kind that can carry an
+// installation's public user-data to the installed OS. One that is not would
+// ignore the field.
+type PublicUserDataCarrier interface {
+	// CarriesPublicUserData reports whether the kind runs installs now and
+	// carries the data in them.
+	CarriesPublicUserData() bool
+}
+
+// CarriesPublicUserData reports whether the runner's installation worker says
+// it carries public user-data. A worker that does not say, such as the
+// simulator's, does not.
+func (r *Runner) CarriesPublicUserData() bool {
+	carrier, ok := r.Kinds["DeviceInstallation"].(PublicUserDataCarrier)
+	return ok && carrier.CarriesPublicUserData()
 }
 
 // InputChecker is a Kind that can refuse an assignment from its admitted
@@ -449,6 +497,10 @@ type Runner struct {
 	// Payloads holds delivered bootstrap payloads. A site without it
 	// refuses any operation that carries bootstrap data.
 	Payloads Payloads
+	// InternetSSH is the site's setting that staff tested SSH from the
+	// internet to its servers. The runner does not use it; the site reports
+	// it.
+	InternetSSH bool
 	// Poll is how often a worker checks for a newer fence and for the run
 	// lock. It defaults to one second.
 	Poll time.Duration

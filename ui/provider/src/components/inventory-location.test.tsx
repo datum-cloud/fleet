@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PhysicalInventory } from './physical-inventory';
+import { RackOverview } from './inventory-location';
 import { toInventory } from '../inventory';
 import { fixturePhysicalClaims, fixturePhysicalDevices, fixturePhysicalRecords } from '../lib/fixtures';
 
@@ -44,14 +45,14 @@ it.each([
   const links = within(elevation).getAllByRole('link');
   expect(links).toHaveLength(1);
   expect(links[0]).toHaveAccessibleName(new RegExp(`U${position}–U${position + height - 1}.*${height}U`));
-  expect(links[0].parentElement).toHaveStyle({ gridRow: row, gridColumn: '2' });
+  expect(links[0].parentElement).toHaveStyle({ gridRow: row, gridColumn: '3' });
   // Every unit without a placement is drawn, and unverified.
   expect(unverifiedUnits(elevation)).toBe(42 - height);
   // The registered Device records full depth, so the far face shows the
   // chassis rear, muted, over the same units.
   const far = within(screen.getByRole('list', { name: `${face === 'front' ? 'rear' : 'front'} recorded placements` })).getAllByRole('link');
   expect(far).toHaveLength(1);
-  expect(far[0]).toHaveAccessibleName(new RegExp(`^Review Rear of Server installation · U12 · U${position}–U${position + height - 1} · ${height}U · Planned-slot fallback · mounted ${face} · Full depth \\(recorded on Device\\)`));
+  expect(far[0]).toHaveAccessibleName(new RegExp(`^Review Rear of Example compute server · U${position}–U${position + height - 1} · ${height}U · Planned-slot fallback · mounted ${face} · Full depth \\(recorded on Device\\)`));
   expect(far[0].parentElement).toHaveClass('inventory-rack-plan-far');
   expect(far[0].parentElement).toHaveStyle({ gridRow: row });
 });
@@ -63,8 +64,8 @@ it.each([1, 2])('keeps overlapping %iU plans identifiable with height-aware labe
   const all = within(elevation).getAllByRole('link', { name: /overlapping placements/ });
   expect(all).toHaveLength(2);
   const links = [/Plan 0/, /Plan 1/].map(name => all.find(link => name.test(link.getAttribute('aria-label') ?? ''))!);
-  expect(links[0].parentElement).toHaveStyle({ gridColumn: '2', gridRow: `${34 - height} / span ${height}` });
-  expect(links[1].parentElement).toHaveStyle({ gridColumn: '3', gridRow: `${35 - 2 * height} / span ${height}` });
+  expect(links[0].parentElement).toHaveStyle({ gridColumn: '3', gridRow: `${34 - height} / span ${height}` });
+  expect(links[1].parentElement).toHaveStyle({ gridColumn: '4', gridRow: `${35 - 2 * height} / span ${height}` });
   for (const link of links) {
     // Overlap is colour coded, not marked; the reason is the tooltip and accessible name.
     expect(link).toHaveAttribute('data-attention', 'conflict');
@@ -80,7 +81,9 @@ it.each([1, 2])('keeps overlapping %iU plans identifiable with height-aware labe
 it('renders recorded front/rear plans, never free units or occupancy percentages', () => {
   show();
   const front = screen.getByRole('list', { name: 'front recorded placements' });
-  expect(within(front).getByRole('link', { name: /Review Server installation/ })).toBeInTheDocument();
+  // The slot's registered Device names it, not the planned slot.
+  expect(within(front).getByRole('link', { name: /^Review Example compute server/ })).toBeInTheDocument();
+  expect(within(front).queryByText(/Server installation/)).not.toBeInTheDocument();
   expect(screen.queryByText(/%|available units|Online/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Rear' }));
   expect(screen.queryByRole('list', { name: 'front recorded placements' })).not.toBeInTheDocument();
@@ -95,18 +98,17 @@ it.each([
 ])('keeps incomplete or out-of-range geometry out of the elevation: %j', placement => {
   show(placement);
   expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link')).not.toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Rack issues' })).getByRole('link', { name: 'Server installation · U12' })).toHaveAttribute('href', expect.stringContaining('selectedKind=DeviceClaim&selected=rack-01-u12'));
+  expect(within(screen.getByRole('region', { name: 'Rack issues' })).getByRole('link', { name: 'Example compute server' })).toHaveAttribute('href', expect.stringContaining('selectedKind=DeviceClaim&selected=rack-01-u12'));
   fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
   // One table: equipment without a usable position reads "No position" and sorts after positioned rows.
   const row = within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'Example compute server' }).closest('tr')!;
   expect(within(row).getAllByRole('cell')[0]).toHaveTextContent(/^No position$/);
 });
-it('separates non-unit mounts rather than consuming rack units', () => {
-  show({ scope: 'NonRackUnitMount', rackRef: { name: 'rack-01' }, mount: 'left-rail' });
-  expect(within(screen.getByRole('list', { name: 'front recorded placements' })).queryByRole('link')).not.toBeInTheDocument();
-  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
-  const table = screen.getByRole('table', { name: 'Rack equipment' });
-  expect(within(table).getAllByRole('row')[1].querySelector('td')).toHaveTextContent(/^left-rail$/);
+it('flags a zero-U plan whose registered device records 1U, rather than drawing a strip', () => {
+  show({ scope: 'ZeroU', rackRef: { name: 'rack-01' }, face: 'front', side: 'left' });
+  expect(screen.queryByTestId('rack-zero-u-strip')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('rack-zero-u-tray')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Rack issues' })).getByText(/1 in this rack without a usable unit position/)).toBeInTheDocument();
 });
 it('does not disguise denied installation collections as empty geometry', () => {
   show(undefined, { DeviceClaim: { status: 403 } });
@@ -131,4 +133,39 @@ it('filters by recorded model and facility without manufacturing a hardware type
   expect(screen.getByRole('link', { name: 'Example compute server' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
   expect(screen.getByRole('link', { name: 'orphan-synthetic-0009' })).toBeInTheDocument();
+});
+it('names a slot by its Device known only by ID, never by the planned slot it fills', () => {
+  // As imported: the Device has no display name and an inventory ID; the plan keeps an old hostname.
+  const base = fixturePhysicalDevices[0];
+  const device = { ...base, metadata: { ...base.metadata, name: 'k7m2x9q4ab' }, spec: { ...base.spec, displayName: undefined, identity: { ...base.spec.identity, model: 'EX-1U-C' } } };
+  const claim = { ...fixturePhysicalClaims[0], spec: { ...fixturePhysicalClaims[0].spec, displayName: 'old-host.rack-01.example' } };
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([claim], [device], [rack])} /></MemoryRouter></QueryClientProvider>);
+  const front = screen.getByRole('list', { name: 'front recorded placements' });
+  expect(within(front).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab/ })).toBeInTheDocument();
+  expect(screen.queryByText(/old-host/)).not.toBeInTheDocument();
+});
+it('names a reported Device known only by ID with its model, and a slot two Devices claim by the slot', () => {
+  const base = fixturePhysicalDevices[0];
+  const bare = (name: string, extra = {}) => ({ ...base, metadata: { ...base.metadata, name, uid: `uid-${name}` }, spec: { ...base.spec, displayName: undefined, identity: { ...base.spec.identity, model: 'EX-1U-C' }, ...extra } });
+  const claim = { ...fixturePhysicalClaims[0], spec: { ...fixturePhysicalClaims[0].spec, displayName: 'old-host.rack-01.example' } };
+  const reported = bare('k7m2x9q4ab', { reportedPlacement: { revision: 1, observedAt: '2026-11-21T00:00:00Z', reason: 'Synthetic survey', reference: 'ticket/synthetic', rackRef: { name: rack.metadata.name }, position: 20, height: 1, face: 'front' as const } });
+  const view = render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([claim], [reported], [rack])} /></MemoryRouter></QueryClientProvider>);
+  expect(within(screen.getByRole('list', { name: 'front recorded placements' })).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab · U20/ })).toBeInTheDocument();
+  view.unmount();
+  // Two Devices on one slot, one reporting its own placement: the slot's fallback names no Device.
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/?kind=Rack&namespace=default&record=rack-01']}><PhysicalInventory inventory={toInventory([claim], [reported, bare('k9n4r6t8wb')], [rack])} /></MemoryRouter></QueryClientProvider>);
+  const front = screen.getByRole('list', { name: 'front recorded placements' });
+  expect(within(front).getByRole('link', { name: /^Review old-host\.rack-01\.example · U12/ })).toBeInTheDocument();
+  expect(within(front).queryByRole('link', { name: /k9n4r6t8wb/ })).not.toBeInTheDocument();
+  // The equipment table says why that row names no active Device: both Devices count, not only the one left on the slot.
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Rack views' })).getByRole('tab', { name: /^Devices/ }));
+  const row = within(screen.getByRole('table', { name: 'Rack equipment' })).getByRole('link', { name: 'k9n4r6t8wb' }).closest('tr')!;
+  expect(within(row).getByTitle('Multiple devices recorded; the active device is unknown')).toHaveTextContent('· 2 devices');
+});
+it('links a slot the elevation names by its Device to that Device when there is no rack-page selection', () => {
+  const base = fixturePhysicalDevices[0];
+  const device = { ...base, metadata: { ...base.metadata, name: 'k7m2x9q4ab' }, spec: { ...base.spec, displayName: undefined, identity: { ...base.spec.identity, model: 'EX-1U-C' } } };
+  render(<MemoryRouter><RackOverview rack={rack} inventory={toInventory([fixturePhysicalClaims[0]], [device], [rack])} /></MemoryRouter>);
+  const link = within(screen.getByRole('list', { name: 'front recorded placements' })).getByRole('link', { name: /^Review EX-1U-C · k7m2x9q4ab/ });
+  expect(link).toHaveAttribute('href', expect.stringContaining('kind=Device&record=k7m2x9q4ab'));
 });

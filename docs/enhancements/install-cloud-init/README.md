@@ -1996,6 +1996,9 @@ Recommended follow-up, in its own change:
 - The service that fulfils a customer's request translates the customer's
   input into Fleet's contract, a `fleet.datumapis.com/cloud-init` Secret or
   a sealed payload of the same encoding, so one type serves both paths.
+  Data that is not secret can go in the installation's `publicUserData`
+  instead. It takes any cloud-init text, and anyone who can read the
+  installation can read it.
 - The Metal Secret type, its `sshAuthorizedKeys` key and the reader for them
   move out of `internal/sealed` into that service. A customer's SSH keys
   become cloud-init user-data there.

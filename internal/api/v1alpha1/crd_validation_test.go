@@ -792,3 +792,26 @@ func TestAnAdoptedAllocationPinsAnInstallTargetOnlyWhenStaffDeclaredOne(t *testi
 		})
 	}
 }
+
+// An image's login user is optional, and a valid Linux user name.
+func TestAnImageLoginUserIsALinuxUserName(t *testing.T) {
+	crd := loadCRDs(t)["machineimages.metal.datumapis.com"]
+	image := func(user any) map[string]any {
+		definition := map[string]any{"family": "example-linux", "version": "1.2", "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "digest": "sha256:" + strings.Repeat("ab", 32)}
+		if user != nil {
+			definition["loginUser"] = user
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineImage", "metadata": map[string]any{"name": "example-linux", "namespace": "default"},
+			"spec": map[string]any{"definition": definition, "availability": "Available"}}
+	}
+	for _, user := range []any{nil, "debian", "_svc-1", strings.Repeat("a", 32)} {
+		if errs := validateObject(t, crd, image(user), nil); len(errs) != 0 {
+			t.Errorf("%v: %v", user, errs)
+		}
+	}
+	for _, user := range []string{"", "Debian", "1user", "a b", "a;b", "a\n", strings.Repeat("a", 33)} {
+		if errs := validateObject(t, crd, image(user), nil); len(errs) == 0 {
+			t.Errorf("%q was accepted", user)
+		}
+	}
+}

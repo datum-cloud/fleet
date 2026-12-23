@@ -45,7 +45,7 @@ export function saleWriter(action: SaleBulkAction, choice: SaleChoice, requestId
  */
 async function fixtureFault(target: BulkTarget) {
   const fault = (await import('./fixtures')).FIXTURE_WRITE_FAULTS[target.capacity?.name ?? ''];
-  if (fault === 'refuse') throw new ApiError(403, 'admission webhook denied the request: cleaning policy "example-secure-wipe" does not resolve');
+  if (fault === 'refuse') throw new ApiError(403, 'admission webhook "registration.fleet.datumapis.com" denied the request: cleaning policy "example-secure-wipe" does not resolve');
   if (fault === 'lost') throw new TypeError('Failed to fetch');
 }
 

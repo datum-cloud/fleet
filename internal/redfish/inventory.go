@@ -484,9 +484,13 @@ func interfacesFrom(api *gofish.APIClient, owner, collection string, list func(*
 // storageDrives reads every Drive of every Storage in a collection that must
 // belong to owner, then marks drives that a RAID Volume links. Volumes are read
 // after every drive, because a Volume can link a drive under another Storage.
-// A drive linked from two Storage resources is read once. Its ID is its path
-// under the System, which is unique; a document Id is not. Any storage beyond
-// the bounds fails the read rather than being dropped.
+// A drive linked from two Storage resources is read once. A drive must sit
+// under the System or under a Chassis its Storage names as an enclosure, as
+// some BMCs, Supermicro's among them, place a Storage's drives. The enclosure
+// must link back to the System. Its ID is its
+// path under the System, or under the service root for an enclosure's drive,
+// which is unique and the form a Chassis drive takes; a document Id is not. Any
+// storage beyond the bounds fails the read rather than being dropped.
 func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, error) {
 	if collection == "" {
 		return nil, nil
@@ -500,19 +504,28 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 	}
 	out := []Drive{}
 	index := map[string]int{}
+	held := map[string]bool{}
 	var volumeCollections []string
 	for _, storage := range storages {
 		var doc struct {
 			Drives  []link
 			Volumes link
+			Links   struct{ Enclosures []link }
 		}
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
 		}
 		for _, d := range doc.Drives {
 			p, err := cleanPath(d.ID)
-			if err != nil || !strings.HasPrefix(p, owner+"/") {
+			if err != nil {
 				return nil, errors.New("redfish: Drive outside its System")
+			}
+			id, ok := strings.CutPrefix(p, owner+"/")
+			if !ok {
+				if err := enclosed(api, owner, doc.Links.Enclosures, p, held); err != nil {
+					return nil, err
+				}
+				id = strings.TrimPrefix(p, "/redfish/v1/")
 			}
 			if _, seen := index[p]; seen {
 				continue
@@ -520,7 +533,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if len(out) == MaxInventoryDrives {
 				return nil, errors.New("redfish: the System reports more drives than Fleet reads")
 			}
-			found, err := readDrive(api, p, strings.TrimPrefix(p, owner+"/"))
+			found, err := readDrive(api, p, id)
 			if err != nil {
 				return nil, err
 			}
@@ -562,6 +575,44 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		}
 	}
 	return out, nil
+}
+
+// enclosed checks that drive sits under one of the Chassis a Storage names
+// in Links.Enclosures, and that the Chassis links back to owner, so a shared
+// enclosure or another node's adds no drive to this System. Only the
+// enclosure that holds the drive is read, once for the System, and held
+// caches whether it links back. The other enclosures a Storage names are
+// not read.
+func enclosed(api *gofish.APIClient, owner string, linked []link, drive string, held map[string]bool) error {
+	if len(linked) > maxInventoryStorage {
+		return errors.New("redfish: a Storage names more enclosures than Fleet reads")
+	}
+	for _, e := range linked {
+		p, err := cleanPath(e.ID)
+		name := strings.TrimPrefix(p, "/redfish/v1/Chassis/")
+		if err != nil || name == p || name == "" || strings.Contains(name, "/") || !strings.HasPrefix(drive, p+"/") {
+			continue
+		}
+		ok, seen := held[p]
+		if !seen {
+			var doc struct {
+				Links struct{ ComputerSystems []link }
+			}
+			if err := readDoc(api, p, &doc, "Chassis"); err != nil {
+				return err
+			}
+			ok = slices.ContainsFunc(doc.Links.ComputerSystems, func(s link) bool {
+				q, err := cleanPath(s.ID)
+				return err == nil && q == owner
+			})
+			held[p] = ok
+		}
+		if !ok {
+			return errors.New("redfish: a Storage names an enclosure that does not hold its System")
+		}
+		return nil
+	}
+	return errors.New("redfish: Drive outside its System")
 }
 
 // readDrive reads one Drive and records it under id.

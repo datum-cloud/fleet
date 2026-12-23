@@ -21,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
+	"go.datum.net/fleet/internal/sshkeys"
 )
 
 // Installation phases a consumer reads.
@@ -57,6 +58,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	var installation fleetv1.Installation
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.Name}, &installation); apierrors.IsNotFound(err) {
+		h.forgetSiteAsk(request.UID)
 		return manager.Outcome{}
 	} else if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -65,9 +67,9 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		return manager.Outcome{}
 	}
 	// A result is final: the operation it reports is retained, and the
-	// request is immutable.
+	// request is immutable. Only its login can still be removed.
 	if installation.Status.Phase == InstallationReady || installation.Status.Phase == InstallationFailed {
-		return manager.Outcome{}
+		return h.recheckLogin(ctx, &installation)
 	}
 	if recorded := installation.Status.MachineUID; recorded != "" {
 		// An operation that exists is reported whatever became of the
@@ -84,6 +86,9 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	// The request is immutable, so waiting for a Machine would not help.
 	if installation.Spec.BootstrapConfigRef != nil {
 		return h.refused(ctx, &installation, custody.ReasonBootstrapUnsupported, custody.CustomerBootstrapUnsupported)
+	}
+	if _, err := sshkeys.UserData(installation.Spec.SSHAuthorizedKeys); err != nil {
+		return h.refused(ctx, &installation, sshkeys.ReasonInvalid, err.Error())
 	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
@@ -114,7 +119,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	held, err := h.Allocator.Get(ctx, h.machine(&machine))
 	if errors.Is(err, allocation.ErrConflict) {
-		return h.refused(ctx, &installation, "MachineConflict", "The Machine's allocation belongs to another Machine.")
+		return h.refused(ctx, &installation, reasonMachineConflict, "The Machine's allocation belongs to another Machine.")
 	} else if err != nil {
 		return h.retrying(ctx, &installation, err)
 	}
@@ -128,6 +133,21 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	// resolved image. Its operation is for an earlier Machine.
 	if installation.Status.MachineUID == "" && operation == nil && installation.Status.ResolvedImage != nil {
 		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.machineReplaced(ctx, &installation) })
+	}
+	// The Machine is never bound again, so nothing here can still run. This
+	// comes before the checks that send the customer back to this Machine. The
+	// refusals above are of the request itself, which would fail on any Machine.
+	if operation == nil && held != nil && (allocation.Reclaimed(held) || allocation.Recovered(held)) {
+		// The refusal is final and says that nothing was installed, so a
+		// cache that has not caught up must not hide an operation. One
+		// created after this read changes nothing: custody admits none once
+		// the allocation is taken back.
+		if operation, err = h.operationFrom(ctx, h.Allocator.Provider, held.Name, &installation); err != nil {
+			return h.retrying(ctx, &installation, err)
+		}
+		if operation == nil {
+			return h.takenBack(ctx, &installation, &machine)
+		}
 	}
 	var history *allocation.History
 	named := ""
@@ -188,7 +208,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		case errors.Is(err, allocation.ErrInstalling):
 			return h.waiting(ctx, &installation, "InstallationInProgress", "Waiting for another installation on this Machine to end. This one runs only if that one changed nothing on the server.")
 		case errors.Is(err, allocation.ErrConflict):
-			return h.refused(ctx, &installation, "InstallationConflict", "Another installation exists under this Installation's name with other inputs.")
+			return h.refused(ctx, &installation, reasonInstallationConflict, "Another installation exists under this Installation's name with other inputs.")
 		case allocation.IsCreatedBeforeAdoption(err):
 			return h.refused(ctx, &installation, "CreatedBeforeAdoption", "This Installation was created before the Machine was bound to its server, which runs an existing workload, so Fleet does not install it. Create a new Installation, with a new name, to install on this Machine.")
 		case errors.Is(err, allocation.ErrAllocationOnly):
@@ -201,6 +221,54 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		}
 	}
 	return h.report(ctx, &installation, operation)
+}
+
+// Messages of an Installation whose Machine's server the provider took back.
+// takenBack uses the second for one with a resolved image: it had an operation,
+// whose record is gone.
+const (
+	takenBackMessage     = "The provider took this Machine's server back before this Installation started, so nothing was installed. This Machine will not get another server. To install, create a new Installation on another Machine."
+	takenBackLostMessage = "The provider took this Machine's server back, and there is no record left of what this Installation did, so the server's disks may have been changed. This Machine will not get another server. To install, create a new Installation on another Machine."
+)
+
+// serverTakenBack reports whether the named allocation lost its server for
+// good. It reads past the cache, because the result it decides is final.
+func (h InstallationHandler) serverTakenBack(ctx context.Context, name string) (bool, error) {
+	held := &fleetv1.MachineAllocation{}
+	if err := h.Allocator.Provider.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: name}, held); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if allocation.Reclaimed(held) {
+		return true, nil
+	}
+	return h.recovering(ctx, h.Allocator.Provider, held)
+}
+
+// recovering reports whether a DeviceReleaseRecovery has the allocation's
+// server. A recovery takes custody just before it marks the allocation.
+func (h InstallationHandler) recovering(ctx context.Context, reader client.Reader, held *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Recovered(held) {
+		return true, nil
+	}
+	state := &ops.DeviceCustody{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: h.Allocator.Namespace, Name: held.Spec.DeviceRef.Name}, state); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	holder := state.Spec.Holder
+	return holder.Recovery != nil && holder.AllocationRef != nil && holder.AllocationRef.Name == held.Name, nil
+}
+
+// takenBack refuses an Installation whose Machine lost its server for good,
+// and records the Machine it was for.
+func (h InstallationHandler) takenBack(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {
+	message := takenBackMessage
+	if installation.Status.ResolvedImage != nil {
+		message = takenBackLostMessage
+	}
+	if installation.Status.MachineUID == "" {
+		installation.Status.MachineUID = string(machine.UID)
+	}
+	return h.refused(ctx, installation, reasonServerTakenBack, message)
 }
 
 // unsupported is what the customer reads of an installation Fleet cannot
@@ -395,9 +463,14 @@ func predecessorInstalling(name string) string {
 // operation returns the DeviceInstallation made for the Installation under
 // the named allocation, or nil.
 func (h InstallationHandler) operation(ctx context.Context, held string, installation *fleetv1.Installation) (*ops.DeviceInstallation, error) {
+	return h.operationFrom(ctx, h.Provider, held, installation)
+}
+
+// operationFrom is operation, read through the given reader.
+func (h InstallationHandler) operationFrom(ctx context.Context, reader client.Reader, held string, installation *fleetv1.Installation) (*ops.DeviceInstallation, error) {
 	operation := &ops.DeviceInstallation{}
 	key := client.ObjectKey{Namespace: h.Allocator.Namespace, Name: custody.InstallationName(held, string(installation.UID))}
-	if err := h.Provider.Get(ctx, key, operation); apierrors.IsNotFound(err) {
+	if err := reader.Get(ctx, key, operation); apierrors.IsNotFound(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
@@ -427,7 +500,7 @@ func (h InstallationHandler) admittedEarlier(ctx context.Context, installation *
 }
 
 func (h InstallationHandler) machineReplaced(ctx context.Context, installation *fleetv1.Installation) manager.Outcome {
-	return h.refused(ctx, installation, "MachineReplaced", "The Machine this Installation was for was deleted, and another now has its name. Create a new Installation to install on that Machine.")
+	return h.refused(ctx, installation, reasonMachineReplaced, "The Machine this Installation was for was deleted, and another now has its name. Create a new Installation to install on that Machine.")
 }
 
 // recordCurrent names, on the Machine, the Installation its server runs, and
@@ -475,9 +548,10 @@ func (h InstallationHandler) consumerReader() client.Reader {
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
 // can quote a failed read of the server, so the customer reads a fixed one. So
-// does the customer of one that failed: see failureMessage. A
-// success that names no allocation is not reported: the Machine could not
-// record it.
+// does the customer of one that failed: see failureMessage. The result, the
+// login and what happened to the disk are one write, because after a final
+// phase only recheckLogin runs. A success that names no allocation is not
+// reported: the Machine could not record it.
 func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.Installation, operation *ops.DeviceInstallation) manager.Outcome {
 	reference := operation.Spec.Authority.AllocationRef
 	if reference == nil && operation.Status.Phase == ops.PhaseSucceeded {
@@ -493,11 +567,33 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	case phase == ops.PhaseSucceeded:
 		status.Phase = InstallationReady
 		status.CompletedAt = operation.Status.FinishedAt
-		ready = condition("Ready", metav1.ConditionTrue, installation.Generation, "FirstBootVerified", "The installed OS reported its first boot from the target disk.")
+		status.Disk = fleetv1.DiskInstalled
+		login, wait, err := h.login(ctx, installation, operation)
+		if err != nil {
+			return manager.Outcome{RetryError: err, WakeAfter: wait}
+		}
+		status.Login = login
+		if operation.Spec.PublicUserData != "" && reportedLogin(operation) == nil {
+			log.FromContext(ctx).Info("the installation carried SSH keys, and its operation does not say how to log in", "namespace", installation.Namespace, "installation", installation.Name, "operation", operation.Name)
+		}
+		ready = condition("Ready", metav1.ConditionTrue, installation.Generation, "FirstBootVerified", readyMessage(status.Login))
 	case phase.Ended():
 		status.Phase = InstallationFailed
 		status.CompletedAt = operation.Status.FinishedAt
+		status.Disk = diskAfter(operation.Status)
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, orDefault(operation.Status.Reason, "InstallationFailed"), failureMessage(operation.Status))
+		// The advice for an operation that never ran is to try again, which
+		// cannot work on a Machine whose server was taken back.
+		if reference != nil && neverRan(operation.Status) {
+			taken, err := h.serverTakenBack(ctx, reference.Name)
+			if err != nil {
+				return manager.Outcome{RetryError: err}
+			}
+			if taken {
+				accepted = condition("Accepted", metav1.ConditionFalse, installation.Generation, reasonServerTakenBack, takenBackMessage)
+				ready = condition("Ready", metav1.ConditionFalse, installation.Generation, reasonServerTakenBack, takenBackMessage)
+			}
+		}
 	case phase == ops.PhasePending || phase == "":
 		// The coordinator may still refuse it; a refusal ends the operation.
 		message := "The installation is waiting for the server."
@@ -529,7 +625,15 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 			}
 		}
 	}
-	return manager.Outcome{RetryError: h.write(ctx, installation, status)}
+	if err := h.write(ctx, installation, status); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	h.forgetSiteAsk(installation.UID)
+	if status.Login != nil {
+		// A release that began after login's reads found no login to remove.
+		return h.dropLostLogin(ctx, installation)
+	}
+	return manager.Outcome{}
 }
 
 func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {
@@ -603,9 +707,11 @@ func (h InstallationHandler) retrying(ctx context.Context, installation *fleetv1
 }
 
 // refused reports an Installation Fleet will not perform. The request is
-// immutable, so the refusal is final.
+// immutable, so the refusal is final. See diskAfterRefusal for what it says of
+// the disk.
 func (h InstallationHandler) refused(ctx context.Context, installation *fleetv1.Installation, reason, message string) manager.Outcome {
-	return manager.Outcome{RetryError: h.write(ctx, installation, fleetv1.InstallationStatus{Phase: InstallationFailed, Conditions: []metav1.Condition{
+	message, disk := diskAfterRefusal(installation, reason, message)
+	return manager.Outcome{RetryError: h.write(ctx, installation, fleetv1.InstallationStatus{Phase: InstallationFailed, Disk: disk, Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionFalse, installation.Generation, reason, message),
 		condition("Ready", metav1.ConditionFalse, installation.Generation, reason, message),
 	}})}
@@ -613,6 +719,12 @@ func (h InstallationHandler) refused(ctx context.Context, installation *fleetv1.
 
 func (h InstallationHandler) write(ctx context.Context, installation *fleetv1.Installation, status fleetv1.InstallationStatus) error {
 	status.MachineUID, status.PredecessorUID, status.LastRunUID = installation.Status.MachineUID, installation.Status.PredecessorUID, installation.Status.LastRunUID
+	if status.Disk == "" {
+		status.Disk = installation.Status.Disk
+	}
+	if status.Login == nil {
+		status.Login = installation.Status.Login
+	}
 	for index := range status.Conditions {
 		if current := apiMeta.FindStatusCondition(installation.Status.Conditions, status.Conditions[index].Type); current != nil && current.Status == status.Conditions[index].Status {
 			status.Conditions[index].LastTransitionTime = current.LastTransitionTime

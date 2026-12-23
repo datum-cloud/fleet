@@ -32,9 +32,12 @@ func (k HTTPSInstall) leftoverURI(stored string) string {
 	return strings.Replace(stored, secret, "redacted", 1)
 }
 
-func (k HTTPSInstall) clearLeftover(ctx context.Context, work *site.Work) error {
-	flow, connection := k.as(), conn(work)
-	name := flow.record + clearLeftoverSuffix
+// clearLeftover clears, as the journaled step name, an HTTP boot override
+// and URI an earlier Fleet run left: a URI of this endpoint's window loader
+// route under an override that is Fleet's own. A server whose BMC hides
+// HttpBootUri while it is off is checked again once it is on.
+func (k HTTPSInstall) clearLeftover(ctx context.Context, work *site.Work, name string) error {
+	connection := conn(work)
 	_, journaled, err := journalEntry(work, name)
 	if err != nil {
 		return err
@@ -73,6 +76,9 @@ func (k HTTPSInstall) clearLeftover(ctx context.Context, work *site.Work) error 
 
 func (k HTTPSInstall) leftoverNote(work *site.Work) string {
 	at, cleared := work.JournaledAt(k.as().record + clearLeftoverSuffix)
+	if !cleared {
+		at, cleared = work.JournaledAt(k.as().record + clearLeftoverSuffix + armOnSuffix)
+	}
 	if !cleared {
 		return ""
 	}

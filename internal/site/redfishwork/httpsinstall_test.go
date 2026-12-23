@@ -208,6 +208,16 @@ func (e *fakeEndpoint) fetchLoader(uri string, from netip.Addr) bool {
 	return false
 }
 
+// BurnInDigest answers with the fake's burn-in image.
+func (e *fakeEndpoint) BurnInDigest(context.Context) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.unreachable {
+		return "", errors.New("unreachable")
+	}
+	return e.burnIn, nil
+}
+
 // HoldsLoader answers for the loaders the fake holds: loader, and
 // earlierLoaders for the generations before it. otherLoaderReads tries are
 // first answered by a process that holds neither.
@@ -611,14 +621,20 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	armed := l.enabled == "Once" && l.target == "UefiHttp" && stored != ""
 	trusted := l.certificate
 	l.diagBMC.mu.Unlock()
-	if l.onPower != nil && reset.ResetType == "On" {
+	// A restart of a server that is on boots it as a power on does, unless
+	// the BMC refuses it.
+	l.diagBMC.mu.Lock()
+	refused := l.resetStatus[reset.ResetType] != 0 && !l.resetApplied[reset.ResetType]
+	l.diagBMC.mu.Unlock()
+	boots := reset.ResetType == "On" || (isRestart(reset.ResetType) && !refused && l.power() == "On")
+	if l.onPower != nil && boots {
 		l.onPower()
 	}
-	if l.untrusted != nil && reset.ResetType == "On" && armed && !trusted {
+	if l.untrusted != nil && boots && armed && !trusted {
 		l.untrusted()
 	}
 	l.diagBMC.ServeHTTP(w, r)
-	if reset.ResetType != "On" || l.power() != "On" {
+	if !boots || l.power() != "On" {
 		return
 	}
 	if l.powerLag > 0 {
@@ -824,7 +840,7 @@ func (r *installRun) run(t *testing.T) (custody.SiteResult, ops.InstallationEvid
 			t.Fatal(err)
 		}
 		admitted, finished := metav1.NewTime(r.work.AdmittedAt.Truncate(time.Second)), metav1.Now()
-		operation := &ops.DeviceInstallation{Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
+		operation := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: r.work.Operation.Name}, Spec: r.spec, Status: ops.OperationStatus{Snapshot: &r.work.Snapshot, AdmittedAt: &admitted, FinishedAt: &finished}}
 		kind := custody.DeviceInstallationKind()
 		canonical, err := kind.Evidence(operation, result.Evidence)
 		if err != nil {

@@ -27,7 +27,8 @@ export interface ObjectMeta {
   deletionTimestamp?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
-  managedFields?: { manager?: string; subresource?: string }[];
+  // fieldsV1 is the server's field set, as nested `f:<field>` keys.
+  managedFields?: { manager?: string; subresource?: string; fieldsV1?: Record<string, unknown> }[];
   finalizers?: string[];
 }
 
@@ -187,6 +188,8 @@ export type AllocationPolicy = 'Enabled' | 'Disabled';
 /** What happens to a Machine bound through a reserved-only offering when the reservation is removed or moved. */
 export type ReservationReleasePolicy = 'Retain' | 'Reclaim';
 
+export interface HTTPSInstallTarget { bootInterface: string; targetDiskSerial: string }
+
 export interface MachineCapacity {
   metadata: ObjectMeta;
   spec: {
@@ -208,6 +211,8 @@ export interface MachineCapacity {
     reservationReleasePolicy?: ReservationReleasePolicy;
     /** The server already runs its project's workload: a reserved-only Machine of the project binds it with no hardware effect. The hardware is declared, not inspected. */
     adoption?: { hardware: Hardware };
+    /** The Device interface customers' installations boot from and the serial of the disk they write. Attached capacity only; without it the server is assigned with no operating system install. */
+    httpsInstall?: HTTPSInstallTarget;
   };
   status?: {
     hardware?: Hardware;
@@ -313,7 +318,8 @@ export interface DeviceClaim {
     lifecycle: 'Installation';
     displayName?: string;
     cableRefs?: LocalReference[];
-    placement: { scope: 'Facility' | 'RackMembership' | 'RackUnits' | 'NonRackUnitMount'; facilityRef?: LocalReference; rackRef?: LocalReference; position?: number; height?: number; face?: RackFace; mount?: string };
+    // ZeroU takes no rack units: it may record the face and, with it, the side seen from that face.
+    placement: { scope: 'Facility' | 'RackMembership' | 'RackUnits' | 'ZeroU'; facilityRef?: LocalReference; rackRef?: LocalReference; position?: number; height?: number; face?: RackFace; side?: RackSide };
   };
 }
 
@@ -474,7 +480,8 @@ export interface ReportedPlacement {
   height?: number;
   face?: RackFace;
   fullDepth?: boolean;
-  mount?: string;
+  // A zero-U side, seen from face. It needs rackRef and face and excludes unit geometry.
+  side?: RackSide;
 }
 
 export interface ExternalReference { system: string; type: string; id: string }
@@ -490,6 +497,8 @@ export interface PhysicalComponent {
 }
 // The mounted rack face: the rack face the chassis front points toward.
 export type RackFace = 'front' | 'rear';
+// A side of the rack, left or right as seen from a rack face.
+export type RackSide = 'left' | 'right';
 // A side of the chassis itself, never of the rack. Unset means unknown.
 export type ChassisFace = 'Front' | 'Rear';
 // A DeviceType component template. A Device component inherits its face from
@@ -577,6 +586,10 @@ export interface DeviceCustody {
     fence: number;
     activeOperation?: OperationReference & { fence: number; phase: OperationPhase; admittedAt: string; deadline: string; creator: OperationCreator };
     lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string };
+    /** The same for operations that reach only the BMC, which leave lastResult standing. */
+    lastBMCResult?: OperationReference & { fence: number; phase: OperationPhase; finishedAt: string };
+    /** Set by the first allocation that held the server, and never removed. */
+    held?: { allocation: string };
   };
 }
 

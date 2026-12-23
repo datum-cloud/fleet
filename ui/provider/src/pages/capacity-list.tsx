@@ -15,7 +15,7 @@ import { ErrorOrRestrictedState, LoadingState } from '../components/states';
 import { PLUGIN_ID, PROVIDER_PROJECT, useDeleteMachineCapacity, useMachineCapacities, useMachineOfferings, useMachineProfiles, useOfferingAssignments } from '../lib/api';
 import { PLANNED_STATE_LABEL, PLANNED_STATE_ORDER, plannedState } from '../lib/capacity-state';
 import { notCapacity, registrationSteps } from '../lib/device-capacity';
-import { capacityLabel, displayLabel } from '../lib/display-names';
+import { displayLabel, labelWithModel, serverRowLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
 import { slotKey } from '../inventory';
 import { useMachineAllocations, useProjectsMachines } from '../lib/machines';
@@ -37,7 +37,13 @@ import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
-import type { MachineCapacity, MachineOffering } from '../types';
+import type { MachineCapacity, MachineOffering, MachineProfile } from '../types';
+import type { PhysicalRecord } from '../../../shared/fleet-api';
+import { namedType } from '../lib/hardware-catalog';
+import { capacityProfiles } from '../lib/reserved-offering';
+import { offeringsFor } from '../lib/device-capacity';
+import { hardwareSummary } from '../lib/server-hardware';
+import type { ServerPlacement } from '../lib/server-placement';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ContextTotals, contextTotals, type HostPageProps } from '../components/context-totals';
@@ -57,7 +63,7 @@ import { useQueryClient } from '@tanstack/react-query';
 const FILTER_KEYS = ['q', 'project', 'pool', 'planned', 'server'] as const;
 /** What a site's page leaves out of the servers list; stable arrays, so the table's columns are not rebuilt each render. */
 const SITE_GROUPS_OMITTED = ['facility'] as const;
-const SITE_COLUMNS_OMITTED = ['operation', 'model', 'next'] as const;
+const SITE_COLUMNS_OMITTED = ['operation', 'next'] as const;
 const NONE = [] as const;
 /** A facility key no server carries (record names cannot hold a NUL). */
 const NO_FACILITY = '\u0000no-facility';
@@ -104,7 +110,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const [deleting, setDeleting] = useState<CapacityTableRow>();
   const { result, show, clear: clearResult } = useResult();
   // Reserve, Edit, Release, Take back and Deliver a machine: the same menu and dialogs as a project's Machines and a Machine's page.
-  const server = useServerActions({ show, clear: clearResult, sale: true });
+  const server = useServerActions({ show, clear: clearResult, sale: true, qualify: true });
   // The Machine bound to each server comes from the provider's allocations.
   const allocations = useMachineAllocations(!!capacities?.length);
   const offerings = useMachineOfferings();
@@ -134,13 +140,19 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   // project already has one waiting on the class: those projects' Machines are read.
   const unbound = useMemo(() => [...new Set((bound ?? []).filter((c) => c.reservedFor && !c.machine && !c.bindingUnknown).map((c) => c.reservedFor!))], [bound]);
   const projectMachines = useProjectsMachines(allocations.data ? unbound : []);
+  // The profiles and hardware models each row's Hardware cell reads: the models listed, else those the placement read.
+  const hardwareRecords = useMemo<HardwareRecords>(() => ({
+    profiles: profiles.data,
+    offerings: offerings.data,
+    types: modelsRead.types ?? placement.records?.filter((record) => record.kind === 'DeviceType'),
+  }), [profiles.data, modelsRead.types, placement.records, offerings.data]);
   const rows = useMemo(
     () =>
       bound && joinServers(bound, serverDevices, slotRecords?.claims, namespace ? undefined : modelsRead.types).map(({ device: listed, capacity, slot, arrived }): CapacityTableRow => {
-        if (!capacity && slot) return withFacets(plannedSlotRow(slot, slotRecords), undefined, placement.placementOf, offerings.data, projectLabel);
+        if (!capacity && slot) return withFacets(plannedSlotRow(slot, slotRecords), undefined, placement.placementOf, offerings.data, projectLabel, hardwareRecords);
         // A Device's summary is named after it; Fleet reports more than one sale record for it there too.
         const summary = (listed && summaryForDevice(summaryIndex, listed)) || (capacity && summaryForCapacity(summaryIndex, capacity));
-        if (!capacity) return withFacets(unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now), listed, placement.placementOf, offerings.data, projectLabel);
+        if (!capacity) return withFacets(unregisteredRow(listed!, serverDevices ?? [], summary, missing, projectLabel, now), listed, placement.placementOf, offerings.data, projectLabel, hardwareRecords);
         const device = listed ?? (capacity.namespace === INVENTORY_NAMESPACE && capacity.device ? devices.get(capacity.device) : undefined);
         const place: SlotPlace | undefined = slot && { claim: slot, ...slotPlace(slot, slotRecords) };
         // A planned capacity has no Device, so no summary: its Delivered condition is its state. An attached one is its Device's summary.
@@ -149,7 +161,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         const state = plannedView ? plannedRowState(plannedView) : withContestedSlot(served, capacity.delivered);
         // A planned server has no Device yet: nothing to link, and nothing missing.
         const noLink = capacity.planned ? undefined : noDeviceLinkReason(capacity, devicesRead.loaded ? !!device : undefined);
-        const label = place ? displayLabel(place.claim) : capacityLabel(capacity, device);
+        const { label, typed } = serverRowLabel(capacity, device, place?.claim);
         const actions = capacityActions(capacity, state, plannedView);
         if (actions.attach && !actions.attach.reason && arrived?.length !== 1) actions.attach = { reason: !devicesRead.loaded ? 'Devices could not be read.' : arrived?.length ? 'More than one server is recorded at this slot.' : 'The arrived server is not listed yet.' };
         const fix = capacity.reservedFor ? reservationFix(capacity, capacity.reservedFor, offerings.data, assignments.data, profiles.data) : undefined;
@@ -157,7 +169,9 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         const fixProfile = fix && stepProfile(fix, profiles.data, capacity);
         return withFacets({
           ...capacity,
+          ...(device?.metadata.uid && { liveDeviceUID: device.metadata.uid }),
           label,
+          typedName: typed,
           reservedForLabel: capacity.reservedFor && projectLabel(capacity.reservedFor),
           machineProjectLabel: capacity.machineProject && projectLabel(capacity.machineProject),
           state,
@@ -169,9 +183,9 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
           deviceLink: noLink ? { linked: false, reason: noLink } : { linked: true },
           machineTarget: allocations.data ? withoutMachine(machineTarget({ ...capacity, label }, offerings.data, profiles.data), projectMachines, bound, allocations.data, offerings.data) : undefined,
           usableTarget: capacity.reservedFor && capacity.location && fixOffering && fixProfile ? { project: capacity.reservedFor, capacity, label, offering: fixOffering, profile: fixProfile, location: capacity.location } : undefined,
-        }, device, placement.placementOf, offerings.data, projectLabel);
+        }, device, placement.placementOf, offerings.data, projectLabel, hardwareRecords);
       }),
-    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now, placement.placementOf]
+    [bound, serverDevices, slotRecords, modelsRead.types, namespace, devices, devicesRead.loaded, projectLabel, offerings.data, assignments.data, profiles.data, projectMachines, allocations.data, summaryIndex, missing, now, placement.placementOf, hardwareRecords]
   );
   // Hardware models say which Devices and planned slots are servers; until they are read, none of those is known not to be.
   const modelsUnread = !namespace && modelsRead.failed;
@@ -287,7 +301,8 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
     // A site's page has no selection to fill.
     if (siteKey || params.get('select') !== 'shown' || !shown || !ready || selectApplied.current) return;
     selectApplied.current = true;
-    setSelected(new Set(shown.map(capacityRowKey)));
+    // Its planned slots are listed too, but hold no server a bulk action could change.
+    setSelected(new Set(shown.filter((row) => !row.plannedView).map(capacityRowKey)));
     setParams((previous) => { const next = new URLSearchParams(previous); next.delete('select'); return next; }, { replace: true });
   }, [params, shown, setParams, placement.loaded, placement.failed, devicesRead.loaded, devicesRead.failed, namespace, siteKey]);
   const facilitiesSelected = [...new Set(selectedRows.map((row) => row.placement?.facility?.label).filter(Boolean))];
@@ -345,7 +360,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const serverOf = useCallback((device: string): OperationServer | undefined => {
     const row = rowsByDevice.get(device);
     const listed = devices.get(device);
-    const label = row?.label ?? (listed ? displayLabel(listed) : undefined);
+    const label = row?.label ?? (listed ? labelWithModel(listed) : undefined);
     if (!label) return undefined;
     const facility = row?.placement?.facility;
     return { label, href: deviceHref(pluginRoot, INVENTORY_NAMESPACE, device), ...(facility && { facility: { key: facility.name, label: facility.label } }) };
@@ -423,8 +438,10 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   const { hash } = useLocation();
   useEffect(() => { if (siteKey && hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView?.({ block: 'start' }); }, [siteKey, hash, equipment, shown]);
   const ready = !isLoading && !error && !!rows;
+  // Which columns collapse is read from every server the page lists (a site's page: the site's), before search and filters.
+  const columnRows = useMemo(() => (pinned ? rows?.filter((row) => pinned.includes(row.facets?.facility?.key ?? '')) : rows), [rows, pinned]);
   // What the servers list offers. A site's page lists its servers without view tabs, bulk actions, Copy link,
-  // grouping by facility or the Operation, Model and Next step columns; All servers keeps them all.
+  // grouping by facility or the Operation and Next step columns; All servers keeps them all.
   const listFeatures = { bulk: !siteKey, copyLink: !siteKey, groups: siteKey ? SITE_GROUPS_OMITTED : NONE, columns: siteKey ? SITE_COLUMNS_OMITTED : NONE };
 
   // The servers list's controls and table, shared by All servers and a site's card. Search, then the one Filter
@@ -454,7 +471,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       </span>
     </div>
   );
-  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, blocked: server.saleBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
+  const serverTable = <OperationsContext.Provider value={rowOperations}><CapacityTable bare columnRows={columnRows} selection={listFeatures.bulk ? { selected, set: select } : undefined} capacities={shown ?? []} groups={groups} omitColumns={listFeatures.columns} onDelete={startDelete} onReserve={server.startReserve} onClear={filtered ? clear : undefined} onResult={show} onCreateMachine={server.startCreate} onSetLocation={server.startSetLocation} sale={server.startSale && { start: server.startSale, install: server.startInstall, blocked: server.saleBlocked }} qualify={server.startQualify && { start: server.startQualify, blocked: server.qualifyBlocked }} onMark={startMark} onAttach={startAttach} /></OperationsContext.Provider>;
 
   if (movedTo) {
     const next = new URLSearchParams(params);
@@ -584,6 +601,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
       <DeleteDialog
         name={deleting?.name}
         label={deleting?.label}
+        typed={deleting?.typedName}
         resource="server registration"
         warning="The server stops being sellable; its Device stays in inventory."
         pending={deletion.isPending}
@@ -600,8 +618,8 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
 /**
  * A server Device with no sale record: named by its Device, with the Devices
  * list's own badge ("No sale record") and what stands between it and
- * registration, its stage from Fleet's summary when one was written, and no
- * row action until it is registered.
+ * registration, its stage from Fleet's summary when one was written, and
+ * Qualify as its one row action until it is registered.
  */
 function unregisteredRow(device: Device, listed: Device[], summary: RawServerStatus | undefined, missing: MissingSummary, projectLabel: (project: string) => string, now: number): CapacityTableRow {
   const usage = notCapacity(registrationSteps(device, listed));
@@ -611,12 +629,14 @@ function unregisteredRow(device: Device, listed: Device[], summary: RawServerSta
     name: device.metadata.name,
     namespace: device.metadata.namespace,
     device: device.metadata.name,
+    liveDeviceUID: device.metadata.uid,
     allocationPolicy: 'Disabled',
     labels: {},
     prepared: unknown,
     healthy: unknown,
     available: unknown,
-    label: displayLabel(device),
+    label: labelWithModel(device),
+    typedName: displayLabel(device),
     saleRecord: false,
     // Health is the summary's (Unknown without one, as for any server); No sale record is a sale fact, shown in the Offering column and the Stage facet.
     state: { ...state, reason: usage.reason ?? usage.label, next: usage.next, raw: [] },
@@ -682,18 +702,54 @@ function offeringOf(capacity: Pick<MachineCapacity, 'namespace' | 'pool'>, offer
   return offering ? { key: offering.name, label: offering.label } : { key: `pool:${capacity.pool}`, label: capacity.pool };
 }
 
-/** The row with its verdict, placement and facet values. */
+/** What the Hardware cell reads beyond the row: the profiles and the hardware models. */
+interface HardwareRecords {
+  profiles?: MachineProfile[];
+  /** The offerings: a matching profile is named only from those the server's offerings sell. */
+  offerings?: MachineOffering[];
+  types?: PhysicalRecord[];
+}
+
+/** The row's hardware: reported, else its expected profile, else its model's declared summary (hardwareSummary). */
+export function rowHardware(row: CapacityTableRow, device: Device | undefined, placement: ServerPlacement, records: HardwareRecords) {
+  const typeName = device?.spec.deviceTypeRef?.name ?? row.slot?.claim.spec.deviceTypeRef?.name;
+  const type = namedType(device?.metadata.namespace ?? row.slot?.claim.metadata.namespace ?? row.namespace, typeName, records.types ?? []);
+  const expectedName = row.expectedProfile;
+  const expected = expectedName ? { name: expectedName, spec: records.profiles?.find((profile) => profile.name === expectedName)?.spec } : undefined;
+  // With no profile expected, the one profile the reported hardware fits among those its offerings sell; with no offering, none is guessed.
+  const sold = new Set(row.saleRecord === false || expected ? [] : offeringsFor(row, records.offerings ?? []).flatMap((offering) => offering.allowedProfiles));
+  const fitting = sold.size && row.hardware ? capacityProfiles(row, records.profiles ?? []).filter((name) => sold.has(name)) : [];
+  const model = placement.model ?? (typeName ? { name: typeName, label: (type && displayLabel(type)) || row.slot?.model || typeName } : undefined);
+  return hardwareSummary({
+    reported: row.hardware,
+    adopted: row.adopted,
+    device,
+    expected,
+    ...(fitting.length === 1 && { matched: fitting[0] }),
+    type,
+    model,
+    height: placement.height ?? row.slot?.claim.spec.placement.height,
+  });
+}
+
+/** The row with its verdict, placement, hardware and facet values. */
 function withFacets(
   row: CapacityTableRow,
   device: Device | undefined,
   placementOf: ReturnType<typeof useServerPlacement>['placementOf'],
   offerings: MachineOffering[] | undefined,
-  projectLabel: (project: string) => string
+  projectLabel: (project: string) => string,
+  records: HardwareRecords
 ): CapacityTableRow {
   // While the summary is not current, the records the Server page falls back to give the stage and holder.
   const verdict = deviceVerdict(row.state, device ?? { metadata: { name: row.name }, spec: { claimRef: { name: '' }, identity: { model: '' } } } as Device, row.saleRecord === false ? undefined : row);
-  const placement = placementOf(device, { location: row.location, pool: row.pool });
+  if (row.plannedView) verdict.planned = row.plannedView.key;
+  // No Device to place a planned row by: its slot does, when the inventory lists it.
+  const planned = row.plannedView && row.namespace === INVENTORY_NAMESPACE ? { slot: row.slot?.claim } : undefined;
+  const placement = placementOf(device, { location: row.location, pool: row.pool, ...(planned && { planned }) });
+  const hardware = rowHardware(row, device, placement, records);
   const customer = row.machineProject ?? row.reservedFor;
-  const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label].filter(Boolean).join(' ');
-  return { ...row, verdict, placement, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }) }) };
+  const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search].filter(Boolean).join(' ');
+  const serial = device?.spec.identity.serial?.trim();
+  return { ...row, ...(serial && { serial }), verdict, placement, hardwareView: hardware, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
 }

@@ -35,6 +35,17 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 	return crds
 }
 
+// The Installation type has sshAuthorizedKeys and the CRD must not, until every
+// manager reads it: an older one would ignore the keys, erase the disk and
+// install an OS nobody can log in to. The change that adds the field to the CRD
+// removes this test.
+func TestTheInstallationCRDDoesNotTakeSSHKeysYet(t *testing.T) {
+	spec := loadCRDs(t)["installations.metal.datumapis.com"].Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	if _, ok := spec.Properties["sshAuthorizedKeys"]; ok {
+		t.Fatal("the CRD takes sshAuthorizedKeys")
+	}
+}
+
 func TestAllocationCRDContract(t *testing.T) {
 	crds := loadCRDs(t)
 

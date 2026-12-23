@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -950,49 +951,72 @@ func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
 	}
 }
 
-// TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes writes a hold on a
+// TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases writes a hold on a
 // report handoff the site has not observed yet. That first observation
-// still says the site wipes.
-func TestAHoldBeforeTheFirstReportSaysWhetherTheSiteWipes(t *testing.T) {
+// still says what the site erases.
+func TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases(t *testing.T) {
 	f := newFixture(t)
 	// The hub's first read asks for the report handoff.
-	if _, err := f.hub.ReleaseWipes(f.ctx, device); err != nil {
+	if _, err := f.hub.ReleaseWipe(f.ctx, device); err != nil {
 		t.Fatal(err)
 	}
 	f.fed.sync()
-	f.cell.ReleaseWipes = func() bool { return true }
+	f.cell.ReleaseWipe = func() custody.WipeCapability { return site.OverwriteWipe }
 	if err := f.cell.Hold(f.ctx, device, site.Hold{Name: "example"}); err != nil {
 		t.Fatal(err)
 	}
 	f.fed.sync()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
-		t.Fatalf("a site that wipes, after a hold = %v, %v", runs, err)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || !erases.Wipes() {
+		t.Fatalf("a site that wipes, after a hold = %+v, %v", erases, err)
 	}
 }
 
-// TestTheHubReadsWhetherTheSiteWipes reads, from the report handoff, whether
-// the site runs release wipes, follows a change, and counts a report that
-// does not say as one that does not wipe.
-func TestTheHubReadsWhetherTheSiteWipes(t *testing.T) {
+// TestAHoldBeforeTheFirstReportSaysWhichBurnInImageTheSiteServes writes a
+// hold on a report handoff the site has not observed yet. That first
+// observation still carries the burn-in digest the site last read.
+func TestAHoldBeforeTheFirstReportSaysWhichBurnInImageTheSiteServes(t *testing.T) {
 	f := newFixture(t)
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
-		t.Fatalf("an unobserved report wipes: %v %v", runs, err)
+	// The hub's first read asks for the report handoff.
+	if _, err := f.hub.BurnInDigest(f.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	digest := "sha256:" + strings.Repeat("a", 64)
+	f.cell.BurnInDigest = func(context.Context) (string, error) { return digest, nil }
+	f.cell.burnIn = &digest
+	if err := f.cell.Hold(f.ctx, device, site.Hold{Name: "example"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fed.sync()
+	if got, err := f.hub.BurnInDigest(f.ctx, device); err != nil || got != digest {
+		t.Fatalf("after a hold = %q, %v, want %q", got, err, digest)
+	}
+}
+
+// TestTheHubReadsWhatTheSiteErases reads, from the report handoff, what the
+// site's release wipe erases, follows a change, and counts a report that
+// does not say, or says it erases nothing, as one that does not wipe.
+func TestTheHubReadsWhatTheSiteErases(t *testing.T) {
+	f := newFixture(t)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
+		t.Fatalf("an unobserved report wipes: %+v %v", erases, err)
 	}
 	f.fed.sync()
 	f.observe()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || runs {
-		t.Fatalf("a site that does not say wipes: %v %v", runs, err)
+	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
+		t.Fatalf("a site that does not say wipes: %+v %v", erases, err)
 	}
-	wiping := true
-	f.cell.ReleaseWipes = func() bool { return wiping }
+	reported := custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase}, MaxDrives: 16, Installer: true}
+	f.cell.ReleaseWipe = func() custody.WipeCapability { return reported }
 	f.observe()
-	if runs, err := f.hub.ReleaseWipes(f.ctx, device); err != nil || !runs {
-		t.Fatalf("a site that wipes = %v, %v", runs, err)
+	erases, err := f.hub.ReleaseWipe(f.ctx, device)
+	if err != nil || !slices.Equal(erases.Protocols, reported.Protocols) || !slices.Equal(erases.Methods, reported.Methods) || erases.MaxDrives != 16 || !erases.Installer {
+		t.Fatalf("a site that wipes = %+v, %v", erases, err)
 	}
-	wiping = false
+	reported = custody.WipeCapability{Protocols: reported.Protocols}
 	f.observe()
-	if runs, _ := f.hub.ReleaseWipes(f.ctx, device); runs {
-		t.Fatal("a site that stopped wiping still wipes")
+	if erases, _ := f.hub.ReleaseWipe(f.ctx, device); erases.Wipes() {
+		t.Fatalf("a site that stopped wiping still wipes: %+v", erases)
 	}
 }
 
@@ -1080,4 +1104,67 @@ func TestAnAnsweredProgressResultIsNoLongerReported(t *testing.T) {
 	if observation := f.handoff(name).Status.Observation; observation != nil && observation.Progress != nil {
 		t.Fatalf("the cell still reports progress: %+v", observation.Progress)
 	}
+}
+
+// TestTheHubReadsTheSitesBurnInDigest reads the digest of the burn-in image
+// from the report handoff. The site follows a new image, keeps its last answer
+// while the endpoint cannot be asked, and stops reporting an image that the
+// endpoint no longer serves.
+func TestTheHubReadsTheSitesBurnInDigest(t *testing.T) {
+	f := newFixture(t)
+	require := func(want, when string) {
+		t.Helper()
+		if got, err := f.hub.BurnInDigest(f.ctx, device); err != nil || got != want {
+			t.Fatalf("%s: %q, %v, want %q", when, got, err, want)
+		}
+	}
+	require("", "an unobserved report")
+	f.fed.sync()
+	f.observe()
+	require("", "a site that runs no burn-in")
+
+	first, second := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	digest, unreadable := first, error(nil)
+	f.cell.BurnInDigest = func(context.Context) (string, error) { return digest, unreadable }
+	f.cell.init()
+	// Reading the endpoint wakes the report through the controller's channel.
+	go func() {
+		for range f.cell.finished {
+		}
+	}()
+	read := func() error {
+		err := f.cell.readBurnIn(f.ctx)
+		f.observe()
+		return err
+	}
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	require(first, "a site that serves an image")
+	digest = second
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	require(second, "a new image")
+
+	unreadable = errors.New("unreachable")
+	if err := read(); err == nil {
+		t.Fatal("an endpoint that cannot be asked is not an error")
+	}
+	require(second, "an endpoint that cannot be asked")
+	// A new site process has no answer of its own yet.
+	f.cell.burnIn = nil
+	f.observe()
+	require(second, "a restarted site before its first read")
+
+	unreadable, digest = nil, "sha256:short"
+	if err := read(); err == nil {
+		t.Fatal("a malformed digest was taken")
+	}
+	require(second, "a malformed digest")
+	digest = ""
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	require("", "an endpoint that serves no image")
 }

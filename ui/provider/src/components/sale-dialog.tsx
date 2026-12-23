@@ -8,11 +8,12 @@
 
 import { Pill } from './fleet-ui';
 import { FieldSelect } from './field-select';
-import { SALE_WORDS as S } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS, SALE_WORDS as S } from '../../../shared/wording';
 import { PLUGIN_ID, PROVIDER_PROJECT, fetchMachineCapacities, fetchMachineOfferings } from '../lib/api';
 import { POOL_PATTERN, registrationLocations } from '../lib/capacity-registration';
 import { displayLabel } from '../lib/display-names';
 import { readFailure } from '../lib/failure';
+import { lacksInstall } from '../lib/install-settings';
 import { fetchCapacity } from '../lib/reservation';
 import {
   choiceProblem, fetchCleaningPolicies, salePermission, newRequestId, offeringImpact, refusalOf, saleChanges, salePatch, saleVerb, takeOffImpact, writeSale,
@@ -226,6 +227,9 @@ export function SaleDialog({ target, onClose, onDone, projectLabel }: {
                 <Input id={ids.newPool} value={newPool} onChange={(event) => setNewPool(event.target.value)} autoComplete="off" data-testid="fleet-plugin-sale-new-pool" />
                 {newPoolUnknown && <Text as="p" size="xs" className="text-amber-700" data-testid="fleet-plugin-sale-new-pool-warning">{S.poolNewWarning(chosenPool)}</Text>}
               </div>
+            )}
+            {!blocked && putUp && current && lacksInstall(current) && (
+              <Alert variant="warning" data-testid="fleet-plugin-sale-no-install"><AlertDescription>{INSTALL_SETTINGS_WORDS.warning}{!current.reservedForRef && ` ${INSTALL_SETTINGS_WORDS.warningUnreserved}`}</AlertDescription></Alert>
             )}
             {!blocked && (
               <div className="space-y-1">

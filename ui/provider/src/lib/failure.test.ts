@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchMachineCapacities, fetchMachineProfiles } from './api';
 import { allocationRecords } from './reservation';
-import { readFailure, writeFailure } from './failure';
+import { fleetRefusal, readFailure, writeFailure } from './failure';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -14,6 +14,25 @@ describe('failure words', () => {
     for (const status of [401, 403, 404, 409, 422, 500]) expect(writeFailure(new ApiError(status, 'secret internal detail')).reason).not.toContain('secret');
     expect(writeFailure(new ApiError(409, 'x')).conflict).toBe(true);
     expect(writeFailure(new ApiError(422, 'x')).reason).toBe('Rejected (422)');
+  });
+
+  it.each([
+    ['a webhook', 403, 'admission webhook "creator.example.test" denied the request: the server is not Active.'],
+    ['a webhook with its own status', 422, 'admission webhook "creator.example.test" denied the request: the server is not Active'],
+    ['a policy', 403, `devices.example.test "srv-1" is forbidden: ValidatingAdmissionPolicy 'example' with binding 'example' denied request: the server is not Active`],
+  ])('gives the reason of a refusal by %s, not a missing permission', (_, status, message) => {
+    expect(writeFailure(new ApiError(status, message))).toEqual({ denied: false, conflict: false, reason: 'Fleet refused it: the server is not Active' });
+  });
+
+  it('says Fleet refused when admission gives no reason', () => {
+    expect(fleetRefusal(new ApiError(400, 'admission webhook "creator.example.test" denied the request without explanation'))).toBe('Fleet refused it without a reason');
+  });
+
+  it('still reads a missing permission as one', () => {
+    const forbidden = new ApiError(403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"');
+    expect(fleetRefusal(forbidden)).toBeUndefined();
+    expect(writeFailure(forbidden)).toEqual({ denied: true, conflict: false, reason: 'Permission denied (403)' });
+    expect(fleetRefusal(new ApiError(500, 'failed calling webhook "creator.example.test": timeout'))).toBeUndefined();
   });
 
   it("keeps this package's own error text, which is written for staff", () => {

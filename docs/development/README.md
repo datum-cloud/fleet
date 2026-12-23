@@ -72,10 +72,25 @@ about one physical record, whose author admission sets from the caller, listed
 by field selector on its target and described in activity. Only the note admin
 role deletes one. No portal writes notes yet.
 
+[Recovering a stranded server](../operations/site-execution.md#recovering-a-stranded-server)
+is **implemented and verified against envtest**: a staff `DeviceReleaseRecovery`
+that the release controller decides from live reads, wipes with its own
+`DeviceWipe`s, and finishes the release with, for a server whose release
+stopped, that is held for an ended allocation, whose custody was lost while
+its release was asked for, or whose project departed. A late claim is undone
+from watches when custody shows nothing ran since it. A server bound
+allocation-only is not covered. The [Redfish lab acceptance](../operations/redfish-lab.md#acceptance-phases)
+keeps the ordinary release wipe, and on a later cycle of the same server
+strands a release with `WipeFailed`, refuses a recovery with a stale fence,
+and recovers the server; no run of it has passed yet. No portal creates recoveries
+yet, and no run on a physical site has verified one.
+
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
-server's architecture and firmware mode. The simulator uses the sealed bootstrap store. Federation and guest seed
+server's architecture and firmware mode. The manager can install a customer's
+[SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
+the Installation CRD does not take keys yet. The simulator uses the sealed bootstrap store. Federation and guest seed
 delivery are exercised only by isolated tests, not enabled in deployments.
 
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
@@ -550,7 +565,11 @@ NetworkInterfaceClaim and NetworkInterface resources, Milo quota claims, and the
 reviewed ServiceEntitlement shape. External IAM, project-lifecycle, catalog, and
 site sources must provide durable cursor/replay or materialize watched state;
 a lossy channel is not sufficient. Business pending states wait for their next
-dependency event and do not return a timed requeue.
+dependency event and do not return a timed requeue. The one exception is an
+Installation whose finished result waits for its site to say
+[whether SSH was tested](machine-images.md#what-the-installation-reports): its
+coordinator names a deadline, and the Installation's own controller handles it
+again then.
 
 External replay persists the entire returned batch before committing the
 source-provided next checkpoint; event sequence identities are never treated as
@@ -646,7 +665,9 @@ allocator selects again. An `Active` allocation that lost custody is not repaire
 
 Installation admission creates a `DeviceInstallation` named from the allocation
 and the Installation UID. The Installation's predecessor must be the Machine's
-current installation, and bootstrap data goes through the sealed store. An
+current installation, and bootstrap data from a Secret goes through the sealed
+store. [Public user-data](device-custody.md#public-user-data) stays in the
+operation. An
 Installation waits in `Pending`, with the reason on its `Accepted` and `Ready`
 conditions, for a condition that clears by itself: its MachineImage does not exist
 yet or is being deleted (`ImageNotFound`), the image's publication record is not
@@ -656,7 +677,8 @@ an Installation of the same Machine that has not finished (`PredecessorInstallin
 A MachineImage event, a Machine event, the predecessor's status change or the
 result of another installation on the server wakes it. It fails for an
 outcome that cannot change: a withdrawn or incompatible image, a provider image
-or publication record that is being deleted, a denial, or a
+or publication record that is being deleted, a denial, a
+[server taken back](#a-server-taken-back), or a
 predecessor that is gone, failed, of another Machine, or replaced. Response-loss
 recovery is an exact lookup by name, not a second effect. Release moves the
 holder to `Release`, closes the gates, wipes the Device, deletes the quota claim,
@@ -689,6 +711,23 @@ delivery, or no site process began it. A deadline, rejected evidence or any
 refusal by the site is not. After an unknown result the customer creates a new
 Installation, which may overwrite the server.
 
+<a id="a-server-taken-back"></a>
+When the provider takes a Machine's server back, by a reclaim or a staff recovery,
+the Machine never gets another. An Installation on it that never ran fails as
+`ServerTakenBack`, also when it was already waiting: the change to the allocation
+wakes it. The message says that nothing was installed and to use another Machine.
+A request that no Machine could run, for its `bootstrapConfigRef` or a bad SSH key,
+fails for that reason first.
+
+- One with a `DeviceInstallation` that has not ended waits for custody to end it.
+  If custody never admitted it or withdrew it, the reason is `ServerTakenBack`
+  too. If it may have run, `Stale` included, the Installation has that operation's
+  own result.
+- One whose `DeviceInstallation` is gone cannot be told apart from one that ran.
+  Its message says that no record is left and that the disks may have been changed.
+- An Installation on a Machine that has not had a server yet keeps waiting
+  (`MachineNotBound`).
+
 Two Installations created at the same moment can both get a
 `DeviceInstallation`. Each records the last one that had run, and custody,
 which admits one at a time, refuses the one whose record is no longer true.
@@ -720,7 +759,10 @@ before delivery. `Stale` does not count, because an older site can lack the
 record that it began. An installer code that comes before the first write says
 that this installation did not write the install disk, and a few codes, such as a
 checksum mismatch, have their own sentence. A reason or code that the manager
-does not know gets a general sentence. A test fails when a reason has none. An
+does not know gets a general sentence. A test fails when a reason has none.
+`status.disk` says the same of the install disk in one word: `Unchanged`,
+`MayHaveChanged` or `Installed`. See
+[what the Installation reports](machine-images.md#what-the-installation-reports). An
 Installation that failed under an earlier manager keeps its old text. Staff
 [read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
 

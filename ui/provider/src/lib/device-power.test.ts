@@ -4,6 +4,7 @@ import { ApiError } from './api';
 import { offeredActions, powerBlock, powerRequest } from './device-power';
 import { FIXTURE_NAMES, inventoryFixture } from './inventory-fixtures';
 import { fixtureCustody } from './power-fixtures';
+import { refusalOf } from './sale-settings';
 
 const named = (name: string): Device => structuredClone(inventoryFixture.devices.find(device => device.metadata.name === name)!);
 const caller = { username: 'staff@example.com', uid: 'staff-uid' };
@@ -15,6 +16,12 @@ describe('powerRequest', () => {
     expect(() => powerRequest(device, 'On', '   ', caller)).toThrow(ApiError);
     expect(() => powerRequest(device, 'On', 'x'.repeat(513), caller)).toThrow(ApiError);
     expect(() => powerRequest(device, 'PowerCycle', 'Reason', caller)).toThrow('Power cycle is not offered.');
+  });
+
+  it('keeps its own words for a rule it checked, which bulk Power shows', () => {
+    let error: unknown;
+    try { powerRequest(named('example-srv-a01-02'), 'On', 'x'.repeat(513), caller); } catch (failure) { error = failure; }
+    expect(refusalOf(error, 'r-0000000a')).toEqual({ kind: 'refused', text: 'Refused: A reason is required (at most 512 characters).' });
   });
 
   it('lowercases the recorded system UUID, as the CRD pattern requires', () => {

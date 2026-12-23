@@ -48,19 +48,41 @@ type DeviceClaimSpec struct {
 const ClaimInstallation = "Installation"
 
 // Placement is the typed installation scope. Facility scope names a
-// FacilityRef; the rack scopes name a RackRef. RackUnits also needs Position,
-// Height and Face, and NonRackUnitMount needs Mount. Placement is immutable.
+// FacilityRef; the rack scopes name a RackRef. RackMembership is in the rack
+// with no position. RackUnits also needs Position, Height and Face. ZeroU is
+// equipment that takes no rack units, such as a vertical PDU: it forbids
+// Position and Height and may record Face and Side. Placement is immutable.
 type Placement struct {
 	Scope       string          `json:"scope"`
 	FacilityRef *LocalReference `json:"facilityRef,omitempty"`
 	RackRef     *LocalReference `json:"rackRef,omitempty"`
-	Mount       string          `json:"mount,omitempty"`
 	Position    int32           `json:"position,omitempty"`
 	Height      int32           `json:"height,omitempty"`
 	// Face is the mounted rack face: the rack face the chassis front points
-	// toward. See ReportedPlacement.Face.
+	// toward. See ReportedPlacement.Face. For ZeroU it is the face whose
+	// side channel holds the equipment.
 	Face string `json:"face,omitempty"`
+	// Side is the rack side, left or right as seen from Face, that holds
+	// ZeroU equipment. Only ZeroU takes it, and it needs Face: a side means
+	// nothing without the face it is seen from.
+	Side RackSide `json:"side,omitempty"`
 }
+
+// Placement scopes.
+const (
+	PlacementFacility       = "Facility"
+	PlacementRackMembership = "RackMembership"
+	PlacementRackUnits      = "RackUnits"
+	PlacementZeroU          = "ZeroU"
+)
+
+// RackSide is the side of a rack, left or right as seen from a rack face.
+type RackSide string
+
+const (
+	RackSideLeft  RackSide = "left"
+	RackSideRight RackSide = "right"
+)
 
 // DeviceClaimStatus is reserved for verifiers. Nothing writes it yet.
 type DeviceClaimStatus struct{}
@@ -206,8 +228,11 @@ type ReportedPlacement struct {
 	// readers fall back to the Device's and then the DeviceType's model
 	// shape. A depth still unknown is counted as full depth for occupancy
 	// and conflicts only, and is labelled unknown; it is never defaulted.
-	FullDepth *bool  `json:"fullDepth,omitempty"`
-	Mount     string `json:"mount,omitempty"`
+	FullDepth *bool `json:"fullDepth,omitempty"`
+	// Side reports zero-U equipment, such as a vertical PDU, on the left or
+	// right side of the rack as seen from Face. It needs RackRef and Face and
+	// excludes Position, Height and FullDepth.
+	Side RackSide `json:"side,omitempty"`
 }
 
 type LocalReference struct {

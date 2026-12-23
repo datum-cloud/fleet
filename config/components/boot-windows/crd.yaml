@@ -132,7 +132,10 @@ spec:
             - {rule: '!has(oldSelf.erase) || !has(self.erase) || self.erase.run == oldSelf.erase.run', message: an erase belongs to one start of the installer}
             - {rule: '!has(oldSelf.erase) || !has(oldSelf.erase.authorizedAt) || (has(self.erase) && has(self.erase.authorizedAt) && self.erase.authorizedAt == oldSelf.erase.authorizedAt)', message: an erase is authorized once}
             - {rule: "!has(self.erase) || !(self.erase.state in ['Erasing', 'Erased']) || has(self.erase.authorizedAt)", message: only an authorized erase writes}
-            - {rule: "!has(self.erase) || self.erase.state != 'Erased' || (has(self.erase.disks) && size(self.erase.disks) > 0 && self.erase.disks.all(d, d.writtenBytes == d.sizeBytes && d.verifiedBytes == d.sizeBytes))", message: a finished erase wrote and read back every byte}
+            # A full check reads every byte back. A Canary check reads back
+            # its samples of 1 MiB ranges, the last range of the disk among
+            # them, so it reads samples-1 whole ranges and the last one.
+            - {rule: "!has(self.erase) || self.erase.state != 'Erased' || (has(self.erase.disks) && size(self.erase.disks) > 0 && self.erase.disks.all(d, d.writtenBytes == d.sizeBytes && (has(d.verify) ? d.verifiedBytes == (d.samples - 1) * 1048576 + (d.sizeBytes - ((d.sizeBytes + 1048575) / 1048576 - 1) * 1048576) : d.verifiedBytes == d.sizeBytes)))", message: a finished erase erased every byte and read back all its check reads}
             - {rule: "!has(oldSelf.reportPhase) || (has(self.reportPhase) && (self.reportPhase == oldSelf.reportPhase || oldSelf.reportPhase == 'AwaitingDiskBoot'))", message: a report phase never goes backwards}
             - {rule: '!has(oldSelf.report) || (has(self.report) && self.report == oldSelf.report)', message: an accepted report never changes}
             - {rule: '(has(self.duplicates) ? self.duplicates : 0) >= (has(oldSelf.duplicates) ? oldSelf.duplicates : 0)', message: the duplicate report counter never decreases}
@@ -243,10 +246,15 @@ spec:
                     items:
                       type: object
                       required: [serial, sizeBytes, writtenBytes, verifiedBytes]
+                      x-kubernetes-validations:
+                        - {rule: "!has(self.verify) || (has(self.method) && self.method == 'BlockErase' && has(self.samples))", message: a Canary check applies to a block erase and names its samples}
+                        - {rule: '!has(self.samples) || has(self.verify)', message: samples apply only to a Canary check}
                       properties:
                         serial: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,55}$'}
                         sizeBytes: {type: integer, format: int64, minimum: 1}
                         method: {type: string, enum: [BlockErase]}
+                        verify: {type: string, enum: [Canary]}
+                        samples: {type: integer, format: int32, minimum: 16, maximum: 1024}
                         writtenBytes: {type: integer, format: int64, minimum: 0}
                         verifiedBytes: {type: integer, format: int64, minimum: 0}
               # Absent on a window that requires a disk boot reads as

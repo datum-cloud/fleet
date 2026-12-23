@@ -5,6 +5,7 @@
 
 import { FIXTURE_NAMES } from './inventory-fixtures';
 import type { DeviceCustody } from '../../../shared/fleet-api';
+import { fixtureCommissionings, qualifyScenario } from './commissioning-fixtures';
 import { operationRecord, runningFor, type OperationKind, type OperationRecord, type RawOperation } from './operations';
 import { fixtureCustody, fixturePowerOperations, incarnation } from './power-fixtures';
 
@@ -43,6 +44,16 @@ export const FIXTURE_QUALIFICATION = { device: FIXTURE_NAMES.registrableServer, 
 
 export function fixtureOperations(now = ANCHOR): OperationRecord[] {
   const q = FIXTURE_QUALIFICATION;
+  // A Qualify scenario starts from a server nothing runs on, plus what the scenario or this page requested.
+  const scenario = qualifyScenario();
+  const requested = fixtureCommissionings(now);
+  return [
+    ...requested.map((raw) => operationRecord('DeviceCommissioning', raw)),
+    ...standardOperations(now, q).filter((record) => !scenario || record.device !== FIXTURE_NAMES.availableServer),
+  ];
+}
+
+function standardOperations(now: number, q: typeof FIXTURE_QUALIFICATION): OperationRecord[] {
   return [
     op('DeviceCommissioning', `${q.device}-commission-p4fix`, q.device, now, { startedMinutesAgo: q.startedMinutesAgo, deadlineMinutes: q.deadlineMinutes, phase: 'Dispatched', burnIn: q.burnIn, reason: 'new delivery PO-0001' }),
     // Past its plan's 1 h burn-in, still inside its 2 h deadline: on time, as Fleet records no shorter expectation.

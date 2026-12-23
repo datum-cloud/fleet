@@ -267,10 +267,16 @@ type EraseStatus struct {
 
 // ErasedDisk is how far the erase of one planned disk has come. Method is
 // BlockErase for a disk the drive erases itself, and empty for an overwrite.
+// Verify is Canary for a block erase checked by sampled markers, with the
+// number of Samples, and empty for a check of every byte. VerifiedBytes is
+// how much was read back: the whole disk for a full check, the sampled
+// ranges for a Canary one.
 type ErasedDisk struct {
 	Serial        string `json:"serial"`
 	SizeBytes     int64  `json:"sizeBytes"`
 	Method        string `json:"method,omitempty"`
+	Verify        string `json:"verify,omitempty"`
+	Samples       int32  `json:"samples,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
 }

@@ -218,7 +218,7 @@ func TestInvalidClaimsAreRejected(t *testing.T) {
 		"zero position":     func(c *DeviceClaim) { c.Spec.Placement.Position = 0 },
 		"missing height":    func(c *DeviceClaim) { c.Spec.Placement.Height = 0 },
 		"unknown face":      func(c *DeviceClaim) { c.Spec.Placement.Face = "side" },
-		"mount on units":    func(c *DeviceClaim) { c.Spec.Placement.Mount = "side-a" },
+		"side on units":     func(c *DeviceClaim) { c.Spec.Placement.Side = RackSideLeft },
 	} {
 		claim := syntheticClaim()
 		mutate(&claim)

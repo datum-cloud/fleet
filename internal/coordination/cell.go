@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -63,6 +64,11 @@ var ErrBegunElsewhere = errors.New("coordination: another site process recorded 
 // DefaultRetryInterval is how long the site waits before it looks again at
 // an assignment it could not start.
 const DefaultRetryInterval = 10 * time.Second
+
+// burnInInterval is how often the site asks its boot endpoint which burn-in
+// image it serves. The endpoint is a process of its own, so its image changes
+// without a restart of the site.
+const burnInInterval = time.Minute
 
 // SiteLease is the site's leader lease. A cell cluster runs one cell's site,
 // so the lease in the site's namespace is that cell's.
@@ -119,9 +125,20 @@ type SiteReconciler struct {
 	// client reaches the site's gateway. Nil, "" or an error reports none;
 	// an endpoint that is not valid is not reported.
 	Relay func() (string, error)
-	// ReleaseWipes reports whether the site runs release wipes. Nil reports
-	// that it does not.
-	ReleaseWipes func() bool
+	// ReleaseWipe reports what the site's release wipe erases. Nil, or a
+	// capability that erases nothing, reports that it does not wipe.
+	ReleaseWipe func() custody.WipeCapability
+	// BurnInDigest asks the site's boot endpoint for the digest of the
+	// burn-in image it serves, or "" for none. Nil reports none. It is asked
+	// every burnInInterval, never in a reconcile. When it fails, the site
+	// keeps reporting what it last read.
+	BurnInDigest func(ctx context.Context) (string, error)
+	// PublicUserData reports whether the site's installs carry public
+	// user-data to the installed OS. Nil reports that they do not.
+	PublicUserData func() bool
+	// InternetSSH reports whether staff tested SSH from the internet to the
+	// site's servers. Nil reports that they did not.
+	InternetSSH func() bool
 	// ConfigFiles are the files Dispatch and Delivery read. A change in
 	// one of their directories reconciles every handoff, so a new
 	// declaration is published and a held assignment starts without a
@@ -143,6 +160,8 @@ type SiteReconciler struct {
 
 	mu      sync.Mutex
 	stopped bool
+	// burnIn is the last answer of BurnInDigest, or nil before the first.
+	burnIn *string
 	// draining is set once the site was asked to stop: no worker starts,
 	// and the ones running finish.
 	draining bool
@@ -233,6 +252,11 @@ func (r *SiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if err := mgr.Add(manager.RunnableFunc(r.watchFiles)); err != nil {
 		return err
+	}
+	if r.BurnInDigest != nil {
+		if err := mgr.Add(manager.RunnableFunc(r.watchBurnIn)); err != nil {
+			return err
+		}
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("site-handoff").
@@ -727,11 +751,74 @@ func (r *SiteReconciler) reconcileReport(ctx context.Context, handoff *MachineAl
 		log.FromContext(ctx).Info("the site publishes no relay endpoint", "reason", err.Error())
 	}
 	observation.Relay = relay
-	observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
+	observation.ReleaseWipe = r.releaseWipe()
+	observation.PublicUserData = r.PublicUserData != nil && r.PublicUserData()
+	observation.InternetSSH = r.InternetSSH != nil && r.InternetSSH()
+	var reported string
 	if current := handoff.Status.Observation; current != nil {
 		observation.Holds = slices.Clone(current.Holds)
+		reported = current.BurnInImageDigest
 	}
+	observation.BurnInImageDigest = r.burnInDigest(reported)
 	return reconcile.Result{}, r.publish(ctx, handoff, spec.Device, observation)
+}
+
+// burnInDigest is the burn-in digest the site reports: the endpoint's last
+// answer, or what the report already says while this process has none. A
+// restarted site then does not clear every report until its first read.
+func (r *SiteReconciler) burnInDigest(reported string) string {
+	if r.BurnInDigest == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.burnIn == nil {
+		return reported
+	}
+	return *r.burnIn
+}
+
+// readBurnIn asks the boot endpoint once, and reconciles every handoff when
+// its answer changed.
+func (r *SiteReconciler) readBurnIn(ctx context.Context) error {
+	digest, err := r.BurnInDigest(ctx)
+	if err != nil {
+		return err
+	}
+	if digest != "" && !httpsboot.ValidDigest(digest) {
+		return errors.New("coordination: the burn-in digest is not sha256:<hex>")
+	}
+	r.mu.Lock()
+	changed := r.burnIn == nil || *r.burnIn != digest
+	r.burnIn = &digest
+	r.mu.Unlock()
+	if !changed {
+		return nil
+	}
+	if err := r.wakeAll(ctx); err != nil {
+		// The next read wakes them.
+		r.mu.Lock()
+		r.burnIn = nil
+		r.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// watchBurnIn asks the boot endpoint every burnInInterval until ctx ends.
+func (r *SiteReconciler) watchBurnIn(ctx context.Context) error {
+	ticker := time.NewTicker(burnInInterval)
+	defer ticker.Stop()
+	for {
+		if err := r.readBurnIn(ctx); err != nil && ctx.Err() == nil {
+			log.FromContext(ctx).Info("the site keeps the burn-in digest it last read", "reason", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }
 
 // relay reads the relay endpoint, or nil when the site reports none.
@@ -818,7 +905,10 @@ func (r *SiteReconciler) changeHolds(ctx context.Context, device string, change 
 			if relay, err := r.relay(); err == nil {
 				observation.Relay = relay
 			}
-			observation.ReleaseWipes = r.ReleaseWipes != nil && r.ReleaseWipes()
+			observation.ReleaseWipe = r.releaseWipe()
+			observation.BurnInImageDigest = r.burnInDigest("")
+			observation.PublicUserData = r.PublicUserData != nil && r.PublicUserData()
+			observation.InternetSSH = r.InternetSSH != nil && r.InternetSSH()
 		}
 		holds := change(slices.Clone(observation.Holds))
 		if len(holds) == 0 {
@@ -1163,3 +1253,16 @@ func (s HandoffPayloads) Get(ctx context.Context, assignment site.Assignment) (*
 func (HandoffPayloads) Delete(context.Context, site.Assignment) error { return nil }
 
 func (HandoffPayloads) Prune(context.Context, string) error { return nil }
+
+// releaseWipe is the capability the report handoff carries: none for a site
+// that erases nothing.
+func (r *SiteReconciler) releaseWipe() *custody.WipeCapability {
+	if r.ReleaseWipe == nil {
+		return nil
+	}
+	capability := r.ReleaseWipe().Clone()
+	if !capability.Wipes() {
+		return nil
+	}
+	return &capability
+}

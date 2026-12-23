@@ -127,7 +127,7 @@ describe('Servers list at fleet scale', () => {
   it('gives every facet option the number of servers it filters to, and each facet adds up to the list', async () => {
     renderAt(`${BASE}?tab=all`);
     await loaded();
-    for (const key of ['stage', 'health', 'reason', 'facility', 'model', 'offering', 'held', 'customer']) {
+    for (const key of ['stage', 'health', 'reason', 'facility', 'hardware', 'model', 'offering', 'held', 'customer']) {
       const listed = options(key);
       // Every server has one value under each facet but Reason, which only servers that need action or read Unknown carry.
       const sum = listed.reduce((acc, o) => acc + o.count, 0);
@@ -161,7 +161,7 @@ describe('Servers list at fleet scale', () => {
   }, 60_000);
 
   // One case per grouping. Closed groups draw no rows, so each stays a few seconds at 2,000 servers.
-  it.each(['facility', 'rack', 'stage', 'offering', 'customer'])('groups by %s, with group counts that add up to the rows', async (group) => {
+  it.each(['facility', 'rack', 'hardware', 'stage', 'offering', 'customer'])('groups by %s, with group counts that add up to the rows', async (group) => {
     const view = renderAt(`${BASE}?group=${group}`);
     await loaded();
     const counts = groupCounts();
@@ -175,7 +175,7 @@ describe('Servers list at fleet scale', () => {
     if (group === 'rack') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toContain('EXC1 › Rack A01');
     if (group === 'stage') expect(screen.getAllByTestId('fleet-plugin-server-group-title').map((t) => t.textContent)).toEqual(options('stage').map((o) => ({ received: 'Received', racked: 'Racked', reachable: 'Reachable', qualified: 'Qualified', offered: 'Offered', 'in-use': 'In use', releasing: 'Releasing', retired: 'Retired', planned: 'Planned', 'not-capacity': 'No sale record' } as Record<string, string>)[o.value]));
     // Group sizes match the facet counts for the same values.
-    if (group === 'facility' || group === 'stage' || group === 'offering' || group === 'customer') {
+    if (group === 'facility' || group === 'hardware' || group === 'stage' || group === 'offering' || group === 'customer') {
       expect([...counts].sort((a, b) => a - b)).toEqual(options(group).map((o) => o.count).sort((a, b) => a - b));
     }
     view.unmount();

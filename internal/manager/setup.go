@@ -101,6 +101,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			return err
 		}
 	}
+	wakes := &wakes{}
 	projects.mu.Lock()
 	projects.build = func(binding ProjectBinding, reader client.Reader, verifier ProjectVerifier) (*ProjectRuntime, error) {
 		if reader == nil || verifier == nil || binding.Client == nil {
@@ -123,13 +124,15 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 		if session == nil {
 			session = BlockedHandler
 		}
+		installation := NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector)
+		installation.wake = wakes.after
 		return &ProjectRuntime{
 			Binding:      binding,
 			Reader:       reader,
 			Verifier:     verifier,
 			Mappers:      Mappers{Reader: reader, Project: binding.Project, ClusterName: binding.ClusterName},
 			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector),
-			Installation: NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector),
+			Installation: installation,
 			Session:      NewLifecycleOwner(session, BlockedHandler),
 		}, nil
 	}
@@ -192,15 +195,19 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			}
 		}
 	}
-	if _, err := addController(mgr, "fleet-installation-events", ClusterProjectReconciler{Projects: projects, Owner: installationOwner},
-		watchProjects(&fleetv1.Installation{}, requestFor, PrimaryPredicate())); err != nil {
+	installations, err := addController(mgr, "fleet-installation-events", ClusterProjectReconciler{Projects: projects, Owner: installationOwner},
+		watchProjects(&fleetv1.Installation{}, requestFor, PrimaryPredicate()))
+	if err != nil {
+		return err
+	}
+	if err := installations.Watch(source.TypedFunc[ProjectRequest](wakes.start)); err != nil {
 		return err
 	}
 	if _, err := addController(mgr, "fleet-session-events", ClusterProjectReconciler{Projects: projects, Owner: sessionOwner},
 		watchProjects(&fleetv1.MachineManagementSession{}, requestFor, PrimaryPredicate())); err != nil {
 		return err
 	}
-	_, err := addController(mgr, "fleet-installation-routes", ClusterRouteReconciler{Projects: projects, Owner: installationOwner},
+	_, err = addController(mgr, "fleet-installation-routes", ClusterRouteReconciler{Projects: projects, Owner: installationOwner},
 		route(&fleetv1.Machine{}, RouteMachine, PrimaryPredicate()),
 		route(&fleetv1.MachineImage{}, RouteImage, DependencyPredicate()),
 		route(&fleetv1.Installation{}, RoutePredecessor, DependencyPredicate()))

@@ -27,6 +27,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -101,10 +102,22 @@ type Observation struct {
 	// Relay is the site's relay endpoint, on a report handoff. Nil means the
 	// site reports none.
 	Relay *RelayDeclaration `json:"relay,omitempty"`
-	// ReleaseWipes is true, on a report handoff, when the site runs release
-	// wipes. False, or a site that never says, means it cannot wipe the
+	// ReleaseWipe is what the site's release wipe erases, on a report
+	// handoff. Nil, or a site that never says, means it cannot wipe the
 	// Device when it is released.
-	ReleaseWipes bool `json:"releaseWipes,omitempty"`
+	ReleaseWipe *custody.WipeCapability `json:"releaseWipe,omitempty"`
+	// BurnInImageDigest is, on a report handoff, the "sha256:<hex>" digest a
+	// plan pins to run the burn-in image the site's boot endpoint serves.
+	// Empty means the site runs no burn-in or does not say.
+	BurnInImageDigest string `json:"burnInImageDigest,omitempty"`
+	// PublicUserData is true, on a report handoff, when the site runs HTTPS
+	// installs that write an installation's public user-data to the disk.
+	// False, or a site that never says, means it would drop the data.
+	PublicUserData bool `json:"publicUserData,omitempty"`
+	// InternetSSH is true, on a report handoff, when the site's settings say
+	// that staff tested SSH from the internet to its servers. False, or a
+	// site that never says, means nobody did.
+	InternetSSH bool `json:"internetSSH,omitempty"`
 }
 
 // RelayDeclaration is where a management session's client reaches the
@@ -427,9 +440,39 @@ func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, e
 	return observation.Relay.Endpoint, true, nil
 }
 
-// ReleaseWipes reports whether the site says, on the Device's report
-// handoff, that it runs release wipes. A missing or foreign report says no.
-func (h *Hub) ReleaseWipes(ctx context.Context, device string) (bool, error) {
+// ReleaseWipe returns what the site says, on the Device's report handoff,
+// its release wipe erases. A missing or foreign report erases nothing.
+func (h *Hub) ReleaseWipe(ctx context.Context, device string) (custody.WipeCapability, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return custody.WipeCapability{}, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || observation.ReleaseWipe == nil {
+		return custody.WipeCapability{}, nil
+	}
+	return observation.ReleaseWipe.Clone(), nil
+}
+
+// BurnInDigest reads, from the Device's report handoff, the digest of the
+// burn-in image the site serves. A missing or foreign report, or one with no
+// valid digest, reports "".
+func (h *Hub) BurnInDigest(ctx context.Context, device string) (string, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return "", err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || !httpsboot.ValidDigest(observation.BurnInImageDigest) {
+		return "", nil
+	}
+	return observation.BurnInImageDigest, nil
+}
+
+// PublicUserData reports whether the site says, on the Device's report
+// handoff, that its installs carry public user-data. A missing or foreign
+// report says no.
+func (h *Hub) PublicUserData(ctx context.Context, device string) (bool, error) {
 	object, err := h.report(ctx, device)
 	if err != nil {
 		return false, err
@@ -438,7 +481,22 @@ func (h *Hub) ReleaseWipes(ctx context.Context, device string) (bool, error) {
 	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
 		return false, nil
 	}
-	return observation.ReleaseWipes, nil
+	return observation.PublicUserData, nil
+}
+
+// InternetSSH reports whether the site says, on the Device's report handoff,
+// that SSH from the internet to its servers was tested. A missing or foreign
+// report says no.
+func (h *Hub) InternetSSH(ctx context.Context, device string) (bool, error) {
+	object, err := h.report(ctx, device)
+	if err != nil {
+		return false, err
+	}
+	spec, observation, err := h.reflected(object)
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
+		return false, nil
+	}
+	return observation.InternetSSH, nil
 }
 
 // Results returns each unanswered assignment's reflected result. A result

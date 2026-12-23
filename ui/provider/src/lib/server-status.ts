@@ -53,6 +53,8 @@ export interface RawServerStatus {
     serial?: string;
     location?: string;
     pool?: string;
+    /** The digest a plan pins to run the burn-in image the server's site serves. */
+    burnInImageDigest?: string;
     computedAt: string;
   };
 }

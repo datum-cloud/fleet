@@ -465,7 +465,7 @@ func TestAssignmentValidation(t *testing.T) {
 		"name":     func(a *Assignment) { a.Operation.Name = "" },
 		"fence":    func(a *Assignment) { a.Fence = 0 },
 		"deadline": func(a *Assignment) { a.Deadline = time.Time{} },
-		"inputs":   func(a *Assignment) { a.Inputs = make(json.RawMessage, maxInputs+1) },
+		"inputs":   func(a *Assignment) { a.Inputs = make(json.RawMessage, custody.MaxAssignmentInputs+1) },
 		"snapshot": func(a *Assignment) { a.Snapshot.BMCPublicKeySHA256 = "" },
 	} {
 		assignment := valid
@@ -1174,20 +1174,42 @@ type switched struct {
 
 func (s switched) Enabled() bool { return s.on }
 
-// TestARunnerRunsAKindOnlyWithAWorkerThatIsOn reports what a site says about
-// release wipes.
-func TestARunnerRunsAKindOnlyWithAWorkerThatIsOn(t *testing.T) {
+// capable is a kind that says what it erases.
+type capable struct {
+	Kind
+	erases custody.WipeCapability
+}
+
+func (c capable) WipeCapability() custody.WipeCapability { return c.erases }
+
+// switchedCapable is a kind that says what it erases, and that a site
+// setting turns on or off.
+type switchedCapable struct {
+	capable
+	on bool
+}
+
+func (s switchedCapable) Enabled() bool { return s.on }
+
+// TestARunnerReportsWhatItsReleaseWipeErases reports what a site says about
+// release wipes: nothing without a worker that is on and says what it
+// erases.
+func TestARunnerReportsWhatItsReleaseWipeErases(t *testing.T) {
+	erases := OverwriteWipe
 	for name, test := range map[string]struct {
 		kinds map[string]Kind
 		want  bool
 	}{
-		"no worker":                {map[string]Kind{"DeviceInstallation": switched{on: true}}, false},
-		"a worker with no setting": {map[string]Kind{KindReleaseWipe: struct{ Kind }{}}, true},
-		"a worker turned on":       {map[string]Kind{KindReleaseWipe: switched{on: true}}, true},
-		"a worker turned off":      {map[string]Kind{KindReleaseWipe: switched{}}, false},
+		"no worker":                            {map[string]Kind{"DeviceInstallation": capable{erases: erases}}, false},
+		"a worker that does not say":           {map[string]Kind{KindReleaseWipe: struct{ Kind }{}}, false},
+		"a worker turned on that does not say": {map[string]Kind{KindReleaseWipe: switched{on: true}}, false},
+		"a worker that says":                   {map[string]Kind{KindReleaseWipe: capable{erases: erases}}, true},
+		"a worker turned on":                   {map[string]Kind{KindReleaseWipe: switchedCapable{capable{erases: erases}, true}}, true},
+		"a worker turned off":                  {map[string]Kind{KindReleaseWipe: switchedCapable{capable: capable{erases: erases}}}, false},
 	} {
-		if runs := (&Runner{Kinds: test.kinds}).Runs(KindReleaseWipe); runs != test.want {
-			t.Errorf("%s: runs %v", name, runs)
+		got := (&Runner{Kinds: test.kinds}).ReleaseWipe()
+		if got.Wipes() != test.want || (test.want && (got.MaxDrives != erases.MaxDrives || len(got.Protocols) != len(erases.Protocols) || len(got.Methods) != len(erases.Methods))) {
+			t.Errorf("%s: %+v", name, got)
 		}
 	}
 }

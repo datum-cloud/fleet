@@ -212,28 +212,33 @@ func SelectMethod(offered []OfferedMethod, qualified []ops.DeliveryMethod) (ops.
 	return ops.DeliveryInput{}, false
 }
 
-// ReasonNoReleaseWipe is why a server is not bound or offered: its release
-// would need a wipe that a site serving it does not report it runs.
-const ReasonNoReleaseWipe = "NoReleaseWipe"
+// PublicUserDataCarried reports whether every site serving the Device reports
+// that its installs carry public user-data. No Sites at all, or no site serving
+// the Device, reports false: nothing then says that the installer honours the
+// field, and one that does not would drop the data and still install.
+func PublicUserDataCarried(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	return everySiteSays(ctx, sites, device, Sites.PublicUserData)
+}
 
-// ReasonReleaseWipeUnknown is why a server is not offered while a site
-// serving it cannot be asked whether it runs release wipes.
-const ReasonReleaseWipeUnknown = "ReleaseWipeUnknown"
+// InternetSSHTested reports whether every site serving the Device reports that
+// staff tested SSH from the internet to its servers. No Sites at all reports
+// false.
+func InternetSSHTested(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+	return everySiteSays(ctx, sites, device, Sites.InternetSSH)
+}
 
-// ReleaseWipesRun reports whether every site serving the Device reports that
-// it runs release wipes. A Device no site serves has none to run them. No
-// Sites at all, as in a deployment whose site runs in the manager's process,
-// decides nothing and reports true.
-func ReleaseWipesRun(ctx context.Context, sites Sites, device *inventory.Device) (bool, error) {
+// everySiteSays reports whether every site serving the Device answers yes. No
+// site to ask is a no.
+func everySiteSays(ctx context.Context, sites Sites, device *inventory.Device, ask func(Sites, context.Context, string, *inventory.Device) (bool, error)) (bool, error) {
 	if sites == nil || device == nil {
-		return true, nil
+		return false, nil
 	}
 	serving := sites.Serving(device)
 	if len(serving) == 0 {
 		return false, nil
 	}
 	for _, site := range serving {
-		if runs, err := sites.ReleaseWipes(ctx, site, device); err != nil || !runs {
+		if yes, err := ask(sites, ctx, site, device); err != nil || !yes {
 			return false, err
 		}
 	}

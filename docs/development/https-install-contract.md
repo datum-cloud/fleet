@@ -51,7 +51,8 @@ Only that window can then accept the report. The confirmation can be replayed
 without repeating a power action. A legacy verified or closed journal without
 that phase cannot prove a customer installation.
 This path accepts plain UEFI network boot without a boot-network attachment
-or bootstrap payload. Generic provider installations without `httpsInstall`
+or bootstrap payload. It can carry
+[public user-data](#public-user-data) in the spec. Generic provider installations without `httpsInstall`
 retain their previous evidence contract and cannot run on this HTTPS worker.
 
 ## The request
@@ -149,7 +150,9 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
 | The Device is `Decommissioning` | `DeviceNotActive` |
-| `spec.httpsInstall` set; bootstrap data; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| `spec.httpsInstall` set; a sealed payload in `spec.bootstrap`; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
+| `spec.publicUserData` set, which only an allocation's install takes | `BootstrapUnsupported` |
+| The spec is over 16 KiB (16384 bytes) as JSON, the most a site takes | `ServiceInstallInputs` |
 | Discovery has not read the system with the Device's UUID; or discovery reports storage and no drive, more than one drive, or a RAID member with the serial | `TargetDisksUnknown` |
 | Every check an installation already has: delivery offered and qualified, boot interface with a MAC, current identity, unique BMC key | as before |
 
@@ -226,9 +229,10 @@ the operation's `status`, which a status writer could change. Evidence of
 `{}` fails for lack of `firstBoot`, and evidence of `null` is refused for
 every kind that records evidence.
 
-The evidence also keeps its existing bounds: at most 10 steps, no
-`installerVerifiedBootstrap`, 8 KiB in all, no unknown field. No CRD changes:
-the status `evidence` field already preserves unknown fields.
+The evidence also keeps its existing bounds: at most 10 steps, 8 KiB in all, no
+unknown field, and no `installerVerifiedBootstrap` unless the install carries
+bootstrap data. One that does succeeds only with the admitted data's digest
+there. No CRD changes: the status `evidence` field already preserves unknown fields.
 
 An install that overwrote stale LVM or md members also records them in the
 evidence as `overwrittenMembers`, each with `device`, `type`, `uuid`, an
@@ -501,7 +505,9 @@ What uses them so far:
   digest at window open. The installer checks it again before the
   download, decodes the payload's `userData`, writes it as the seed's
   `user-data`, reads it back from a read-only mount, and posts the digest
-  on `written`. No worker sends it yet.
+  on `written`. The worker sends it for a staff installation that names a
+  [bootstrap Secret](device-custody.md#naming-a-bootstrap-secret), and for a
+  customer installation with [public user-data](#public-user-data).
 
 Every installation's seed changed with `hostname`:
 
@@ -554,6 +560,65 @@ Two constraints bind the later steps:
   }
 }
 ```
+
+### Public user-data
+
+`spec.publicUserData` is cloud-init text, 1 to 8192 characters, that an
+allocation's HTTPS install writes to the installed OS's seed.
+
+- **What it accepts.** Any cloud-init user-data: a cloud-config with any key,
+  `runcmd` included, or a script. cloud-init runs it as root on the installed
+  OS. Fleet checks the length, and that the whole spec is at most 16 KiB as JSON.
+  It neither parses the text nor warns about what is in it.
+- **Who can read it.** Anyone who can read the installation. It is not sealed: it
+  is plain text in the installation, in the site's assignment and in the site's
+  handoff. **Put no secret in it**, such as a password, a token or a private key.
+- **What sets it.** Only the manager, from an Installation's
+  [SSH public keys](machine-images.md#ssh-public-keys). It writes a cloud-config
+  with `ssh_authorized_keys` and nothing else. Customers cannot set keys yet: the
+  `Installation` CRD does not have the field.
+
+The coordinator and the site each derive the same three values from the
+admitted operation, with `sealed.PublicUserData`, so no Secret and no
+`SealedPayload` is involved:
+
+| Value | Derivation |
+|---|---|
+| `data` | `{"userData": <text>}` in the sealed store's encoding |
+| `salt` | The 32 raw bytes of SHA-256 of `fleet-public-user-data/` followed by the operation's name |
+| `digest` | `sha256:` and the hex of `sha256(salt \|\| data)`, as for every bootstrap payload |
+
+Custody also records the digest in the admission snapshot, as
+`bootstrapDigest`, with `bootstrapDigestKey` set to `00000000` because no key
+made it. The site refuses the install with `BootstrapUnsupported`,
+before it reads a BMC credential or touches the server, when:
+
+- the text is set and the snapshot does not have exactly that record;
+- the snapshot has a digest and the text is not set.
+
+The second rule is older than the field. A site build that predates public
+user-data does not see the text, but it sees the digest and refuses the job. So
+it never erases the disk and installs without the data.
+
+The worker sends the three values as the config's `bootstrap`. The endpoint and the
+installer treat them as any other bootstrap data. The worker boots the disk
+only when the installer's `written` status carries the digest; otherwise the
+install fails `BootstrapUnverified`. A resumed worker derives the same values
+again.
+
+The site reports `publicUserData: true` only while its HTTPS install worker is
+registered and its HTTPS boot settings let it run. The report does not look at
+the installer the site expects, and does not need to:
+
+- Every installer since the first one in this repository either writes
+  `bootstrap`, reads it back from the disk and confirms its digest, or fails the
+  install. It fails for an image that takes no cloud-init data, such as Talos.
+- The installer refuses a config that has a field it does not know. So one that
+  did not know `bootstrap` would stop before it touched a disk.
+
+An installer must keep both. One that ignored the field would erase the disk
+before the install failed `BootstrapUnverified`. Custody's checks are in
+[device custody](device-custody.md#public-user-data).
 
 A `failed` status for `target-disk-member`, `fs-uuid-collision` or
 `part-uuid-collision` may name the device behind it. For a filesystem the
@@ -773,9 +838,32 @@ installer reads every byte back as the value the namespace says an erased
 block holds. `writtenBytes` then counts how much of the disk the sanitize
 covered. An endpoint or installer from before the method refuses the config.
 
-Each disk the installer posts names the method its config gave it, and leaves
-`method` out for an overwrite. The first post fixes it, as it fixes the serial
-number and size. Before it authorizes the erase, and on each read after, the
+A block erased disk may also name `"verify": "Canary"` and `"samples"`, 16
+to 1024, in place of a check of every byte:
+
+```json
+{"serial": "<serial>", "sizeBytes": 3840755982336, "method": "BlockErase", "verify": "Canary", "samples": 64}
+```
+
+Before the sanitize the installer writes a random marker to `samples` ranges
+of 1 MiB, cut from the disk's first byte, the last one shorter when the size
+is not a multiple of 1 MiB, always among them the first and the last range.
+After the sanitize it reads back exactly those ranges and requires every byte
+to be the erased value. A disk with fewer ranges than `samples` is refused,
+and so are `verify` on an overwrite, `samples` without `verify`, and any other
+value of `verify`. Without `verify` the check reads every byte, as before;
+the field is left out rather than named `Full`, so a config of full checks is
+the same bytes an earlier installer took. An endpoint or installer from before
+`verify` decodes strictly, so it refuses a Canary config, and the erase fails
+with no disk written rather than run another check.
+
+Each disk the installer posts names the method, `verify` and `samples` its
+config gave it, and leaves `method` out for an overwrite and `verify` and
+`samples` out for a check of every byte. The first post fixes them, as it
+fixes the serial number and size. `verifiedBytes` counts what the check read
+back: every byte for a full check, and the sampled ranges for a Canary one,
+whose most is `(samples - 1) × 1 MiB` plus the last range. The site also
+requires each disk's `verify` and `samples` to be exactly the ones it planned. Before it authorizes the erase, and on each read after, the
 site requires each disk's method to be one the drive's plan lists and the
 wipe's admission accepts. A site process that opened the window also requires
 the method it asked for. One that took the erase over cannot know which an
@@ -802,12 +890,12 @@ of the installer, and the first post fixes it for the window:
 | State | Meaning | The endpoint answers |
 |---|---|---|
 | `ready` | Every planned disk was found and no other, and nothing was written | 202 until the site authorizes the erase, then 204 |
-| `erasing` | Posted every minute and before each disk | 204 only when authorized |
-| `erased` | Every byte of every disk was written and read back. Final | 204 only when authorized |
+| `erasing` | Posted every minute while the disks are erased, all at once | 204 only when authorized |
+| `erased` | Every byte of every disk was erased, and each disk's check read back all it reads. Final | 204 only when authorized |
 | `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
 
 Anything else changes nothing and is answered 409: a post from another run,
-other disks, sizes or methods than before, less progress than before, and a
+other disks, sizes, methods, checks or samples than before, less progress than before, and a
 post after a final one. Once the window closed, every post is answered 404. The installer
 stops at either.
 
@@ -819,7 +907,8 @@ installer is `ready`.
 
 | Limit | Value |
 |---|---|
-| Disks in one erase | 1 to 16, each serial once, each with a size |
+| Disks in one erase | 1 to 16, each serial once, each with a size, all erased at once |
+| Canary samples of one disk | 16 to 1024 ranges of 1 MiB |
 | Config and status body | 8 KiB |
 | Longest erase window | 8 days |
 | Time between the installer's limit and the window's end | 10 minutes |
@@ -837,7 +926,15 @@ erase whose ready post lacks the method it asked for, before any disk is
 written. If it read the method before the API server dropped it, the
 installer's next post for that disk is answered 409, which ends the erase
 after that disk was erased. An endpoint from before the method answers the
-installer's first post with 400, before any disk is written. An earlier
+installer's first post with 400, before any disk is written. A CRD from before
+`verify` drops a disk's `verify` and `samples` in the same way; the site then
+refuses the erase's ready post for the check it lacks, and a finished Canary
+erase fails the CRD's rule that a finished erase read every byte back, so the
+status is not stored and the erase does not end `erased`. The CRD rejects a
+Canary check of anything but a block erase, `samples` without `verify`, and an
+`erased` status whose Canary disk did not read back exactly its samples. An
+endpoint from before `verify` refuses the site's open of a window with a
+Canary disk, so nothing is sent to the server. An earlier
 endpoint cannot read a window of this kind, so do not roll it back while one
 is open.
 

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/osinstall"
 	"go.datum.net/fleet/internal/sealed"
@@ -18,11 +19,19 @@ const (
 	tryAgain      = "Create a new Installation to try again. If that fails too, ask the provider to check the server."
 	askProvider   = "Ask the provider to check the server, then create a new Installation."
 	chooseImage   = "Create a new Installation with another image, or ask the provider to check this one."
-	checkData     = "Check the first-boot data you named in spec.bootstrapConfigRef, then create a new Installation."
+	checkData     = "Check the SSH public keys you gave, then create a new Installation. If that fails too, ask the provider."
 	nothingRan    = "Nothing was installed."
 	notWritten    = "This installation did not write the install disk."
 	mayHaveErased = "Fleet cannot rule out that the server's disks were changed."
 )
+
+// disks is what status.disk says beside each sentence about the disks, so the
+// two never disagree.
+var disks = map[string]string{
+	nothingRan:    fleetv1.DiskUnchanged,
+	notWritten:    fleetv1.DiskUnchanged,
+	mayHaveErased: fleetv1.DiskMayHaveChanged,
+}
 
 var (
 	failedUnknown    = failure{"The installation did not complete.", tryAgain}
@@ -32,8 +41,8 @@ var (
 	failedConnection = failure{"Fleet could not make the trusted connection it needs to this Machine's server or site.", askProvider}
 	failedController = failure{"Fleet could not reach the management controller of this Machine's server.", tryAgain}
 	failedDelivery   = failure{"Fleet has no working way to send this installation to this Machine's server.", askProvider}
-	failedData       = failure{"Fleet could not find or use the first-boot data that this installation names.", checkData}
-	failedDataCheck  = failure{"Fleet could not read or confirm the first-boot data for this installation.", "Ask the provider to check it, then create a new Installation."}
+	failedData       = failure{"Fleet could not find or use the first-boot data for this installation, such as its SSH keys.", checkData}
+	failedDataCheck  = failure{"Fleet could not read or confirm the first-boot data for this installation, such as its SSH keys.", "Ask the provider to check it, then create a new Installation."}
 	failedDownload   = failure{"This Machine's server could not download the image.", "Create a new Installation to try again. If that fails too, choose another image or ask the provider."}
 )
 
@@ -96,7 +105,7 @@ var failures = map[string]failure{
 	custody.ReasonMediaTLSUnverified:  failedDelivery,
 	custody.ReasonMediaWindowRefused:  failedDelivery,
 
-	custody.ReasonBootstrapUnsupported:   {"Fleet cannot deliver first-boot data to this Machine's server.", "Create a new Installation without spec.bootstrapConfigRef."},
+	custody.ReasonBootstrapUnsupported:   {"Fleet cannot deliver first-boot data, such as SSH keys, to this Machine's server.", askProvider},
 	custody.ReasonBootstrapUnavailable:   failedDataCheck,
 	custody.ReasonBootstrapUnverified:    failedDataCheck,
 	sealed.ReasonBootstrapNotFound:       failedData,
@@ -153,12 +162,6 @@ func failureMessage(status ops.OperationStatus) string {
 	if !ok {
 		found = failedUnknown
 	}
-	disks := mayHaveErased
-	// Stale rests on the site's begun record, which an older site may lack
-	// although it ran something.
-	if !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale {
-		disks = nothingRan
-	}
 	switch status.Reason {
 	case custody.ReasonTargetDisks:
 		if unclean, ok := uncleanServers[status.Message]; ok {
@@ -170,10 +173,70 @@ func failureMessage(status ops.OperationStatus) string {
 			if failed, ok := installerFailures[code]; ok {
 				found = failed
 			}
-			if !osinstall.MayHaveWritten(code) {
-				disks = notWritten
+		}
+	}
+	return found.cause + " " + diskSentence(status) + " " + found.next
+}
+
+// neverRan reports whether an operation that ended is proven to have changed
+// nothing. Stale rests on the site's begun record, which an older site may
+// lack although it ran something.
+func neverRan(status ops.OperationStatus) bool {
+	return !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale
+}
+
+// diskSentence is what is known of the disks after an installation that ended
+// without success. Only proof that nothing was written says so.
+func diskSentence(status ops.OperationStatus) string {
+	if neverRan(status) {
+		return nothingRan
+	}
+	if status.Reason == custody.ReasonStepFailed {
+		if rest, ok := strings.CutPrefix(status.Message, custody.InstallerFailedPrefix); ok {
+			if code, _, _ := strings.Cut(rest, ";"); !osinstall.MayHaveWritten(code) {
+				return notWritten
 			}
 		}
 	}
-	return found.cause + " " + disks + " " + found.next
+	return mayHaveErased
+}
+
+// diskAfter is status.disk for an installation that ended without success. It
+// says what failureMessage says.
+func diskAfter(status ops.OperationStatus) string {
+	if _, ok := complete[status.Reason]; ok {
+		// Each of these sentences says that the installation did not run.
+		return fleetv1.DiskUnchanged
+	}
+	return disks[diskSentence(status)]
+}
+
+// Refusals whose message never says that the disk is unchanged once an operation
+// existed.
+const (
+	reasonMachineConflict      = "MachineConflict"
+	reasonMachineReplaced      = "MachineReplaced"
+	reasonInstallationConflict = "InstallationConflict"
+	reasonServerTakenBack      = "ServerTakenBack"
+)
+
+// recordLost is the message for an Installation that Fleet refuses after its
+// operation existed and is gone.
+const recordLost = "Fleet has no record left of what this installation did. " + mayHaveErased + " " + askProvider
+
+// diskAfterRefusal is the message and status.disk of an Installation the
+// manager refuses. A refusal comes before any operation exists, so it changed
+// nothing, with two exceptions. An Installation with a resolved image had an
+// operation, and what that did is not known; a message that says nothing ran
+// is replaced. One refused InstallationConflict found an operation under its
+// name that it did not make.
+func diskAfterRefusal(installation *fleetv1.Installation, reason, message string) (string, string) {
+	had := installation.Status.ResolvedImage != nil
+	if !had && reason != reasonInstallationConflict {
+		return message, fleetv1.DiskUnchanged
+	}
+	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonInstallationConflict && reason != reasonServerTakenBack {
+		message = recordLost
+	}
+	return message, fleetv1.DiskMayHaveChanged
 }

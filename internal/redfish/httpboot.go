@@ -307,7 +307,7 @@ func (c *Client) clearHTTPBoot(ctx context.Context, sys System, style ClearStyle
 		return errors.New("redfish: unknown HttpBootUri clear style")
 	}
 	return c.patchBoot(ctx, sys, map[string]any{"BootSourceOverrideEnabled": "Disabled", "BootSourceOverrideTarget": "None", "BootSourceOverrideMode": "UEFI", "HttpBootUri": uri}, owns,
-		func(b BootSettings) bool { return Cleared(b) })
+		func(b BootSettings) bool { return Cleared(b) || ClearedHidingURI(b) })
 }
 
 var ErrBootOrderRefused = errors.New("redfish: the BMC refused to let the boot order be changed")
@@ -324,6 +324,32 @@ func (c *Client) RestoreBootOrder(ctx context.Context, sys System, order []strin
 func Cleared(b BootSettings) bool {
 	return b.OverrideEnabled == "Disabled" && slices.Contains([]string{"None", "", "Cd", "Pxe", "Hdd"}, b.OverrideTarget) && (b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.CarriesNoURI()
 }
+
+// ClearedHidingURI reports a disabled override read from a BMC that leaves
+// HttpBootUri out of the System while the server is not on: the override
+// can no longer boot the server, and whether a URI is still stored cannot be
+// read until the server is on. Its target may also be UefiHttp, as a
+// consumed one-time HTTP boot leaves it. Cleared never holds for such a
+// read.
+func ClearedHidingURI(b BootSettings) bool {
+	return b.OverrideEnabled == "Disabled" && slices.Contains([]string{"None", "", "Cd", "Pxe", "Hdd", "UefiHttp"}, b.OverrideTarget) &&
+		(b.OverrideMode == "UEFI" || b.OverrideMode == "") && b.HidesURI()
+}
+
+// HidesURI reports a read with no HttpBootUri taken while the server is not
+// on. Some BMCs, an AST2600 among them, report HttpBootUri only while the
+// host runs its firmware.
+func (b BootSettings) HidesURI() bool { return b.URIState == URIAbsent && b.PowerState != "On" }
+
+// ErrNotApplied means the BMC accepted a boot PATCH and a read made after
+// it does not show the settings it sent. NotApplied carries that read.
+var ErrNotApplied = errors.New("redfish: boot settings not observed after PATCH")
+
+// NotApplied is ErrNotApplied with the read that did not show the PATCH.
+type NotApplied struct{ After BootSettings }
+
+func (e *NotApplied) Error() string        { return ErrNotApplied.Error() }
+func (e *NotApplied) Is(target error) bool { return target == ErrNotApplied }
 
 func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any, owns, applied func(BootSettings) bool) error {
 	api, err := c.connect(ctx)
@@ -356,7 +382,7 @@ func (c *Client) patchBoot(ctx context.Context, sys System, boot map[string]any,
 		return err
 	}
 	if !applied(after) {
-		return errors.New("redfish: boot settings not observed after PATCH")
+		return &NotApplied{After: after}
 	}
 	return nil
 }

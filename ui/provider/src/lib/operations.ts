@@ -40,9 +40,9 @@ export interface RawOperation {
     creator?: { username: string };
     authority?: { serviceRequest?: { reason: string }; allocationRef?: { name: string } };
     action?: PowerAction;
-    plan?: { name?: string; content?: { burnIn?: { duration?: string } } };
+    plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string };
+  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
 
 /** One operation, by kind, with the times the page reads. */
@@ -69,6 +69,8 @@ export interface OperationRecord {
   expectedMs?: number;
   /** Who asked: a staff member's reason, or the allocation it serves. */
   why?: string;
+  /** What a qualification found, from its evidence: the phase says only that it finished. */
+  qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
 }
 
 const ENDED = new Set<OperationPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
@@ -103,6 +105,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
     ...(raw.spec.action && { action: raw.spec.action }),
     ...(requestId && { requestId }),
+    ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
     ...((reason ?? raw.spec.authority?.allocationRef?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name }),
   };
 }
@@ -136,6 +139,47 @@ export interface OperationView {
   line: string;
 }
 
+export type OutcomeTone = 'ok' | 'fault' | 'attention' | 'unknown';
+
+/** How an operation ended, or undefined while it runs. */
+export interface OperationOutcome {
+  label: string;
+  tone: OutcomeTone;
+  /** Why, when Fleet recorded it. */
+  detail?: string;
+}
+
+/** The reasons an admitted operation ends Failed without proof that nothing ran (custody.Unproven); the site's other reasons are refusals. */
+const UNPROVEN = new Set(['StepFailed', 'DeadlineExceeded', 'InvalidEvidence', 'UndeclaredReason']);
+
+const OUTCOME_TONE: Partial<Record<OperationPhase, OutcomeTone>> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
+
+/**
+ * How an operation ended. Every kind reads its phase, except a
+ * qualification: its phase Succeeded means the run finished, and the
+ * evidence says whether the server passed. Its phase Failed is a refusal or
+ * a run whose result Fleet never got, so it never reads as a failed burn-in.
+ * A diagnostic that booted reads as its boot, not as a qualification.
+ */
+export function operationOutcome(record: OperationRecord): OperationOutcome | undefined {
+  const { phase } = record;
+  if (!phase || !ENDED.has(phase)) return undefined;
+  const detail = record.message ?? record.reason;
+  if (record.kind !== 'DeviceCommissioning' || phase === 'Cancelled') return { label: W.phases[phase], tone: OUTCOME_TONE[phase]!, ...(detail && { detail }) };
+  const words = W.qualification;
+  if (phase === 'Failed') return { label: record.admittedAt && (!record.reason || UNPROVEN.has(record.reason)) ? words.noResult : words.refused, tone: 'attention', ...(detail && { detail }) };
+  const found = record.qualification;
+  if (found?.result === 'Passed') return { label: words.passed, tone: 'ok' };
+  if (found?.result !== 'Failed') return { label: words.noResult, tone: 'attention', ...(detail && { detail }) };
+  if (found.diagnosticBoot) {
+    const delivered = found.diagnosticBoot === 'Passed';
+    const said = found.mismatches?.join('; ');
+    return { label: delivered ? words.diagnostic.delivered : words.diagnostic.notDelivered, tone: delivered ? 'ok' : 'fault', ...(said && { detail: said }) };
+  }
+  const where = (found.failedPhase && words.failedAt[found.failedPhase]) ?? words.failedSomewhere;
+  return { label: words.failed, tone: 'fault', detail: [where, found.mismatches?.join('; ')].filter(Boolean).join(': ') };
+}
+
 const time = (value?: string) => { const at = value ? Date.parse(value) : NaN; return Number.isFinite(at) ? at : undefined; };
 
 /**
@@ -148,7 +192,7 @@ export function operationView(record: OperationRecord, now: number): OperationVi
   const words = W.kinds[record.kind];
   // The kind's word only: custody, which the rows and the Server page read, does not record a power operation's action.
   const kindLabel = running ? words.running : words.ended;
-  const phaseLabel = record.phase ? W.phases[record.phase] : W.phases.unknown;
+  const phaseLabel = operationOutcome(record)?.label ?? (record.phase ? W.phases[record.phase] : W.phases.unknown);
   const start = time(record.admittedAt) ?? time(record.createdAt);
   const end = running ? now : time(record.finishedAt);
   const elapsedMs = start !== undefined && end !== undefined ? Math.max(0, end - start) : undefined;

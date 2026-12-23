@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/osinstall"
 )
@@ -58,6 +59,9 @@ func TestEveryInstallationReasonHasACustomerSentence(t *testing.T) {
 func TestAFailedInstallationSaysWhatIsKnownOfTheDisks(t *testing.T) {
 	for reason := range failures {
 		proven := reason == custody.ReasonWithdrawn
+		if got := diskAfter(ended(reason, rawFailure)); (got == fleetv1.DiskUnchanged) != proven {
+			t.Errorf("%s after admission: disk = %s", reason, got)
+		}
 		if got := failureMessage(ended(reason, rawFailure)); strings.Contains(got, nothingRan) != proven || strings.Contains(got, mayHaveErased) == proven || strings.Contains(got, notWritten) {
 			t.Errorf("%s after admission: %q", reason, got)
 		}
@@ -101,5 +105,52 @@ func TestAFailedInstallationNamesTheFaultOfTheImage(t *testing.T) {
 		if got := failureMessage(ended(test.reason, test.message)); got != test.want {
 			t.Errorf("%s: %q, want %q", name, got, test.want)
 		}
+	}
+}
+
+// The disk field and the sentence never disagree, for every reason and for
+// each way an installation can end.
+func TestTheDiskFieldSaysWhatTheSentenceSays(t *testing.T) {
+	says := map[string]string{nothingRan: fleetv1.DiskUnchanged, notWritten: fleetv1.DiskUnchanged, mayHaveErased: fleetv1.DiskMayHaveChanged}
+	var ends []ops.OperationStatus
+	for reason := range failures {
+		ends = append(ends, ended(reason, rawFailure), ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason})
+	}
+	for _, code := range []string{"image-digest-mismatch", osinstall.CodeWrite, "image-new-fault"} {
+		ends = append(ends, ended(custody.ReasonStepFailed, custody.InstallerFailedPrefix+code))
+	}
+	for _, status := range ends {
+		message, disk := failureMessage(status), diskAfter(status)
+		for sentence, want := range says {
+			if strings.Contains(message, sentence) && disk != want {
+				t.Errorf("%s: %q beside disk %s", status.Reason, message, disk)
+			}
+		}
+	}
+	for reason := range complete {
+		if disk := diskAfter(ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason}); disk != fleetv1.DiskUnchanged {
+			t.Errorf("%s did not run, and disk = %s", reason, disk)
+		}
+	}
+}
+
+// A refusal before any operation changed nothing. One of an Installation that
+// had an operation, which is gone, does not claim that.
+func TestARefusalAfterALostOperationDoesNotSayTheDiskIsUnchanged(t *testing.T) {
+	fresh, had := &fleetv1.Installation{}, &fleetv1.Installation{Status: fleetv1.InstallationStatus{ResolvedImage: &fleetv1.ResolvedImage{Name: imageName}}}
+	if message, disk := diskAfterRefusal(fresh, "PredecessorMismatch", "it did not run"); message != "it did not run" || disk != fleetv1.DiskUnchanged {
+		t.Errorf("a new one: %q, %s", message, disk)
+	}
+	if message, disk := diskAfterRefusal(had, "PredecessorMismatch", "it did not run"); message != recordLost || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one that had an operation: %q, %s", message, disk)
+	}
+	if message, disk := diskAfterRefusal(had, reasonMachineReplaced, "replaced"); message != "replaced" || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one whose Machine was replaced: %q, %s", message, disk)
+	}
+	if message, disk := diskAfterRefusal(had, reasonServerTakenBack, takenBackLostMessage); message != takenBackLostMessage || disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("one whose server was taken back: %q, %s", message, disk)
+	}
+	if _, disk := diskAfterRefusal(fresh, reasonInstallationConflict, "conflict"); disk != fleetv1.DiskMayHaveChanged {
+		t.Errorf("a conflict: %s", disk)
 	}
 }

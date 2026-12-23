@@ -677,6 +677,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   WipeProofEnded: 'Keep out of use',
   WipeRequired: 'Needs a wipe',
   NoReleaseWipe: 'Site does not wipe',
+  DrivesNotErasable: 'Site cannot erase drives',
   StillAllocated: 'Still allocated',
   // Why a server a customer let go, or lost, stays held.
   WaitingForDrive: 'Waiting for a drive',
@@ -691,6 +692,8 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   DeviceRecreated: 'Device recorded again',
   HolderEnded: 'Held for an ended allocation',
   NotACustomer: 'Project is no customer',
+  Recovering: 'Being recovered',
+  RecoveryFailed: 'Recovery failed',
   IdentityConflict: 'Duplicate device',
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',
@@ -715,7 +718,7 @@ export const OPERATION_WORDS = {
 export type OperationKey = keyof typeof OPERATION_WORDS;
 
 /** The facets in the Filter panel, in order, with their labels. */
-export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
+export type ServerFacetKey = 'stage' | 'health' | 'reason' | 'capacity' | 'facility' | 'rack' | 'hardware' | 'model' | 'offering' | 'held' | 'customer' | 'operation';
 
 export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   stage: 'Stage',
@@ -723,6 +726,7 @@ export const SERVER_FACET_WORDS: Record<ServerFacetKey, string> = {
   reason: 'Reason',
   facility: 'Site › Facility',
   rack: 'Rack',
+  hardware: 'Hardware',
   model: 'Hardware model',
   offering: 'Offering',
   held: 'Held by',
@@ -752,6 +756,7 @@ export const FACET_NONE_WORDS: Partial<Record<ServerFacetKey, string>> = {
   stage: 'No summary',
   facility: 'No placement',
   rack: 'No rack',
+  hardware: 'Hardware unknown',
   model: 'No model',
   offering: 'No offering',
   customer: 'No customer',
@@ -877,12 +882,13 @@ export const SITE_PAGE_WORDS = {
 } as const;
 
 /** Group by: the choices above the table. */
-export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'stage' | 'offering' | 'customer';
+export type ServerGroupKey = 'none' | 'facility' | 'rack' | 'hardware' | 'stage' | 'offering' | 'customer';
 
 export const SERVER_GROUP_WORDS: Record<ServerGroupKey, string> = {
   none: 'No grouping',
   facility: 'Facility',
   rack: 'Rack',
+  hardware: 'Hardware',
   stage: 'Stage',
   offering: 'Offering',
   customer: 'Customer',
@@ -903,6 +909,7 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
 export const SERVER_LIST_WORDS = {
   server: 'Server',
   where: 'Where',
+  serial: 'Serial',
   stage: 'Stage',
   /** The mark after a stage the records imply, and its footnote under the table. */
   fromRecordsMark: '*',
@@ -912,7 +919,7 @@ export const SERVER_LIST_WORDS = {
   customer: 'Customer',
   machine: 'Machine',
   offering: 'Offering',
-  model: 'Model',
+  hardware: 'Hardware',
   next: 'Next step',
   groupBy: 'Group by',
   copyLink: 'Copy link',
@@ -990,6 +997,7 @@ export const SERVER_PAGE = {
   actions: {
     label: 'Server actions',
     power: 'Power',
+    qualify: 'Qualify',
   },
   who: {
     title: 'Who’s using it?',
@@ -1044,7 +1052,6 @@ export const SERVER_PAGE = {
       fullDepth: 'full depth',
       halfDepth: 'half depth',
       planned: 'Planned slot',
-      mount: (mount: string) => `Mount: ${mount}`,
     },
     health: {
       title: 'Power and health',
@@ -1295,9 +1302,152 @@ export const SALE_WORDS = {
     reasonAnnotation: 'Refused: this API does not accept the change reason yet.',
     denied: 'Refused: your role does not allow this change.',
     notFound: 'Refused: the sale record no longer exists.',
-    invalid: (detail: string) => `Refused: ${detail}`,
-    other: (detail: string) => `The API refused the change: ${detail}`,
+    /** The portal's own words, for a rule it checked before it sent anything. */
+    local: (problem: string) => `Refused: ${problem}`,
+    /** Fleet's own reason, when none of the above says it better. */
+    fleet: (refusal: string) => `${refusal}.`,
+    /** Any other answer. The API's text is not shown. */
+    other: (status: number) => `Refused: the API did not accept the change (${status}).`,
   },
+} as const;
+
+/** A write Fleet refused, in the forms with no words of their own for it. `refusal` is fleetRefusal's text. */
+export const REFUSED_WORDS = {
+  /** The form stays locked while the record is unchanged, so only a reload opens it again. */
+  notSaved: (refusal: string) => `${refusal}. Nothing was saved. Reload the page to try again.`,
+  notCreated: (refusal: string) => `${refusal}. Nothing was created.`,
+  /** The form is locked, with the input still in view. */
+  locked: (refusal: string) => `${refusal}. Nothing was saved. Close and reopen the form to try again.`,
+  inputKept: (refusal: string) => `${refusal}. Nothing was saved. Your input is kept here.`,
+} as const;
+
+/** Install settings: the disk and network port a customer's operating system install uses (MachineCapacity spec.httpsInstall). */
+export const INSTALL_SETTINGS_WORDS = {
+  action: 'Install settings',
+  title: (server: string) => `Install settings: ${server}`,
+  disk: 'Install disk',
+  port: 'Network port',
+  chooseDisk: 'Choose a disk',
+  choosePort: 'Choose a network port',
+  current: 'Now',
+  notSetUp: 'Not set up',
+  target: (serial: string, port: string) => `Disk ${serial}, port ${port}`,
+  portsUnrecorded: 'Seen by the BMC, not on the device record',
+  /** Add to record: copies a port only the BMC reports onto the Device record. */
+  addPort: {
+    action: 'Add to record',
+    actionFor: (port: string) => `Add ${port} to the record`,
+    title: (server: string) => `Add port: ${server}`,
+    effect: 'Changes the server’s record in Fleet. Nothing is sent to the server.',
+    mac: 'MAC address',
+    netbox: 'If NetBox later records this port differently, its updates to this server stop until one entry is removed.',
+    checking: 'Checking…',
+    sending: 'Adding…',
+    added: (port: string) => `${port} is on the record.`,
+    taken: (servers: string) => `Another device has this MAC address: ${servers}.`,
+    takenRetired: (servers: string) => `A retired device still has this MAC address: ${servers}. Once its release has finished, delete its record outside the portal.`,
+    unchecked: (why: string) => `Whether another device has this MAC address could not be checked. ${why}.`,
+    denied: 'You can’t change device records.',
+    permissionUnknown: 'Whether you may change device records could not be checked.',
+    notEditable: 'This record can’t be changed here: it is being deleted, or GitOps manages it.',
+    identity: 'Fleet has not confirmed that this BMC belongs to this server.',
+    old: 'Fleet has not read this BMC recently enough to trust its ports.',
+    full: 'The device record already has 32 ports, the most it can hold.',
+    badMac: 'This MAC address can’t name one port.',
+    sharedMac: 'The BMC reports this MAC address on two ports.',
+    unmapped: 'The device record already lists this MAC address without a port.',
+    nameTaken: 'Another port has this name.',
+    outcome: {
+      changed: 'The record changed, or Fleet refused the port. Nothing was written. Go back and look again.',
+      denied: 'Your access no longer allows changing device records. Nothing was written.',
+      refused: 'Fleet refused the change. Nothing was written.',
+      refusedBecause: (refusal: string) => `${refusal}. Nothing was written.`,
+      sessionChanged: 'The session changed. Nothing was written.',
+      notSent: 'Nothing was written. Go back and try again.',
+      unknown: 'Fleet’s answer never came, so the port may be on the record. Go back to check.',
+    },
+  },
+  noLink: 'no link',
+  noSerial: 'no serial number',
+  unknownModel: 'Unknown model',
+  noSize: 'size unknown',
+  noMac: 'no MAC address',
+  clear: 'Clear settings',
+  back: 'Back',
+  save: 'Save settings',
+  saving: 'Saving…',
+  reading: 'Reading…',
+  cancel: 'Cancel',
+  /** Why a disk or port cannot be chosen. */
+  diskIssue: {
+    noSerial: 'The BMC reports no serial number for this disk.',
+    badSerial: 'Fleet can’t use this serial number: it has unsupported characters or is too long.',
+    duplicate: 'Two disks report this serial number.',
+    inVolume: 'This disk is part of a RAID volume.',
+    absent: 'The BMC reports this disk as missing.',
+    tooSmall: 'This disk is smaller than 8 GiB.',
+    noSize: 'The BMC reports no size for this disk.',
+  },
+  portIssue: {
+    noMac: 'The device record has no MAC address for this port.',
+    badMac: 'The MAC address on the device record is not usable.',
+    duplicateMac: 'Another port on the device record has this MAC address.',
+    duplicateName: 'Two ports on the device record have this name.',
+    longName: 'This port name is longer than 63 characters.',
+  },
+  noDisks: 'Fleet has not seen any disks in this server yet, so no install disk can be chosen.',
+  noPorts: 'The device record has no network ports, so none can be chosen yet.',
+  diskGone: (serial: string) => `The current disk, ${serial}, can’t be used now. Choose another.`,
+  portGone: (port: string) => `The current port, ${port}, can’t be used now. Choose another.`,
+  serverDisks: (problem: string) => `Fleet can’t assign this server for installs until every disk can be wiped. ${problem}`,
+  tooManyDisks: 'It has more than 16 disks.',
+  diskProblem: (disk: string, problem: string) => `${disk}: ${problem}`,
+  noVersion: 'The sale record was read without a version, so a write cannot be guarded.',
+  noDevice: 'No server is attached yet. Set this after it arrives.',
+  /** What the change does not touch, and what it costs. */
+  inUse: (machine: string, project: string) => `In use by ${machine} (${project}). A change applies from the next assignment, not to this machine.`,
+  pending: (machine: string, project: string) => `Being assigned to ${machine} (${project}). A change may or may not reach this assignment.`,
+  bindingUnread: 'Whether a machine uses this server could not be read. A change never reaches a machine already on it.',
+  wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it, and nothing staff can run today counts as that wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  wipeAfterRelease: 'This machine’s release will not wipe the server. With install settings, Fleet will not assign it again afterwards, and nothing staff can run today counts as a wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  wipeNew: 'No verified wipe is recorded for this server. With install settings, Fleet stops assigning it unless Fleet is set to accept new servers without a wipe. Nothing staff can run today counts as that wipe.',
+  wipeUnread: 'Whether this server has a verified wipe could not be read. Without one, Fleet may stop assigning it once these settings are saved.',
+  wipeConfirm: 'I understand this can take the server out of use.',
+  /** The install disk of a server that runs a workload, or may. */
+  eraseDisk: (disk: string) => `This server runs a workload. An operating system install erases disk ${disk}.`,
+  /** A machine has the server, and keeps the disk pinned when it was assigned. */
+  eraseDiskNext: (disk: string) => `The machine on this server keeps its current disk. From the next assignment, an operating system install erases disk ${disk}.`,
+  /** Bare hardware has no install disk to keep. */
+  eraseDiskBare: (disk: string) => `The machine on this server can’t install an operating system. An install for a later machine erases disk ${disk}.`,
+  /** Fleet can make a pending assignment again with the new disk. */
+  eraseDiskPending: (disk: string) => `This server is being assigned to a machine. An operating system install erases disk ${disk}.`,
+  eraseDiskUnread: (disk: string) => `Whether this server runs a workload could not be read. An operating system install erases disk ${disk}.`,
+  eraseConfirm: (disk: string) => `I understand an install erases ${disk}.`,
+  /** The checks that run again when staff save. */
+  choiceGone: (what: string) => `${what} can’t be used any more. Nothing was saved. Choose again.`,
+  diskNamed: (serial: string) => `Disk ${serial}`,
+  portNamed: (port: string) => `Port ${port}`,
+  nowRuns: 'This server may run a workload now. Nothing was saved. Look again.',
+  recheckFailed: (why: string) => `The server could not be checked again, so nothing was saved. ${why}.`,
+  clearEffect: 'Without these settings, customers can’t install an operating system on this server.',
+  /** Bare hardware is assigned with no wipe and no check for an earlier holder. */
+  clearUnwiped: 'This server goes on offer without a wipe. The next holder may find the last one’s data.',
+  clearUnread: 'Whether anyone had this server before could not be read. It goes on offer without a wipe, so the next holder may find the last one’s data.',
+  clearConfirm: 'I understand the next holder may find the last one’s data.',
+  clearAdopted: 'This server was adopted with a workload on it. Until its project’s machine holds it, Fleet needs these settings to hand it over, because they say how to wipe it on release.',
+  saved: (server: string) => `${server}: install settings saved.`,
+  cleared: (server: string) => `${server}: install settings cleared.`,
+  /** The sale record's row. */
+  row: 'OS installs',
+  setUp: 'Set up',
+  setUpUnusable: 'Set up, not usable',
+  unusable: (problem: string) => `An install would fail now. ${problem}`,
+  notSetUpReason: 'Customers can’t install an operating system on this server.',
+  /** Put up for sale and Reserve, when nothing is set. */
+  warning: 'Customers won’t be able to install an operating system on this server: its install settings are empty.',
+  warningUnreserved: 'Fleet assigns it only to a project it is reserved for.',
+  warningBulk: (count: number, servers: string) => `Customers won’t be able to install an operating system on ${count.toLocaleString('en-US')} of these servers, because their install settings are empty: ${servers}.`,
+  more: (count: number) => `${count.toLocaleString('en-US')} more`,
 } as const;
 
 /** The Rack page's elevation (proposal slice N3). Blank units are never called free. */
@@ -1311,6 +1461,16 @@ export const RACK_WORDS = {
     noUnit: 'no unit recorded',
     /** Its place comes from its installation plan: nothing reports where it is. */
     planOnly: 'planned, no placement reported',
+  },
+  /** Zero-U equipment: a strip on a rack side, or the tray when its side is not recorded. */
+  zeroU: {
+    /** "0U rear left", "0U rear", "0U": what the records say, nothing invented. */
+    label: (face?: string, side?: string) => ['0U', face, side].filter(Boolean).join(' '),
+    unsided: 'side not recorded',
+    tray: 'Zero-U, side not recorded',
+    trayHint: 'Zero-U equipment with no recorded side or face. Record both in a placement report to draw it on its strip.',
+    conflict: 'records disagree: more than one device on this zero-U strip',
+    disagree: (count: number, face: string, side: string) => `${count} placements disagree on the ${face} ${side} zero-U strip. Flagged, not blocked:`,
   },
   fromRecordsMark: '*',
   /** A server unit's stage and health, for its tooltip and accessible name. */
@@ -1460,6 +1620,163 @@ export const BULK_WORDS = {
   },
 } as const;
 
+/** Qualify on the Server page and in the Servers list's row menu: the dialog, what stands in the way, and what became of the request. */
+export const QUALIFY_WORDS = {
+  menu: 'Qualify…',
+  title: (server: string) => `Qualify: ${server}`,
+  effect: (duration: string) => `Shuts the server down, runs the burn-in for ${duration}, and leaves it off.`,
+  effectNoPlan: 'Shuts the server down, runs its plan’s burn-in, and leaves it off.',
+  reading: 'Checking what Fleet needs…',
+  readAgain: 'Check again',
+  plan: 'Plan',
+  burnIn: 'Burn-in',
+  expects: 'Expects',
+  /** What the plan expects the BMC to report. */
+  expectation: ({ architecture, cores, memory, disks, minDisk, interfaces }: { architecture: string; cores: number; memory: string; disks: number; minDisk: string; interfaces: number }) =>
+    `${architecture} · ${cores} ${cores === 1 ? 'core' : 'cores'} · ${memory} memory · ${disks} ${disks === 1 ? 'disk' : 'disks'} of ${minDisk} or more · ${interfaces} ${interfaces === 1 ? 'network interface' : 'network interfaces'}`,
+  firmware: 'Firmware',
+  blockedTitle: 'This server cannot be qualified yet',
+  waitsTitle: 'Fleet will wait for this first',
+  waitsNote: 'If it does not clear within a few minutes, Fleet cancels the request.',
+  unreadTitle: 'Not checked here',
+  serverDecides: (networkBoot: boolean) => `Fleet checks the rest after you send: how recent discovery is, and that this server’s site runs the plan’s burn-in image${networkBoot ? ' and offers network boot' : ''}.`,
+  reason: 'Reason',
+  reasonHint: 'Required. It is kept with the qualification.',
+  reasonPlaceholder: 'For example: new delivery, ready to qualify',
+  reasonRequired: 'A reason is required.',
+  reasonTooLong: (length: number) => `The reason is ${length} characters; the limit is 512.`,
+  /** The sale record has install settings, and the server's latest operation is a verified wipe. */
+  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server. Nothing staff can run today counts as a new wipe. Clear the install settings to offer it as bare hardware, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  confirm: (server: string) => `Type ${server} to confirm`,
+  send: 'Qualify',
+  sending: 'Sending…',
+  cancel: 'Cancel',
+  close: 'Close',
+  busy: 'An operation is running on this server.',
+  tooEarly: 'The BMC has not been read yet.',
+  checking: 'Checking access…',
+  reads: { device: 'The server record', custody: 'Who holds the server', plans: 'Qualification plans', requests: 'Earlier qualification requests' },
+  kinds: { DevicePowerOperation: 'a power operation', DeviceCommissioning: 'a qualification', DeviceWipe: 'a wipe', DeviceInstallation: 'an install' } as Record<string, string>,
+  blocked: {
+    unread: (what: string, why: string) => `${what} could not be read. ${why}.`,
+    gone: 'Fleet has no record of this server any more.',
+    replaced: 'This server’s record was replaced since the page read it. Reload the page.',
+    retired: 'The server is retired.',
+    decommissioning: 'The server is being decommissioned.',
+    held: 'A customer’s machine holds this server.',
+    releasing: 'The server is being released from a customer. Wait until the release finishes.',
+    staff: 'The server is held for a staff operation.',
+    running: (kind: string, name: string) => `Fleet is running ${kind} on this server: ${name}.`,
+    requested: (name: string) => `A qualification is already requested: ${name}.`,
+    adopted: 'The server may run a workload Fleet did not install. Clear the adoption on its sale record first.',
+    noBMC: 'No BMC address is recorded.',
+    noUUID: 'No system UUID is recorded.',
+    noSerial: 'No serial number is recorded, and the site refuses a server without one. A recorded identity cannot change, so it needs a new server record.',
+    identity: 'The BMC reports another identity than the server record.',
+    sharedKey: (servers: string) => `Another server records the same BMC key: ${servers}.`,
+    noPlan: 'No qualification plan matches this server.',
+    ambiguous: (names: string) => `More than one qualification plan applies: ${names}. Exactly one must apply.`,
+    methodRemoved: (plan: string) => `Plan ${plan} uses a burn-in method Fleet no longer runs. It needs a new plan.`,
+    methodUnknown: (plan: string, method: string) => `Plan ${plan} uses a burn-in method this page does not know: ${method}.`,
+    diagnostic: (plan: string) => `Plan ${plan} is a diagnostic, which needs a preflight record. Request it with the commissioning-request tool.`,
+    duration: (plan: string, duration: string) => `Plan ${plan} runs its burn-in for ${duration}. Fleet runs one for 1 to 30 minutes.`,
+    bootInterface: 'The server record has no interface named “primary” with a MAC address, which this plan boots from.',
+    insecure: 'This page is not served over HTTPS, so the browser cannot work out the plan’s digest.',
+    caller: 'Your username could not be read, so the request could not name you.',
+  },
+  waits: {
+    identity: 'Discovery has not matched the BMC’s identity to the current server record.',
+    discovery: 'Discovery has not read the BMC’s hardware.',
+    key: 'Discovery has not read the BMC key at the current address.',
+  },
+  unread: {
+    adoption: 'Whether the server runs a workload Fleet did not install.',
+    key: 'Whether another server records the same BMC key.',
+    installSettings: 'Whether the server has install settings. If it does, qualifying it replaces its verified wipe, and Fleet stops assigning it.',
+  },
+  facts: {
+    title: 'This server',
+    model: 'Model',
+    serial: 'Serial',
+    architecture: 'Architecture',
+    cores: 'Cores',
+    memory: 'Memory',
+    disks: 'Disks',
+    disk: (count: number, smallest?: string) => `${count}${smallest ? `, smallest ${smallest}` : ''}`,
+    interfaces: 'Network interfaces',
+    unknown: 'Not known',
+  },
+  permission: {
+    checking: 'Checking whether you may qualify servers…',
+    unknown: 'Whether you may qualify servers could not be checked.',
+    denied: 'You can’t qualify servers: your role does not allow requesting a qualification.',
+  },
+  outcome: {
+    requested: (server: string) => `${server}: qualification requested.`,
+    refused: 'Fleet refused the request. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
+    denied: 'Your access no longer allows qualifying servers. Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    changed: 'Something changed since the check. Nothing was sent; look again.',
+    unknown: 'Fleet’s answer never came, so the qualification may have been requested. Look in Recent operations before you do anything else. Reload the page to ask again.',
+  },
+} as const;
+
+/** Create plan, from the Qualify dialog of a server that no usable plan selects. */
+export const PLAN_WORDS = {
+  open: 'Create plan…',
+  title: (server: string) => `Create plan: ${server}`,
+  effect: 'Records what this server must report to qualify. Nothing is sent to the server.',
+  unavailable: 'A plan cannot be created here.',
+  applies: 'Applies to',
+  onlyThis: 'This server only',
+  replaces: 'Replaces',
+  image: 'Burn-in image',
+  /** The image has no version of its own, only its digest. */
+  current: 'The site’s current image',
+  fields: { architecture: 'Architecture', cores: 'Cores', memory: 'Memory', disks: 'Disks, at least', minDisk: 'Smallest disk', interfaces: 'Network interfaces, at least', minutes: 'Burn-in, minutes' },
+  hints: { memory: 'Must match exactly, such as 512Gi.', cores: 'Must match exactly.' },
+  /** An earlier inspection filled the value in, and the BMC's own total is another. */
+  differs: (bmc: string) => `From the last inspection. The BMC now reports ${bmc}. Must match exactly.`,
+  choose: 'Choose…',
+  confirm: 'I checked these values against the server',
+  back: 'Back',
+  send: 'Create plan',
+  sending: 'Creating…',
+  created: 'Plan created. Nothing was sent to the server.',
+  problem: {
+    architecture: 'Choose the architecture.',
+    count: (max: number) => `Enter a whole number from 1 to ${max}.`,
+    size: 'Enter a size such as 512Gi.',
+  },
+  refused: {
+    qualified: 'The server is qualified now. A new plan would end that and take it off sale.',
+    qualifiedUnread: 'Whether the server is qualified now could not be read, and a new plan would end that.',
+    summaryUnread: (why: string) => `Which burn-in image the server’s site runs could not be read. ${why}.`,
+    summaryStale: 'Fleet has no current summary of this server, so the burn-in image its site runs is not known.',
+    noImage: 'The server’s site does not report which burn-in image it runs.',
+    noLabels: 'The server was not imported from NetBox, so a plan has nothing to select it by.',
+    devicesUnread: (why: string) => `The other servers could not be read, so a plan might select more than this one. ${why}.`,
+    shared: 'Another record has the same NetBox ID, so a plan would not select this server only.',
+    tooMany: (count: number) => `${count} plans select this server, and a new plan can replace at most 16. Delete the ones no longer used first.`,
+  },
+  permission: {
+    checking: 'Checking whether you may create plans…',
+    unknown: 'Whether you may create plans could not be checked.',
+    denied: 'Your role does not allow creating qualification plans.',
+  },
+  outcome: {
+    refused: 'Fleet refused the plan. Nothing was created.',
+    refusedBecause: (refusal: string) => `${refusal}. Nothing was created.`,
+    denied: 'Your access no longer allows creating plans. Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    changed: 'Something changed since the check. Nothing was sent; go back and look again.',
+    unknown: 'Fleet’s answer never came, so the plan may exist. Go back to check. Trying again cannot create a second one.',
+  },
+} as const;
+
 /** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
 export const OPERATIONS_WORDS = {
   tab: 'Operations',
@@ -1484,6 +1801,20 @@ export const OPERATIONS_WORDS = {
     Failed: 'Failed',
     Cancelled: 'Cancelled',
     unknown: 'Phase not reported',
+  },
+  /**
+   * How a qualification ended. Fleet's phase says whether the run finished, not what it found: a server that failed
+   * its burn-in ends Succeeded with a Failed result, and phase Failed means refused, or no result was recorded.
+   */
+  qualification: {
+    passed: 'Passed',
+    failed: 'Failed',
+    refused: 'Refused',
+    noResult: 'No result',
+    failedAt: { Inspect: 'Failed the hardware inspection', Firmware: 'Failed the firmware check', BurnIn: 'Failed the burn-in' } as Record<string, string>,
+    failedSomewhere: 'Failed its qualification',
+    /** A diagnostic tests network boot only: Fleet records it as Failed even when the boot was delivered, as it never qualifies a server. */
+    diagnostic: { delivered: 'Boot delivered', notDelivered: 'Boot not delivered' },
   },
   timing: {
     slow: 'Taking longer than expected',

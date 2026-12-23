@@ -25,6 +25,7 @@ import {
   type ServerViewKey,
   type StageKey,
 } from '../../../shared/wording';
+import type { PlannedStateKey } from './capacity-state';
 import type { ServerPlacement } from './server-placement';
 import type { ServerHealth, ServerHolderType, ServerStage, ServerStateView } from './server-status';
 
@@ -44,6 +45,8 @@ export interface ServerVerdict {
   operation?: OperationKey;
   /** The stage and holder come from the records, because no current summary exists. */
   fromRecords?: boolean;
+  /** The delivery state of a planned slot or planned capacity: no server is attached, so it has no summary, stage or health of its own. */
+  planned?: PlannedStateKey;
 }
 
 /** What serverVerdict reads from a Servers row: Fleet's summary as the page shows it (serverState). */
@@ -98,6 +101,9 @@ export function serverVerdict({ state, records }: VerdictInput): ServerVerdict {
   };
 }
 
+/** A planned server nobody has to act on yet: with no server to be well or unwell, it has no health to count. */
+const notDelivered = (verdict: Pick<ServerVerdict, 'planned'>) => verdict.planned === 'planned' || verdict.planned === 'awaiting-delivery';
+
 // ---- Facet values ----
 
 export interface FacetValue {
@@ -124,6 +130,8 @@ export interface FacetContext {
   saleRecord?: false;
   /** Reserved for a project: an offered server then counts as Reserved, not Free. */
   reserved?: boolean;
+  /** What the server's hardware groups and filters under (hardwareSummary). */
+  hardware?: FacetValue;
 }
 
 /** What a server adds to capacity (CAPACITY_WORDS). */
@@ -147,12 +155,16 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
   const { placement } = context;
   const organization = context.customerProject && organizationOf(context.customerProject);
   return {
-    stage: context.saleRecord === false ? { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord } : verdict.stage ? { key: verdict.stage, label: STAGE_LABEL[verdict.stage] } : undefined,
-    health: { key: verdict.health, label: HEALTH_WORDS[verdict.health].staff },
+    stage: context.saleRecord === false ? { key: NO_SALE_RECORD, label: SERVER_LIST_WORDS.noSaleRecord }
+      // A planned capacity reads Planned, as its row does. That is not a stage it can be sold from: capacityOf reads no stage for it.
+      : verdict.planned ? { key: 'planned', label: STAGE_LABEL.planned }
+        : verdict.stage ? { key: verdict.stage, label: STAGE_LABEL[verdict.stage] } : undefined,
+    health: notDelivered(verdict) ? undefined : { key: verdict.health, label: HEALTH_WORDS[verdict.health].staff },
     reason: verdict.reason && verdict.health !== 'ok' ? { key: verdict.reason, label: reasonLabel(verdict.reason) } : undefined,
     facility: placement.facility ? { key: placement.facility.name, label: placement.site ? `${placement.site.label} › ${placement.facility.label}` : placement.facility.label } : undefined,
     // A rack reads with its site or facility code, as two facilities may each have an "A01".
     rack: placement.rack ? { key: placement.rack.name, label: [placement.facility && placement.facility.label === placement.facility.title && placement.site ? placement.site.label : placement.facility?.label, placement.rack.label].filter(Boolean).join(' › ') } : undefined,
+    hardware: context.hardware,
     model: placement.model ? { key: placement.model.name, label: placement.model.label } : undefined,
     offering: context.offering,
     held: { key: verdict.heldBy, label: HELD_BY_WORDS[verdict.heldBy].staff },
@@ -164,9 +176,9 @@ export function facetValues(verdict: ServerVerdict, context: FacetContext): Face
 
 // ---- The address: view, facets, grouping ----
 
-export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'model', 'offering', 'held', 'customer', 'operation'];
+export const FACET_KEYS: ServerFacetKey[] = ['stage', 'health', 'reason', 'capacity', 'facility', 'rack', 'hardware', 'model', 'offering', 'held', 'customer', 'operation'];
 export const VIEW_KEYS: ServerViewKey[] = ['all', 'needs-attention', 'for-sale', 'in-use', 'retiring'];
-export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'stage', 'offering', 'customer'];
+export const GROUP_KEYS: ServerGroupKey[] = ['none', 'facility', 'rack', 'hardware', 'stage', 'offering', 'customer'];
 
 /** The value a facet filter uses for servers with no value. */
 export const NONE_KEY = '-';
@@ -204,11 +216,12 @@ export const NO_SUMMARY_REASONS: readonly string[] = ['SummaryMissing', 'Summary
 
 /**
  * Whether staff need to look at a server: its health is not OK for a reason
- * other than a missing or stale summary. The Overview's Needs attention panel
+ * other than a missing or stale summary. A planned server still to be
+ * delivered needs nothing; one that arrived or does not match does. The Overview's Needs attention panel
  * and the All servers tab use this one test.
  */
-export function needsAttention(verdict: Pick<ServerVerdict, 'health' | 'reason'>): boolean {
-  return verdict.health !== 'ok' && !(verdict.reason && NO_SUMMARY_REASONS.includes(verdict.reason));
+export function needsAttention(verdict: Pick<ServerVerdict, 'health' | 'reason' | 'planned'>): boolean {
+  return !notDelivered(verdict) && verdict.health !== 'ok' && !(verdict.reason && NO_SUMMARY_REASONS.includes(verdict.reason));
 }
 
 /** Whether a server belongs to a built-in view. */
@@ -322,6 +335,7 @@ function groupOf(item: Faceted & { placement?: ServerPlacement }, group: ServerG
       return { id: rack.name, title, order: title };
     }
     case 'facility':
+    case 'hardware':
     case 'offering':
     case 'customer': {
       const value = item.values[group];

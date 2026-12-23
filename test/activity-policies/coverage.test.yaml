@@ -30,6 +30,7 @@ resource_kinds:
     devicediskwipes: "DeviceDiskWipe"
     devicebmcresets: "DeviceBMCReset"
     devicemanagementsessions: "DeviceManagementSession"
+    devicereleaserecoveries: "DeviceReleaseRecovery"
     cleaningpolicies: "CleaningPolicy"
     assetnotes: "AssetNote"
   metal.datumapis.com:
@@ -45624,6 +45625,1235 @@ tests:
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
     exp_no_match: true
+  - name: "DeviceReleaseRecovery requested by staff"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request-by-staff"
+    exp_summary: "alice@example.com asked to recover server node7-rack9-ex1: Synthetic change for the test"
+  - name: "DeviceReleaseRecovery requested by staff, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery requested by staff, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery requested by staff, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request-by-staff"
+    exp_summary: "eve@fleet.datumapis.com asked to recover server node7-rack9-ex1: Synthetic change for the test"
+  - name: "DeviceReleaseRecovery metadata-level request with a name"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery metadata-level request with a name, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery metadata-level request with a name, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery metadata-level request with a name, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery metadata-level request with generateName"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a release recovery"
+  - name: "DeviceReleaseRecovery metadata-level request with generateName, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery metadata-level request with generateName, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery metadata-level request with generateName, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a release recovery"
+  - name: "DeviceReleaseRecovery request without the device-uid label"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery request without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery request without the device-uid label, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery request without the device-uid label, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery deleted"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "delete"
+    exp_summary: "alice@example.com deleted release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery deleted, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery deleted, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery deleted, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted release recovery node7-rack9-ex1-devicereleaserecovery-abcde"
+  - name: "DeviceReleaseRecovery ended Succeeded"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "succeeded"
+    exp_summary: "Recovery of server node7-rack9-ex1 succeeded"
+  - name: "DeviceReleaseRecovery ended Succeeded, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery ended Succeeded, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery ended Failed"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "failed"
+    exp_summary: "Recovery of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceReleaseRecovery ended Failed, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery ended Failed, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery ended Cancelled"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "cancelled"
+    exp_summary: "Recovery of server node7-rack9-ex1 was cancelled: synthetic failure"
+  - name: "DeviceReleaseRecovery ended Cancelled, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery failure without a message gives its reason"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "failed"
+    exp_summary: "Recovery of server node7-rack9-ex1 failed: DeadlineExceeded"
+  - name: "DeviceReleaseRecovery failure without a message gives its reason, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery failure without a message gives its reason, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery cancellation without a message or reason"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Cancelled"}
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "cancelled"
+    exp_summary: "Recovery of server node7-rack9-ex1 was cancelled"
+  - name: "DeviceReleaseRecovery cancellation without a message or reason, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Cancelled"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery cancellation without a message or reason, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery failed for a wrong device-uid label"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_policy: "fleet.datumapis.com-devicereleaserecovery"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Recovery of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+  - name: "DeviceReleaseRecovery failed for a wrong device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery failed for a wrong device-uid label, refused"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery Admitted is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Admitted"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery Dispatched is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Dispatched"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery Verifying is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Verifying"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery admission write without a phase is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"admission": {"fence": 3}}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery metadata-level status write is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery spec is immutable, so an update is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery status write whose response has no status is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery finalizer write with a body is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata:
+          name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          allocationRef: {"name": "alloc-8f2c1"}
+          expectedHolder: "Release"
+          expectedFence: 7
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded"}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery create refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery dry-run create is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery patch refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery dry-run patch is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery update refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery dry-run update is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery delete refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery dry-run delete is not a change"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery status write by a person is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery status write by a person with a body is not described"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries/node7-rack9-ex1-devicereleaserecovery-abcde/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicereleaserecovery-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec:
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          locationRef: null
+          reservedFor: null
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceReleaseRecovery"
+        metadata: {"name": "node7-rack9-ex1-devicereleaserecovery-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          machineOfferingRef: {"name": "o"}
+          audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
   - name: "DevicePowerOperation graceful restart requested for an allocation"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -56392,6 +57622,45 @@ tests:
         apiGroup: "fleet.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "devicemanagementsessions"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery unnamed patch"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery unnamed update"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceReleaseRecovery unnamed delete"
+    policy: "fleet.datumapis.com-devicereleaserecovery"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicereleaserecoveries"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicereleaserecoveries"
         namespace: "default"
       responseStatus: {"code": 200}
     exp_no_match: true

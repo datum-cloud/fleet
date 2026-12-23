@@ -34,6 +34,7 @@ and what has been tested.
 | Simulated acceptance (`https-install`) | Passed in CI before the worker prepared the server: the positive install and six negatives. Two of those negatives are now part of the positive install, and `neg-secure-boot` is new and has not run |
 | A build followed from the bundle | The publish run stamps the endpoint image by digest and builds a site image that carries its digests, and both were read back from the registry. Not proven: no published site image has run against a published endpoint, because the simulated acceptance builds the site locally and gives it the lab's digests through its settings; the endpoint's Deployment was rendered and validated and never applied to a cluster; and the bundle's Deployment carries no amd64 node selector, which an environment adds. See [Following a build](#following-a-build) |
 | Worker turns on the firmware's HTTP boot setting and powers the server on once to apply it | Built; unit tested with a fake BMC modelled on what one MSI CX171-S4056 did, and the setting finder against that board's BIOS attribute registry. On real hardware the BIOS write was accepted, and a boot into firmware setup applied nothing; the normal power on has not run there. The finder is also tested against a Supermicro registry whose Bios resource reports display names rather than value names; by hand on that model, the BIOS write applied on a forced restart and Fleet's one-time `UefiHttp` override and its clear worked unchanged, but the worker has not run there (#558). See [Preparing the firmware](#preparing-the-firmware) |
+| Disk wipe, release wipe and burn-in arm with the server on and restart it into the HTTP boot | Built; unit tested with a fake BMC that hides `HttpBootUri` while the server is off and takes only part of an arm sent then, as one AST2600-based BMC did. The install refuses such a BMC. Not run on real hardware. See [Arming with the server on](#arming-with-the-server-on) |
 | Real hardware | The install has not run. One certificate enrollment exchange was observed on one BMC; see [Preparing the server](#preparing-the-server) |
 
 ## The sequence
@@ -335,6 +336,85 @@ is enrolled or powered off.
 after a failure. The root stays too, for the next install, as
 [Removing the boot root](#removing-the-boot-root) describes.
 
+### Arming with the server on
+
+The disk wipe, the release wipe and the burn-in arm the one-time HTTP boot
+in one of two modes. The install arms off only. The mode is picked from what
+the BMC reports with the server off and the reset types it offers, never
+from a vendor or model name.
+
+- **Armed off.** The worker arms the server while it is off and boots it
+  with `Reset On`. This is the mode whenever the BMC reports `HttpBootUri`,
+  null or a value, with the server off, and the only one the install uses.
+- **Armed on.** The worker powers the server on with no override, arms it
+  while it is on, then restarts it into the HTTP boot with `ForceRestart`,
+  or `GracefulRestart` when the BMC offers only that. The restart takes the
+  place of the power on, under the flow's power-on step. This is the mode
+  when the BMC leaves `HttpBootUri` out of the System with the server off
+  and offers `On` and a restart.
+
+Some BMCs, such as one AST2600-based board's, leave `HttpBootUri` out of the
+System while the server is off and report it null while it is on. Sent while
+the server is off, the arm is taken in part: the read back shows `Once`
+without `UefiHttp` or the URI.
+
+The power on with no override boots whatever the boot order holds, usually
+the OS already on the disk, and the restart after the arm resets it. A wipe
+erases that disk next, and a burn-in runs no OS of the customer's. An
+install on such a BMC is refused: the customer's other disks hold data, and
+Fleet does not hard-reset the OS that uses them.
+
+A server found on is powered off first, in both modes: the graceful shutdown
+and then `ForceOff`, inside the window. The worker then reads the System
+again. A BMC that reports the URI is armed off, exactly as before. One that
+leaves it out is armed on, powered on under the flow's arm step with
+`-power-on` added, inside the window. A server found off is read once,
+before the window opens, and powered on then under the same step.
+
+After that power on the worker waits for the BMC to show the server on,
+`HttpBootUri`, the firmware's HTTP boot option when the BMC lists device
+paths, and a `Boot.Certificates` collection it can read whole. Before the
+window opens it waits up to 10 minutes, and the operation's deadline must
+leave room for that wait, the prepare steps and the 10 minutes of fetch
+window. Inside the window it waits only for what the fetch window leaves
+after those 10 minutes, and refuses when that is too little to wait at all.
+It then clears an override an earlier Fleet run left that the BMC hid while
+the server was off, and reads the server again with every check above. The
+power on is sent only while a read shows the server off with no active
+override and the boot settings the worker recorded. A resumed worker
+observes it and never sends it again. A failure after it and before the arm
+forces the server off again; the message says whether the server read off
+afterwards.
+
+The arm is the same ETag-guarded PATCH in both modes. Armed on, the worker
+sends it only while the server reads on with the settings it recorded,
+`HttpBootUri` aside. The restart is sent once, only while the server reads on,
+the override reads `Once` with this run's URI, no newer operation holds the
+Device, and the window is still the one the arm journaled. It counts as taken
+when the override reads `Disabled` with the target `UefiHttp`, as a consumed
+one-time boot leaves it, or the endpoint recorded a fetch from this window.
+A BMC that refuses the restart with a 4xx fails the run with the restart
+named as refused. Any other failed answer, or a restart the worker cannot
+show taken, fails it as unproven, and the restart is never sent again.
+
+The disk wipe restores with the server off, after the eraser powers it off.
+On a BMC that hides `HttpBootUri` then, the clear reads back with the
+override disabled and no URI, so the worker counts the override cleared and
+its message says the URI could not be shown cleared. The next HTTPS boot of
+the server clears it as a leftover after its power on. The release wipe and
+the burn-in restore with the server on.
+
+Two known limits, both failing safe:
+
+- **A server found on can still show the URI just after its power off.**
+  The worker then arms off, the BMC takes the arm in part, and the run fails
+  with the arm's outcome unknown and clears it. The next wipe finds the
+  server off, sees the URI hidden and arms on.
+- **Found on, the wait inside the window is short.** The shutdown spends
+  part of the fetch window, so a board that takes long to show the URI after
+  its power on fails the run with the server forced off. The next wipe finds
+  it off and waits the full 10 minutes before the window opens.
+
 ### Removing the boot root
 
 Firmware trusts the boot root only to fetch the loader over HTTPS. The
@@ -518,6 +598,12 @@ root and the System. It has sent no write:
   one that does not match the digest custody recorded (`InputMismatch`);
 - the BMC reports no power state, or the server is powered on and the BMC
   offers neither `GracefulShutdown` nor `ForceOff`;
+- the System leaves out `HttpBootUri` while the server is on, or while it is
+  off: `this BMC hides HttpBootUri while the server is off; Fleet arms it
+  with the server on only for wipes and burn-ins`, as
+  [Arming with the server on](#arming-with-the-server-on) says. A server
+  found on is refused for this only after its power off, which is not
+  undone;
 - a boot override or an HTTP boot URI is already pending. That includes a
   `BiosSetup` target in any state, armed or already consumed by a boot into
   firmware setup: clear it by hand by setting `BootSourceOverrideEnabled` to
@@ -636,8 +722,8 @@ target `UefiHttp`, or consumed. A consumed override reads `Disabled`, with the
 target `UefiHttp`, or with `None`, no target, `Cd`, `Pxe` or `Hdd` on a BMC
 that resets it after the boot. The boot secret in the URI shows that Fleet set
 it. The run clears the override with the same PATCH the restore sends, guarded
-by the ETag of that read, and journals `install-clear-leftover` (`diskwipe-`
-or `netburnin-` for the other two) with the old URI, its boot secret left out.
+by the ETag of that read, and journals `install-record-clear-leftover`
+(`diskwipe-record-` or `netburnin-record-` for the other two) with the old URI, its boot secret left out.
 The run's result message says that the override was cleared, and when, whether
 the run then succeeds or fails. A URI anywhere else, another target such as
 `BiosSetup`, or an override armed for anything but `UefiHttp` is still
@@ -648,7 +734,14 @@ enrollment and no power action.
 On any failure after the window opens, the site closes the window. If it
 armed the override and the restore is not done, it sends the restore again,
 which clears the override only if the settings are still the ones it set. A URI the BMC stored with a different
-case or an explicit default port still counts as its own. If the override or
+case or an explicit default port still counts as its own. An arm the BMC
+took in part, read back with this install's settings in some fields and not
+others, also counts as its own: the worker journals that read back as
+`install-arm read-back`, fails the install with the arm's outcome unknown
+and the fields the read showed, and clears it. While the server is off, a
+BMC that hides `HttpBootUri` and still reads the override armed is not sent
+a clear, since the worker cannot show whose URI it holds; the message says
+the override is still armed. If the override or
 the window cannot be shown cleared and closed, the `Failed` message says so.
 
 **The undo changes power in one case only.** When the fetch window ends, the
@@ -1093,11 +1186,11 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 | `erase-namespaces-hidden` | A planned drive has a namespace the erase does not cover: allocated and not attached, or attached with no disk the server shows | As above |
 | `erase-drive-unreadable` | The installer could not read a planned drive's namespaces and capacity from its controller | As above |
 | `erase-sanitize-unsupported` | A drive planned for a block erase does not support one | As above |
-| `erase-sanitize-unverifiable` | A drive planned for a block erase does not say what its erased blocks read as, so a read back could not prove the erase | As above |
+| `erase-sanitize-unverifiable` | A drive planned for a block erase does not say what its erased blocks read as, so a read back could not prove the erase, or a drive planned for a Canary check has fewer 1 MiB ranges than samples | As above |
 | `erase-sanitize-failed` | The drive refused or failed its block erase, or its sanitize status could not be read. A failed sanitize leaves the drive refusing reads and writes until another sanitize succeeds | Perhaps |
 | `erase-not-authorized` | The site did not let the installer write | No |
 | `erase-failed` | A disk could not be written, flushed or read | Yes |
-| `erase-readback-mismatch` | A disk did not read back what was written. Replace it | Yes |
+| `erase-readback-mismatch` | A disk did not read back what was written, a block erased disk read back a byte that is not the erased value, a Canary marker survived the block erase, or a Canary marker did not read back before it. Replace the drive | Yes |
 | `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
 | `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
 | `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
@@ -2388,6 +2481,39 @@ erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
   fails with no drive erased. Create it again once the endpoint has rolled.
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe may block erase a drive, and the earlier manager refuses its evidence.
+
+### Rolling onto the build that checks block erases by Canary samples
+
+This build erases a release wipe's drives at once, and checks a block erase
+by Canary samples when the drive's cleaning rule names `Canary`
+verification. A rule that names `Full` is erased and read back as before.
+
+- **Apply the `BootWindow` CRD first,** then roll the manager, the boot
+  endpoint and the sites. An old CRD drops a disk's `verify` and `samples`.
+  A site then refuses the ready post that lacks them before any drive is
+  written, and a finished Canary erase is refused by the old CRD's rule that
+  every byte was read back, so the wipe fails and the server stays held.
+- **Roll the manager before the sites.** A manager from this build sets
+  `wipeEvidenceCanary: accepted` in a release wipe's admitted snapshot, and a
+  site from this build plans a Canary check only under it. A wipe an earlier
+  manager admitted for a Canary drive is refused before anything is sent.
+  An earlier manager also refuses Canary evidence, and its bind refuses a
+  Canary drive at any site.
+- **A site from an earlier build reports no Canary method,** so a manager
+  from this build refuses at the bind, with `DrivesNotErasable`, a server
+  with a drive whose rule names `Canary`, and sends that site no Canary plan.
+  A manager from an earlier build ignores the `canaryMethods` a site from
+  this build reports on its report handoff. The interim HTTP site API's
+  `/v1/release-wipe` read is strict, so an earlier manager on that path
+  fails the read, and every wipe at that site stops until the manager rolls.
+- **An endpoint or installer from an earlier build refuses a Canary disk.**
+  Both decode the erase config strictly. An earlier endpoint refuses the
+  site's open of the window, and an earlier installer stops before it posts
+  anything, so the site hears nothing and fails the wipe. No drive is
+  written. Create the wipe again once they have rolled.
+- **Do not roll the manager back while a wipe it admitted is running.** That
+  wipe may check a drive by Canary samples, and the earlier manager refuses
+  its evidence.
 
 ### Rolling onto the build that records a wipe's boot root
 

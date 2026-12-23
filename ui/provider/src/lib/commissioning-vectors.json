@@ -1,0 +1,1104 @@
+{
+  "cases": [
+    {
+      "name": "a burn-in plan",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-r1-burnin-v1",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-r1-burnin-v1",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m0s"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:aff4c50f1de88aa64f81f97f4c7f4cf53b17d646573fca88254346e138d900ce",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:aff4c50f1de88aa64f81f97f4c7f4cf53b17d646573fca88254346e138d900ce",
+            "generation": 1,
+            "name": "example-r1-burnin-v1",
+            "planUID": "synthetic-plan-example-r1-burnin-v1"
+          }
+        }
+      }
+    },
+    {
+      "name": "a short duration Go writes in full",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-short",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-short",
+          "generation": 4
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:aff4c50f1de88aa64f81f97f4c7f4cf53b17d646573fca88254346e138d900ce",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:aff4c50f1de88aa64f81f97f4c7f4cf53b17d646573fca88254346e138d900ce",
+            "generation": 4,
+            "name": "example-short",
+            "planUID": "synthetic-plan-example-short"
+          }
+        }
+      }
+    },
+    {
+      "name": "a duration Go normalizes",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-ninety",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-ninety",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "90s"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:23f7fe3c4c2ee0ce781b0bf1599f59354ac293517efd30d0c16d465c039f8e32",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "1m30s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:23f7fe3c4c2ee0ce781b0bf1599f59354ac293517efd30d0c16d465c039f8e32",
+            "generation": 1,
+            "name": "example-ninety",
+            "planUID": "synthetic-plan-example-ninety"
+          }
+        }
+      }
+    },
+    {
+      "name": "characters Go escapes",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-escaped",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-escaped",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan\u003cauthor\u003e\u0026\"co\"@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m0s"
+            },
+            "firmware": [
+              {
+                "component": "BIOS \u0026 \u003cboot\u003e",
+                "version": "1.0 \"rc\" \\ tab\there \u2028\u2029 \u00e9 \b\f\u001f"
+              }
+            ]
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "Ready for \u003cqualify\u003e \u0026 \"burn-in\" \u2028 é",
+      "digest": "sha256:ac27d3f513190fb532f116cea214ecd8d0c105e03320dbb19d9be8689f7f5353",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "Ready for \u003cqualify\u003e \u0026 \"burn-in\" \u2028 é"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "firmware": [
+                {
+                  "component": "BIOS \u0026 \u003cboot\u003e",
+                  "version": "1.0 \"rc\" \\ tab\there \u2028\u2029 é \b\f\u001f"
+                }
+              ],
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:ac27d3f513190fb532f116cea214ecd8d0c105e03320dbb19d9be8689f7f5353",
+            "generation": 1,
+            "name": "example-escaped",
+            "planUID": "synthetic-plan-example-escaped"
+          }
+        }
+      }
+    },
+    {
+      "name": "label expressions, in the order of a map with numeric keys",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-expressions",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-expressions",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "zone": "a",
+              "10": "ten",
+              "2": "two",
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            },
+            "matchExpressions": [
+              {
+                "key": "tier",
+                "operator": "In",
+                "values": [
+                  "b",
+                  "a"
+                ]
+              },
+              {
+                "key": "retired",
+                "operator": "DoesNotExist"
+              }
+            ]
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m0s"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:11fe77c204e4c83d1cd06eeb619f548a93e2ac70b92810730db2786cc86adcfc",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:11fe77c204e4c83d1cd06eeb619f548a93e2ac70b92810730db2786cc86adcfc",
+            "generation": 1,
+            "name": "example-expressions",
+            "planUID": "synthetic-plan-example-expressions"
+          }
+        }
+      }
+    },
+    {
+      "name": "a plan that supersedes others, by an author with a UID",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-superseding",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-superseding",
+          "generation": 12
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com",
+            "uid": "example-author-uid"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "supersedes": [
+            "example-r1-burnin-v1",
+            "example-r1-burnin-v0"
+          ],
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m0s"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:974dd47752e05f0d9f961b7ffee1c480bf8bca3b80a3e62185350050f6beae74",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:974dd47752e05f0d9f961b7ffee1c480bf8bca3b80a3e62185350050f6beae74",
+            "generation": 12,
+            "name": "example-superseding",
+            "planUID": "synthetic-plan-example-superseding"
+          }
+        }
+      }
+    },
+    {
+      "name": "a firmware baseline and empty optional lists",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-firmware",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-firmware",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            },
+            "matchExpressions": []
+          },
+          "supersedes": [],
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "method": "HTTPSBootBurnIn",
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "10m0s"
+            },
+            "firmware": [
+              {
+                "component": "BMC",
+                "version": "7.10.30"
+              },
+              {
+                "component": "BIOS",
+                "version": "2.1.0"
+              }
+            ]
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:58f497c53af4dbdc3c86ba2263adcdb2497eaac725e832b499d1968d4399d6af",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "content": {
+              "burnIn": {
+                "duration": "10m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                },
+                "method": "HTTPSBootBurnIn"
+              },
+              "firmware": [
+                {
+                  "component": "BMC",
+                  "version": "7.10.30"
+                },
+                {
+                  "component": "BIOS",
+                  "version": "2.1.0"
+                }
+              ],
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:58f497c53af4dbdc3c86ba2263adcdb2497eaac725e832b499d1968d4399d6af",
+            "generation": 1,
+            "name": "example-firmware",
+            "planUID": "synthetic-plan-example-firmware"
+          }
+        }
+      }
+    },
+    {
+      "name": "a plan without a method, pinned by its approval name",
+      "device": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "Device",
+        "metadata": {
+          "name": "example-srv-01",
+          "namespace": "default",
+          "uid": "synthetic-device-01",
+          "generation": 3
+        },
+        "spec": {
+          "claimRef": {
+            "name": "example-srv-01-install"
+          },
+          "identity": {
+            "model": "Example R1",
+            "systemUUID": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      "plan": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioningPlan",
+        "metadata": {
+          "name": "example-network",
+          "namespace": "default",
+          "uid": "synthetic-plan-example-network",
+          "generation": 1
+        },
+        "spec": {
+          "creator": {
+            "username": "plan-author@example.com"
+          },
+          "deviceSelector": {
+            "matchLabels": {
+              "fleet.datumapis.com/hardware-model": "example-r1"
+            }
+          },
+          "content": {
+            "inspection": {
+              "cpu": {
+                "architecture": "amd64",
+                "cores": 64
+              },
+              "memory": {
+                "capacity": "512Gi"
+              },
+              "disks": {
+                "count": 2,
+                "minCapacity": "400Gi"
+              },
+              "interfaces": {
+                "count": 2
+              }
+            },
+            "burnIn": {
+              "image": {
+                "name": "fleet-burnin",
+                "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "duration": "2h"
+            }
+          }
+        }
+      },
+      "creator": {
+        "username": "staff@example.com",
+        "uid": "example-staff-uid"
+      },
+      "reason": "New delivery",
+      "digest": "sha256:d957949f774a67cfcbea0e599a462b8b9f12dab66673c6fa3c3c9812958c064c",
+      "request": {
+        "apiVersion": "fleet.datumapis.com/v1alpha1",
+        "kind": "DeviceCommissioning",
+        "metadata": {
+          "generateName": "example-srv-01-commission-",
+          "labels": {
+            "fleet.datumapis.com/device-uid": "synthetic-device-01"
+          },
+          "namespace": "default"
+        },
+        "spec": {
+          "authority": {
+            "serviceRequest": {
+              "reason": "New delivery"
+            }
+          },
+          "creator": {
+            "uid": "example-staff-uid",
+            "username": "staff@example.com"
+          },
+          "deviceRef": {
+            "name": "example-srv-01"
+          },
+          "plan": {
+            "approval": "example-network-9f6d4445c4064b05",
+            "content": {
+              "burnIn": {
+                "duration": "2h0m0s",
+                "image": {
+                  "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                  "name": "fleet-burnin"
+                }
+              },
+              "inspection": {
+                "cpu": {
+                  "architecture": "amd64",
+                  "cores": 64
+                },
+                "disks": {
+                  "count": 2,
+                  "minCapacity": "400Gi"
+                },
+                "interfaces": {
+                  "count": 2
+                },
+                "memory": {
+                  "capacity": "512Gi"
+                }
+              }
+            },
+            "digest": "sha256:d957949f774a67cfcbea0e599a462b8b9f12dab66673c6fa3c3c9812958c064c",
+            "generation": 1,
+            "name": "example-network"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -74,11 +74,15 @@ type Delivery struct {
 // start, so a reader can tell lost records from absent ones. Next is the
 // sequence the next record will get; records before First were dropped.
 type Snapshot struct {
-	Instance     string     `json:"instance"`
-	LoaderSHA256 string     `json:"loaderSHA256"`
-	First        uint64     `json:"first"`
-	Next         uint64     `json:"next"`
-	Deliveries   []Delivery `json:"deliveries"`
+	Instance     string `json:"instance"`
+	LoaderSHA256 string `json:"loaderSHA256"`
+	// BurnInSHA256SUMS is the digest a burn-in plan pins to run the process's
+	// own burn-in image. It is empty when the process has none, and from a
+	// build that predates the field.
+	BurnInSHA256SUMS string     `json:"burnInSHA256SUMS,omitempty"`
+	First            uint64     `json:"first"`
+	Next             uint64     `json:"next"`
+	Deliveries       []Delivery `json:"deliveries"`
 }
 
 // Server holds the loader and the delivery records.
@@ -189,7 +193,11 @@ func (s *Server) Snapshot() Snapshot {
 	if len(s.records) > 0 {
 		first = s.records[0].Seq
 	}
-	return Snapshot{Instance: s.instance, LoaderSHA256: s.digest, First: first, Next: s.next, Deliveries: append([]Delivery(nil), s.records...)}
+	snapshot := Snapshot{Instance: s.instance, LoaderSHA256: s.digest, First: first, Next: s.next, Deliveries: append([]Delivery(nil), s.records...)}
+	if s.installs != nil && s.installs.options.BurnIn != nil {
+		snapshot.BurnInSHA256SUMS = s.installs.options.BurnIn.Digest
+	}
+	return snapshot
 }
 
 func source(r *http.Request) (netip.Addr, bool) {

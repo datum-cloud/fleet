@@ -86,6 +86,10 @@ func (in *Observation) deepCopy() *Observation {
 		relay := *in.Relay
 		out.Relay = &relay
 	}
+	if in.ReleaseWipe != nil {
+		capability := in.ReleaseWipe.Clone()
+		out.ReleaseWipe = &capability
+	}
 	return &out
 }
 

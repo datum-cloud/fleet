@@ -186,6 +186,10 @@ spec:
               pool:
                 type: string
                 description: The sale record's pool label.
+              burnInImageDigest:
+                type: string
+                description: The digest a commissioning plan pins to run the burn-in image that the server's site serves, as the site reports it. Absent when the site serves none or does not say.
+                pattern: '^sha256:[0-9a-f]{64}$'
               computedAt:
                 type: string
                 format: date-time

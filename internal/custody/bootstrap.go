@@ -25,7 +25,7 @@ const NoBootstrapSecretYet = "this Fleet deployment does not carry bootstrap dat
 // CustomerBootstrapUnsupported is the refusal for a customer's Installation
 // that names first-boot data, at create and by the manager alike. Nothing has
 // looked for the Secret.
-const CustomerBootstrapUnsupported = "Fleet does not support first-boot data on Machines yet, so it did not read the Secret in spec.bootstrapConfigRef or install anything. Create a new Installation without spec.bootstrapConfigRef."
+const CustomerBootstrapUnsupported = "Fleet does not take first-boot data from a Secret, such as a script, on Machines yet, so it did not read the Secret in spec.bootstrapConfigRef or install anything. Create a new Installation without spec.bootstrapConfigRef."
 
 // ReasonBootstrapUnverified: the installer's written status did not carry
 // the admitted bootstrap digest, so the worker did not boot the disk.

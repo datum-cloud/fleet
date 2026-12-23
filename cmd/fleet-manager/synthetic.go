@@ -34,69 +34,71 @@ import (
 // syntheticSite is the synthetic provider: the simulator site.
 const syntheticSite = "synthetic-provider"
 
-func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags, physical *physicalSite, customers serverstatus.Customers) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, error) {
+// providerCustody also returns the release controller's connection, which
+// the recoverer watches recoveries and wipes with.
+func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig *rest.Config, flags *managerFlags, physical *physicalSite, customers serverstatus.Customers) (*allocation.Allocator, *delivery.Loop, func(context.Context) error, *rest.Config, error) {
 	namespace, coordinatorDir, releaseDir, projectorDir := flags.syntheticDeviceNamespace, flags.syntheticCoordinatorCertDir, flags.syntheticReleaseCertDir, flags.syntheticProjectorCertDir
 	if physical != nil {
 		namespace, coordinatorDir, releaseDir, projectorDir = physical.DeviceNamespace, physical.CoordinatorCertDir, physical.ReleaseCertDir, physical.ProjectorCertDir
 	}
 	coordinatorConfig, err := withClientCert(providerConfig, coordinatorDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("custody coordinator credential: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("custody coordinator credential: %w", err)
 	}
 	releaseConfig, err := withClientCert(providerConfig, releaseDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("release controller credential: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("release controller credential: %w", err)
 	}
 	projectorConfig, err := withClientCert(providerConfig, projectorDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("capacity projector credential: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("capacity projector credential: %w", err)
 	}
 	clients := make([]ctrlclient.Client, 4)
 	for index, config := range []*rest.Config{providerConfig, coordinatorConfig, releaseConfig, projectorConfig} {
 		// Decisions read through to the API server, never a cache.
 		if clients[index], err = ctrlclient.New(config, ctrlclient.Options{Scheme: scheme}); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	provider, coordinatorClient, releaseClient, projectorClient := clients[0], clients[1], clients[2], clients[3]
 	providerCreator, err := allocation.Creator(ctx, providerConfig)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("identify the Metal provider: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("identify the Metal provider: %w", err)
 	}
 	releaseCreator, err := allocation.Creator(ctx, releaseConfig)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("identify the release controller: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("identify the release controller: %w", err)
 	}
 	registry, err := custody.DefaultRegistry()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	sites := delivery.NewSites()
 	var enrollment fixture.Enrollment
 	if flags.syntheticStaging {
 		enrollment, err = readEnrollment(flags.syntheticEnrollmentFile)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		remote, err := siteapi.NewClient(flags.syntheticProviderURL, func() (string, error) { return readToken(flags.syntheticTokenFile) }, &http.Client{Timeout: 30 * time.Second})
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		var devices []string
 		for device := range enrollment {
 			deviceNamespace, name, _ := strings.Cut(device, "/")
 			if deviceNamespace != namespace {
-				return nil, nil, nil, fmt.Errorf("enrolled Device %s is outside %s", device, namespace)
+				return nil, nil, nil, nil, fmt.Errorf("enrolled Device %s is outside %s", device, namespace)
 			}
 			devices = append(devices, name)
 		}
 		if err := sites.Attach(syntheticSite, remote, devices...); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	if physical != nil {
 		if err := physical.attach(sites, flags.bootstrapPayloads); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	principals := custody.Principals{
@@ -104,7 +106,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		custody.CreatorReleaseController: {{Username: releaseCreator.Username, UID: releaseCreator.UID}},
 	}
 	if err := principals.Validate(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	log := ctrl.Log.WithName("custody")
 	coordinator := &custody.Coordinator{Client: coordinatorClient, Registry: registry, Sites: sites, Config: custody.Config{Namespace: namespace, Principals: principals, AdmitBootstrapSecrets: flags.bootstrapPayloads, UnverifiedHandoff: flags.physicalUnverifiedHandoff},
@@ -131,7 +133,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 	// The capacity projector's identity also writes the server summaries:
 	// one writer of derived status, reading what it already reads plus the
 	// allocations that name each server.
-	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Customers: customers}
+	summaries := &serverstatus.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Customers: customers, BurnInDigest: sites.BurnInDigest}
 	loop := &delivery.Loop{Client: coordinatorClient, Coordinator: coordinator, Namespace: namespace, Capacity: projector, ServerStatus: summaries,
 		Courier: &delivery.Courier{Client: coordinatorClient, Registry: registry, Coordinator: coordinator, Sites: sites, Namespace: namespace},
 		OnError: func(err error) { log.Info("coordinator pass incomplete", "error", err.Error()) }}
@@ -142,7 +144,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 			}}
 	}
 	if !flags.syntheticStaging && !flags.physicalLifecycle {
-		return nil, loop, nil, nil
+		return nil, loop, nil, nil, nil
 	}
 	allocator := &allocation.Allocator{
 		Provider: provider, ProviderCreator: providerCreator,
@@ -156,7 +158,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		// A physical server's boot interface and target disk come from its
 		// capacity. Capacity that names neither is bound allocation-only.
 		allocator.UnverifiedHandoff = flags.physicalUnverifiedHandoff
-		return allocator, loop, nil, nil
+		return allocator, loop, nil, releaseConfig, nil
 	}
 	allocator.AllocationOnly = allocationOnly
 	// The synthetic site enrolls one boot NIC and one disk per Device.
@@ -167,7 +169,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		fixture.Run(ctx, provider, enrollment, time.Minute, func(err error) { log.Info("fixture discovery incomplete", "error", err.Error()) })
 		return nil
 	}
-	return allocator, loop, discover, nil
+	return allocator, loop, discover, releaseConfig, nil
 }
 
 // withClientCert is the Milo connection of config, the same endpoint and

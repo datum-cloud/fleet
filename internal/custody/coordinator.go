@@ -39,9 +39,16 @@ type Sites interface {
 	// them for the Device. It returns false when the site has not reported
 	// a current declaration: the coordinator then decides nothing on it.
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
-	// ReleaseWipes reports whether the site says it runs release wipes for
-	// the Device. A site that has not said does not run them.
-	ReleaseWipes(ctx context.Context, site string, device *inventory.Device) (bool, error)
+	// ReleaseWipe returns what the site says its release wipe erases for
+	// the Device. A site that has not said erases nothing: the zero value.
+	ReleaseWipe(ctx context.Context, site string, device *inventory.Device) (WipeCapability, error)
+	// PublicUserData reports whether the site says its installs carry an
+	// installation's public user-data to the Device. A site that has not
+	// said does not carry it.
+	PublicUserData(ctx context.Context, site string, device *inventory.Device) (bool, error)
+	// InternetSSH reports whether the site says that staff tested SSH from
+	// the internet to its servers. A site that has not said was not tested.
+	InternetSSH(ctx context.Context, site string, device *inventory.Device) (bool, error)
 }
 
 // PayloadCarriers is implemented by Sites that can tell whether every site
@@ -155,6 +162,9 @@ func (c *Coordinator) config() Config { return c.Config.withDefaults() }
 
 // SkewMargin is how far apart the coordinator allows two clocks to be.
 func (c *Coordinator) SkewMargin() time.Duration { return c.config().SkewMargin }
+
+// StaffExpiry is how long a staff request may wait to be admitted or accepted.
+func (c *Coordinator) StaffExpiry() time.Duration { return c.config().StaffExpiry }
 
 // Outcome reports what one reconcile did.
 type Outcome struct {
@@ -498,7 +508,8 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 	if active.Stop != nil {
 		status.Reason, status.Message = ReasonStopping, stopMessage(active.Stop.Reason)
 	}
-	if record := sealed.RecordFromSnapshot(&snapshot); record != nil {
+	// The record of public user-data names no Secret, because none was resolved.
+	if record := sealed.RecordFromSnapshot(&snapshot); record != nil && record.SecretName != "" {
 		record.ResolvedAt = admitted
 		status.ResolvedBootstrap = record
 	}
@@ -1087,14 +1098,21 @@ func DiscoveryCurrent(device *inventory.Device, now time.Time, maxAge time.Durat
 	return identityRefusal(device, now, maxAge) == nil
 }
 
+// IdentityMismatched reports that discovery found the BMC reporting another
+// identity than the Device records at its current generation.
+func IdentityMismatched(device *inventory.Device) bool {
+	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation
+}
+
 func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Duration) *Refusal {
 	if device.Spec.BMC == nil || device.Spec.Identity.SystemUUID == "" {
 		return refuse(ReasonDeviceIdentityMismatch, "the Device records no BMC endpoint or system UUID")
 	}
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	if condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation {
+	if IdentityMismatched(device) {
 		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
 	}
+	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
 		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}

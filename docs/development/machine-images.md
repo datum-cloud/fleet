@@ -55,7 +55,8 @@ proposal's API names are provisional. Each piece below is marked
   the allocator’s hardware snapshot. Catalog publication never writes capacity
   status. Admission refuses an image whose architecture differs, whose
   firmware modes do not include the server's, or which takes no bootstrap data
-  when the Installation has some. An unknown firmware mode installs nothing.
+  when the Installation has some. One with SSH keys also needs the image's
+  [login user](#ssh-public-keys). An unknown firmware mode installs nothing.
 - **Retention.** The DeviceInstallation keeps the image name, digest and
   firmware modes, so later catalog changes never change an admitted install.
   The Installation reports `status.resolvedImage`.
@@ -100,6 +101,130 @@ The release digest never covered the installer. It identifies the image's
 artifact manifest and is chosen by the release owner; an operation carries it
 as `spec.image.digest` and the Installation reports it as
 `status.resolvedImage.digest`.
+
+## SSH public keys
+
+Status: **implemented in the manager, and not offered to customers yet**. No
+install with keys has run on hardware.
+
+An Installation's `spec.sshAuthorizedKeys` lists at most five OpenSSH public
+keys. The field is in the Go type only. **The CRD does not have it, on
+purpose:** a manager that does not know the field would ignore it, erase the
+disk and install an OS nobody can log in to. The CRD gets the field last; see
+[the rollout order](#rollout-order).
+
+- **The keys.** `internal/sshkeys` checks them. Each entry is one Ed25519, ECDSA,
+  security-key or RSA public key on one line. Line breaks, options, a second key,
+  certificates, DSA keys and RSA keys under 2048 or over 16384 bits are refused.
+  The key is written again from what was parsed, so the comment is dropped. A
+  refusal is `SSHKeyInvalid`. It names the entry by its position and never quotes
+  it.
+- **What is installed.** The keys become a cloud-config file with only
+  `ssh_authorized_keys`, in the operation's
+  [`spec.publicUserData`](https-install-contract.md#public-user-data). It is at
+  most 8192 characters. The same keys always give the same file.
+- **The image.** `spec.definition.loginUser` names the image's default cloud-init
+  user, such as `debian`: a Linux user name of at most 32 characters. It is
+  optional, and existing images stay valid. An image without it, or without
+  `bootstrapFormats`, is refused `ImageIncompatible` when the Installation has
+  keys. A definition cannot change, so such an image needs a new MachineImage.
+  Resolution reads the definition from the provider image itself, so the field
+  needs no change to publication records.
+- **The site.** Every site serving the server must report that it carries public
+  user-data, or the refusal is `BootstrapUnsupported`, and that
+  [SSH from the internet was tested](../operations/site-execution.md#ssh-from-the-internet),
+  or it is `SSHLoginUnavailable`. A site that cannot be asked, or has not
+  reported, makes the Installation wait.
+- **Nothing is left behind.** All of this is checked before a boot address is
+  claimed or a DeviceInstallation is created. An operation that exists is
+  reported even if a site's report has changed since.
+
+### What the Installation reports
+
+`status.login` and `status.disk` are written in the same update as the result.
+After that Fleet only removes from the login, and changes nothing else.
+
+- **`login`** has `user` and `address`. Only an Installation that succeeded and
+  had keys has it. The user is recorded on the DeviceInstallation when it is
+  created, as the annotation `fleet.datumapis.com/login-user`, so an image that
+  is withdrawn or deleted during the install changes nothing. An annotation needs
+  no change to what a site receives. The address is the source of the verified
+  first-boot report. It is shown only if it is public and every site serving the
+  server says that
+  [SSH from the internet was tested](../operations/site-execution.md#ssh-from-the-internet).
+  Otherwise the login has the user alone, and the `Ready` message says to ask the
+  provider for the address. An address is not public if it is in a private,
+  shared, link-local, documentation or other special-purpose range, of IPv4 or
+  IPv6.
+- **A site that does not answer.** The Installation stays `Installing` for up to
+  ten minutes after the install finished, and Fleet keeps asking. Then it
+  becomes `Ready` with the user alone. The answer is missing when Fleet cannot
+  read it, when the site has not yet reported on this server, or when Fleet
+  cannot tell which site serves it. A site that only stopped has left its last
+  answer with Fleet, unless the manager asks the site directly. A site reports
+  within seconds, so the ten minutes are for a read that keeps failing. A longer
+  outage costs only the address. The time runs from the operation's
+  `status.finishedAt`, so a manager restart does not start it again. A manager
+  that starts late still asks for one minute, because it finds out which site
+  serves a server only in its first pass. The manager handles the Installation
+  again when the time runs out, without another event. An answer that comes
+  later adds no address: Fleet cannot tell that login from one whose address it
+  removed.
+- **`disk`** is what this Installation did to the install disk: `Unchanged`,
+  `MayHaveChanged` or `Installed`. Every final result has it, with or without
+  keys. It comes from the same decision as the sentence about the disks in the
+  message. Whatever Fleet cannot prove is `MayHaveChanged`.
+
+**When the login is removed.** The server's next customer may get the same
+address, so the login must not outlive the Machine's hold on the server:
+
+- **Release.** Fleet removes the login from every Installation of the Machine
+  before it starts to release the server. If a write fails, the release waits and
+  is tried again.
+- **A server taken back by the provider.** Fleet removes the login when it handles
+  the Machine for the take-back, before the Machine says that its server is gone.
+  If a write fails, that is tried again. Unlike a release, the server's own
+  release does not wait for it.
+- **A site that is no longer `Tested`.** Fleet removes the address and keeps the
+  user. The change of the setting does not itself wake the manager. It happens at
+  the next change to a server record, such as a new BMC reading, that comes five
+  minutes or more after the site was last asked, or when the manager starts. The
+  address does not come back when the site is tested again, because it may be
+  another server's by then. The first-boot evidence still has it, for staff.
+
+**What the address does not prove.** The installed OS does not report its own
+address, so Fleet knows only where the report came from. At a site whose servers
+share one public address, that address passes both checks and can be the wrong
+server. The staff test of the site is what guards against this. The address is
+also not updated later, so the site must keep each server's address reserved. A
+report that carries the server's own address, for Fleet to compare with the
+source, is planned and is needed before customers outside the provider use this.
+
+### Rollout order
+
+1. The CRDs: `status.login`, `status.disk` and the image's `loginUser`, and
+   [`publicUserData`](device-custody.md#public-user-data) on the
+   DeviceInstallation. An API server without them drops them with no error, and a
+   login missing from a final status is lost. One whose `status.login` still
+   requires `address` refuses a login without one, and the Installation does not
+   become `Ready` until the CRD is updated.
+2. The sites and the manager. SSH keys need no order between them: each site
+   reports what it can do, and one that does not say gets no installation with
+   keys. [Release wipes](../operations/site-execution.md#release-wipes) have their
+   own rule for an upgrade from a build older than their report.
+3. The first SSH test at each site that will offer keys. Staff install with a
+   bootstrap Secret, so this needs `--bootstrap-payloads` on both the manager and
+   the site, and a
+   [digest key](device-custody.md#resolving-a-bootstrap-secret) on the manager.
+   Follow [the steps](../operations/site-execution.md#ssh-from-the-internet), then
+   set the site to `Tested`. Until then an Installation with keys fails there and
+   nothing is installed.
+4. In a later change, `sshAuthorizedKeys` in the Installation CRD, once no older
+   manager runs.
+
+To roll the manager back, remove `sshAuthorizedKeys` from the CRD first. Then let
+every installation with keys end, as
+[device custody](device-custody.md#public-user-data) explains.
 
 ## Publish an approved release to one Milo project
 
@@ -217,7 +342,8 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
   Where that webhook does not run, the manager fails it with
   `BootstrapUnsupported`. Neither reads the Secret, whatever
   `--bootstrap-payloads` is set to. That flag covers staff installations. The
-  sealed store above is reached only through the standalone smoke.
+  sealed store above is reached only through the standalone smoke. SSH public
+  keys take [another way](#ssh-public-keys) and need no Secret.
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.

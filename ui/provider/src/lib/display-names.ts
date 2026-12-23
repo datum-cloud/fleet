@@ -24,12 +24,14 @@ export function displayLabel(record: Named): string {
   return recordedName(record) || record.metadata.name;
 }
 
+type Modelled = Named & { spec?: { identity?: { model?: string } } };
+
 /**
  * The label for a view that shows no model beside it. A Device known only by
  * its inventory ID is named with its model ("EX-1U-C · k7m2x9q4ab"), since the
  * ID alone says nothing. Everything else reads as displayLabel().
  */
-export function labelWithModel(record: Named & { spec?: { identity?: { model?: string } } }): string {
+export function labelWithModel(record: Modelled): string {
   const label = displayLabel(record);
   const model = record.spec?.identity?.model?.trim();
   return model && label === record.metadata.name && isInventoryID(label) ? `${model} · ${label}` : label;
@@ -78,6 +80,18 @@ export function capacityLabel(capacity: { name: string; device?: string; deviceU
   if (sameDevice && isInventoryID(device.metadata.name)) return device.metadata.name;
   for (const candidate of [capacity.name, capacity.device]) if (candidate && !isGeneratedName(candidate)) return candidate;
   return capacity.name;
+}
+
+/**
+ * A server row's name: its Device, by capacityLabel. A planned slot's own
+ * name only when no Device is recorded, since an import's slot name (an old
+ * hostname) is not the Device's. A server known only by its ID is named with
+ * its model (labelWithModel). `typed` is what staff type to confirm an
+ * action on it: the ID alone.
+ */
+export function serverRowLabel(capacity: { name: string; device?: string; deviceUID?: string }, device?: Modelled & { metadata: { uid?: string } }, slot?: Named): { label: string; typed: string } {
+  const typed = device || !slot ? capacityLabel(capacity, device) : displayLabel(slot);
+  return { label: device && typed === device.metadata.name ? labelWithModel(device) : typed, typed };
 }
 
 /**

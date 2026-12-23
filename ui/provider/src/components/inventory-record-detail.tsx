@@ -3,15 +3,16 @@
 // summary (a Device adds one strip of identity facts), issue banners, one
 // primary view and secondary tabs. Generated
 // identity lives in "About this record" (see inventory-record-layout.tsx).
+import { modelHardware, modelHardwareParts } from '../lib/model-hardware';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@datum-cloud/datum-ui/table';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { modelLabel, slotKey, type Inventory, type InventorySlot, type RawDevice, type RawDeviceClaim } from '../inventory';
 import type { CableEndpoint, PhysicalRecord } from '../../../shared/fleet-api';
 import { laneSuffix, sameCableEnd } from '../lib/cable-ends';
-import { devicePlacement, placementFacility, type EquipmentPlacement } from '../lib/device-placement';
+import { devicePlacement, placementFacility, zeroUText, type EquipmentPlacement } from '../lib/device-placement';
 import { claimCatalog, claimModelLabel, deviceCatalog, deviceModelLabel, FUNCTION_LABEL, listedTypes } from '../lib/hardware-catalog';
-import { depthLabel, deviceDepth } from '../lib/device-depth';
+import { depthLabel, deviceDepth, zeroUInRack, zeroUPlan } from '../lib/device-depth';
 import { interfaceAddresses, typeTitle } from '../lib/device-connections';
 import { facilityIdentifiers, facilitySites } from '../lib/site-membership';
 import { displayLabel, labelWithModel, sharedValue } from '../lib/display-names';
@@ -60,10 +61,10 @@ export interface DetailView {
 const recordLabel = displayLabel;
 
 /** Facility › Rack · position, with links, for a placement. */
-function PlacementLinks({ placement, namespace, helpers, omitFacility }: { placement: EquipmentPlacement['placement']; namespace?: string; helpers: DetailHelpers; omitFacility?: boolean }) {
+function PlacementLinks({ placement, namespace, helpers, omitFacility, zeroU }: { placement: EquipmentPlacement['placement']; namespace?: string; helpers: DetailHelpers; omitFacility?: boolean; zeroU?: boolean }) {
   const { inventory, reference } = helpers;
   const facility = placementFacility(placement, namespace, inventory);
-  const position = placement.mount ? `Mount: ${placement.mount}`
+  const position = zeroU ? zeroUText(placement)
     : placement.position !== undefined ? `U${placement.position}${(placement.height ?? 1) > 1 ? `–U${placement.position + (placement.height ?? 1) - 1}` : ''}${placement.face ? ` ${placement.face}` : ''}`
       : placement.rackRef ? 'position unknown' : 'rack unknown';
   const parts: ReactNode[] = [
@@ -101,7 +102,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   // Connection problems are not banners: the picture, the table's rows and its count line show them.
   if (inventory.issues?.DeviceClaim) issues.push({ id: 'claim', text: 'Planned slot details unavailable; location may be incomplete.', tab: 'location' });
   else if (!projected) issues.push({ id: 'location', text: slot ? 'Location unknown: no reported placement or planned location.' : 'Location unknown: no reported placement, and the planned slot was not found.', tab: 'location' });
-  else if (projected.placement.rackRef && projected.placement.position === undefined && !projected.placement.mount) issues.push({ id: 'position', text: 'Position in the rack is unknown.', tab: 'location' });
+  else if (projected.placement.rackRef && projected.placement.position === undefined && !zeroUInRack(projected, inventory)) issues.push({ id: 'position', text: 'Position in the rack is unknown.', tab: 'location' });
   if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this planned slot. All are kept; the active device and its placement are unknown.', tab: 'location' });
   if (device.spec.deviceTypeRef && !catalog) issues.push({ id: 'catalog', text: 'Hardware models unavailable · showing recorded observation.' });
 
@@ -117,7 +118,7 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
     <RecordSummary badges={lifecycleBadge(device.spec.lifecycle)}>
       {projected ? <>
         {projected.basis !== 'Reported placement' && <span className="inventory-muted" title="No reported placement; this is the planned slot's location">Planned · </span>}
-        <PlacementLinks placement={projected.placement} namespace={namespace} helpers={helpers} />
+        <PlacementLinks placement={projected.placement} namespace={namespace} helpers={helpers} zeroU={zeroUInRack(projected, inventory)} />
       </> : <span>Location unknown</span>}
     </RecordSummary>
     <dl className="inventory-fact-strip" aria-label="Identity">
@@ -141,9 +142,11 @@ export function deviceDetail(device: RawDevice, helpers: DetailHelpers, location
   const where = projected?.placement;
   const placementFact = projected?.basis === 'Reported placement' && where ? [
     'Reported',
-    where.mount ? `Mount: ${where.mount}` : where.position === undefined ? 'Position not recorded' : `U${where.position}`,
-    where.height === undefined ? 'Height unknown' : `${where.height}U`,
-    where.face ?? 'Face unknown',
+    ...(projected && zeroUInRack(projected, inventory) ? [zeroUText(where)] : [
+      where.position === undefined ? 'Position not recorded' : `U${where.position}`,
+      where.height === undefined ? 'Height unknown' : `${where.height}U`,
+      where.face ?? 'Face unknown',
+    ]),
     projected.multipleRegistrations ? 'multiple devices recorded · active device unknown' : undefined,
   ].filter(Boolean).join(' · ') : helpers.placement({ kind: 'Device', record: device });
 
@@ -469,12 +472,13 @@ export function deviceTypeDetail(model: PhysicalRecord, helpers: DetailHelpers):
   const { inventory, reference } = helpers;
   const namespace = model.metadata.namespace;
   const shape = model.spec.modelShape;
-  // One facts strip: manufacturer · model key · class · size. A zero-U strip has no rack depth.
+  // One facts strip: manufacturer · model key · class · declared hardware · size. A zero-U strip has no rack depth.
   const zeroU = shape?.heightUnits === 0;
   const summary = <RecordSummary><SummaryParts parts={[
     model.spec.manufacturerRef && reference('Manufacturer', namespace, model.spec.manufacturerRef.name),
     model.spec.model && <span title="Model key">{model.spec.model}</span>,
     <span title="Class">{model.spec.class ? FUNCTION_LABEL[model.spec.class] : 'Class unknown'}</span>,
+    ...modelHardwareParts(modelHardware(model)).map(part => <span title="Declared by staff">{part}</span>),
     zeroU ? 'Zero-U' : shape?.heightUnits === undefined ? 'Height unknown' : `${shape.heightUnits}U`,
     !zeroU && (shape?.fullDepth === false ? 'Half depth' : shape?.fullDepth ? 'Full depth' : 'Depth unknown'),
   ]} /></RecordSummary>;
@@ -500,7 +504,7 @@ export function claimDetail(claim: RawDeviceClaim, helpers: DetailHelpers): Deta
   const location = claim.spec.placement;
   const issues: RecordIssue[] = [];
   if (slot && slot.devices.length > 1) issues.push({ id: 'registrations', text: 'Multiple devices reference this planned slot. All are kept; the active device and its placement are unknown.' });
-  const planned = <PlacementLinks placement={location} namespace={namespace} helpers={helpers} />;
+  const planned = <PlacementLinks placement={location} namespace={namespace} helpers={helpers} zeroU={zeroUPlan(claim, slot?.devices ?? [], inventory)} />;
   const scopeNote = location.scope === 'Facility' ? 'rack not recorded' : location.scope === 'RackMembership' ? 'no reserved units' : undefined;
   const devices = slot?.devices ?? [];
   const expected = claimModelLabel(claim, inventory);

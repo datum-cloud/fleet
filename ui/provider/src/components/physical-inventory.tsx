@@ -27,6 +27,7 @@ import { catalogLabel } from '../lib/manufacturer-inventory';
 import { InventoryAccessState } from './inventory-access-state';
 import { InventoryManagement } from './inventory-management';
 import { DevicePlacementEdit } from './device-placement-edit';
+import { ModelHardwareEdit } from './model-hardware-edit';
 import { usePowerTabCount } from './device-power';
 import type { ManagedKind, ManagedRecord } from '../lib/inventory-management';
 import { InventoryReadAccessContext, readFailureIssues, redactInventory } from '../lib/inventory-read-access';
@@ -34,7 +35,7 @@ import { readFailure } from '../lib/failure';
 import { StatePopover } from './state-popover';
 import { inventoryHref } from './inventory-location';
 import { RackDetail, RackSummary } from './rack-detail';
-import { devicePlacement, placementFacility, reportedPlacementLabel } from '../lib/device-placement';
+import { devicePlacement, placementFacility, reportedPlacementLabel, zeroUText } from '../lib/device-placement';
 import { facilitySites } from '../lib/site-membership';
 import { deviceCatalog, listedTypes } from '../lib/hardware-catalog';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
@@ -44,6 +45,7 @@ import { directoryColumns, directoryRows, rowText, type Cell, type CellExplain, 
 import { InventoryListTable, type InventoryListColumn } from './inventory-list-table';
 import { IssueBanners, RECORD_TAB_PARAM, RecordFooter, RecordSummary, RecordTabs, SummaryParts } from './inventory-record-layout';
 import { cableDetail, claimDetail, deviceDetail, deviceTypeDetail, facilityDetail, powerFeedDetail, type DetailHelpers, type DetailView } from './inventory-record-detail';
+import { zeroUPlan } from '../lib/device-depth';
 import { useTelemetry } from './power-telemetry';
 import { StatusBadge } from './status-badge';
 import { deviceUsage, matchesUsage, usageOf, useDeviceCapacity, USAGE_FILTERS } from '../lib/device-capacity';
@@ -136,8 +138,7 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
       inventory.issues?.Rack ? 'Rack unavailable' : rack ? recordName(rack) : location.rackRef?.name,
     ];
     if (location.scope === 'Facility') parts.push('Rack not recorded');
-    if (location.scope === 'RackMembership') parts.push('Position not recorded');
-    if (location.scope === 'NonRackUnitMount') parts.push(`Mount: ${location.mount ?? 'Not recorded'}`);
+    if (location.scope === 'RackMembership' || location.scope === 'ZeroU') parts.push(zeroUPlan(claim, inventory.slots.find(slot => slot.key === slotKey(claim.metadata.namespace, claim.metadata.name))?.devices ?? [], inventory) ? zeroUText(location) : 'Position not recorded');
     if (location.scope === 'RackUnits')
       parts.push(
         location.position === undefined
@@ -320,7 +321,8 @@ export function PhysicalInventory({ inventory: source, onRetry, showNavigation =
   if (unauthenticated) return <InventoryAccessState status={401} />;
   const view = selected ? detailView(selected, placementEditor) : undefined;
   const refresh = onRetry && <Button type="secondary" theme="borderless" size="icon" htmlType="button" aria-label="Refresh inventory" title="Refresh inventory" onClick={onRetry} icon={<RefreshCw size={16} aria-hidden="true" />} />;
-  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}</>;
+  const hardwareEditor = selected?.kind === 'DeviceType' && !inventory.issues?.DeviceType ? <ModelHardwareEdit key={`${selectedNamespace}/${selectedName}`} model={selected.record as PhysicalRecord} issues={inventory.issues} /> : null;
+  const titleActions = selectedServer ? <ServerActions device={selectedServer} /> : <>{refresh}{management}{hardwareEditor}</>;
   const back = href(section.kind).startsWith('/') ? href(section.kind) : `${inventoryDirectoryPath(pathname)}${href(section.kind)}`;
   return (
     <InventoryReadAccessContext.Provider value={error => setReadIssues(previous => ({ ...previous, ...readFailureIssues(error) }))}>

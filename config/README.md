@@ -98,14 +98,15 @@ legacy management-cluster install and will be removed. See
 
 `config/components/device-operations` registers `DeviceCustody`, the Device
 operation kinds, `CleaningPolicy`, `AssetNote`, their ProtectedResources, the
-coordinator, requester, viewer, power operator, cleaning policy admin and note
-viewer, author and admin roles, and the creator, cleaning policy and note author
-webhooks. `config/milo` includes all of it, and the `fleet-registration` server
-serves the webhooks at `/validate-operation-creator`,
-`/validate-cleaning-policy`, `/mutate-asset-note-author` and
-`/validate-asset-note-author`. `config/milo-synthetic` includes the kinds,
-ProtectedResources and roles without the webhooks, because it installs no
-registration webhook. `config/standalone` includes only the CRDs and enforces the
+coordinator, requester, viewer, power operator, plan guard, cleaning policy
+admin and note viewer, author and admin roles, and the creator, cleaning policy
+and note author webhooks. `config/milo` includes all of it, and the
+`fleet-registration` server serves the webhooks at
+`/validate-operation-creator`, `/validate-cleaning-policy`,
+`/mutate-asset-note-author` and `/validate-asset-note-author`.
+`config/milo-synthetic` includes the kinds, ProtectedResources and roles without
+the webhooks, because it installs no registration webhook.
+`config/standalone` includes only the CRDs and enforces the
 creator and note author rules with ValidatingAdmissionPolicies. See
 [asset notes](../docs/development/asset-notes.md). Including the kinds installs no
 coordinator: the production manager has no provider, so nothing creates
@@ -122,6 +123,18 @@ snippet. See [BMC discovery](../docs/operations/bmc-discovery.md).
 `config/components/device-uuid-completer-role` support the optional UUID
 completer. No root includes them. See
 [completing automatically](../docs/development/imported-device-uuid.md#complete-automatically).
+
+`config/components/commissioning-plan-admission` registers the guard that
+refuses a `DeviceCommissioningPlan` create or delete which would take a
+qualified server off sale. It is opt-in, and no root includes it. First bind
+the Role `fleet.datumapis.com-commissioning-plan-guard`, which
+`config/components/device-operations` ships, to the registration service's
+project identity on every provider project. Then register the webhook with the
+service's serving CA and the API server's client credentials. Otherwise every
+plan create and delete is refused. The standalone
+and multi-plane setups do not run `fleet-registration`, so plans there are not
+guarded. See
+[commissioning plans](../docs/development/inventory-capacity-registration.md#commissioning-plans).
 
 `config/standalone` remains a synthetic, same-cluster test environment. It must
 not be referenced by either production root. It includes

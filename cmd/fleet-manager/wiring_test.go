@@ -53,13 +53,16 @@ func TestTheStatusAsksForAWipeWhereTheAllocatorDoes(t *testing.T) {
 	} {
 		flags := &managerFlags{syntheticStaging: test.synthetic, physicalLifecycle: test.lifecycle, syntheticDeviceNamespace: "default", syntheticProviderURL: server.URL,
 			syntheticEnrollmentFile: enrollment, syntheticTokenFile: token, syntheticCoordinatorCertDir: certs, syntheticReleaseCertDir: certs, syntheticProjectorCertDir: certs}
-		allocator, loop, _, err := providerCustody(context.Background(), runtime.NewScheme(), &rest.Config{Host: server.URL}, flags, nil,
+		allocator, loop, _, _, err := providerCustody(context.Background(), runtime.NewScheme(), &rest.Config{Host: server.URL}, flags, nil,
 			func(context.Context) (map[string]bool, error) { return map[string]bool{"project-a": true}, nil })
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if wipes := loop.Capacity.(*capacity.Projector).PhysicalHTTPS; wipes != test.wipes || (allocator != nil) != test.allocates || (allocator != nil && allocator.PhysicalHTTPS != wipes) {
 			t.Errorf("%s: the status asks for a wipe %v, allocator %+v", name, wipes, allocator)
+		}
+		if loop.ServerStatus.(*serverstatus.Projector).BurnInDigest == nil {
+			t.Errorf("%s: the summaries do not ask the sites for their burn-in image", name)
 		}
 		served := loop.ServerStatus.(*serverstatus.Projector).Customers
 		if served == nil {

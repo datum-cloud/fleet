@@ -3,10 +3,12 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@datum-cloud/datum-ui/button';
+import { REFUSED_WORDS } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT } from '../lib/api';
 import { canEditInventoryLabel, createInventoryRecord, editInventoryLabel, useInventoryPermission, type InventoryFormValues, type ManagedKind, type ManagedRecord } from '../lib/inventory-management';
 import type { Device, DeviceClaim, PhysicalRecord } from '../../../shared/fleet-api';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationReadyContext, InventoryOperationInvalidated, InventoryOperationScope } from '../lib/inventory-operation';
+import { fleetRefusal } from '../lib/failure';
 import { InventoryHardwareFields } from './inventory-hardware-fields';
 import { InventoryValidationError } from '../lib/inventory-hardware';
 import { newInventoryID } from '../lib/inventory-id';
@@ -113,6 +115,7 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
       setMessage(record ? 'Display name saved.' : `${kindLabel[0].toUpperCase()}${kindLabel.slice(1)}${kind === 'Device' ? ` ${values.name}` : ''} created.`); setOpen(false);
       await client.invalidateQueries({ queryKey: [PLUGIN_ID, 'inventory', PROVIDER_PROJECT] });
     } catch (error) {
+      const refusal = fleetRefusal(error);
       // A rule the form checked itself: no request was sent, so its own message is shown, not the API's.
       if (error instanceof InventoryValidationError) { setMessage(error.message); if (error.status === 409) setBlocked(true); }
       else if (error instanceof InventoryOperationInvalidated) { setMessage(error.message); setBlocked(true); setUncertain(error.dispatched); }
@@ -137,6 +140,10 @@ function InventoryManagementForm({ kind, record, facilities: sourceFacilities, c
         const queryKey = [PLUGIN_ID, 'inventory', PROVIDER_PROJECT];
         await client.cancelQueries({ queryKey });
         client.setQueriesData<Inventory>({ queryKey }, previous => previous ? redactInventory(previous, denied) : previous);
+      }
+      else if (refusal) {
+        const open = error instanceof ApiError && error.status === 422;
+        setMessage((open ? REFUSED_WORDS.inputKept : REFUSED_WORDS.locked)(refusal)); setBlocked(!open);
       }
       else if (error instanceof ApiError && error.status === 403) { setMessage('Your management permission changed. Your input is kept here. Ask your administrator for access before trying again.'); setBlocked(true); }
       else if (error instanceof ApiError && error.status === 401) { setMessage('Your session expired. Your input is kept here. Sign in through the staff portal before continuing.'); setBlocked(true); }

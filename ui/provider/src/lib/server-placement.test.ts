@@ -53,3 +53,23 @@ describe('Which rack and unit a server is in', () => {
     expect([placed.rack?.name, placed.position, placed.via]).toEqual(['rack-a01', 20, 'reported']);
   });
 });
+
+describe('Where a planned server is, before it has a Device', () => {
+  const placementOf = placementIndex(RECORDS, CLAIMS);
+  const slot = (placement: object) => ({ metadata: { name: 'plan-x', namespace: 'default' }, spec: { deviceTypeRef: { name: 'type-x' }, placement } } as unknown as DeviceClaim);
+
+  it('takes its slot’s facility, or its rack’s when the slot names only a rack, with the unit and model', () => {
+    expect(placementOf(undefined, { planned: { slot: slot({ scope: 'RackUnits', rackRef: { name: 'rack-a01' }, position: 9, height: 2, face: 'front' }) }, location: 'exc1' })).toEqual({
+      site: { name: 'site-exb', label: 'EXB' }, facility: { name: 'example-exb3', label: 'EXB3' }, via: 'plan',
+      rack: { name: 'rack-a01', label: 'rack-a01' }, position: 9, height: 2, face: 'front', model: { name: 'type-x', label: 'type-x' },
+    });
+    expect(placementOf(undefined, { planned: { slot: slot({ facilityRef: { name: 'example-exb4' } }) } })).toMatchObject({ facility: { name: 'example-exb4' }, via: 'plan' });
+  });
+
+  it('with its slot unknown takes the sale record’s Location or pool, and never a rack', () => {
+    expect(placementOf(undefined, { planned: {}, location: 'exc1' })).toEqual({ site: { name: 'site-exc', label: 'EXC' }, facility: { name: 'example-exc1', label: 'EXC1' }, via: 'location' });
+    expect(placementOf(undefined, { planned: {}, location: 'us-east-1' })).toEqual({});
+    // A sale record whose Device is not listed is not a planned one: nothing places it.
+    expect(placementOf(undefined, { location: 'exc1' })).toEqual({});
+  });
+});

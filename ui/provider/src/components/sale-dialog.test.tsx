@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SALE_WORDS as S } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS as S } from '../../../shared/wording';
 import { CHANGE_REASON, takeOffImpact } from '../lib/sale-settings';
 import { stateOf } from '../test/server-status';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
@@ -89,6 +89,24 @@ async function confirmAndApply() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('Put up for sale', () => {
+  it('warns that nothing can be installed while the install settings are empty, and goes on', async () => {
+    stub();
+    show();
+    expect(await screen.findByTestId('fleet-plugin-sale-no-install')).toHaveTextContent(`${I.warning} ${I.warningUnreserved}`);
+    await giveReason();
+    await check();
+    await confirmAndApply();
+  });
+
+  it('says nothing when they are set', async () => {
+    const capacity = raw();
+    capacity.spec.httpsInstall = { bootInterface: 'eth0', targetDiskSerial: 'SYNTH-D1' };
+    stub({ capacity });
+    show();
+    await waitFor(() => expect(checkButton()).not.toHaveTextContent(S.reading));
+    expect(screen.queryByTestId('fleet-plugin-sale-no-install')).toBeNull();
+  });
+
   it('checks with a server-side dry run, shows what will change, and writes only after the explicit confirm', async () => {
     const fetch = stub();
     const { onDone } = show();
@@ -161,10 +179,25 @@ describe('Put up for sale', () => {
     expect(patches(fetch).every(patch => patch.dryRun)).toBe(true);
   });
 
+  it.each([
+    ['Fleet’s own reason, when it has no plainer words', 403, 'admission webhook "admission.example.test" denied the request: the server is held', 'Fleet refused it: the server is held.'],
+    ['a missing permission', 403, 'devices.example.test "srv-1" is forbidden: User "example-staff" cannot patch resource "devices"', S.refusal.denied],
+    ['only the status of any other refusal', 422, 'secret internal detail', S.refusal.other(422)],
+  ])('Put up and Take off sale say %s', async (_, status, message, text) => {
+    stub({ patch: () => json(message, status) });
+    for (const capacity of [toMachineCapacity(raw()), toMachineCapacity(raw({ enabled: true, pool: 'gpu-x1-exc1', cleaning: 'tenant-reuse', location: 'exc1' }))]) {
+      show(capacity);
+      await giveReason();
+      await check();
+      expect((await screen.findByTestId('fleet-plugin-sale-refusal')).textContent).toBe(text);
+      cleanup();
+    }
+  });
+
   it('offers to apply without the reason when the API refuses the reason annotation', async () => {
     const fetch = stub({
       patch: (body, dryRun) => body.metadata.annotations[CHANGE_REASON]
-        ? json('admission webhook denied the request: registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed', 403)
+        ? json('admission webhook "registration.fleet.datumapis.com" denied the request: registered capacity changes only its allocation policy, cleaning policy, pool label, reservation and reservation release policy; registration annotations cannot be added, changed or removed', 403)
         : json({ ...raw(), metadata: { ...raw().metadata, labels: body.metadata.labels, resourceVersion: dryRun ? '41' : '42' }, spec: { ...raw().spec, ...body.spec } }),
     });
     const { onDone } = show();
@@ -274,6 +307,19 @@ describe('Who may change sale settings', () => {
     stub({ allowed: true });
     probe();
     await waitFor(() => expect(screen.getByTestId('probe')).toHaveTextContent('allowed'));
+  });
+
+  it('offers Install settings beside it, by the same permission, and not for a planned server', () => {
+    const row = { ...toMachineCapacity(raw()), label: 'srv-a02', actions: {} } as unknown as CapacityTableRow;
+    const install = vi.fn();
+    const menu = (over: Partial<CapacityTableRow> = {}, blocked?: string) => capacityMenu({ ...row, ...over }, undefined, undefined, undefined, undefined, { start: vi.fn(), install, blocked }).find((entry) => entry.key === 'install');
+    expect(menu()).toMatchObject({ label: `${I.action}…`, disabledReason: undefined });
+    menu()!.onSelect();
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: 'device-uid-a02', label: 'srv-a02' }));
+    expect(menu({}, S.denied)).toMatchObject({ disabledReason: S.denied });
+    expect(menu({ deleting: true })).toMatchObject({ disabledReason: S.deleting });
+    expect(menu({ planned: true })).toBeUndefined();
+    expect(menu({ saleRecord: false })).toBeUndefined();
   });
 
   it('disables the row entry with the reason, and leaves it out for a server without a sale record', () => {

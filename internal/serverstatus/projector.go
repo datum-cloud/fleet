@@ -15,7 +15,9 @@ import (
 	"go.datum.net/fleet/internal/custody"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
@@ -30,19 +32,22 @@ const (
 // strandedStates maps the reasons that can keep a server out of use to their
 // labels on the gauge. A server can be in more than one state.
 var strandedStates = map[string]string{
-	custody.ReasonWipeFailed:      "wipe_failed",
-	custody.ReasonWipeUnproven:    "wipe_unproven",
-	custody.ReasonNoWipeMethod:    "no_wipe_method",
-	custody.ReasonDriveMissing:    "drive_missing",
-	custody.ReasonDriveUncovered:  "drive_uncovered",
-	custody.ReasonNoDriveToWipe:   "no_drive_to_wipe",
-	custody.ReasonCustodyLost:     "custody_lost",
-	custody.ReasonDeviceRecreated: "device_recreated",
-	reasonHolderEnded:             "holder_ended",
-	reasonNotACustomer:            "not_a_customer",
-	"WipeProofEnded":              "wipe_proof_ended",
-	"WipeRequired":                "wipe_required",
-	custody.ReasonNoReleaseWipe:   "no_release_wipe",
+	custody.ReasonWipeFailed:        "wipe_failed",
+	custody.ReasonWipeUnproven:      "wipe_unproven",
+	custody.ReasonNoWipeMethod:      "no_wipe_method",
+	custody.ReasonDriveMissing:      "drive_missing",
+	custody.ReasonDriveUncovered:    "drive_uncovered",
+	custody.ReasonNoDriveToWipe:     "no_drive_to_wipe",
+	custody.ReasonCustodyLost:       "custody_lost",
+	custody.ReasonDeviceRecreated:   "device_recreated",
+	reasonHolderEnded:               "holder_ended",
+	reasonNotACustomer:              "not_a_customer",
+	reasonRecovering:                "recovering",
+	reasonRecoveryFailed:            "recovery_failed",
+	"WipeProofEnded":                "wipe_proof_ended",
+	"WipeRequired":                  "wipe_required",
+	custody.ReasonNoReleaseWipe:     "no_release_wipe",
+	custody.ReasonDrivesNotErasable: "drives_not_erasable",
 }
 
 var (
@@ -111,12 +116,50 @@ type Projector struct {
 	// Customers is nil when the manager serves a fixed set of projects, which
 	// says nothing about the others.
 	Customers Customers
+	// BurnInDigest asks the site serving a Device for the digest of the
+	// burn-in image it serves. Nil reports none.
+	BurnInDigest func(ctx context.Context, device *inventory.Device) (string, error)
 	// DiscoveryMaxAge defaults to the coordinator's default.
 	DiscoveryMaxAge time.Duration
 	Now             func() time.Time
 
 	departures departures
+	burnIns    map[types.UID]burnInRead
 }
+
+// burnInRead is what a Device's site last said about its burn-in image.
+type burnInRead struct {
+	digest string
+	at     time.Time
+}
+
+// burnInDigest asks the Device's site at most once in burnInKept, because a
+// pass runs every second. Not knowing the digest costs one field of a summary,
+// so a failed read fails nothing: it keeps the last answer. A plan that pins
+// an outdated digest runs that older image while the endpoint still holds it.
+// Once it does not, the run is refused when its window opens, which can be
+// after the worker prepared the server's firmware. One pass at a time uses it.
+func (p *Projector) burnInDigest(ctx context.Context, device *inventory.Device) string {
+	if p.BurnInDigest == nil {
+		return ""
+	}
+	last, known := p.burnIns[device.UID]
+	if known && p.now().Sub(last.at) < burnInKept {
+		return last.digest
+	}
+	if digest, err := p.BurnInDigest(ctx, device); err == nil {
+		last.digest = digest
+	}
+	last.at = p.now()
+	if p.burnIns == nil {
+		p.burnIns = map[types.UID]burnInRead{}
+	}
+	p.burnIns[device.UID] = last
+	return last.digest
+}
+
+// burnInKept is how long a site's answer about its burn-in image counts.
+const burnInKept = time.Minute
 
 // customersKept is how long the last good reads of the customers count while
 // no new one succeeds.
@@ -186,6 +229,15 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	if err := p.Reader.List(ctx, &custodies, client.InNamespace(p.Namespace)); err != nil {
 		return nil, fmt.Errorf("list DeviceCustodies: %w", err)
 	}
+	// A cluster that does not serve recoveries yet has none.
+	var recoveries ops.DeviceReleaseRecoveryList
+	if err := p.Reader.List(ctx, &recoveries, client.InNamespace(p.Namespace)); err != nil && !apimeta.IsNoMatchError(err) {
+		return nil, fmt.Errorf("list DeviceReleaseRecoveries: %w", err)
+	}
+	recoveriesOf := map[string][]ops.DeviceReleaseRecovery{}
+	for _, recovery := range recoveries.Items {
+		recoveriesOf[recovery.Spec.DeviceRef.Name] = append(recoveriesOf[recovery.Spec.DeviceRef.Name], recovery)
+	}
 	// Not knowing the customers costs one line of a summary, so it fails
 	// nothing.
 	var gone map[string]bool
@@ -248,7 +300,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
-		in.Allocations, in.Gone = allocations.Items, gone
+		in.Allocations, in.Gone, in.Recoveries = allocations.Items, gone, recoveriesOf[in.Name]
 		if in.Device != nil {
 			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
 				in.Custody = &state.Spec
@@ -257,6 +309,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 				return nil, fmt.Errorf("read the holder of %s: %w", in.Name, err)
 			}
 			in.Duplicate = duplicate(in.Device, devices.Items)
+			in.BurnInImageDigest = p.burnInDigest(ctx, in.Device)
 		}
 		out = append(out, *in)
 	}

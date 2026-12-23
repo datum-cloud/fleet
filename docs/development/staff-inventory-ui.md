@@ -420,8 +420,11 @@ pixel identity or completed authenticated staging acceptance.
   Namespaced detail links, typed references and historical registrations remain.
 - Rack elevation renders only complete, in-range RackUnits plans with a known
   front/rear face and known rack height. Blank units are unverified, never free
-  capacity. Unknown placement stays in the explicit unpositioned section;
-  NonRackUnitMount remains separate. Multiple registrations do not select an
+  capacity. Unknown placement stays in the explicit unpositioned section.
+  Zero-U equipment is a full-height strip on its recorded side of its
+  recorded face; without both it sits in a "zero-U, side not recorded" tray
+  under the rack, and two on one strip are flagged like overlapping units.
+  Multiple registrations do not select an
   active device. Overlapping plans are labeled for review, not resolved silently.
   Multi-unit plans render as one continuous block spanning their recorded unit
   range, with one detail link; overlapping plans occupy separate visual columns.
@@ -584,6 +587,10 @@ Retained protections:
 - Submit-time permission checks, after-await operation checks, and atomic
   UID/resourceVersion JSON Patch tests on edits, so a stale page cannot
   overwrite a changed record.
+- A write that Fleet's admission refuses shows Fleet's reason, not a missing
+  permission, although both can answer 403. Every form asks `fleetRefusal` in
+  `lib/failure.ts` first. The API server's own text is never shown: any other
+  answer gives only its status or the form's own words.
 - 401 and 403 responses are handled where they occur: expired sessions and
   denials are shown, and denied references are redacted from the view.
 - Dispatched saves whose outcome is uncertain are reported as unknown, never as
@@ -887,7 +894,7 @@ physically verified", with the reason and evidence on a small second line;
 any recorded size. **Correct location** (or **Add reported location**) sits
 on the Placement row and stays behind its permission check, with the reason
 as its tooltip. Its dialog is two columns: Facility | Rack, Position |
-Height, Face | Depth, then Mount, then Observed at | Evidence and the
+Height, Face | Depth, Zero-U side, then Observed at | Evidence and the
 reason. Observed at is a date-time picker (see [Form controls](#form-controls-implemented)). Choosing a rack sets its facility; changing the facility clears a
 rack outside it. Hardware & management groups its
 facts into the installed hardware and physical drives sections described above,
@@ -1083,6 +1090,10 @@ provider project, same queries and 10-second refresh), matched to the Device by
 - **Location.** The server's `spec.locationRef`, with **Change** beside it
   (the Servers tab's Set Location dialog). A server without one reads "None",
   its reason in a popover, with **Set**: no new Machine is given it.
+- **OS installs.** Whether the sale record has an install disk and port: "Set
+  up", "Set up, not usable" when the hardware as last read no longer has them,
+  or "Not set up", with **Install settings** beside it. See
+  [Install settings](#install-settings).
 - **Pool, Reserved for, Machine, Offerings.** The pool links to the Servers
   tab narrowed to it; the reserved project and the bound Machine link to the
   Machines views, and each offering links to that offering. Offerings are those whose capacity selector names the
@@ -1132,6 +1143,104 @@ and patch panel are not servers. `device-capacity.test.ts` and
 `device-usage.test.tsx` cover the mapping, the checklist, the strip, the column,
 the filter and the unreadable states.
 
+### Install settings
+
+**Implemented in the UI; tested with synthetic records.** A customer can
+install an operating system only on a server whose sale record names an install
+disk and a boot port (`spec.httpsInstall`). A server without them is assigned
+allocation-only. **Install settings** sets, changes or clears both
+(`components/install-settings-dialog.tsx`, `lib/install-settings.ts`).
+
+- **Where.** In each row menu on All servers and beside **OS installs** in the
+  Server page's Sale rows. It needs the same `patch` permission on sale records
+  as Put up for sale. A planned server has neither, because admission refuses
+  the field until a Device is attached; see
+  [the field rules](inventory-capacity-registration.md).
+- **Disks** are the drives Fleet observed on the Device's own system, shown
+  with model, size and serial number. Empty bays and the BMC's virtual media are
+  left out. A drive the allocator would refuse is listed, disabled, with the
+  reason. When one drive keeps the whole server from being wiped, the dialog
+  says so.
+- **Ports** are the interfaces on the Device record, with their MAC addresses,
+  because the allocator looks the boot port up there by name.
+- **Add to record.** A port only the BMC reports is listed below, with a button
+  that copies its name and MAC address onto the Device's `spec.interfaces`
+  (`lib/record-port.ts`, `components/record-port.tsx`). A confirm step shows
+  both first. It changes the record and never the server.
+  - **The name** is the BMC's. The allocator and the HTTPS install accept any
+    name that install settings also use. Only a qualification plan without a
+    burn-in method needs a port named `primary`.
+  - **When it is refused.** The BMC is not confirmed as this server's or was
+    not read lately, the record is full or managed by GitOps, the name is taken
+    or too long, the MAC address cannot name one port, or another port or
+    Device has it. Admission compares ports within one Device only, so the page
+    reads every Device before the confirm and again before the write. Two
+    people adding one MAC address to two Devices at the same moment can still
+    both succeed. A retired Device counts too, and the page names the record to
+    delete: its release wipe may still boot by that address, and registration
+    refuses a second Device with the same serial number until the first is
+    deleted. Delete it only once no allocation holds it and its release wipe
+    has finished, because custody starts no operation for a deleted Device. The
+    portal cannot delete a Device: use a client that can.
+  - **The write** is one JSON patch that tests the UID and `resourceVersion`
+    the confirm step read. That step reads the Device again when it opens,
+    because discovery updates the Device soon after a port is added. It needs
+    `patch` on Devices, which the inventory editor and manager roles have.
+  - **The NetBox importer** writes the same list, only for ports whose MAC
+    address NetBox records. It applies without force and the list merges by
+    name, so it keeps this entry. If NetBox later records the MAC address under
+    another name, or the name with another MAC address, the importer's updates
+    to that Device are refused until one entry is removed. The portal has no
+    control for that: remove it with a client that can patch the Device.
+- **What the UI cannot check.** Whether the cleaning policy has a method for
+  each drive. Admission checks neither value against the hardware, so a setting
+  that is wrong for another reason fails when the server is assigned.
+- **A server that runs a workload.** Fleet pins the disk when a machine binds
+  the server, and the customer's next install erases it. An adopted server
+  already runs its project's workload before that bind. So a new disk on an
+  adopted server, or on one a machine has, is named in a warning that needs a
+  confirm. Custody or allocations that cannot be read count as a workload. A
+  machine that has the server keeps its pinned disk, but Fleet can make a
+  pending assignment again with the new one.
+- **Before the write** the page reads the sale record, the Device, the
+  allocations and custody again. It saves nothing when the disk or port can no
+  longer be used, when the server cannot be read, or when a new disk
+  was chosen and a workload appeared that staff did not confirm. Clearing
+  skips these reads.
+- **The write** is one merge patch guarded by the `resourceVersion` read. A
+  conflict reads the record again and waits for a new click. Settings can be
+  cleared even when the Device cannot be read.
+- **A server in use** keeps the disk and port its allocation pinned. The dialog
+  names the machine and says the change applies from the next assignment. An
+  allocation still pending may be withdrawn and made again with the new values.
+- **A server with no verified wipe.** Fleet assigns a server with these
+  settings only when a verified wipe is its latest result. An allocation-only
+  release runs no wipe, and nothing staff can run counts as one. A server that
+  nobody has held is accepted without one only where the manager runs with
+  [`--physical-unverified-handoff`](../../config/README.md#unverified-handoff),
+  which only lab roots may set and the UI cannot read. So setting them on any
+  free server with no current wipe can take it out of supply, although a server
+  nobody held still reads `Available`. The dialog says so and asks for a
+  confirm. Clearing them offers it again as bare hardware, to a project it is
+  reserved for, and with no wipe.
+- **Clearing the settings of a used server.** Fleet assigns bare hardware
+  without a wipe and [without looking for an earlier
+  holder](device-custody.md#a-used-server-is-remembered), so the next holder
+  may read what the last one left. The dialog says so and asks for a confirm
+  when custody shows that someone held the server, or cannot be read. It never
+  refuses, because staff have no wipe to run first. It warns after a verified
+  wipe too, because the page cannot tell who had the server after it, and
+  during a release, whose wipe may have failed. It stays silent for a server
+  nobody held, for an adopted one, which Fleet never offers as bare hardware,
+  and while an active machine assigned with settings holds it, because its
+  release wipes the server.
+- **What the allocator checks.** The allocator also checks the wipe against
+  the server's current drives and cleaning policy, so it can still refuse a
+  wipe the dialog accepts.
+- **Warnings that never block.** Put up for sale, its bulk form and Reserve say
+  that customers won't be able to install an operating system when the settings
+  are empty. Bare hardware is a real choice. A planned server gets no warning.
+
 ### Server page (implemented in the UI)
 
 A Device that is a server opens the Server page instead of the plain Device
@@ -1148,10 +1257,10 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 - **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state, as the site page's
-  header. The one action is **Power ▾** (the existing power control as a menu
-  of the actions the BMC offers). The sale button, Edit record, refresh and
-  More are left off this page; there is no BMC reset or Qualify action in the
-  UI.
+  header. The actions are **Power ▾** (the existing power control as a menu
+  of the actions the BMC offers) and **Qualify**
+  ([below](#server-page-qualify)). The sale button, Edit record, refresh and
+  More are left off this page; there is no BMC reset in the UI.
 - **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
   datum-ui Card, with the same header and no hint sentence in it. One card per
   topic, in page order. There are no tabs. Anything Fleet does not record reads
@@ -1194,7 +1303,7 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 The fixture preview has no metrics, so switch traffic is left out there.
 `server-page.test.tsx` covers a healthy server, one needing action, one in
 use, one with no summary, a stale summary, Not recorded values, recent
-operations, the header's one action, the collapsed cards, ports and feeds,
+operations, the header's actions, the collapsed cards, ports and feeds,
 and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
@@ -1212,6 +1321,125 @@ and `server-page-history`.
   card reads the four operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
+
+### Server page: Qualify
+
+**Qualify** asks Fleet to qualify one server under its current plan. It is on
+the Server page and in each row's menu on Servers, for a server with or
+without a sale record. It is not on a project's Machines pages, and bulk
+qualification is not built. `lib/commissioning.ts` holds the rules and the
+request, `components/qualify-dialog.tsx` the dialog, and `QUALIFY_WORDS` its
+words.
+
+- **Where it is offered.** `qualifyUnavailable` reads the summary's stage,
+  holder and first reason code, never its English next step. A server that a
+  customer holds, that is being released, that is retired, or whose BMC has
+  not been read has no menu entry; the Server page shows the button disabled
+  with the reason. A reading or a summary that has only gone stale leaves it
+  offered, as the dialog reads the live records, unless the last summary
+  records a holder or a running operation. Without permission to create
+  `devicecommissionings`, the button is hidden and the menu entry disabled.
+- **The check.** The dialog reads the Device, its custody, its earlier
+  requests, every plan, the other Devices, and the sale records and
+  allocations that say whether the server is adopted. It lists every blocker
+  the coordinator would refuse for. What the coordinator would wait for (a
+  discovery that has not caught up) is a warning, and the request can still be
+  sent. A server with no custody record is not blocked: the coordinator writes
+  one. A server with no serial number is blocked too: admission takes it, but
+  the site refuses it. The plan is chosen by `CurrentPlan`'s rule.
+- **A server with install settings and a verified wipe.** Admitting a
+  qualification raises custody's fence, so the wipe is no longer the current
+  result, whether the run passes, fails or is stopped. The allocator then
+  refuses the server for installs, also under
+  `--physical-unverified-handoff`, because a wiped server was held before
+  (`TestCommissioningEndsTheHandoffAWipeProved`). The dialog says so and needs
+  a confirm. When the sale record cannot be read, it says that instead. A staff
+  power action ends the wipe the same way, and Power does not warn yet. See
+  [Install settings](#install-settings).
+- **Left to Fleet.** How old discovery may be, and whether the site serves the
+  Device, holds the plan's image and offers network boot. The browser cannot
+  read these.
+- **The request.** The one `hack/commissioning-request commission` prints:
+  the plan's content as Go encodes it, its name, generation, digest and UID
+  (or approval name, for a plan without a method), the `device-uid` label and
+  the caller as creator. The browser computes the digest, so it needs HTTPS.
+  `commissioning-vectors.json` holds Go's output for the cases where the two
+  languages differ, and a test in each reads it. A plan bound to one server
+  for a diagnostic needs a preflight record, so the dialog refers it to the
+  tool.
+- **Sending.** The dialog reads the records again and stops if a blocker
+  appeared or the plan changed. It then sends one POST. The name is generated,
+  so a request sent twice would qualify the server twice: after a reply that
+  never came, the dialog does not offer to send again until the page is
+  reloaded.
+- **Results.** A run whose server failed ends in phase `Succeeded` with
+  `status.evidence.result: Failed`. `operationOutcome` in `lib/operations.ts`
+  reads it as Failed, with the phase that failed and the mismatches. Phase
+  `Failed` means Fleet or the site refused the request (Refused) or never got
+  a result (No result, by the reasons in `custody.Unproven`), and is not shown
+  as a failed burn-in. Fleet records every diagnostic as Failed, as it never
+  qualifies a server, so one that booted reads as Boot delivered or Boot not
+  delivered.
+- **No plan.** The dialog says what the server is: its model, serial and
+  hardware, never its label keys. It counts a disk as Fleet's inspection does,
+  only when it is present and has a capacity, as some BMCs also list empty USB
+  entries. From here staff can create a plan.
+
+### Server page: Create plan
+
+**Implemented in the UI.** The Qualify dialog offers **Create plan** when the
+only thing in the way is the plan: none selects the server, several do, or the
+current one uses a removed burn-in method. It creates one
+`DeviceCommissioningPlan`. It sends nothing to the server and requests no
+qualification: staff do that next, in the same dialog, with its own
+confirmation. `components/create-plan.tsx` is the form,
+`lib/commissioning-plan.ts` the rules, and `PLAN_WORDS` the words.
+
+- **One plan per server.** `planSelector` alone chooses the labels: the three
+  the NetBox importer writes (`source`, `type` and `id`), which together name
+  one record. A Device without all three cannot get a plan here, and neither
+  can one that shares them with another Device. A server imported again under
+  the same ID matches its old plan.
+- **Not while qualified.** A new plan ends the server's qualification and
+  takes it off sale, so the page refuses while the sale record's `Prepared` is
+  True. Without a definite answer there, it refuses while the latest result is
+  a pass under the current plan (`qualifiedNow`).
+- **The burn-in image** is the digest the server's site reports in
+  `ServerStatus.status.burnInImageDigest`; see
+  [server status](server-status.md). A manager or site from before that field
+  reports none. Without one, or without a current summary, the button is
+  disabled and says why. The form calls it the site's current image and shows
+  the digest, because the image has no version of its own: its build is
+  reproducible, and one burn-in image can ship in several releases. Each site
+  image's labels name its burn-in digest, but the page has no way to look a
+  digest up. Once the site moves to another image, a plan still runs the one it
+  pins while the boot endpoint carries it.
+- **The values** come from discovery: cores, memory, the disks that inspection
+  counts, and network interfaces. Cores and memory must match exactly what
+  inspection adds up, and discovery reads the BMC's own totals, which some BMCs
+  round. So the latest inspection of the server fills those two in when there is
+  one, and the page says when the BMC now reports another value. Memory is
+  written in Mi when it is not whole Gi. Discovery reads no architecture, so
+  that comes from an earlier inspection or is left for staff to choose.
+  Staff confirm all the values with one checkbox, and changing a value clears
+  it.
+- **Older plans.** The new plan supersedes every plan that selects the server
+  now, for this server only, so those plans stay current for their other
+  servers. The API allows 16. Past that it names only the ones still in force.
+- **Sending.** The page reads the records again and stops if the offer changed.
+  Before it sends, it checks by `CurrentPlan`'s rule that the new plan would be
+  the server's only one. The name is chosen when the page opens, so trying
+  again after a lost answer cannot create a second plan. Two people creating at
+  once leaves two current plans, and the dialog then offers a plan that
+  replaces both.
+- **No second approval.** One person can create the plan and then qualify the
+  server, as with the command-line tool. Fleet requires no separate approval of
+  a plan ([#300](https://github.com/datum-cloud/fleet/pull/300)).
+- **Permission.** Creating `devicecommissioningplans`, which
+  `fleet.datumapis.com-device-commissioning-plan-author` grants.
+
+`burnin-plan-vector.json` holds one plan that this page and
+`hack/commissioning-request burnin-plan` both write; a test in each reads it.
 
 ### Device page cards (implemented in the UI)
 
@@ -1285,11 +1513,12 @@ records that Device's UID and the Device read has it. Labels can repeat: where t
 registration picker, read the same, `collidingLabels()` and `distinctLabel()`
 add the resource name after the label ("Example server 01 · device-…") on those
 entries only, in the visible text and in the row's action names. A delete
-confirmation is typed as the label and shows the resource name once as the
-record's identifier. A MachineOffering is named by its `kubernetes.io/display-name`
-annotation through `displayLabel()`, which the offering form sets, with its
-resource name as the tooltip. MachineProfiles, capacity pools and Machines have no
-display name; their resource names are chosen by people and shown as they are.
+confirmation is typed as the label, without the model a bare ID is shown with,
+and shows the resource name once as the record's identifier. A MachineOffering
+is named by its `kubernetes.io/display-name` annotation through
+`displayLabel()`, which the offering form sets, with its resource name as the
+tooltip. MachineProfiles, capacity pools and Machines have no display name;
+their resource names are chosen by people and shown as they are.
 
 ### Port tiles
 
@@ -1837,9 +2066,72 @@ identifiers keep their names.
   or Read again when inventory or the registered servers could not be read),
   with Register off.
 
-**Servers** columns are Server | Stage | Reserved for | Machine | Pool | CPU |
-Memory; the row menu sits beside the name, so at phone width name, menu and
-stage come first, and the third column is headed Project. The Stage column is
+**Servers** columns are Server | Stage | Health | Where | Serial |
+Hardware | Operation | Customer | Offering | Next step, with Location after Offering
+only while no server's facility is known and the servers span Locations. The
+row menu sits beside the name, so at phone width name, menu and stage come
+first, and the Customer column is headed Project. The checkbox (where the
+table has one) and the Server name are pinned on the left in the paged table,
+the grouped table and the site page's table. Once the table itself is at
+least 900 px wide (whatever the window, so a sidebar counts), Next step is
+pinned on the right, so the middle columns scroll under it and the action
+stays in view; the edge fade is then dropped, as the pinned column's border
+marks the edge. A table without Next step, as on a site's page, keeps its
+fade. Serial, Operation, Customer and Offering collapse when no row has a
+value for them (Operation stays while custody cannot be read, as each row then
+says so). The set is worked out from every row the page holds, before search
+and filters, so typing in search never adds or removes a column. Health is the
+badge and the reason's short word, cut to the column, with the full reason as
+the word's tooltip. In the paged table Next step stays on one line; the
+grouped table sizes its columns exactly, so a long next step wraps there.
+
+A server known only by its inventory ID is named with its model, "EX-1U-C ·
+k7m2x9q4ab" (`serverRowLabel` in `lib/display-names.ts`), in the list, on
+Machines and Operations, and in the dialogs that act on it. Where staff type a
+name to confirm, they type the ID alone. A planned slot's name never stands in
+for a server. Serial, beside Where, is the Device's recorded serial number, and
+search matches it.
+
+The Hardware column (`lib/server-hardware.ts`, `hardwareSummary`) says what the
+server is in one line. It takes the width the other columns leave, and cuts the
+line only when that runs out, with the full text in its tooltip,
+which keyboard focus also opens: the expected MachineProfile, or else the
+matching profile, first; then what sets the price (GPUs, else CPU sockets,
+cores and memory); then the height; then the hardware model's part number,
+muted, unless the server's name already starts with it. Each part comes from the best source that has it: the sale record's
+reported hardware (the declared hardware for an adopted server), else the
+Device's BMC discovery inventory; then the expected profile's requirements;
+then the hardware model's declared summary (DeviceType `spec.hardware`, read
+through `lib/model-hardware.ts`; a model that declares nothing adds nothing). A reported GPU without a model
+reads as its vendor and "GPU", never as its slot name. Height is the
+placement's, else the Device's or the model's shape. Reported values are plain
+text; expected and declared values are italic and muted, with the source as
+visually hidden text beside each, and the tooltip has one line per source.
+When reported hardware has CPUs and memory but no GPUs, a GPU count from the
+profile or the model stays, marked as expected or declared. For a GPU server
+the cores and memory are left out of the line but kept in the tooltip and in
+search.
+
+A matching profile is named only when the server has an offering and exactly
+one of that offering's profiles fits the reported hardware; a server with no
+offering shows only its expected profile, never a guessed match. When the
+reported or declared hardware does not fit the expected profile, the profile
+name carries a warning mark, and its tooltip and hidden text give the reason.
+With no offering, the Offering cell names the expected or matching profile
+instead, and says why in its tooltip.
+
+Hardware is also a facet and a Group by choice. The group is the hardware
+itself, whichever source supplied it: GPU count, the sorted GPU models (or,
+when no model is known, the vendor) and the height for a GPU server, and CPU
+sockets, cores, memory and the height otherwise. A server with neither a GPU
+nor a CPU socket or core count known is under Hardware unknown. A profile's
+GPU floor and an exact count of the same model group together, while the row
+itself still reads the floor ("8+×"), marked as expected.
+Search matches the values only (profile name, each part, the model's part
+number and family), not the tooltip's wording. The Hardware model facet stays,
+as the Sites overview links to it.
+
+The Stage column is
 Fleet's summary of the server (`ServerStatus`, written by the server status
 projector in `internal/serverstatus`; see [server-status.md](server-status.md)):
 the stage as a word, then a health badge (OK, Needs action, Unknown). The page
@@ -2335,8 +2627,18 @@ collections, with the reason in the tooltip.
   device has no rack). An alias equal to the record name is not repeated in
   the header.
 - **DeviceType.** The header is one facts strip: manufacturer link, model key
-  (tooltip "Model key"), height and depth; a zero-U model reads "Zero-U"
-  with no depth. The picture is `FaceplateDrawing dense` over
+  (tooltip "Model key"), class, the declared hardware (family, GPUs, CPU
+  sockets, each with the tooltip "Declared by staff", left out when not
+  declared), height and depth; a zero-U model reads "Zero-U" with no depth.
+  **Edit hardware** in the header sets `spec.hardware` only, by a JSON patch
+  that tests the UID and resourceVersion it opened on. It is unavailable,
+  with the reason as its tooltip, when another field manager owns the exact
+  path `f:spec` → `f:hardware`, such as Flux or an importer; the tooltip names
+  that manager. A manager that owns other fields does not block it. When
+  another manager's entry has no `fieldsV1`, ownership is unknown and the
+  action is unavailable. `modelHardwareSummary` in `lib/model-hardware.ts`
+  formats the declaration as one line, such as "GPU 8-way · 8× B200 · 2× CPU
+  · 8U", for other readers. The picture is `FaceplateDrawing dense` over
   `modelDrawingModel(model)`: the model's layout with every template catalog
   only, no Cables and no rack face. Without banks it reads "Layout not
   recorded". The component table is Component | Type | Face | Connector |

@@ -138,7 +138,8 @@ describe('hardware catalog readers', () => {
     // The template is listed in the model's component table, as catalog only, not as an installed component.
     expect(screen.getByRole('region', { name: 'Components table' })).toHaveTextContent('Template-only port');
     expect(screen.queryByText(/Cable recorded|No cable recorded/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /create|edit|delete|apply|select/i })).not.toBeInTheDocument();
+    // Declared hardware is the model's only staff-editable field; templates and shape stay read-only.
+    expect(screen.queryAllByRole('button', { name: /create|edit|delete|apply|select/i }).map(button => button.textContent)).toEqual(['Edit hardware']);
   });
 
   it('never echoes a denied catalog deep link', () => {
