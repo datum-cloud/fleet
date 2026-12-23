@@ -260,13 +260,16 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   The interval grows with the number of pages, as for the other lists.
 
 **Installs are off.** `INSTALLS_OFFERED` in `src/install-switch.ts` is `false`,
-because the Installation CRD has no `spec.sshAuthorizedKeys` yet, so the API would
-refuse every install the page asks for. The page then has no Install, Reinstall or
-Try again. An empty Machine and an allocation-only one say "Operating system
-installs aren't available yet.", and no text says to install. Installs already
-on record still show, and one that waits can still be cancelled.
+because the API takes `spec.sshAuthorizedKeys` only with
+`spec.bootstrapConfigRef.name: ssh-authorized-keys`, and the page does not send
+that yet, so the API would refuse every install the page asks for. The page then
+has no Install, Reinstall or Try again. An empty Machine and an allocation-only
+one say "Operating system installs aren't available yet.", and no text says to
+install. Installs already on record still show, and one that waits can still be
+cancelled.
 
-To turn installs on, set the constant to `true` once the live CRD has the field.
+To turn installs on, send the fixed name with the keys, and set the constant to
+`true` once the live CRD has the key field and the manager that takes both runs.
 Before that, show a login without an address: Fleet writes only the user when it
 can't confirm the address, and the page then says "No login reported".
 The table and rules above describe the page with installs on. The tests cover

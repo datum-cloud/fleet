@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -323,21 +324,38 @@ func TestInstallationRefusalsAreFinalAndCreateNoOperation(t *testing.T) {
 	}
 }
 
-// A bad SSH key is refused before a Machine is bound, or even exists.
-func TestABadSSHKeyIsRefusedBeforeAMachineIsBound(t *testing.T) {
+// A bad SSH key, or keys and the fixed name without each other, is refused
+// before a Machine is bound, or even exists. An API server that does not know
+// the key field leaves the name alone.
+func TestBadSSHKeysAreRefusedBeforeAMachineIsBound(t *testing.T) {
 	s := startStack(t)
 	i := s.installer()
-	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bad-key"}, Spec: fleetv1.InstallationSpec{
-		MachineRef: fleetv1.MachineReference{Name: "absent"}, ImageRef: fleetv1.LocalReference{Name: imageName}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"},
-		SSHAuthorizedKeys: []string{"not-a-key"}}}
-	if err := i.public.Create(i.ctx, installation); err != nil {
-		t.Fatal(err)
-	}
-	i.reconcile(installation)
-	failed := i.current(installation)
-	assertInstallation(t, failed, InstallationFailed, sshkeys.ReasonInvalid, sshkeys.ReasonInvalid, metav1.ConditionFalse)
-	if failed.Status.Disk != fleetv1.DiskUnchanged || failed.Status.Login != nil {
-		t.Fatalf("status = %+v", failed.Status)
+	_, pasted := sshKey(t)
+	fixed := &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}
+	for name, test := range map[string]struct {
+		named *fleetv1.LocalReference
+		keys  []string
+		said  string
+	}{
+		"bad-key":    {fixed, []string{"not-a-key"}, "Entry 1 of spec.sshAuthorizedKeys"},
+		"keys-alone": {nil, []string{pasted}, "needs spec.bootstrapConfigRef.name to be ssh-authorized-keys"},
+		"name-alone": {fixed, nil, "spec.sshAuthorizedKeys has no keys"},
+	} {
+		installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: fleetv1.InstallationSpec{
+			MachineRef: fleetv1.MachineReference{Name: "absent"}, ImageRef: fleetv1.LocalReference{Name: imageName}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"},
+			BootstrapConfigRef: test.named, SSHAuthorizedKeys: test.keys}}
+		if err := i.public.Create(i.ctx, installation); err != nil {
+			t.Fatal(err)
+		}
+		i.reconcile(installation)
+		failed := i.current(installation)
+		assertInstallation(t, failed, InstallationFailed, sshkeys.ReasonInvalid, sshkeys.ReasonInvalid, metav1.ConditionFalse)
+		if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); !strings.Contains(ready.Message, test.said) {
+			t.Fatalf("%s: %q", name, ready.Message)
+		}
+		if failed.Status.Disk != fleetv1.DiskUnchanged || failed.Status.Login != nil {
+			t.Fatalf("%s: status = %+v", name, failed.Status)
+		}
 	}
 }
 

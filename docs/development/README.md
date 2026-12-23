@@ -97,8 +97,10 @@ run on a physical server.
 admission resolves through a publication record and checks against the
 server's architecture and firmware mode. The manager can install a customer's
 [SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
-the Installation CRD does not take keys yet. The simulator uses the sealed bootstrap store. Federation and guest seed
-delivery are exercised only by isolated tests, not enabled in deployments.
+the customer portal does not offer keys yet. The CRD takes them only with
+`bootstrapConfigRef.name: ssh-authorized-keys`. The simulator uses the sealed
+bootstrap store. Federation and guest seed delivery are exercised only by
+isolated tests, not enabled in deployments.
 
 The opt-in [multi-plane acceptance harness](../operations/multiplane.md) composes
 the [local VM site](../operations/local-vm.md) with native Milo project APIs, the
@@ -158,8 +160,8 @@ Ready=True and Suspended=False evidence. Missing or stale evidence, a provider
 project, or a changed project lifetime fails closed. Machine creation checks
 create and named local class/profile use; Installation checks create, install on
 the named Machine and use of the named local image. Networks, initial installs,
-powered-on requests and bootstrap references are not admitted by this component.
-It creates no claims, allocations or operations, including on dry-run. The
+powered-on requests and references to a bootstrap Secret are not admitted by this
+component. It creates no claims, allocations or operations, including on dry-run. The
 registration identity would need project-scoped review creation and entitlement
 read access, verified root API-server routing, and webhook TLS trust before use.
 

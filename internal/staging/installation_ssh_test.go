@@ -163,13 +163,15 @@ func (i *installer) publishSSHImage(name string, change func(*fleetv1.ImageDefin
 	i.receiveImage(name)
 }
 
-// askWithKeys is ask for an Installation that sets SSH keys.
+// askWithKeys is ask for an Installation that sets SSH keys, with the fixed
+// name that goes with them.
 func (i *installer) askWithKeys(machine *fleetv1.Machine, image string, keys ...string) *fleetv1.Installation {
 	i.t.Helper()
 	i.n++
 	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "with-keys-" + uid(i.n)}, Spec: fleetv1.InstallationSpec{
 		MachineRef: fleetv1.MachineReference{Name: machine.Name}, ImageRef: fleetv1.LocalReference{Name: image},
-		ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}, SSHAuthorizedKeys: keys}}
+		ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"}, SSHAuthorizedKeys: keys,
+		BootstrapConfigRef: &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}}}
 	if err := i.public.Create(i.ctx, installation); err != nil {
 		i.t.Fatal(err)
 	}

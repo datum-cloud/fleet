@@ -575,8 +575,8 @@ allocation's HTTPS install writes to the installed OS's seed.
   handoff. **Put no secret in it**, such as a password, a token or a private key.
 - **What sets it.** Only the manager, from an Installation's
   [SSH public keys](machine-images.md#ssh-public-keys). It writes a cloud-config
-  with `ssh_authorized_keys` and nothing else. Customers cannot set keys yet: the
-  `Installation` CRD does not have the field.
+  with `ssh_authorized_keys` and nothing else. The customer portal does not offer
+  keys yet.
 
 The coordinator and the site each derive the same three values from the
 admitted operation, with `sealed.PublicUserData`, so no Secret and no

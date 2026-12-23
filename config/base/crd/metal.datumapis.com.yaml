@@ -873,6 +873,20 @@ spec:
                 (self.expectedPredecessor.type == 'None' && !has(self.expectedPredecessor.name)) ||
                 (self.expectedPredecessor.type == 'Installation' && has(self.expectedPredecessor.name) && size(self.expectedPredecessor.name) > 0)
               message: expectedPredecessor must be None without a name or Installation with a nonempty name
+            # An older manager could ignore the keys, but it refuses every
+            # bootstrapConfigRef before it creates a server job.
+            - rule: >-
+                !has(self.sshAuthorizedKeys) || size(self.sshAuthorizedKeys) == 0 ||
+                (has(self.bootstrapConfigRef) && has(self.bootstrapConfigRef.name) && self.bootstrapConfigRef.name == 'ssh-authorized-keys')
+              message: >-
+                To install SSH keys, also set spec.bootstrapConfigRef.name to ssh-authorized-keys.
+                With it, a version of Fleet that cannot install your keys refuses the request instead of ignoring them.
+            - rule: >-
+                !has(self.bootstrapConfigRef) || !has(self.bootstrapConfigRef.name) || self.bootstrapConfigRef.name != 'ssh-authorized-keys' ||
+                (has(self.sshAuthorizedKeys) && size(self.sshAuthorizedKeys) > 0)
+              message: >-
+                spec.bootstrapConfigRef.name is ssh-authorized-keys, but spec.sshAuthorizedKeys has no keys.
+                Add at least one SSH public key, or remove spec.bootstrapConfigRef.
             required: [machineRef, expectedPredecessor, imageRef]
             properties:
               creator:
@@ -890,7 +904,15 @@ spec:
                   type: {type: string, enum: [None, Installation]}
                   name: {type: string}
               imageRef: {type: object, required: [name], properties: {name: {type: string}}}
-              bootstrapConfigRef: {type: object, properties: {name: {type: string}}}
+              bootstrapConfigRef:
+                type: object
+                description: Set the name to ssh-authorized-keys when you set sshAuthorizedKeys, and leave this out otherwise. Fleet refuses any other name.
+                properties: {name: {type: string}}
+              sshAuthorizedKeys:
+                type: array
+                description: OpenSSH public keys that may log in to the installed OS as the image's login user. Anyone who can read this Installation can read them. They need bootstrapConfigRef.name to be ssh-authorized-keys.
+                maxItems: 5
+                items: {type: string, maxLength: 4096}
           status:
             type: object
             properties:
@@ -916,7 +938,7 @@ spec:
                 required: [user]
                 properties:
                   user: {type: string, minLength: 1, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]*$', description: The image's login user.}
-                  address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes.}
+                  address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: "The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes. Fleet removes the login before it releases the server, because another server may get the address next. When the provider takes the server back, the removal can come shortly after."}
               disk:
                 type: string
                 description: What this Installation did to the install disk. MayHaveChanged means that Fleet cannot rule out a change.

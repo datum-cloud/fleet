@@ -564,16 +564,27 @@ type InstallationSpec struct {
 	MachineRef          MachineReference        `json:"machineRef"`
 	ExpectedPredecessor InstallationPredecessor `json:"expectedPredecessor"`
 	ImageRef            LocalReference          `json:"imageRef"`
-	BootstrapConfigRef  *LocalReference         `json:"bootstrapConfigRef,omitempty"`
+	// BootstrapConfigRef takes only SSHKeysBootstrapName from a customer, and
+	// only together with SSHAuthorizedKeys. Fleet refuses any other name.
+	BootstrapConfigRef *LocalReference `json:"bootstrapConfigRef,omitempty"`
 	// SSHAuthorizedKeys are at most five OpenSSH public keys that may log in
 	// to the installed OS as the image's login user. They are public: anyone
 	// who can read the Installation can read them.
 	//
-	// The CRD does not have this field yet, on purpose, so no customer can
-	// set it. A manager that does not know the field would ignore it, erase
-	// the disk and install an OS nobody can log in to. The CRD gets the field
-	// last, once every manager reads it.
+	// They need BootstrapConfigRef to be SSHKeysBootstrapName.
 	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys,omitempty"`
+}
+
+// SSHKeysBootstrapName is the name in BootstrapConfigRef that an Installation
+// with SSHAuthorizedKeys must have. It names no Secret. An older manager could
+// ignore the keys, but it refuses every BootstrapConfigRef before it creates a
+// server job, so the name keeps it from running the Installation.
+const SSHKeysBootstrapName = "ssh-authorized-keys"
+
+// NamesBootstrapSecret says whether BootstrapConfigRef names a Secret, and is
+// not the fixed name that goes with SSH keys.
+func (s *InstallationSpec) NamesBootstrapSecret() bool {
+	return s.BootstrapConfigRef != nil && s.BootstrapConfigRef.Name != SSHKeysBootstrapName
 }
 
 // What an Installation did to the server's install disk, as status.disk says.
@@ -593,7 +604,9 @@ type InstallationLogin struct {
 	User string `json:"user"`
 	// Address is the public IP address the OS reported its first boot from.
 	// It is empty when Fleet cannot confirm one, and it is not updated when
-	// the server's address changes.
+	// the server's address changes. Fleet removes the login before it releases
+	// the server, because another server may get the address next. When the
+	// provider takes the server back, the removal can come shortly after.
 	Address string `json:"address,omitempty"`
 }
 

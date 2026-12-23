@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"os"
@@ -9,7 +10,8 @@ import (
 	"testing"
 
 	extensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/util/yaml"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
@@ -18,32 +20,26 @@ func loadCRDs(t *testing.T) map[string]*extensionsv1.CustomResourceDefinition {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 	crds := map[string]*extensionsv1.CustomResourceDefinition{}
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	for {
-		var crd extensionsv1.CustomResourceDefinition
-		if err := decoder.Decode(&crd); err == io.EOF {
+		document, err := reader.Read()
+		if err == io.EOF {
 			break
 		} else if err != nil {
 			t.Fatal(err)
 		}
+		// Strict, because a server-side apply refuses a field that no CRD has.
+		// An unquoted comma in a one-line description makes one.
+		var crd extensionsv1.CustomResourceDefinition
+		if err := yaml.UnmarshalStrict(document, &crd); err != nil {
+			t.Fatal(err)
+		}
 		if crd.Name != "" {
-			copy := crd
-			crds[crd.Name] = &copy
+			crds[crd.Name] = &crd
 		}
 	}
 	return crds
-}
-
-// The Installation type has sshAuthorizedKeys and the CRD must not, until every
-// manager reads it: an older one would ignore the keys, erase the disk and
-// install an OS nobody can log in to. The change that adds the field to the CRD
-// removes this test.
-func TestTheInstallationCRDDoesNotTakeSSHKeysYet(t *testing.T) {
-	spec := loadCRDs(t)["installations.metal.datumapis.com"].Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	if _, ok := spec.Properties["sshAuthorizedKeys"]; ok {
-		t.Fatal("the CRD takes sshAuthorizedKeys")
-	}
 }
 
 func TestAllocationCRDContract(t *testing.T) {

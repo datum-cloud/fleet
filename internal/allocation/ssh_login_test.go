@@ -73,7 +73,7 @@ func TestSSHKeysAreCheckedBeforeAnythingIsCreated(t *testing.T) {
 	} {
 		env.allocator.Sites = test.sites
 		installation := env.installation(1, "with-keys", "")
-		installation.Spec.SSHAuthorizedKeys = []string{test.key}
+		installation.Spec.BootstrapConfigRef, installation.Spec.SSHAuthorizedKeys = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}, []string{test.key}
 		_, err := env.allocator.Install(env.ctx, allocation, Installation{Installation: installation, Image: test.image})
 		refusal := (*catalog.Refusal)(nil)
 		if test.waits != nil {
@@ -93,8 +93,19 @@ func TestSSHKeysAreCheckedBeforeAnythingIsCreated(t *testing.T) {
 	}
 
 	env.allocator.Sites = ready
+	for name, spec := range map[string]fleetv1.InstallationSpec{
+		"keys alone":     {SSHAuthorizedKeys: []string{exampleKey}},
+		"the name alone": {BootstrapConfigRef: &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}},
+	} {
+		half := env.installation(1, "with-keys", "")
+		half.Spec.BootstrapConfigRef, half.Spec.SSHAuthorizedKeys = spec.BootstrapConfigRef, spec.SSHAuthorizedKeys
+		refusal := (*catalog.Refusal)(nil)
+		if _, err := env.allocator.Install(env.ctx, allocation, Installation{Installation: half, Image: takesKeys}); !errors.As(err, &refusal) || refusal.Reason != sshkeys.ReasonInvalid {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
 	installation := env.installation(1, "with-keys", "")
-	installation.Spec.SSHAuthorizedKeys = []string{exampleKey + " alice@example.com"}
+	installation.Spec.BootstrapConfigRef, installation.Spec.SSHAuthorizedKeys = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}, []string{exampleKey + " alice@example.com"}
 	request := Installation{Installation: installation, Image: takesKeys}
 	operation, err := env.allocator.Install(env.ctx, allocation, request)
 	if err != nil {

@@ -133,10 +133,10 @@ func customerChecks(request admission.Request) ([]authorization.ResourceAttribut
 		if json.Unmarshal(request.Object.Raw, &object) != nil || object.Namespace != request.Namespace || object.Spec.MachineRef.Name == "" || object.Spec.ImageRef.Name == "" {
 			return nil, invalid
 		}
-		if object.Spec.BootstrapConfigRef != nil {
+		if object.Spec.NamesBootstrapSecret() {
 			return nil, errors.New(custody.CustomerBootstrapUnsupported)
 		}
-		if _, err := sshkeys.UserData(object.Spec.SSHAuthorizedKeys); err != nil {
+		if _, err := sshkeys.ForInstallation(&object.Spec); err != nil {
 			return nil, err
 		}
 		checks = append(checks, attributes("install", "machines", request.Namespace, object.Spec.MachineRef.Name), attributes("use", "machineimages", request.Namespace, object.Spec.ImageRef.Name))
