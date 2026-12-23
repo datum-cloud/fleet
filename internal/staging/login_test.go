@@ -116,17 +116,26 @@ func (i *installer) wantLogin(installation *fleetv1.Installation, want *fleetv1.
 	if login := got.Status.Login; (login == nil) != (want == nil) || (login != nil && *login != *want) {
 		i.t.Fatalf("login = %+v, want %+v", login, want)
 	}
-	if ready := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready"); want != nil && (ready == nil || ready.Status != metav1.ConditionTrue || ready.Message != readyMessage(want)) {
+	if ready := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready"); ready == nil || ready.Status != metav1.ConditionTrue || ready.Message != readyMessage(want) {
 		i.t.Fatalf("Ready = %+v", ready)
 	}
 }
 
 func TestAnAddressThatIsNotPublicIsNotShown(t *testing.T) {
-	_, i, _, worker := sshStack(t)
+	s, i, _, worker := sshStack(t)
 	worker.from = "192.0.2.22"
 	i.publishSSHImage(imageName, nil)
 	_, pasted := sshKey(t)
-	i.wantLogin(i.run(i.askWithKeys(i.bound("private"), imageName, pasted)), &fleetv1.InstallationLogin{User: "debian"})
+	machine := i.bound("private")
+	ready := i.run(i.askWithKeys(machine, imageName, pasted))
+	i.wantLogin(ready, &fleetv1.InstallationLogin{User: "debian"})
+
+	// The message told the customer to ask for the address. That goes too.
+	i.markTaken(machine, allocation.ConditionReclaimed, fleetv1.AllocationReleasing)
+	if out := s.handlerFor(i.public, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); out.RetryError != nil {
+		t.Fatal(out.RetryError)
+	}
+	i.wantLogin(ready, nil)
 }
 
 func installationRequest(installation *fleetv1.Installation) manager.ProjectRequest {
@@ -204,6 +213,80 @@ func TestAResultWaitsForTheSitesAnswer(t *testing.T) {
 	i.wantLogin(installation, &fleetv1.InstallationLogin{User: "debian", Address: loginAddress})
 }
 
+// finishedAtASilentSite is an installation whose operation has succeeded and
+// whose site does not answer. at handles it at a time after the operation
+// finished, and restart does what a manager restart does to the
+// handler: it forgets what it kept in memory.
+func finishedAtASilentSite(t *testing.T) (s *stack, i *installer, installation *fleetv1.Installation, at func(time.Duration) manager.Outcome, restart func()) {
+	t.Helper()
+	s, i, device, _ := sshStack(t)
+	i.publishSSHImage(imageName, nil)
+	_, pasted := sshKey(t)
+	installation = i.askWithKeys(i.bound("silent"), imageName, pasted)
+	i.reconcile(installation)
+	if err := s.loop.Settle(s.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the operation succeeds", func() bool { return i.operations()[0].Status.Phase == ops.PhaseSucceeded })
+	finished := i.operations()[0].Status.FinishedAt.Time
+	s.allocator.Sites = &siteAnswers{Sites: s.allocator.Sites, unreported: true}
+	at = func(after time.Duration) manager.Outcome {
+		i.handler.Now = func() time.Time { return finished.Add(after) }
+		return i.handler.ReconcileEvent(i.ctx, installationRequest(installation))
+	}
+	restart = func() {
+		images := i.handler.Images
+		i.handler = InstallationHandler{Handler: s.handlerFor(i.public, i.project), Images: images}
+	}
+	return s, i, installation, at, restart
+}
+
+// wantWait fails unless the result still waits and asks to be handled again
+// when its time runs out.
+func (i *installer) wantWait(installation *fleetv1.Installation, out manager.Outcome, left time.Duration) {
+	i.t.Helper()
+	if out.RetryError == nil || out.WakeAfter != left {
+		i.t.Fatalf("outcome = %+v, want a retry and a wake after %s", out, left)
+	}
+	if got := i.current(installation).Status; got.Phase != InstallationInstalling || got.Login != nil {
+		i.t.Fatalf("status = %+v", got)
+	}
+}
+
+func TestAResultStopsWaitingForASilentSite(t *testing.T) {
+	s, i, installation, at, restart := finishedAtASilentSite(t)
+	i.wantWait(installation, at(0), siteAnswerWithin)
+	i.wantWait(installation, at(4*time.Minute), siteAnswerWithin-4*time.Minute)
+
+	// A restart does not start the time again.
+	restart()
+	i.wantWait(installation, at(6*time.Minute), siteAnswerWithin-6*time.Minute)
+	i.wantWait(installation, at(siteAnswerWithin-time.Second), time.Second)
+	if out := at(siteAnswerWithin); out != (manager.Outcome{}) {
+		t.Fatalf("outcome = %+v", out)
+	}
+	user := &fleetv1.InstallationLogin{User: "debian"}
+	i.wantLogin(installation, user)
+
+	// The site answers after all. The address could be another server's by now.
+	s.allocator.Sites = s.allocator.Sites.(*siteAnswers).Sites
+	at(siteAnswerWithin + siteAskInterval)
+	i.wantLogin(installation, user)
+}
+
+// TestAManagerStartedLateStillAsksTheSite starts the manager after the
+// result's time ran out. It knows no site until its first pass over the
+// servers.
+func TestAManagerStartedLateStillAsksTheSite(t *testing.T) {
+	s, i, installation, at, restart := finishedAtASilentSite(t)
+	restart()
+	i.wantWait(installation, at(time.Hour), siteAnswerGrace)
+	i.wantWait(installation, at(time.Hour+siteAnswerGrace-time.Second), time.Second)
+	s.allocator.Sites = s.allocator.Sites.(*siteAnswers).Sites
+	at(time.Hour + siteAnswerGrace)
+	i.wantLogin(installation, &fleetv1.InstallationLogin{User: "debian", Address: loginAddress})
+}
+
 // TestAReleaseDuringTheResultLeavesNoLogin starts the release after the
 // handler found that the Machine holds its server and before it writes the
 // login, so the release finds none to remove.
@@ -236,6 +319,19 @@ func TestAReleaseDuringTheResultLeavesNoLogin(t *testing.T) {
 	i.wantLogin(installation, nil)
 }
 
+var errWriteRefused = errors.New("the status write is refused")
+
+// refusingInstallations is the project with every Installation status write
+// refused.
+func refusingInstallations(public client.Client) client.Client {
+	return interceptor.NewClient(public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+		if _, ok := object.(*fleetv1.Installation); ok {
+			return errWriteRefused
+		}
+		return c.SubResource(name).Update(ctx, object, opts...)
+	}})
+}
+
 // TestAReleaseRemovesTheLoginFirst deletes the Machine. While the login
 // cannot be removed, the allocation keeps the server.
 func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
@@ -256,13 +352,6 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refused := errors.New("the status write is refused")
-	failing := interceptor.NewClient(i.public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
-		if _, ok := object.(*fleetv1.Installation); ok {
-			return refused
-		}
-		return c.SubResource(name).Update(ctx, object, opts...)
-	}})
 	phase := func() string {
 		held, err := i.allocator.Get(i.ctx, machineIdentity(i.project, machine))
 		if err != nil || held == nil {
@@ -270,7 +359,7 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 		}
 		return held.Status.Phase
 	}
-	if out := s.handlerFor(failing, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, refused) {
+	if out := s.handlerFor(refusingInstallations(i.public), i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, errWriteRefused) {
 		t.Fatalf("release = %v", out.RetryError)
 	}
 	if got := phase(); got != fleetv1.AllocationActive {
@@ -288,17 +377,46 @@ func TestAReleaseRemovesTheLoginFirst(t *testing.T) {
 	}
 }
 
+// TestTheInstallationRemovesALoginItsMachineLeft handles only the Installation,
+// as after an upgrade from a manager whose Machine handler removed none.
+func TestTheInstallationRemovesALoginItsMachineLeft(t *testing.T) {
+	_, i, _, _ := sshStack(t)
+	machine, ready := i.loggedIn("left")
+	i.markTaken(machine, allocation.ConditionReclaimed, fleetv1.AllocationReleasing)
+	i.reconcile(ready)
+	i.wantLogin(ready, nil)
+}
+
 func TestTheLoginGoesWhenTheServerIsTakenBack(t *testing.T) {
 	for _, test := range []struct{ condition, phase string }{
 		{allocation.ConditionReclaimed, fleetv1.AllocationReleasing},
 		{allocation.ConditionRecovered, fleetv1.AllocationActive},
 	} {
 		t.Run(test.condition, func(t *testing.T) {
-			_, i, _, _ := sshStack(t)
+			s, i, _, _ := sshStack(t)
 			machine, ready := i.loggedIn("taken-back")
 			i.markTaken(machine, test.condition, test.phase)
-			i.reconcile(ready)
+			bound := func() string {
+				return apiMeta.FindStatusCondition(i.getIn(i.public, machine).Status.Conditions, "Bound").Reason
+			}
+
+			// Only the Machine is handled. While the login cannot be removed,
+			// the Machine does not say that its server was taken back.
+			before := bound()
+			if out := s.handlerFor(refusingInstallations(i.public), i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); !errors.Is(out.RetryError, errWriteRefused) {
+				t.Fatalf("take-back = %v", out.RetryError)
+			}
+			i.wantLogin(ready, ready.Status.Login)
+			if got := bound(); got != before {
+				t.Fatalf("Bound = %s with the login still shown", got)
+			}
+			if out := s.handlerFor(i.public, i.project).ReconcileEvent(i.ctx, projectRequest(i.project, machine)); out.RetryError != nil {
+				t.Fatal(out.RetryError)
+			}
 			i.wantLogin(ready, nil)
+			if got := bound(); got == before {
+				t.Fatalf("Bound = %s after the server was taken back", got)
+			}
 			i.reconcile(ready)
 			i.wantLogin(ready, nil)
 		})

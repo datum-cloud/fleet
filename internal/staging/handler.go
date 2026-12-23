@@ -77,6 +77,10 @@ type Handler struct {
 	// siteAsks is, by Installation UID, when its site was last asked whether
 	// SSH from the internet is tested. Without it every pass asks.
 	siteAsks *sync.Map
+	// siteWaits is, by Installation UID, when its site was first asked for a
+	// finished operation whose result waits for the answer. Without it only
+	// the operation's own time counts.
+	siteWaits *sync.Map
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -602,7 +606,8 @@ const (
 
 // reclaimed reports a Machine whose allocation the provider reclaimed, or
 // staff recovered: it is no longer bound and holds no hardware. The Machine
-// itself is left in place for its owner to delete.
+// itself is left in place for its owner to delete. Its login goes first, so a
+// Machine that already says this shows none and is not checked again.
 func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) manager.Outcome {
 	reason, message := allocation.ReasonReclaimedByProvider, reclaimedMessage
 	if record.Status.Phase != fleetv1.AllocationReleased {
@@ -624,6 +629,9 @@ func (h Handler) reclaimed(ctx context.Context, claim *fleetv1.Machine, record *
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
 		return manager.Outcome{}
+	}
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: err}
 	}
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
@@ -864,7 +872,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits, handler.siteAsks = &sync.Map{}, &sync.Map{}
+		handler.waits, handler.siteAsks, handler.siteWaits = &sync.Map{}, &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}

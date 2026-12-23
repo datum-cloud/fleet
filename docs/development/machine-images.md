@@ -155,9 +155,21 @@ After that Fleet only removes from the login, and changes nothing else.
   Otherwise the login has the user alone, and the `Ready` message says to ask the
   provider for the address. An address is not public if it is in a private,
   shared, link-local, documentation or other special-purpose range, of IPv4 or
-  IPv6. If the site cannot be read, or has not reported since the manager
-  started, the Installation stays `Installing` until it answers. An address left
-  out of the result would never be added.
+  IPv6.
+- **A site that does not answer.** The Installation stays `Installing` for up to
+  ten minutes after the install finished, and Fleet keeps asking. Then it
+  becomes `Ready` with the user alone. The answer is missing when Fleet cannot
+  read it, when the site has not yet reported on this server, or when Fleet
+  cannot tell which site serves it. A site that only stopped has left its last
+  answer with Fleet, unless the manager asks the site directly. A site reports
+  within seconds, so the ten minutes are for a read that keeps failing. A longer
+  outage costs only the address. The time runs from the operation's
+  `status.finishedAt`, so a manager restart does not start it again. A manager
+  that starts late still asks for one minute, because it finds out which site
+  serves a server only in its first pass. The manager handles the Installation
+  again when the time runs out, without another event. An answer that comes
+  later adds no address: Fleet cannot tell that login from one whose address it
+  removed.
 - **`disk`** is what this Installation did to the install disk: `Unchanged`,
   `MayHaveChanged` or `Installed`. Every final result has it, with or without
   keys. It comes from the same decision as the sentence about the disks in the
@@ -169,8 +181,10 @@ address, so the login must not outlive the Machine's hold on the server:
 - **Release.** Fleet removes the login from every Installation of the Machine
   before it starts to release the server. If a write fails, the release waits and
   is tried again.
-- **A server taken back by the provider.** Fleet removes the login when it next
-  handles the Installation. Nothing makes the server's next use wait for that.
+- **A server taken back by the provider.** Fleet removes the login when it handles
+  the Machine for the take-back, before the Machine says that its server is gone.
+  If a write fails, that is tried again. Unlike a release, the server's own
+  release does not wait for it.
 - **A site that is no longer `Tested`.** Fleet removes the address and keeps the
   user. The change of the setting does not itself wake the manager. It happens at
   the next change to a server record, such as a new BMC reading, that comes five

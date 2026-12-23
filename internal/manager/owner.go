@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // LifecycleOwner serializes coordinator and projector work for one exact
@@ -11,6 +12,8 @@ import (
 type LifecycleOwner struct {
 	coordinator Handler
 	projector   Handler
+	// wake serves Outcome.WakeAfter. Nil serves none.
+	wake func(ProjectRequest, time.Duration)
 
 	mu    sync.Mutex
 	locks map[ProjectRequest]*requestLock
@@ -36,6 +39,9 @@ func (o *LifecycleOwner) ReconcileEvent(ctx context.Context, request ProjectRequ
 	defer o.release(request, lock)
 
 	coordinator := o.coordinator.ReconcileEvent(ctx, request)
+	if coordinator.WakeAfter > 0 && o.wake != nil {
+		o.wake(request, coordinator.WakeAfter)
+	}
 	if coordinator.RetryError != nil {
 		return coordinator
 	}
