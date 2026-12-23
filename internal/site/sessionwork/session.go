@@ -396,8 +396,9 @@ func (s Session) Run(ctx context.Context, work *site.Work) (any, error) {
 		published = true
 	}
 	served := run.endAfterReply(view)
-	// lastServe keeps why the relay last refused or dropped the route. It
-	// goes to the site's log with the failure, not to the status.
+	// lastServe keeps why the relay last refused or dropped the route. A later
+	// error does not replace a refusal from the relay itself. The reason goes
+	// to the site's log with the failure, not to the status.
 	var lastServe error
 	for {
 		connected := false
@@ -405,7 +406,10 @@ func (s Session) Run(ctx context.Context, work *site.Work) (any, error) {
 			Certificate: certificate, ClientKey: key, Ready: ready, Now: s.Now,
 			Connected: func() { connected = true },
 		}); err != nil && serving.Err() == nil {
-			lastServe = err
+			var refused *relay.RefusedError
+			if errors.As(err, &refused) || !errors.As(lastServe, &refused) {
+				lastServe = err
+			}
 		}
 		// The customer's connector consumed the route and left: the
 		// session is over. A route the relay dropped, or one a connection
