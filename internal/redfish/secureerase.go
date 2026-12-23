@@ -260,7 +260,8 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // a TaskState is read as a task. A monitor that answers 200 or 204 with no
 // TaskState is read through its task, when its path names one under the
 // TaskService; otherwise it wraps ErrTaskUnreadable, so a reply that does not
-// report the task completed never counts as an erase.
+// report the task completed never counts as an erase. A failed read of that
+// task returns its error, which the caller reads again until its wait ends.
 func (c *Client) EraseTaskState(ctx context.Context, task EraseTask) (TaskOutcome, error) {
 	p, err := cleanPath(task.URI)
 	if err != nil || p != task.URI || !strings.HasPrefix(p, "/redfish/v1/") {
@@ -316,8 +317,14 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 		TaskState  string
 		TaskStatus string
 	}
-	if err := getJSON(api, task, &state); err != nil {
-		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState, and its task %s cannot be read: %w", ErrTaskUnreadable, resp.StatusCode, task, err)
+	// A body that is not a task fails the erase. Any other failed read,
+	// such as a 404 or a dropped connection, is read again until the wait
+	// ends, as a direct task read is.
+	if err := getDocument(api, task, &state, "member", "", true); err != nil {
+		if errors.Is(err, ErrMalformed) {
+			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState, and its task %s is not a task: %w", ErrTaskUnreadable, resp.StatusCode, task, err)
+		}
+		return TaskOutcome{}, err
 	}
 	return taskOutcome(state.TaskState, state.TaskStatus)
 }

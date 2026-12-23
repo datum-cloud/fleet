@@ -275,6 +275,25 @@ func TestAReleaseWipeFollowsTheBMCsTaskMonitor(t *testing.T) {
 	}
 }
 
+// A failed read of the task a finished monitor names is read again, so one
+// dropped answer does not fail the erase.
+func TestAReleaseWipeReadsAMonitorsTaskAgain(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	raid.answer = func(n int, _ string) (int, http.Header, string) {
+		return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("/redfish/v1/TaskService/Tasks/m%d/Monitor", n)}}, ""
+	}
+	raid.task = func(path string, read int) (int, string) {
+		if strings.HasSuffix(path, "/Monitor") {
+			return http.StatusNoContent, ""
+		}
+		if read == 0 {
+			return http.StatusServiceUnavailable, `{"error":{}}`
+		}
+		return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+	}
+	r.requireProven(t, r.finish(t))
+}
+
 // Each way the BMC erase cannot be shown done stops the wipe before the
 // installer boots, sends no further erase, and proves nothing.
 func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {

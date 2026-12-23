@@ -335,7 +335,7 @@ func TestEraseTaskStateRules(t *testing.T) {
 		"monitor done, task has no state": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, ErrTaskUnreadable, reply(http.StatusOK, nil, `{"TaskStatus":"OK"}`)},
 		"monitor done, task still runs":   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, nil, reply(http.StatusOK, nil, `{"TaskState":"Running"}`)},
 		"monitor done, task failed":       {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, ""), false, ErrTaskFailed, reply(http.StatusOK, nil, `{"TaskState":"Exception","TaskStatus":"Critical"}`)},
-		"monitor done, task gone":         {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, ErrTaskUnreadable, reply(http.StatusNotFound, nil, `{"error":{}}`)},
+		"monitor done, task gone":         {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, Status{Code: http.StatusNotFound}, reply(http.StatusNotFound, nil, `{"error":{}}`)},
 		"monitor done, garbled body":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `<html>error</html>`), false, ErrTaskUnreadable, reply(http.StatusOK, nil, `{}`)},
 		"other monitor done, no task":     {EraseTask{URI: other, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, ErrTaskUnreadable, nil},
 		"monitor answering a task":        {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil, nil},
