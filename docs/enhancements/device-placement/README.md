@@ -3,499 +3,684 @@ status: provisional
 stage: alpha
 ---
 
-# Track where a device is and where it is going
+# Device placement
 
-[Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md) ·
-[Planned capacity](../planned-capacity/README.md)
+[Documentation overview](../../README.md) · [Functionality guide](../../functionality/README.md)
 
 - [Summary](#summary)
 - [Motivation](#motivation)
 - [Proposal](#proposal)
+  - [Planning and confirming a move](#planning-and-confirming-a-move)
+  - [Hardware on order](#hardware-on-order)
+  - [Resource relationships](#resource-relationships)
 - [Design details](#design-details)
-  - [The device is the hardware](#the-device-is-the-hardware)
-  - [A binding places a device](#a-binding-places-a-device)
-  - [Which binding is active](#which-binding-is-active)
-  - [Who writes what](#who-writes-what)
-  - [Capacity follows the device](#capacity-follows-the-device)
-  - [Moving a device](#moving-a-device)
-  - [Hardware that has not arrived](#hardware-that-has-not-arrived)
-  - [Inventory sources](#inventory-sources)
-  - [Safety rules](#safety-rules)
-  - [Changes to existing behavior](#changes-to-existing-behavior)
+  - [API design](#api-design)
+    - [DeviceBinding](#devicebinding)
+    - [Device](#device)
+    - [MachineCapacity](#machinecapacity)
+    - [Status contract](#status-contract)
+  - [Placement controller](#placement-controller)
+  - [Authorization](#authorization)
+  - [Capacity and allocation integration](#capacity-and-allocation-integration)
+  - [Planned hardware](#planned-hardware)
+  - [Inventory source integration](#inventory-source-integration)
+  - [Replacing device claims](#replacing-device-claims)
+  - [Implementation decisions](#implementation-decisions)
   - [Acceptance tests](#acceptance-tests)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
-- [Out of scope](#out-of-scope)
-- [Decisions](#decisions)
-- [Open questions](#open-questions)
 - [Implementation history](#implementation-history)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
+- [Infrastructure needed](#infrastructure-needed)
 
 ## Summary
 
-Today a device is tied to one rack slot for its whole life. The slot record,
-the device claim, holds a placement that cannot change, and a device names its
-claim permanently. Moving a server to another rack means recording a new
-device, which loses the server's identity, commissioning, custody history and
-reservation.
+A `Device` records one piece of hardware for its whole life, from the day it is
+ordered until it is retired. A new `DeviceBinding` places a Device at a
+facility, a rack, or a rack position. A binding without a confirmation is a
+plan. A binding confirmed by a person, with evidence, records that the Device
+was seen there. One controller marks the latest confirmed binding of each
+Device active. A Device therefore has at most one current location, any number
+of planned ones, and a history of past ones.
 
-This enhancement separates the hardware from where it sits. A device is the
-hardware, from the day it is ordered until it is retired. A new record, the
-device binding, places a device at a facility, a rack or a rack position. A
-binding with no confirmation is a plan. A binding confirmed by a person, with
-evidence, says the device was seen there. A controller marks the latest
-confirmed binding of each device active, so a device has one current location
-and any number of planned ones.
-
-Machine capacity is named after its device, so a reservation stays with the
-server when it moves. Hardware that has not arrived is a planned device with
-no identity yet, which replaces the slot-anchored design of
-[planned capacity](../planned-capacity/README.md).
+`MachineCapacity` is named after its Device, so a reservation stays with the
+server when it moves within its location. Hardware on order is a Device in a
+new `Planned` lifecycle, whose identity is set once when it arrives. This
+replaces `DeviceClaim`, the Device's claim reference and its reported
+placement, and the slot-anchored design of
+[planned capacity](../planned-capacity/README.md). Nothing in this enhancement
+is implemented.
 
 ## Motivation
 
-Servers move. A rack is rebuilt, a row is reassigned to GPUs, or a server is
-moved to a site that needs it more. Staff plan each move before it happens and
-want the plan visible next to the rack it affects. Throughout, the server is
-the same hardware with the same history, and Fleet should keep treating it
-that way.
+Servers move. A rack is rebuilt, a row is reassigned to GPUs, or a server goes
+to a site that needs it more. Staff plan each move before it happens and want
+the plan visible beside the rack it affects. Throughout, the server is the
+same hardware with the same history.
 
-The current model cannot say any of this. A claim's placement is immutable, a
-device's claim is immutable, and the reported placement on a device is a
-correction of the record, not a plan. Planned capacity made the claim the
-anchor of capacity, so a reservation belongs to a slot, not to the server in
-it.
+The current model cannot represent this. A `DeviceClaim`'s placement is
+immutable, and a Device's `claimRef` is immutable, so a Device is tied to one
+slot for its whole life. Moving a server means recording a new Device. That
+loses its identity, its commissioning, its custody history, the BMC credential
+bound to it, and its reservation. `Device.spec.reportedPlacement` corrects the
+record of where a Device is but cannot express a plan. Planned capacity named
+capacity after the claim, so a reservation belongs to a slot, not to the server
+in it.
 
 ### Goals
 
-- Keep one device record for a piece of hardware across every move.
-- Let staff plan a device's next location, see it in the rack view, and cancel
-  it, without changing the device.
-- Record where a device is as an observation, with evidence, and derive the
-  current location from it.
-- Guarantee that a device has at most one current location.
-- Keep a reservation on the server through a move within its location.
-- Keep the planned capacity behavior: staff reserve a server before it
-  arrives, and the customer's machine waits for delivery.
+- Keep one Device for a piece of hardware across every move.
+- Let staff plan a Device's next location, see the plan in the rack view, and
+  cancel it, without changing the Device.
+- Record a Device's location as an observation with evidence, and derive the
+  current location from those observations.
+- Guarantee at most one current location per Device, and treat an uncertain
+  location as unknown.
+- Keep a reservation on its server through a move within the server's
+  location.
+- Keep the customer-facing behavior of planned capacity: staff reserve a
+  server before it arrives, and the customer's Machine waits for it.
 
 ### Non-goals
 
-- Detecting moves automatically. Network-link evidence is a later addition.
-- Scheduling or tracking the physical work of a move.
-- Moving a server that a customer machine holds.
-- Changing how a server is checked, offered or assigned once it is placed.
+This enhancement excludes automatic move detection, scheduling or tracking
+the physical work of a move, moving a server that a customer Machine holds,
+and billing for reserved or undelivered machines. It does not change how a
+placed server is commissioned, offered, or allocated.
 
 ## Proposal
 
-The staff rack view shows each rack's current devices and, beside them, the
-positions planned for devices that are moving in. A device's detail page shows
-where it is, where it is going, and where it has been.
-
-- **Plan a move.** Staff pick a device and its new placement. The rack view
-  shows the target positions as planned. Nothing changes on the device.
-- **Confirm a move.** After the server is moved, staff confirm the plan with an
-  observation time, a reason and a reference to the evidence, such as a ticket.
-  The new placement becomes the device's location and the old one ends.
-- **Record an unplanned location.** Staff record where a device was found, and
-  confirm it in the same step.
-- **Cancel a plan.** Staff delete the unconfirmed plan.
-
-For hardware on order, staff create a planned device with its expected model
-and a planned placement, and reserve its capacity for a project. When the
-server arrives, staff record its identity on the same device and confirm the
-placement.
-
-### What users can rely on
-
-- A device keeps its identity, history and reservation when it moves.
-- A device has at most one current location. While Fleet cannot tell which
-  location is current, the location is unknown and the server is not sold.
-- Planning, confirming or cancelling a move starts no work on any hardware.
-- A move confirmed while a customer machine holds the server never moves the
-  machine and stops the server from being sold again until the machine is
-  released.
-- A planned device with no identity is never treated as a real machine.
+Staff see each rack's current devices and, beside them, the positions planned
+for devices moving in. A Device's detail page shows where it is, where it is
+going, and where it has been. Planning, confirming, and cancelling are
+record changes: none of them powers, boots, or touches any hardware.
 
 ### User stories
 
-- As a site operator, I plan the move of six servers to a new GPU row, see the
-  target positions in the rack view, and confirm each one as it is moved.
-- As a site operator, I find a server in a rack other than the recorded one
-  and record where it is, with the ticket that says so.
-- As a capacity planner, I reserve eight servers on order for a customer's
-  project, and they reach the customer when they arrive and pass the normal
-  checks.
-- As a capacity planner, I move a reserved, unassigned server to another rack
-  in the same location, and its reservation stays with it.
+- A site operator plans the move of six servers to a new GPU row, sees the
+  target positions in the rack view, and confirms each server as it is moved.
+- A site operator finds a server in a rack other than the recorded one and
+  records where it is, citing the ticket that says so.
+- A capacity planner reserves eight servers on order for a customer's project.
+  The customer requests them, and each Machine binds once its server arrives
+  and passes the normal checks.
+- A capacity planner moves a reserved, unallocated server to another rack in
+  the same location, and its reservation stays with it.
+
+### Planning and confirming a move
+
+Staff plan a move by creating a binding for the Device at its new placement.
+The rack view shows the target positions as planned. The Device and its
+current binding are unchanged.
+
+After the server is moved, staff confirm the binding with an observation time,
+a reason, and a reference to the evidence, such as a ticket. The placement
+controller ends the Device's previous binding and makes the new one active.
+
+Staff record an unplanned location by creating a binding that is already
+confirmed. Staff cancel a plan by deleting its unconfirmed binding. A mistaken
+confirmation is corrected by confirming the right binding: the later
+confirmation wins, and history is never rewritten.
+
+A server that a customer Machine holds is not moved. If a move is confirmed
+anyway, the Machine keeps the server and is not changed, and the server cannot
+be sold again until that Machine releases it.
+
+### Hardware on order
+
+Staff record a server on order as a Device in the `Planned` lifecycle with its
+expected model, and plan a binding at the slot it will occupy. Staff register
+capacity for the Device and reserve it for a project. The project sees the
+machine type, and its Machines wait with reason `AwaitingDelivery`.
+
+When the server arrives, staff record its identity on the same Device, which
+becomes `Active`, and confirm its binding. The server is commissioned and
+enabled as today, and the waiting Machine binds it. The reservation is on the
+same capacity throughout.
+
+### Resource relationships
+
+Solid arrows are references in a spec. The dashed arrow from a binding to a
+facility shows that a rack-scoped binding is in its rack's facility. The dashed
+arrow from capacity to location is the placement check.
+
+![MachineCapacity names a Device; a Device has planned, active and ended bindings, each placing it in a rack or facility](diagrams/resources.svg)
+
+### Notes, constraints, and caveats
+
+The APIs are provisional. The placement scopes and their rules are those of
+`DeviceClaim` today, moved unchanged to the binding. Fleet cannot observe rack
+positions itself, so a confirmation is a person's attestation; later evidence
+sources are [out of scope](#implementation-decisions). Inventory and capacity
+are imported and registered again, with no compatibility path.
+
+### Risks and mitigations
+
+- **Two current locations:** [The placement controller](#placement-controller)
+  is the only writer of binding status and ends a binding before it activates
+  the next, so a Device never has two active bindings.
+- **A wrong or forged confirmation moves a server:** Confirming is a
+  [separate permission](#authorization), its time cannot be in the future, and
+  a confirmation under an allocation [never moves the Machine](#capacity-and-allocation-integration).
+- **A placeholder becomes the wrong machine:** A planned Device's identity is
+  [set once](#device), by staff, and an existing server is never merged into a
+  planned one.
+- **An unbuilt server is sold:** A planned Device's capacity is [never supply](#capacity-and-allocation-integration).
+- **A reader still uses the claim:** Every claim reader changes in the same
+  release, and [acceptance tests](#acceptance-tests) cover each.
+
+Inventory, capacity registration, and staff portal maintainers must review the
+placement controller, the confirmation permission, and the capacity changes
+before implementation.
 
 ## Design details
 
-### The device is the hardware
+### API design
 
-A device no longer names a claim and no longer records its own placement. It
-gains one lifecycle state.
+References are names in the same namespace. No spec holds an object UID.
+Only the placement controller writes `DeviceBinding` status, and only the
+existing capacity controllers write `MachineCapacity` status. Identifiers,
+names, and timestamps in the examples are synthetic.
 
-```yaml
-# Provisional shape. Only the changed fields are shown.
-kind: Device
-metadata:
-  name: d3h8w1nz6r
-spec:
-  deviceTypeRef: {name: gpu-chassis-a}
-  lifecycle: Planned       # Planned, Active, Decommissioning, Retired
-  identity: {}             # empty while Planned; set once
-```
+#### DeviceBinding
 
-- `Planned` is hardware that is expected and not yet identified. A planned
-  device has no identity, BMC endpoint or interfaces. It is the only state a
-  device can be created in without an identity, besides deliberately
-  unidentified equipment.
-- The identity of a planned device is set once, by staff, in the same write
-  that moves it to `Active`. After that it is immutable, as it is today.
-- `Active`, `Decommissioning` and `Retired` keep their meaning and rules.
-  `Planned` moves only to `Active`, or the device is deleted.
-- A device's location is not on the device. It is the device's active binding.
-
-### A binding places a device
+Planners and staff own the spec. The placement controller owns the status.
 
 ```yaml
-# Provisional shape.
+apiVersion: fleet.datumapis.com/v1alpha1
 kind: DeviceBinding
 metadata:
+  # A random ID, like every inventory record. A binding is never renamed; a
+  # different placement is a new binding.
   name: b7k2m9qx4t
+  namespace: default
+  labels:
+    # Required, and admission refuses a value other than spec.deviceRef.
+    # Readers list a Device's bindings by it.
+    fleet.datumapis.com/device: d3h8w1nz6r
 spec:
-  deviceRef: {name: d3h8w1nz6r}   # required, immutable
-  placement:                      # required, immutable
-    scope: RackUnits              # Facility, RackMembership, RackUnits, ZeroU
+  # Required and immutable. A binding places one Device and never another.
+  deviceRef: {name: d3h8w1nz6r}
+
+  # Required and immutable. These are today's placement scopes and rules:
+  # Facility takes facilityRef; RackMembership, RackUnits and ZeroU take
+  # rackRef; only RackUnits takes position and height, and it needs face.
+  # Admission checks a RackUnits height against the Device's model.
+  placement:
+    scope: RackUnits
     rackRef: {name: rack9}
     position: 20
     height: 2
     face: front
-  cableRefs: []                   # the cables of this installation
-  reason: Move to the GPU row     # optional, shown to staff
-  confirmation:                   # optional; set once, then immutable
+
+  # The cables of this installation. A move records its cables again.
+  cableRefs:
+    - {name: c4p9v2hq7m}
+
+  # Optional. Why the placement is planned, shown to staff.
+  reason: Move to the GPU row
+
+  # Optional; set once, then immutable. Without it the binding is a plan.
+  # With it, a person attests that the Device was seen at this placement.
+  # Admission refuses an observedAt in the future and requires the confirm
+  # permission. A mistaken confirmation is corrected by confirming the right
+  # binding, never by editing this one.
+  confirmation:
     observedAt: "2027-02-11T15:58:00Z"
     reason: Moved during the row rebuild
     reference: ticket-4411
+
 status:
-  phase: Active                   # Planned, Active, Ended
+  observedGeneration: 2
+  # Planned, Active or Ended. Absent means the controller has not assessed
+  # the binding, which readers treat as unknown.
+  phase: Active
   activeSince: "2027-02-11T16:05:00Z"
-  endedAt: null
   conditions:
-  - type: Conflict
-    status: "False"
-    reason: NoOverlap
+    - type: DeviceResolved
+      status: "True"
+      reason: DeviceFound
+    - type: Conflict
+      status: "False"
+      reason: NoOverlap
 ```
 
-- The placement uses today's placement scopes and rules unchanged, including
-  the check that a rack-unit placement's height matches the device's model.
-  A binding that knows only the rack uses rack membership scope.
-- A binding names one device and never another. A different placement is a
-  new binding.
-- A binding without a confirmation is a plan. A confirmation says a person
-  saw the device at this placement. It is set once and never cleared. A
-  mistaken confirmation is corrected by confirming the right binding.
-- Cables belong to an installation, so they move from the claim to the
-  binding.
-- Network equipment, power distribution and passive equipment are placed the
-  same way as servers.
+A binding that knows only the rack uses `RackMembership` scope. A binding at a
+storage room or loading dock uses `Facility` scope. Network, power, and passive
+equipment are placed the same way as servers.
 
-### Which binding is active
+An active binding cannot be deleted unless its Device is `Retired`, so a
+Device's current location cannot be erased. Planned and ended bindings can be
+deleted. Deleting a planned binding cancels the plan; deleting ended bindings
+discards history.
 
-One controller, the placement controller, is the only writer of binding
-status. It works from the bindings and devices alone, so a restart produces
-the same result.
+#### Device
 
-| Phase | Meaning |
-| --- | --- |
-| `Planned` | The binding has no confirmation. |
-| `Active` | The binding has the latest confirmation among its device's bindings. |
-| `Ended` | The binding is confirmed, and a later confirmation exists for its device. |
+The Device loses `claimRef` and `reportedPlacement`, gains the `Planned`
+lifecycle, and records no location.
 
-- When a newer confirmation arrives, the controller ends the old binding
-  before it activates the new one. Between the two writes the device has no
-  active binding and its location is unknown. A device therefore never has two
-  active bindings.
-- Two confirmations of one device with the same observation time are a
-  conflict. Neither is active until staff confirm one of them again.
-- Registration admission refuses a confirmation whose observation time is in
-  the future, so a wrong clock cannot pin a device in place.
-- A binding whose device does not exist is never active.
-- `Conflict` is true when the binding's rack units overlap those of another
-  active or planned binding. It is shown to staff and blocks nothing: two
-  plans for one position, or a record that disagrees with the rack, need a
-  person.
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Device
+metadata:
+  name: d3h8w1nz6r
+  namespace: default
+spec:
+  deviceTypeRef: {name: gpu-chassis-a}
 
-A device's history is its ended bindings, ordered by observation time.
+  # Planned is new. Planned moves only to Active, or the Device is deleted.
+  # Active, Decommissioning and Retired keep today's rules.
+  lifecycle: Planned
 
-### Who writes what
+  # Empty while Planned. Staff set it once, in the same write that moves the
+  # Device to Active, and it is immutable after that, as today. A planned
+  # Device records no BMC endpoint and no interfaces.
+  identity: {}
+```
+
+A planned Device is the only Device that can exist without an identity, apart
+from equipment deliberately recorded as unidentified. A planned Device does
+not need a binding: hardware can be ordered before its slot is chosen.
+
+#### MachineCapacity
+
+Staff own the spec through the registration rules. The capacity controllers
+own the status.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: MachineCapacity
+metadata:
+  # The Device's name. Because the name is the Device's, one Device backs at
+  # most one capacity, without a check that can race.
+  name: d3h8w1nz6r
+  namespace: default
+  labels:
+    fleet.datumapis.com/capacity-pool: gpu-reserved
+spec:
+  # Required and immutable. spec.deviceClaimRef is removed.
+  deviceRef: {name: d3h8w1nz6r}
+
+  # Required while the Device is Planned: what staff expect it to satisfy.
+  # Once the Device is identified, what it satisfies comes from evidence.
+  expectedMachineProfileRef: {name: gpu-large}
+
+  # Unchanged. The capacity is placed only when its Device's active binding
+  # is in a facility of this location.
+  locationRef: {name: loc-a}
+  reservedFor:
+    apiGroup: resourcemanager.miloapis.com
+    kind: Project
+    name: project-a
+  allocationPolicy: Disabled
+  reclaimPolicy: Retain
+  cleaningPolicyRef: {name: ""}
+
+status:
+  conditions:
+    - type: Delivered
+      status: "False"
+      reason: AwaitingDelivery
+    - type: Placed
+      status: "False"
+      reason: NoActiveBinding
+```
+
+#### Status contract
+
+Conditions use the [machine lifecycle status contract](../machine-lifecycle/README.md#status-contract).
+An absent phase or condition means unknown, and no reader infers a location or
+readiness from absence.
+
+- **DeviceBinding:** the phase is `Planned` with no confirmation, `Active`
+  with the latest confirmation of its Device, and `Ended` when a later
+  confirmation of its Device exists. A binding is active for readers only when
+  its phase is `Active` and `observedGeneration` equals its generation.
+- **DeviceBinding:** `DeviceResolved=False` with `DeviceNotFound` when its
+  Device does not exist. Such a binding is never active.
+- **DeviceBinding:** `Conflict=True` with `Overlaps` when its rack units
+  overlap those of another active or planned binding. The message names the
+  other binding. A conflict is shown to staff and blocks nothing.
+- **MachineCapacity:** `Delivered=False` with `AwaitingDelivery` while the
+  Device is `Planned`, and `Delivered=True` with `Identified` once it has an
+  identity.
+- **MachineCapacity:** `Placed=True` with `InLocation` when the Device's
+  active binding is in a facility of the capacity's location. Otherwise
+  `Placed=False` with `NoActiveBinding`, `OutsideLocation`, or
+  `MovedWhileAssigned`, or `Unknown` when the controller cannot read what it
+  needs.
+
+A Device's current location is its active binding. While no binding is
+active, its location is unknown, and nothing that needs a location proceeds.
+
+### Placement controller
+
+The placement controller watches bindings and Devices and writes only binding
+status. It computes each Device's phases from the bindings and the Device
+alone, so a restart produces the same result.
+
+![Planned bindings become active when confirmed, active bindings end when a later confirmation exists, and planned bindings can be deleted](diagrams/binding-phases.svg)
+
+For each Device, the confirmed binding with the latest `observedAt` should be
+active. When that changes, the controller writes the previous active binding
+`Ended` first, and only after that write succeeds writes the new one `Active`.
+Between the two writes the Device has no active binding. If the controller
+stops between them, it resumes from the same records and makes the second
+write. Every write is a compare-and-swap on the binding's resource version.
+
+Two confirmations of one Device with the same `observedAt` are a conflict.
+Neither is made active, the earlier active binding is ended, and the location
+is unknown until staff confirm one of them again. A binding whose Device is
+deleted is ended.
+
+Being the only writer is what makes "at most one active binding" hold.
+Admission prevents any other identity from writing binding status, and the
+controller runs with leader election.
+
+### Authorization
 
 | Surface | Writer |
 | --- | --- |
 | Device spec | The inventory source or staff |
-| Binding spec, without the confirmation | Planners, staff, or the inventory source for planned devices |
-| Binding confirmation | Staff with the confirm permission (see [Open questions](#open-questions)) |
-| Binding status | The placement controller |
-| Machine capacity spec | Staff, through the registration rules |
-| Machine capacity status | The existing capacity controllers |
+| DeviceBinding spec, without `confirmation` | Planners, staff, or the inventory source |
+| DeviceBinding `confirmation` | Staff holding the confirm permission |
+| DeviceBinding status | The placement controller |
+| MachineCapacity spec | Staff, through the registration rules |
+| MachineCapacity status | The existing capacity controllers |
 
-Confirming is a separate permission from planning. Registration admission
-checks it whenever a confirmation is set, so the people who plan moves and the
-people who attest to them can be different.
+Confirming is a separate permission from creating bindings. Registration
+admission checks it with a subject access review of the caller whenever a
+create or update sets `confirmation`, so planners and the people who attest to
+moves can hold different roles. The same admission requires the device label to match `deviceRef`,
+refuses a future `observedAt`, refuses changes to `deviceRef`, `placement`,
+and `confirmation` once set, refuses deleting an active binding of a Device
+that is not retired, and checks the model's rack height.
 
-### Capacity follows the device
+Setting a planned Device's identity is a Device update and needs the existing
+inventory editor role. Admission refuses it unless the Device is `Planned` and
+the same write moves it to `Active`.
 
-Machine capacity is named after its device again. The slot reference is
-removed, and the device reference is required and immutable. One device backs
-at most one capacity, by construction.
+### Capacity and allocation integration
 
-```yaml
-# Provisional shape. Only the changed fields are shown.
-kind: MachineCapacity
-metadata:
-  name: d3h8w1nz6r                  # the device's name
-spec:
-  deviceRef: {name: d3h8w1nz6r}     # required, immutable
-  expectedMachineProfileRef:
-    name: gpu-large                 # required while the device is Planned
-  locationRef: {name: loc-a}
-status:
-  conditions:
-  - type: Delivered
-    status: "True"
-    reason: Identified
-  - type: Placed
-    status: "True"
-    reason: InLocation
-```
+A capacity is supply, an allocation candidate, or eligible to leave
+`Disabled` only when `Delivered` and `Placed` are both true. A planned
+Device's capacity stays `Disabled`, as planned capacity does today.
 
-| Condition | Meaning |
-| --- | --- |
-| `Delivered` False, `AwaitingDelivery` | The device is planned and has no identity. |
-| `Delivered` True, `Identified` | The device has an identity. |
-| `Placed` False, `NoActiveBinding` | The device has no active binding, or its location is unknown. |
-| `Placed` False, `OutsideLocation` | The active binding's facility is not in the capacity's location. |
-| `Placed` False, `MovedWhileAssigned` | The active binding changed while a customer machine held the server. |
-| `Placed` True, `InLocation` | The active binding's facility is in the capacity's location. |
+`Placed` reads the Device's active binding, the binding's facility (a rack's
+facility for rack scopes), and that facility's location. A move within the
+location keeps `Placed=True`, so the capacity and its reservation carry on
+after staff enable it again.
 
-- A capacity is supply, a candidate, or eligible to be enabled only when both
-  conditions are true. A planned capacity stays disabled, as today.
-- `MovedWhileAssigned` lasts until that machine releases the server. The
-  machine is not moved, stopped or deleted. Staff decide what happens next.
-- A move to another location ends in `OutsideLocation`. Staff delete the
-  capacity, which is refused while a customer machine holds it, and register
-  it again in the new location with a fresh reservation decision.
-- The reservation, release policy, pool label and location are unchanged.
+`MovedWhileAssigned` is reported when an allocation holds the capacity and the
+Device's active binding became active after that allocation was committed. It
+is computed from the two records, so it survives a restart. The allocation and
+its Machine are not changed. When the allocation is released, `Placed` is
+assessed normally again. The allocator re-checks `Placed` before it commits an
+allocation, as it re-checks the server's other live state.
 
-### Moving a device
+A move to another location ends in `OutsideLocation`. Staff delete the
+capacity, which is refused while an allocation holds it, and register it again
+in the new location with a fresh reservation decision.
 
-1. Staff create a binding for the device at the new placement. It is planned,
-   and the rack view shows its positions as planned.
-2. Staff disable the server's capacity if it is on sale. A server a customer
-   machine holds is not moved.
-3. The server is moved.
-4. Staff confirm the binding. The placement controller ends the old binding
-   and activates the new one.
-5. Capacity reports `Placed` again from the new binding. Staff enable it.
-
-The device, its commissioning, custody history, credentials and reservation
-are unchanged throughout. Cables are recorded on the new binding.
-
-### Hardware that has not arrived
-
-This replaces the slot-anchored flow of [planned capacity](../planned-capacity/README.md).
-The customer-facing behavior is unchanged.
-
-1. Staff create a planned device with its expected model, and a planned
-   binding at the slot it will occupy.
-2. Staff register capacity for the device, with the expected machine profile,
-   and reserve it for a project. The project sees the machine type and can
-   request a machine, which waits with reason `AwaitingDelivery`.
-3. When the server arrives, staff record its identity on the device, which
-   becomes active, and confirm the binding.
-4. The server goes through the normal checks, staff enable the capacity, and
-   the waiting machine is assigned to it.
+### Planned hardware
 
 | Case | Outcome |
 | --- | --- |
-| Different model delivered | Staff correct the device's model before recording its identity, or leave it planned. A server whose hardware does not satisfy the machine type is not assigned to the waiting machine in any case. |
+| Different model delivered | Staff correct the Device's model before recording its identity, or leave it planned. A server that does not satisfy the machine type is not allocated to the waiting Machine. |
 | Installed somewhere else | Staff confirm a binding where it was installed. The planned binding stays planned until staff delete it. |
-| The hardware is already a device | When an existing server is used to fill a planned one, staff delete the planned device's capacity and the planned device, and reserve the existing device's capacity. A reservation never passes between devices without a person. |
-| Late delivery | Nothing changes automatically. |
-| Reservation cancelled before delivery | As in planned capacity: staff clear it, and the project's waiting machines report that access is not granted. |
+| The server is already a Device | When an existing server fills a planned one, staff delete the planned Device's capacity and the planned Device, and reserve the existing Device's capacity. A reservation never passes between Devices without a person. |
+| Late delivery | Nothing changes automatically. A reservation is never released because time passed. |
+| Reservation cleared before delivery | As in planned capacity: the project's waiting Machines report that access is not granted and are not deleted. |
 
-### Inventory sources
+### Inventory source integration
 
-An inventory source maps to the model directly. Where the NetBox provider is
-the source:
+An inventory source writes Devices and bindings with its own field manager.
+Where the NetBox provider is the source:
 
 - A device marked planned or staged with no reviewed serial becomes a planned
-  device and an unconfirmed binding. It gains its identity once a serial is
+  Device and an unconfirmed binding. It gains its identity once a serial is
   recorded.
-- A device marked active becomes an active device and a binding at its
-  recorded location.
-- A location change in the source becomes a new binding.
+- A device marked active becomes a Device and a binding at its recorded
+  location.
+- A location change becomes a new binding. The source never edits or deletes
+  a binding it did not create.
 
-Whether the source may confirm a binding is an [open question](#open-questions).
-Until it is decided, the source writes only unconfirmed bindings, and staff
-confirm them.
+Until the [confirmation decision](#implementation-decisions) is made, the
+source writes only unconfirmed bindings, and staff confirm them, including at
+first import.
 
-### Safety rules
+### Replacing device claims
 
-- A device has at most one active binding. Only the placement controller
-  writes binding status, and it ends the old binding before it activates the
-  new one.
-- Unknown location is not a location. A capacity whose device has no active
-  binding is not supply.
-- A planned device is never a real machine: it cannot back enabled capacity,
-  be assigned, be installed or be reported ready.
-- An identity is set once, and only on a planned device.
-- Planning, confirming or deleting a binding starts no operation on any
-  hardware and takes no custody.
-- A move never changes the machine that holds a server.
-- A reservation exists in one place, on the device's capacity.
-- An active binding cannot be deleted. A device with an active binding cannot
-  be deleted.
+- `DeviceClaim` is removed.
+- `Device.spec.claimRef` and `Device.spec.reportedPlacement` are removed.
+- `MachineCapacity.spec.deviceClaimRef` is removed, and capacity is named
+  after its Device.
+- Readers of a Device's claim or reported placement read its active binding:
+  rack elevations and the staff inventory views, capacity registration, boot
+  delivery, server status, boot addressing, and network attachment.
+- Inventory is removed and imported again, and capacity is removed and
+  registered again. There is no compatibility path, and no record written
+  under the claim model is read after the upgrade.
 
-### Changes to existing behavior
+### Implementation decisions
 
-- The device claim kind is removed.
-- A device loses its claim reference and its reported placement.
-- Machine capacity is named after its device, and the slot reference is
-  removed.
-- Inventory is removed and imported again under the new model, and capacity is
-  removed and registered again. There is no compatibility path.
-- Every reader of a device's claim or reported placement reads the device's
-  active binding instead: the rack views, registration, delivery, server
-  status, boot addressing and network attachment.
+Before this enhancement becomes implementable, record these decisions in the
+repository:
+
+- **Confirmation evidence:** Decide whether a staff confirmation alone makes a
+  binding active, or whether an active binding later needs independent
+  evidence, such as switch neighbor data for the server's ports. Independent
+  evidence would be reported as a condition on the binding.
+- **Inventory source confirmation:** Decide whether an inventory source may
+  confirm bindings. If it may, an import can move a Device. If it may not,
+  staff confirm every location the source reports.
+- **History retention:** Decide whether ended bindings are kept for the
+  Device's life or pruned after a period.
+- **Kind name:** `DeviceBinding` is used here. `DevicePlacement` says more
+  directly what it is. `DeviceInstallation` is taken by the operating system
+  install operation.
 
 ### Acceptance tests
 
-- A binding with no confirmation is planned. Confirming it makes it active and
-  ends the device's previous active binding.
-- The device never has two active bindings, including across a controller
-  restart between the two writes.
-- Two confirmations with the same observation time leave the device with no
-  active binding and report a conflict.
-- A confirmation with a future observation time is refused.
-- A confirmation cannot be changed or cleared, and an active binding cannot be
-  deleted.
-- A planned device cannot record a BMC endpoint, and its identity can be set
-  once, with the move to active, and never changed.
-- A capacity is named after its device, and a second capacity for the same
-  device is refused.
-- A capacity is not supply while its device is planned, has no active binding,
-  or is placed outside its location.
-- A move confirmed while a machine holds the server reports
-  `MovedWhileAssigned` and leaves the machine bound and unchanged, until the
-  server is released.
-- After a move within its location, a capacity keeps its reservation and is
-  available again once enabled.
-- A machine requested against a planned device waits with `AwaitingDelivery`,
-  and is assigned after the device is identified, confirmed, checked and
-  enabled.
-- Overlapping planned or active bindings report a conflict.
-- Confirming needs the confirm permission. Planning alone does not grant it.
+Run the [acceptance inventory](acceptance-tests.md) against a real API server
+with the registration webhook and the placement and capacity controllers. It
+covers concurrent confirmations, controller restarts between writes, the
+confirmation permission, planned hardware through to allocation, and moves
+under an allocation. These tests are required and have not been implemented.
 
 ## Production readiness review questionnaire
 
-### How do operators enable or disable the feature?
+These controls and tests are proposed, not implemented. Reviewers must approve
+this questionnaire before the enhancement becomes implementable.
 
-It replaces the claim model. Inventory and capacity are removed before the
-upgrade, and inventory is imported and capacity registered again after it.
+### Feature enablement and rollback
 
-### Does enabling the feature change any default behavior?
+#### How do operators enable or disable the feature in a live cluster?
 
-Capacity is named after devices. A device can change location without being
-recorded again. Planned capacity is recorded as a planned device.
+The binding kind, the Device and capacity schema changes, the placement
+controller, and the admission rules ship together and replace the claim model.
+Operators remove inventory and capacity, upgrade, import inventory again, and
+register capacity again. There is no switch that runs both models.
 
-### What must operators monitor?
+#### Does enabling the feature change any default behavior?
 
-Devices with no active binding, bindings in conflict, capacity reporting
-`MovedWhileAssigned` or `OutsideLocation`, planned bindings that stay
-unconfirmed, and planned devices past their expected delivery.
+Capacity is named after Devices. A Device can change location without being
+recorded again. Planned capacity is recorded as a planned Device. Every server
+is unsold until its capacity is registered again and enabled.
 
-### What does the feature depend on?
+#### Can operators disable the feature after enabling it?
 
-Physical inventory, capacity registration, provider offerings, and the
-inventory source writing planned devices without identity.
+Not without removing inventory and capacity again and installing the previous
+release. No server is touched either way.
 
-### Does the feature add API types or calls?
+#### What happens if operators reenable the feature after rollback?
 
-One kind, the device binding. It removes the device claim. Devices gain a
-lifecycle state and lose two fields. Machine capacity gains one condition and
-loses its slot reference.
+The same as a first enablement. Records from the claim model are not read.
 
-## Out of scope
+#### Are there tests for feature enablement and disablement?
 
-- Automatic move detection from switch neighbor data or BMC network location.
-  A later enhancement can add it as a condition on the binding.
-- Moving a server a customer machine holds.
-- Scheduling, ticketing or tracking the physical work of a move.
-- Billing for reserved or undelivered machines.
+Not yet. Test an import into an empty project, registration of every imported
+server, and a full allocation on the result.
 
-## Decisions
+### Rollout, upgrade and rollback planning
 
-1. **The device is the hardware for its whole life.** A move is never a new
-   device.
-2. **A binding is both the plan and the observation.** A confirmation turns a
-   plan into an observed placement. One kind replaces the claim and the
-   reported placement.
-3. **The current location is derived, not written.** It is binding status,
-   written by one controller from confirmations, because a location is an
-   observation. No field on the device points at it.
-4. **The latest confirmation wins.** A correction is a new confirmation, so
-   history is never rewritten.
-5. **Capacity follows the device.** A reservation stays with the server
-   through a move within its location. A move to another location needs a new
-   capacity and a fresh reservation decision.
-6. **Planned hardware is a planned device.** Its identity is set once on
-   arrival, so no placeholder can become the wrong machine.
-7. **A move never touches a customer machine.** It stops the server from being
-   sold again, and a person decides.
+#### How can a rollout or rollback fail? Can it impact running workloads?
 
-## Open questions
+A capacity cannot be removed while an allocation holds it, so the upgrade waits
+for every allocation to be released or adopted again. A missed reader of the
+claim fails to place a server, which keeps it unsold rather than selling it
+wrongly. No step powers, boots, or wipes a server.
 
-1. **Is a staff confirmation enough to make a binding active?** The design
-   assumes it is. A stricter rule would wait for independent evidence, such as
-   network links, once Fleet gathers it.
-2. **May an inventory source confirm bindings?** If it may, an import can move
-   a device. If it may not, staff confirm every location the source reports,
-   including at first import.
-3. **What should the kind be called?** Device binding is used here. Device
-   placement says what it is more directly. Device installation is taken by
-   the operating system install operation.
+#### What specific metrics should inform a rollback?
+
+Devices with an imported binding but no active binding, capacity with
+`Placed=Unknown`, and registration refusals after import.
+
+#### Have upgrade, rollback, and upgrade-downgrade-upgrade tests passed?
+
+No.
+
+#### Does rollout deprecate or remove any features, APIs, fields, or flags?
+
+Yes. It removes `DeviceClaim`, `Device.spec.claimRef`,
+`Device.spec.reportedPlacement`, and `MachineCapacity.spec.deviceClaimRef`.
+
+### Monitoring requirements
+
+#### How can an operator determine whether workloads use the feature?
+
+Count bindings by phase, planned Devices, and capacity by `Delivered` and
+`Placed` reason.
+
+#### How can a consumer tell whether the feature works for its instance?
+
+A customer sees no change. A Machine waiting for planned hardware reports
+`AwaitingDelivery`, as today.
+
+#### What service-level objectives are reasonable?
+
+No baseline exists. A confirmed binding should become active within a minute.
+"At most one active binding per Device" is a correctness requirement with no
+error budget.
+
+#### Which service-level indicators show service health?
+
+The time from a confirmation to its binding becoming active, the number of
+Devices with no active binding, conflicts, and placement controller
+reconciliation errors.
+
+#### Which useful metrics are missing?
+
+All proposed metrics await implementation.
+
+### Dependencies
+
+#### Does the feature depend on specific services?
+
+- **The inventory API and registration webhook:** Bindings and confirmations
+  cannot be written while either is down. Existing placements are unaffected.
+- **The placement controller:** While it is down, new confirmations do not
+  take effect and binding status goes stale. Readers treat a binding whose
+  status is behind its generation as unknown.
+- **An inventory source:** Optional. Without one, staff write Devices and
+  bindings.
+
+### Scalability
+
+#### Does the feature add API calls?
+
+One binding write per planned move and one per confirmation, plus the
+controller's status writes. Readers list a Device's bindings by label.
+
+#### Does the feature introduce API types?
+
+One: `DeviceBinding`. It removes `DeviceClaim`.
+
+#### Does the feature add cloud-provider calls?
+
+No.
+
+#### Does the feature increase existing object sizes or counts?
+
+Bindings replace claims one for one at import. Each move adds one binding, so
+a Device's count grows with its moves until ended bindings are pruned.
+
+#### Does the feature increase latency for operations with existing objectives?
+
+No. Allocation reads the active binding where it read the claim.
+
+#### Does the feature significantly increase component resource usage?
+
+No. The placement controller watches two kinds and keeps one index by Device.
+
+#### Can the feature exhaust node resources?
+
+No.
+
+### Troubleshooting
+
+#### How does the feature react when an API server becomes unavailable?
+
+No binding or status is written. Existing active bindings remain, and the
+controller converges from the records when the server returns.
+
+#### What other failure modes should operators investigate?
+
+- **A Device with no active binding:** It has no confirmation, or two
+  confirmations share an observation time. Confirm the right binding.
+- **A conflict:** Two bindings claim the same rack units. Delete the wrong plan
+  or confirm the right placement.
+- **`MovedWhileAssigned`:** A server was moved under an allocation. Decide
+  with the customer before releasing it.
+- **`OutsideLocation`:** A server moved to another location. Register its
+  capacity again there.
+
+#### How should operators investigate missed service-level objectives?
+
+Check the placement controller's leader, its reconciliation errors, and
+whether the binding's `observedGeneration` is behind its generation.
 
 ## Implementation history
 
-- 2026-12-23: Proposed.
+- 2026-12-23: Proposed, to replace device claims and the slot-anchored design
+  of planned capacity.
 
 ## Drawbacks
 
-- Every reader of the claim changes, in the API, the controllers and the staff
-  portal.
-- Inventory and capacity are removed and imported or registered again.
-- A device's identity is no longer fixed at creation for planned devices.
-- Finding a device's location is a lookup of its active binding, not a read of
-  the device.
-- Clock time decides the current location. A confirmation with a wrong time
-  that is not in the future can still hide a later one until staff confirm
-  again.
+Every reader of the claim changes in one release, in the API, the
+controllers, and the staff portal, and inventory and capacity must be imported
+and registered again. A planned Device's identity is set once instead of at
+creation. A Device's location is a lookup of its active binding, not a field
+on the Device. Clock time orders confirmations, so a wrong past time can hide
+a later confirmation until staff confirm again.
 
 ## Alternatives
 
-- **Keep the claim and let a device change its claim.** A smaller change, but
-  the reservation stays with the slot and is re-entered after every move.
-- **A current and a planned placement on the device.** Two answers to where a
-  device is, and every reader must choose between them.
-- **A separate move record beside one placement on the device.** It works for
-  moves but still needs another record for planned hardware, and the current
-  placement is written, not observed.
-- **A pointer from the device to its current binding.** It makes one current
-  location true by construction, but writes an observation into the device's
-  spec and lets anyone who can edit a device move it.
-- **A separate placement report beside the binding.** It keeps the latest
-  sighting per device, but every report must be matched field by field against
-  the plans, and partial reports need their own rules.
-- **Capacity on the binding.** No planned device is needed, but every move
+- **Keep the claim and let a Device change its claim:** A smaller change, but
+  the reservation stays with the slot and is entered again after every move.
+- **A current and a planned placement on the Device:** Two answers to where a
+  Device is, and every reader must choose between them.
+- **A move record beside one placement on the Device:** It covers moves but
+  needs another record for planned hardware, and the current placement is
+  written rather than observed.
+- **A pointer from the Device to its current binding:** One current location
+  holds by construction, but an observation is written into the Device's spec,
+  and anyone who can edit a Device can move it.
+- **A placement report beside the binding:** It keeps the latest sighting per
+  Device, but every report must be matched field by field against the plans,
+  and partial reports need their own rules.
+- **Capacity on the binding:** No planned Device is needed, but every move
   creates a new capacity and the reservation stays with the old slot.
+- **A placeholder Device with a fake identity:** It needs no new lifecycle,
+  but a fake identity can collide with a real one and could be sold.
+
+## Infrastructure needed
+
+The test environment needs one provider project with the inventory and
+capacity APIs, the registration webhook, the placement and capacity
+controllers, and a consumer project with a reserved-only offering. Tests must
+restart the placement controller between its two writes and run concurrent
+confirmations. No hardware is needed.
+
+Fleet owns the design and implementation in this repository. The deploying
+repository owns role bindings, including who holds the confirm permission.

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400" viewBox="0 0 900 400" role="img" aria-labelledby="title description">
+<title id="title">DeviceBinding phases</title><desc id="description">A binding created without a confirmation is Planned. Deleting a planned binding cancels the plan. Confirming it, or creating it already confirmed, makes it Active when it holds its Device's latest confirmation. An Active binding becomes Ended when a later confirmation of the same Device exists. The placement controller ends the old binding before it activates the new one, so between the two writes the Device's location is unknown.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .label { font-size: 19px; font-weight: 700; } .detail { font-size: 16px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); } .dashed { stroke-dasharray: 6 4; }</style>
+<rect width="900" height="400" fill="white"/>
+<rect x="60" y="150" width="200" height="80" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="160" y="185" class="label" text-anchor="middle">Planned</text>
+<text x="160" y="210" class="detail" text-anchor="middle">No confirmation</text>
+<rect x="360" y="150" width="200" height="80" rx="10" fill="#ecfdf5" stroke="#6fbf97" stroke-width="1.5"/>
+<text x="460" y="185" class="label" text-anchor="middle">Active</text>
+<text x="460" y="210" class="detail" text-anchor="middle">Latest confirmation</text>
+<rect x="660" y="150" width="200" height="80" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="760" y="185" class="label" text-anchor="middle">Ended</text>
+<text x="760" y="210" class="detail" text-anchor="middle">A later one exists</text>
+<rect x="60" y="300" width="200" height="60" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="160" y="336" class="detail" text-anchor="middle">Deleted: plan cancelled</text>
+<path d="M 160 40 V 150" class="line"/>
+<text x="172" y="70" class="detail">Created</text>
+<path d="M 460 40 V 150" class="line"/>
+<text x="472" y="70" class="detail">Created confirmed</text>
+<path d="M 260 190 H 360" class="line"/>
+<text x="310" y="178" class="detail" text-anchor="middle">Confirmed</text>
+<path d="M 560 190 H 660" class="line"/>
+<text x="610" y="178" class="detail" text-anchor="middle">Superseded</text>
+<path d="M 160 230 V 300" class="line dashed"/>
+<text x="460" y="290" class="detail" text-anchor="middle">The old binding ends before the new one is activated.</text>
+<text x="460" y="314" class="detail" text-anchor="middle">In between, the Device's location is unknown.</text>
+</svg>

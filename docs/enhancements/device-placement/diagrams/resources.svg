@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="520" viewBox="0 0 940 520" role="img" aria-labelledby="title description">
+<title id="title">Device placement resources</title><desc id="description">MachineCapacity names one Device and one Location. A Device has any number of DeviceBindings over its life: planned, one active, and ended. Each DeviceBinding places its Device in a Rack or a Facility. A Rack is in a Facility, and a Facility is in a Location. The capacity is placed when the facility of its Device's active binding is in the capacity's Location.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .label { font-size: 19px; font-weight: 700; } .detail { font-size: 16px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); } .dashed { stroke-dasharray: 6 4; }</style>
+<rect width="940" height="520" fill="white"/>
+<rect x="40" y="40" width="220" height="80" rx="10" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="150" y="75" class="label" text-anchor="middle">MachineCapacity</text>
+<text x="150" y="100" class="detail" text-anchor="middle">Named after its Device</text>
+<rect x="40" y="220" width="220" height="80" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="150" y="255" class="label" text-anchor="middle">Device</text>
+<text x="150" y="280" class="detail" text-anchor="middle">The hardware</text>
+<rect x="360" y="140" width="240" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="480" y="172" class="label" text-anchor="middle">DeviceBinding</text>
+<text x="480" y="196" class="detail" text-anchor="middle">Planned</text>
+<rect x="360" y="225" width="240" height="70" rx="10" fill="#ecfdf5" stroke="#6fbf97" stroke-width="1.5"/>
+<text x="480" y="257" class="label" text-anchor="middle">DeviceBinding</text>
+<text x="480" y="281" class="detail" text-anchor="middle">Active: at most one</text>
+<rect x="360" y="310" width="240" height="70" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="480" y="342" class="label" text-anchor="middle">DeviceBinding</text>
+<text x="480" y="366" class="detail" text-anchor="middle">Ended: history</text>
+<rect x="700" y="160" width="200" height="70" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="800" y="202" class="label" text-anchor="middle">Rack</text>
+<rect x="700" y="290" width="200" height="70" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="800" y="332" class="label" text-anchor="middle">Facility</text>
+<rect x="700" y="420" width="200" height="70" rx="10" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="800" y="462" class="label" text-anchor="middle">Location</text>
+<path d="M 150 120 V 220" class="line"/>
+<text x="162" y="175" class="detail">deviceRef</text>
+<path d="M 360 175 L 260 245" class="line"/>
+<path d="M 360 260 H 260" class="line"/>
+<path d="M 360 345 L 260 275" class="line"/>
+<text x="310" y="420" class="detail" text-anchor="middle">Each binding names one Device</text>
+<path d="M 600 250 L 700 205" class="line"/>
+<text x="650" y="200" class="detail" text-anchor="middle">placement</text>
+<path d="M 600 270 L 700 315" class="line dashed"/>
+<path d="M 800 230 V 290" class="line"/>
+<path d="M 800 360 V 420" class="line"/>
+<path d="M 150 40 V 28 H 920 V 455 H 900" class="line dashed"/>
+<text x="540" y="20" class="detail" text-anchor="middle">locationRef must match the active binding's Location</text>
+</svg>
