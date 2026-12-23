@@ -49,14 +49,20 @@ const eraseDiskBytes = 10<<20 + 4096
 
 func newEraseLab(t *testing.T) *eraseLab {
 	t.Helper()
+	return newEraseLabOf(t, eraseDiskBytes)
+}
+
+// newEraseLabOf is newEraseLab with two disks of this size.
+func newEraseLabOf(t *testing.T, size int64) *eraseLab {
+	t.Helper()
 	f := newFixture(t)
 	lab := &eraseLab{fixture: f, clock: time.Now(), readyFor: 2}
-	lab.first = &memTarget{data: bytes.Repeat([]byte("customer"), eraseDiskBytes/8), dev: "259:nvme0n1"}
-	lab.second = &memTarget{data: bytes.Repeat([]byte("customer"), eraseDiskBytes/8), dev: "259:nvme1n1"}
-	nvme(f.sys, "nvme0n1", targetSerial, eraseDiskBytes/512, 512)
-	nvme(f.sys, "nvme1n1", otherSerial, eraseDiskBytes/512, 512)
+	lab.first = &memTarget{data: bytes.Repeat([]byte("customer"), int(size/8)), dev: "259:nvme0n1"}
+	lab.second = &memTarget{data: bytes.Repeat([]byte("customer"), int(size/8)), dev: "259:nvme1n1"}
+	nvme(f.sys, "nvme0n1", targetSerial, size/512, 512)
+	nvme(f.sys, "nvme1n1", otherSerial, size/512, 512)
 	f.host.targets = map[string]*memTarget{"/dev/nvme0n1": lab.first, "/dev/nvme1n1": lab.second}
-	lab.plan(httpsboot.EraseDisk{Serial: targetSerial, SizeBytes: eraseDiskBytes}, httpsboot.EraseDisk{Serial: otherSerial, SizeBytes: eraseDiskBytes})
+	lab.plan(httpsboot.EraseDisk{Serial: targetSerial, SizeBytes: size}, httpsboot.EraseDisk{Serial: otherSerial, SizeBytes: size})
 	f.erase = lab.serve
 	return lab
 }
@@ -326,21 +332,50 @@ func TestErasePausesWhileTheEndpointIsSilentAndGoesOnAfter(t *testing.T) {
 	}
 }
 
+// TestEraseGivesUpOnASilentEndpointAndAtItsTimeLimit goes silent at the first
+// post that reports a write. The disks' erases run at once, so how many writes
+// each has taken by then depends on their timing. What must hold is that a disk
+// begins none once the lease of the last accepted post ran out.
 func TestEraseGivesUpOnASilentEndpointAndAtItsTimeLimit(t *testing.T) {
-	l := newEraseLab(t)
-	l.first.onWrite = func(int64) { l.advance(3 * time.Minute) }
-	l.second.onWrite = l.first.onWrite
+	// Many short writes, so that a lease only a little too long lets a disk
+	// take more than one past it.
+	l := newEraseLabOf(t, 40<<20+4096)
+	var (
+		mu       sync.Mutex
+		silent   bool
+		accepted time.Time
+		late     [2]int
+	)
+	write := func(disk int) func(int64) {
+		return func(int64) {
+			mu.Lock()
+			if silent && l.now().Sub(accepted) >= httpsboot.EraseLease {
+				late[disk]++
+			}
+			mu.Unlock()
+			l.advance(time.Minute)
+		}
+	}
+	l.first.onWrite, l.second.onWrite = write(0), write(1)
 	l.answer = func(post httpsboot.ErasePost) int {
-		if post.State == httpsboot.EraseRunning && post.Disks[0].WrittenBytes > 0 || post.State == httpsboot.InstallerFailed {
+		mu.Lock()
+		defer mu.Unlock()
+		if post.State == httpsboot.EraseRunning && post.Disks[0].WrittenBytes+post.Disks[1].WrittenBytes > 0 {
+			silent = true
+		}
+		if silent {
 			return http.StatusBadGateway
 		}
+		accepted = l.now()
 		return 0
 	}
 	if err := l.install(); RefusalCode(err) != CodeEraseSilent {
 		t.Fatalf("a silent endpoint: %v", err)
 	}
-	if l.first.writes > 2 || l.second.writes > 2 || l.last().Disks[0].Complete() || l.last().Disks[1].Complete() {
-		t.Fatalf("the disks were written after the endpoint went silent: %d and %d writes, last post %+v", l.first.writes, l.second.writes, l.last())
+	// The other disk's write can move the clock past the lease between a
+	// disk's check and its write, so each may take the one it had begun.
+	if !silent || late[0] > 1 || late[1] > 1 || l.last().Disks[0].Complete() || l.last().Disks[1].Complete() {
+		t.Fatalf("the disks were written after the endpoint went silent: %v writes past the lease, last post %+v", late, l.last())
 	}
 
 	l = newEraseLab(t)
