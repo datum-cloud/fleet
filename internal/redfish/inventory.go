@@ -110,11 +110,13 @@ type Drive struct {
 	// InVolume means a Volume with a RAID type links the drive.
 	InVolume bool
 	Absent   bool
-	// BehindRAIDController means the host cannot see the drive: a Storage
-	// whose controller reports a RAID type it supports, and that holds no
-	// volume, lists it under a HA-RAID storage enclosure, the layout Fleet
-	// erases through the BMC. A RAID-capable controller in passthrough, or a
-	// drive at any other path, is one the host addresses.
+	// BehindRAIDController means discovery reads the drive as hidden from
+	// the host: a Storage whose controller reports a RAID type it supports,
+	// or that offers an OEM CreateVolume action under itself, and that holds
+	// no volume, lists it under a HA-RAID storage enclosure, the layout Fleet
+	// erases through the BMC. The controller's passthrough mode is not read.
+	// A drive at any other path, or under a controller with a volume, is one
+	// the host addresses.
 	BehindRAIDController bool
 }
 
@@ -530,7 +532,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		if err != nil {
 			return nil, err
 		}
-		raid = raid || (doc.Volumes.ID != "" && createsVolumes(storage, doc.Actions))
+		raid = raid || createsVolumes(storage, doc.Volumes, doc.Actions)
 		var members []string
 		if doc.Volumes.ID != "" {
 			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
@@ -641,8 +643,12 @@ func raidController(api *gofish.APIClient, storage string, inline, collection js
 // Volume collection's create is not an action, so this reads the OEM actions
 // a BMC adds, such as Supermicro's SmcStorage.CreateVolume. A Supermicro
 // HA-RAID controller lists no SupportedRAIDTypes and offers only this action.
-// Actions that do not decode read as none.
-func createsVolumes(storage string, actions json.RawMessage) bool {
+// A Storage with no Volumes collection, or Actions that do not decode, reads
+// as none.
+func createsVolumes(storage string, volumes link, actions json.RawMessage) bool {
+	if volumes.ID == "" {
+		return false
+	}
 	var doc struct {
 		Oem map[string]json.RawMessage
 	}

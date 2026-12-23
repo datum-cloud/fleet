@@ -1205,15 +1205,18 @@ does not address while the controller holds them, so the installer cannot
 erase them. A release wipe, and a recovery's wipe, erases such a drive
 through the BMC instead, with the drive's Redfish `SecureErase` action.
 
-Discovery records a drive as `behindRAIDController` only when the host
-provably cannot see it: the Redfish storage that lists it has a controller
+Discovery records a drive as `behindRAIDController` when the Redfish storage
+that lists it has a controller
 that builds RAID volumes (it lists a RAID type other than `None`, or the
 storage offers an OEM `CreateVolume` action under itself, as a Supermicro
 HA-RAID controller does), that storage holds no volume, and the drive sits
-under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, the layout the site erases. A
-drive under a RAID-capable controller in passthrough, under a controller that
-holds a volume, or at any other path is still a drive the host addresses, and
-the installer erases or refuses it as before. A cleaning
+under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, the layout the site erases.
+Discovery does not read the controller's passthrough mode, so a HA-RAID
+controller in passthrough with no volume still marks its drives. Those drives
+are then erased through the BMC, with the same evidence, and the installer
+refuses to install to them. A drive under a controller that holds a volume, or
+at any other path, is still a drive the host addresses, and the installer
+erases or refuses it as before. A cleaning
 policy covers such a drive only with a rule whose match names
 `attachment: RAIDController`. That rule must list only `BMCSecureErase` and
 verify by `BMCTask`; a rule that names no attachment covers only drives the

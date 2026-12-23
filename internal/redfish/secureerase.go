@@ -110,7 +110,7 @@ func (c *Client) RAIDStorage(ctx context.Context, sys System) ([]RAIDStorage, er
 		if err != nil {
 			return nil, err
 		}
-		if !raid && !(doc.Volumes.ID != "" && createsVolumes(storage, doc.Actions)) {
+		if !raid && !createsVolumes(storage, doc.Volumes, doc.Actions) {
 			continue
 		}
 		found := RAIDStorage{Path: storage}
