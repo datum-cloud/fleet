@@ -61,7 +61,7 @@ const (
 
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
 	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
-	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe"}
+	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe", armOn: true}
 
 // eraseMethods maps each method this site runs to the installer's name for it.
 var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
@@ -290,7 +290,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 
 func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, evidence any, err error) (any, error) {
 	if err == nil {
-		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" {
+		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.hiddenURINote(work)); note != "" {
 			return site.Noted{Evidence: evidence, Message: note}, nil
 		}
 		return evidence, nil
@@ -337,13 +337,13 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 		return nil, err
 	}
 	plan.opened = true
-	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, releaseFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+	if err := core.bootArmed(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
 	secret := httpsboot.SecretSHA256(window.BootSecret)
@@ -754,7 +754,7 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 	if _, armed, _ := journalEntry(work, releaseFlow.arm); armed || run.adopted {
 		switch err := work.Step(undo, core.restoreStep(work, run.record.Style, secret)); {
 		case err == nil:
-			notes = append(notes, "the boot override was cleared")
+			notes = append(notes, core.clearedNote(work))
 		case errors.Is(err, redfish.ErrBootChanged):
 			notes = append(notes, "someone else's boot settings were left in place")
 		default:

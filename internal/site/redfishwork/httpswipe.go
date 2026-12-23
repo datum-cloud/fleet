@@ -39,7 +39,7 @@ const (
 
 var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, enrollRoot: custody.DiskWipeEnrollRoot, powerOff: custody.DiskWipePowerOff,
 	arm: custody.DiskWipeArm, powerOn: custody.DiskWipePowerOn, restore: custody.DiskWipeRestore, close: custody.DiskWipeClose,
-	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe"}
+	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe", armOn: true}
 
 type wipePlan struct {
 	spec ops.DeviceDiskWipeSpec
@@ -236,13 +236,13 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, wipeFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+	if err := core.bootArmed(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
 	written, err := k.awaitWiped(ctx, work, core, plan, window)
@@ -284,7 +284,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	}
 	_ = work.Store().DeleteRecord(work.Device, wipeEnrollRecord, work.Key())
 	evidence, err = k.evidence(work, plan, written, closeFailedAt, root)
-	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), root.note()); note != "" && err == nil {
+	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), root.note(), core.hiddenURINote(work)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}
@@ -504,7 +504,7 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	if _, armed, _ := journalEntry(work, wipeFlow.arm); armed || run.adopted {
 		switch err := step(core.restoreStep(work, run.record.Style, core.armedSecretSHA256(ctx, work, plan.boot))); {
 		case err == nil:
-			notes = append(notes, "the boot override was cleared")
+			notes = append(notes, core.clearedNote(work))
 		case errors.Is(err, redfish.ErrBootChanged):
 			notes = append(notes, "someone else's boot settings were left in place")
 		default:

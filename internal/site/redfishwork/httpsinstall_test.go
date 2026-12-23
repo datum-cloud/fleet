@@ -621,14 +621,20 @@ func (l *installLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	armed := l.enabled == "Once" && l.target == "UefiHttp" && stored != ""
 	trusted := l.certificate
 	l.diagBMC.mu.Unlock()
-	if l.onPower != nil && reset.ResetType == "On" {
+	// A restart of a server that is on boots it as a power on does, unless
+	// the BMC refuses it.
+	l.diagBMC.mu.Lock()
+	refused := l.resetStatus[reset.ResetType] != 0 && !l.resetApplied[reset.ResetType]
+	l.diagBMC.mu.Unlock()
+	boots := reset.ResetType == "On" || (isRestart(reset.ResetType) && !refused && l.power() == "On")
+	if l.onPower != nil && boots {
 		l.onPower()
 	}
-	if l.untrusted != nil && reset.ResetType == "On" && armed && !trusted {
+	if l.untrusted != nil && boots && armed && !trusted {
 		l.untrusted()
 	}
 	l.diagBMC.ServeHTTP(w, r)
-	if reset.ResetType != "On" || l.power() != "On" {
+	if !boots || l.power() != "On" {
 		return
 	}
 	if l.powerLag > 0 {

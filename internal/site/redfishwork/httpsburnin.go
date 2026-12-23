@@ -67,7 +67,7 @@ const (
 
 var burnInFlow = bootFlow{record: stepBurnInRecord, window: custody.HTTPSBurnInWindow, enrollRoot: custody.HTTPSBurnInEnrollRoot, powerOff: custody.HTTPSBurnInPowerOff,
 	arm: custody.HTTPSBurnInArm, powerOn: custody.HTTPSBurnInPowerOn, restore: custody.HTTPSBurnInRestore, close: custody.HTTPSBurnInClose,
-	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, firmware: firmwareStepsOf("netburnin"), noun: "burn-in", purpose: "a burn-in commissioning"}
+	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, firmware: firmwareStepsOf("netburnin"), noun: "burn-in", purpose: "a burn-in commissioning", armOn: true}
 
 // burnInStatusStale is how old the image's last status may be while the
 // worker waits for the verdict. The image reports every
@@ -363,13 +363,13 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		run.windowRefused = errors.As(err, &refusal)
 		return nil, err
 	}
-	if err := core.ready(ctx, work, window, &run.unsent.root); err != nil {
+	if run.record, err = core.ready(ctx, work, plan.boot, run.record, window, &run.unsent); err != nil {
 		return nil, err
 	}
 	if err := core.arm(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
-	if err := core.powerOn(ctx, work, burnInFlow.powerOn, plan.boot, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+	if err := core.bootArmed(ctx, work, plan.boot, run.record, window); err != nil {
 		return nil, err
 	}
 	verdict, err := k.awaitRunning(ctx, work, core, plan, window)
@@ -423,7 +423,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	}
 	_ = work.Store().DeleteRecord(work.Device, burnInEnrollRecord, work.Key())
 	evidence, err = k.evidence(work, core, plan, inspected, *verdict, run.record, restored, closeFailedAt)
-	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key)); note != "" && err == nil {
+	if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.hiddenURINote(work)); note != "" && err == nil {
 		if noted, ok := evidence.(site.Noted); ok {
 			return site.Noted{Evidence: noted.Evidence, Message: note + ". " + noted.Message}, nil
 		}
@@ -777,7 +777,7 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 	if _, armed, _ := journalEntry(work, burnInFlow.arm); armed || run.adopted {
 		switch err := step(core.restoreStep(work, run.record.Style, core.armedSecretSHA256(ctx, work, plan.boot))); {
 		case err == nil:
-			notes = append(notes, "the boot override was cleared")
+			notes = append(notes, core.clearedNote(work))
 		case errors.Is(err, redfish.ErrBootChanged):
 			notes = append(notes, "someone else's boot settings were left in place")
 		default:

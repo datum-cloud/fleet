@@ -2,6 +2,7 @@ package redfish
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -55,7 +56,11 @@ type quirkyBMC struct {
 	manufacturer, model   string
 	noURI                 bool
 	noETag                bool
-	secureBoot            map[string]any
+	// power, when set, replaces the reported PowerState On. onlyEnabled
+	// applies only BootSourceOverrideEnabled of a Boot PATCH.
+	power       string
+	onlyEnabled bool
+	secureBoot  map[string]any
 	// requireOwner refuses a certificate POST without Oem.Ami.OwnerGuid, as
 	// the AMI MegaRAC BMC does. rejectPost answers every POST with it.
 	requireOwner bool
@@ -154,10 +159,12 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		set("BootSourceOverrideEnabled", &b.enabled)
-		set("BootSourceOverrideTarget", &b.target)
-		set("BootSourceOverrideMode", &b.mode)
-		if raw, ok := body.Boot["HttpBootUri"]; ok {
-			b.uri = raw
+		if !b.onlyEnabled {
+			set("BootSourceOverrideTarget", &b.target)
+			set("BootSourceOverrideMode", &b.mode)
+			if raw, ok := body.Boot["HttpBootUri"]; ok {
+				b.uri = raw
+			}
 		}
 		if b.lieAfterPatch {
 			b.uri = json.RawMessage(`"https://192.0.2.99/other.efi"`)
@@ -285,7 +292,7 @@ func (b *quirkyBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	docs := map[string]any{
 		"/redfish/v1":         map[string]any{"Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}},
 		"/redfish/v1/Systems": map[string]any{"Members": []any{map[string]string{"@odata.id": system}}},
-		system: map[string]any{"@odata.id": system, "Id": "Self", "UUID": bootUUID, "PowerState": "On", "Manufacturer": b.manufacturer, "Model": b.model, "Boot": boot,
+		system: map[string]any{"@odata.id": system, "Id": "Self", "UUID": bootUUID, "PowerState": cmp.Or(b.power, "On"), "Manufacturer": b.manufacturer, "Model": b.model, "Boot": boot,
 			"Actions": map[string]any{"#ComputerSystem.Reset": map[string]any{"target": system + "/Actions/ComputerSystem.Reset", "ResetType@Redfish.AllowableValues": []string{"On", "GracefulShutdown"}}}},
 		certs: collection,
 	}
