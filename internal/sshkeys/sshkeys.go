@@ -97,6 +97,10 @@ func UserData(entries []string) (string, error) {
 // canonical returns the one key an entry holds, written again from what was
 // parsed, so nothing else in the entry reaches the server.
 func canonical(entry string) (string, error) {
+	// The CRD refuses this too, wherever it stands in the entry.
+	if strings.Contains(entry, "PRIVATE KEY") {
+		return "", errors.New("holds a private key: give the public key instead, and replace the private key")
+	}
 	if strings.ContainsAny(entry, "\r\n") {
 		return "", errors.New("holds a line break: give one key, on one line")
 	}

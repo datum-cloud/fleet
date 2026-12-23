@@ -75,30 +75,32 @@ func onlyKeys(t testing.TB, text string, want []string) {
 	}
 }
 
+// spacing is what may stand around an accepted key.
+var spacing = map[string]func(string) string{
+	"as is":                   func(k string) string { return k },
+	"a comment":               func(k string) string { return k + " alice@example.com" },
+	"tabs":                    func(k string) string { return "\t" + strings.Replace(k, " ", "\t\t", 1) + "\tINJECT\t" },
+	"spaces":                  func(k string) string { return "   " + strings.Replace(k, " ", "    ", 1) + "   " },
+	"a YAML list comment":     func(k string) string { return k + " - INJECT" },
+	"a YAML mapping comment":  func(k string) string { return k + " runcmd: [INJECT]" },
+	"a YAML document":         func(k string) string { return k + " --- users: [{name: INJECT}]" },
+	"a YAML anchor":           func(k string) string { return k + " &INJECT *INJECT !!python/object" },
+	"quotes and backslashes":  func(k string) string { return k + ` "INJECT' \n \r \u000a` },
+	"a header":                func(k string) string { return k + " #cloud-config #include INJECT" },
+	"a jinja header":          func(k string) string { return k + " ## template: jinja {{INJECT}}" },
+	"options after the key":   func(k string) string { return k + ` command="INJECT"` },
+	"a unicode line break":    func(k string) string { return k + "\u2028runcmd: [INJECT]" },
+	"a next-line character":   func(k string) string { return k + "\u0085runcmd: [INJECT]" },
+	"a vertical tab":          func(k string) string { return k + "\vruncmd: [INJECT]" },
+	"a form feed":             func(k string) string { return k + "\fruncmd: [INJECT]" },
+	"a zero byte":             func(k string) string { return k + " \x00INJECT" },
+	"an escape and bad UTF-8": func(k string) string { return k + " \x1b[31m\xff\xfeINJECT" },
+	"a very long comment":     func(k string) string { return k + " " + strings.Repeat("INJECT ", 180) },
+}
+
 // TestNothingBesideAnAcceptedKeyReachesTheServer gives each key type each
 // kind of thing a comment or spacing can hold.
 func TestNothingBesideAnAcceptedKeyReachesTheServer(t *testing.T) {
-	spacing := map[string]func(string) string{
-		"as is":                   func(k string) string { return k },
-		"a comment":               func(k string) string { return k + " alice@example.com" },
-		"tabs":                    func(k string) string { return "\t" + strings.Replace(k, " ", "\t\t", 1) + "\tINJECT\t" },
-		"spaces":                  func(k string) string { return "   " + strings.Replace(k, " ", "    ", 1) + "   " },
-		"a YAML list comment":     func(k string) string { return k + " - INJECT" },
-		"a YAML mapping comment":  func(k string) string { return k + " runcmd: [INJECT]" },
-		"a YAML document":         func(k string) string { return k + " --- users: [{name: INJECT}]" },
-		"a YAML anchor":           func(k string) string { return k + " &INJECT *INJECT !!python/object" },
-		"quotes and backslashes":  func(k string) string { return k + ` "INJECT' \n \r \u000a` },
-		"a header":                func(k string) string { return k + " #cloud-config #include INJECT" },
-		"a jinja header":          func(k string) string { return k + " ## template: jinja {{INJECT}}" },
-		"options after the key":   func(k string) string { return k + ` command="INJECT"` },
-		"a unicode line break":    func(k string) string { return k + "\u2028runcmd: [INJECT]" },
-		"a next-line character":   func(k string) string { return k + "\u0085runcmd: [INJECT]" },
-		"a vertical tab":          func(k string) string { return k + "\vruncmd: [INJECT]" },
-		"a form feed":             func(k string) string { return k + "\fruncmd: [INJECT]" },
-		"a zero byte":             func(k string) string { return k + " \x00INJECT" },
-		"an escape and bad UTF-8": func(k string) string { return k + " \x1b[31m\xff\xfeINJECT" },
-		"a very long comment":     func(k string) string { return k + " " + strings.Repeat("INJECT ", 180) },
-	}
 	for name, key := range acceptedKeys(t) {
 		for how, change := range spacing {
 			// A large RSA key is long, but one fits.
@@ -197,8 +199,9 @@ func TestHostileEntriesAreRefusedWithoutBeingQuoted(t *testing.T) {
 		"an ssh-dss key":                      {wire(ssh.InsecureKeyAlgoDSA, []byte{1}, []byte{1}, []byte{1}, []byte{1}), "DSA"},
 		"a DSA blob under an RSA type":        {"ssh-rsa " + strings.Fields(wire(ssh.InsecureKeyAlgoDSA, []byte{1}, []byte{1}, []byte{1}, []byte{1}))[1], "not a valid"},
 		"RSA 1024":                            {line(t, &small.PublicKey), "1024 bits"},
-		"a private key":                       {private, "line break"},
-		"a private key on one line":           {strings.ReplaceAll(private, "\n", " "), "no options"},
+		"a private key":                       {private, "private key"},
+		"a private key on one line":           {strings.ReplaceAll(private, "\n", " "), "private key"},
+		"a private key in the comment":        {good + " " + strings.ReplaceAll(private, "\n", ""), "private key"},
 		"a private key's body":                {privateBody, "no options"},
 		"a private key's body with a type":    {"ssh-ed25519 " + privateBody, "not a valid"},
 		"trailing bytes after the padding":    {good + "AAAA", "not a valid"},

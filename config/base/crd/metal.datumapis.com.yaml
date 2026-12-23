@@ -912,7 +912,26 @@ spec:
                 type: array
                 description: OpenSSH public keys that may log in to the installed OS as the image's login user. Anyone who can read this Installation can read them. They need bootstrapConfigRef.name to be ssh-authorized-keys.
                 maxItems: 5
-                items: {type: string, maxLength: 4096}
+                items:
+                  type: string
+                  maxLength: 4096
+                  # The API server refuses a private key before it stores it.
+                  # The reason matters: any other one, and a pattern, repeats
+                  # the entry in the error.
+                  x-kubernetes-validations:
+                  - rule: "!self.contains('PRIVATE KEY')"
+                    reason: FieldValueForbidden
+                    message: >-
+                      This entry holds a private key. Give the public key instead, which is usually in a file whose name ends in .pub.
+                      Replace the private key, because others may be able to read what was sent.
+                  # One line, a type internal/sshkeys accepts, its base64
+                  # blob, and any comment, with the same spaces between them.
+                  - rule: >-
+                      self.matches(r'^[\t\v\f\x{85}\p{Z}]*(ssh-ed25519|sk-ssh-ed25519@openssh\.com|ecdsa-sha2-nistp(256|384|521)|sk-ecdsa-sha2-nistp256@openssh\.com|ssh-rsa)[\t\v\f\x{85}\p{Z}]+AAAA[A-Za-z0-9+/]*={0,2}([\t\v\f\x{85}\p{Z}][^\r\n]*)?$')
+                    reason: FieldValueForbidden
+                    message: >-
+                      Give one SSH public key on one line. It starts with its type, such as ssh-ed25519, with no options before it.
+                      Certificates and DSA keys are not accepted. If you sent a private key, replace it.
           status:
             type: object
             properties:

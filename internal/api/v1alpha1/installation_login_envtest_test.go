@@ -102,6 +102,23 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 		}
 	}
 
+	// The keys never change, even to others that are valid. That rests on the
+	// CRD's one rule that the whole request is immutable.
+	const other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC"
+	if err := strict.Create(ctx, func() *Installation { i := installation("other-key"); i.Spec.SSHAuthorizedKeys[0] = other; return i }()); err != nil {
+		t.Fatalf("the other key is not valid: %v", err)
+	}
+	for name, keys := range map[string][]string{"replaced": {other}, "added": {key, other}} {
+		changed := get("keys")
+		changed.Spec.SSHAuthorizedKeys = keys
+		if err := strict.Update(ctx, changed); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "Installation requests are immutable") {
+			t.Errorf("a key was %s: %v", name, err)
+		}
+	}
+	if stored := get("keys").Spec.SSHAuthorizedKeys; !slices.Equal(stored, []string{key}) {
+		t.Fatalf("the stored keys changed: %q", stored)
+	}
+
 	// A manager that does not know the key field writes back an object without
 	// it. The keys stay, and its refusal is stored.
 	older := installation("keys")

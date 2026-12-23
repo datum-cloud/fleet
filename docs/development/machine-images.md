@@ -131,10 +131,23 @@ spec:
 - **The keys.** `internal/sshkeys` checks them. Each entry is one Ed25519, ECDSA,
   security-key or RSA public key on one line. Line breaks, options, a second key,
   certificates, DSA keys and RSA keys under 2048 or over 16384 bits are refused.
-  The key is written again from what was parsed, so the comment is dropped. A
-  refusal is `SSHKeyInvalid`. It names the entry by its position and never quotes
-  it. An entry has at most 4096 characters with its comment, in the CRD and in
-  Go. The largest key accepted takes under 2800.
+  The key is written again from what was parsed, so the comment is dropped. The
+  API server refuses most of these on create. What only the manager can see, such
+  as a short RSA key or a malformed blob, it refuses as `SSHKeyInvalid`. Both name
+  the entry by its position and never quote it. An entry has at most 4096
+  characters with its comment, in the CRD and in Go. The largest key accepted
+  takes under 2800.
+- **Private keys are not stored.** The API server refuses an entry that contains
+  `PRIVATE KEY`, or is not one line that starts with an accepted key type and
+  its base64 blob. The manager's check comes too late for this: the key would
+  already be in an Installation that nobody can edit. The error gives the entry's
+  position and not its text. The rules set `reason: FieldValueForbidden` for
+  that, because a `pattern` or a rule with another reason repeats the text.
+  **What remains:** an audit policy that records request bodies also records a
+  refused one, so the customer must replace the key. Both messages say so, but
+  an entry over the length limit or a sixth entry gets only the API server's own
+  message. A base64 body pasted into a public key's comment, without its header,
+  is not recognized.
 - **What is installed.** The keys become a cloud-config file with only
   `ssh_authorized_keys`, in the operation's
   [`spec.publicUserData`](https-install-contract.md#public-user-data). It is at
