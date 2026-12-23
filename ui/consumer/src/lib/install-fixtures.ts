@@ -4,6 +4,7 @@ import { MACHINE_FINALIZER, type Hardware } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK,
+  SSH_KEYS_BOOTSTRAP,
   type Installation,
   type MachineImage,
   type NewInstallation,
@@ -100,6 +101,7 @@ export function fixtureInstall(
     spec: {
       machineRef: { name: machine },
       imageRef: { name: 'debian-12' },
+      bootstrapConfigRef: { name: SSH_KEYS_BOOTSTRAP },
       sshAuthorizedKeys: [FIXTURE_KEY],
       expectedPredecessor: { type: 'None' },
       ...spec,
@@ -137,6 +139,7 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('release-unproven-installed', 'release-unproven-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
+    fixtureInstall('os-no-address', 'os-no-address-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), { user: LOGIN.user })),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), loginFor('ubuntu-24-04')), {
       ...replaces('os-reinstalled-a1'),
@@ -175,6 +178,7 @@ const CURRENT: Record<string, string> = {
   'os-installed': 'os-installed-a1',
   'release-unproven-installed': 'release-unproven-installed-a1',
   'os-no-login': 'os-no-login-a1',
+  'os-no-address': 'os-no-address-a1',
   'os-reinstalled': 'os-reinstalled-a2',
   'os-reinstall-failed': 'os-reinstall-failed-a1',
   'os-reinstall-lost': 'os-reinstall-lost-a1',
@@ -225,6 +229,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-queued'),
     machine('os-installed'),
     machine('os-no-login'),
+    machine('os-no-address'),
     machine('os-reinstalled'),
     machine('os-failed'),
     machine('os-refused'),

@@ -3,8 +3,15 @@ import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureInstalls, fixtureMachines } f
 import { fixtureImages } from './install-fixtures';
 import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
-import type { ExpectedPredecessor, Installation, MachineImage, NewInstallation } from '../../../shared/installation-api';
+import {
+  SSH_KEYS_BOOTSTRAP,
+  type ExpectedPredecessor,
+  type Installation,
+  type MachineImage,
+  type NewInstallation,
+} from '../../../shared/installation-api';
 import { PAGE_LIMIT, readAllPages } from '../../../shared/paging';
+import { INSTALL_WORDS } from '../../../shared/wording';
 import {
   isSettling,
   toCatalog,
@@ -372,22 +379,50 @@ export function toRawInstallation(input: CreateInstallInput): NewInstallation {
     spec: {
       machineRef: { name: input.machineName },
       imageRef: { name: input.image },
-      sshAuthorizedKeys: input.keys,
+      // The CRD refuses either one without the other.
+      ...(input.keys.length > 0 && { bootstrapConfigRef: { name: SSH_KEYS_BOOTSTRAP }, sshAuthorizedKeys: input.keys }),
       expectedPredecessor: input.predecessor,
     },
   };
 }
 
-// Strict, so an API that does not know the key field refuses the request. By
+// What the API's refusals of an Installation mean. The one for a bad key also
+// speaks of a private key, so the private key comes first.
+const INSTALL_REFUSALS: [RegExp, string][] = [
+  [/unknown field/i, INSTALL_WORDS.errors.keysUnsupported],
+  [/holds a private key/i, INSTALL_WORDS.errors.privateKey],
+  [/sshAuthorizedKeys: Too many/i, INSTALL_WORDS.errors.tooManyKeys],
+  [/sshAuthorizedKeys\[\d+\]: Too long/i, INSTALL_WORDS.errors.keyTooLong],
+  [/Give one SSH public key/i, INSTALL_WORDS.errors.invalidKey],
+];
+
+/**
+ * A failed create, in our words only. The API's text can repeat a key that was
+ * sent, and the host portal's query client keeps the error and may log it.
+ */
+function installError(error: unknown): ApiError {
+  const errors = INSTALL_WORDS.errors;
+  // Without an answer from the API the request may have been carried out.
+  if (!(error instanceof ApiError) || error.status >= 500) {
+    return new ApiError(error instanceof ApiError ? error.status : 0, errors.unconfirmed);
+  }
+  const { status, message } = error;
+  if (status === 403) return new ApiError(status, errors.forbidden);
+  const known = status === 400 || status === 422 ? INSTALL_REFUSALS.find(([text]) => text.test(message)) : undefined;
+  return new ApiError(status, known?.[1] ?? errors.refused);
+}
+
+// Strict, so an API that does not know a key field refuses the request. By
 // default it would drop the keys, and Fleet would erase the disk and install a
 // system no one can sign in to.
 export async function createInstall(projectId: string, input: CreateInstallInput): Promise<void> {
   const installation = toRawInstallation(input);
   if (USE_FIXTURES) return fixtureInstalls.create(installation);
-  await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, {
-    method: 'POST',
-    body: installation,
-  });
+  try {
+    await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, { method: 'POST', body: installation });
+  } catch (error) {
+    throw installError(error);
+  }
 }
 
 function refreshInstalls(queryClient: QueryClient, projectId: string | undefined): void {
