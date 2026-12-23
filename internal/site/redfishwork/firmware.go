@@ -79,6 +79,27 @@ type firmwarePlan struct {
 	Baseline string   `json:"b"`
 	Override string   `json:"v,omitempty"`
 	MACs     []string `json:"m"`
+	// ArmOn is the record's arm mode. NoURI, set with it, is the digest of
+	// the boot settings with HttpBootUri left out: a BMC that hides the URI
+	// while the server is off reads it differently on and off, so the plan
+	// requires everything else unchanged, and no URI pending.
+	ArmOn bool   `json:"n,omitempty"`
+	NoURI string `json:"u,omitempty"`
+}
+
+// baseline reports whether a read shows the boot settings the plan read.
+func (p firmwarePlan) baseline(b redfish.BootSettings) bool {
+	if p.NoURI != "" {
+		return (b.CarriesNoURI() || b.URIState == redfish.URIAbsent) && bootDigest(b.OverrideEnabled, b.OverrideTarget, b.OverrideMode, "", b.BootNext, b.BootOrder) == p.NoURI
+	}
+	return settingsDigest(b) == p.Baseline
+}
+
+// clearedRead reports a read with no boot override pending: Cleared, or a
+// disabled override read from a BMC that hides HttpBootUri while the server
+// is off.
+func clearedRead(b redfish.BootSettings) bool {
+	return redfish.Cleared(b) || redfish.ClearedHidingURI(b)
 }
 
 // cycle reports whether the plan needs a power-on self test whatever the
@@ -176,7 +197,16 @@ func settingsDigest(b redfish.BootSettings) string {
 // the firmware preparation and that is refused before anything is sent.
 // A worker that finds the preparation journaled resumes it.
 func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan installPlan, least time.Duration, unsent *unsentWrites) (installRecord, error) {
-	if err := k.clearLeftover(ctx, work); err != nil {
+	record, err := k.prepareFirmware(ctx, work, plan, least, unsent)
+	if err != nil {
+		return record, err
+	}
+	return k.readyToArmOn(ctx, work, plan, record, least, unsent)
+}
+
+// prepareFirmware is prepareRecord up to the arm mode's power on.
+func (k HTTPSInstall) prepareFirmware(ctx context.Context, work *site.Work, plan installPlan, least time.Duration, unsent *unsentWrites) (installRecord, error) {
+	if err := k.clearLeftover(ctx, work, k.as().record+clearLeftoverSuffix); err != nil {
 		return installRecord{}, err
 	}
 	flow := k.as()
@@ -211,7 +241,12 @@ func (k HTTPSInstall) prepareRecord(ctx context.Context, work *site.Work, plan i
 	if err := k.firmware(ctx, work, firmware, unsent); err != nil {
 		return installRecord{}, err
 	}
-	return k.prepare(ctx, work, plan)
+	// The mode is the one the plan read: a BMC that hides HttpBootUri while
+	// the server is off may still report it for a while after the power off
+	// that ends the preparation.
+	record, err := k.prepare(ctx, work, plan)
+	record.ArmOn = record.ArmOn || firmware.ArmOn
+	return record, err
 }
 
 // errFirmwareUnread is planFirmware's answer when the BMC cannot show whether
@@ -251,7 +286,10 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
 	}
 	firmware := firmwarePlan{Option: redfish.HTTPBootOption(options, macs), Incomplete: incomplete, Enroll: record.enroll,
-		Baseline: record.digest(), Override: overrideDigest(record.Enabled, record.Target), MACs: macs, Force: contains(connection.System.ResetTypes, "ForceOff")}
+		Baseline: record.digest(), Override: overrideDigest(record.Enabled, record.Target), MACs: macs, Force: contains(connection.System.ResetTypes, "ForceOff"), ArmOn: record.ArmOn}
+	if record.ArmOn {
+		firmware.NoURI = bootDigest(record.Enabled, record.Target, record.Mode, "", record.BootNext, record.BootOrder)
+	}
 	if !firmware.cycle() && !firmware.Enroll {
 		return firmwarePlan{}, false, nil
 	}
@@ -503,7 +541,7 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 		if err != nil {
 			return &site.Cause{Message: "the boot settings could not be read before the server was powered off; nothing more was sent", Err: err}
 		}
-		if settingsDigest(settings) != firmware.Baseline {
+		if !firmware.baseline(settings) {
 			return refuse(ReasonUnsupportedTarget, "the boot settings changed after they were read, as when a person boots the server into firmware setup; nothing more was sent")
 		}
 		if err := k.powerOff(ctx, work); err != nil {
@@ -529,7 +567,7 @@ func (k HTTPSInstall) firmware(ctx context.Context, work *site.Work, firmware fi
 	switch {
 	case err != nil:
 		return &site.Cause{Message: "the boot settings could not be read after the firmware was prepared", Err: err}
-	case settings.PowerState != "Off" || !redfish.Cleared(settings):
+	case settings.PowerState != "Off" || !clearedRead(settings):
 		return &site.Cause{Message: "the server did not read off with no boot override after the firmware was prepared"}
 	}
 	return nil
@@ -559,7 +597,7 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 				*unsent = true
 				return fmt.Errorf("%w: %w", redfish.ErrNotSent, err)
 			}
-			if settings.PowerState != "Off" || settingsDigest(settings) != firmware.Baseline || !redfish.Cleared(settings) {
+			if settings.PowerState != "Off" || !firmware.baseline(settings) || !clearedRead(settings) {
 				*unsent = true
 				return errOverrideArmed
 			}
@@ -575,7 +613,7 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 					return powerOnBegan, nil
 				case settings.PowerState != "Off":
 					return powerOnWait, nil
-				case settingsDigest(settings) != firmware.Baseline || !redfish.Cleared(settings):
+				case !firmware.baseline(settings) || !clearedRead(settings):
 					return powerOnWait, &site.Cause{Message: "the boot settings changed or a boot override was armed"}
 				}
 				return powerOnResend, nil
@@ -609,7 +647,7 @@ func (k HTTPSInstall) applyPowerOn(ctx context.Context, work *site.Work, firmwar
 			if err != nil {
 				return false, err
 			}
-			return settings.PowerState == "On" && settingsDigest(settings) == firmware.Baseline && redfish.Cleared(settings), nil
+			return settings.PowerState == "On" && firmware.baseline(settings) && clearedRead(settings), nil
 		}})
 	switch {
 	case err == nil:
@@ -872,7 +910,7 @@ func (k HTTPSInstall) releaseHold(ctx context.Context, work *site.Work) {
 // unsentWrites are the writes to the server a run knows the BMC did not
 // take: the boot root's enrollment, the HTTP boot setting and the power on
 // that applies it. A failure's message does not name them as changes.
-type unsentWrites struct{ root, setting, powerOn bool }
+type unsentWrites struct{ root, setting, powerOn, armPowerOn bool }
 
 // firmwareChanges says what the preparation changed, for a failure's
 // message, in the words serverChanges uses: a step journaled done was done

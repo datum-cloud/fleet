@@ -108,7 +108,10 @@ type HTTPSInstall struct {
 	// setting after the power on into firmware setup. It defaults to
 	// firmwareApply.
 	FirmwareApply time.Duration
-	Now           func() time.Time
+	// ArmReady bounds the wait, after a power on that arms the server on,
+	// for the BMC to show HttpBootUri. It defaults to armReadyWait.
+	ArmReady time.Duration
+	Now      func() time.Time
 	// flow is set by a kind that borrows the install's boot steps.
 	flow *bootFlow
 }
@@ -329,12 +332,15 @@ func began(ctx context.Context, work *site.Work, noun string) error {
 	switch {
 	case err != nil:
 		return unknown("the server's power and boot settings could not be read", err)
-	case !redfish.Cleared(settings):
+	case !redfish.Cleared(settings) && !redfish.ClearedHidingURI(settings):
 		return unknown("the server has a boot override or HTTP boot URI pending that nothing records as this "+noun+"'s. It was left in place: clear the boot override before running the "+noun+" again", nil)
 	case settings.PowerState == "":
 		return unknown("the server's power state could not be read", nil)
 	case settings.PowerState != "Off":
 		return unknown("the server is not powered off (its power state is "+settings.PowerState+"), so it may be running what the earlier process booted. Check what the server is running before running the "+noun+" again", nil)
+	}
+	if redfish.ClearedHidingURI(settings) {
+		return unknown("the server is powered off with its boot override disabled. Its BMC hides HttpBootUri while the server is off, so whether a URI is still stored was not read. That does not show that nothing ran: the earlier process may have written the disk before it restored the boot settings. Check the disk before relying on it", nil)
 	}
 	return unknown("the server is powered off with no boot override pending, so nothing is left to undo. That does not show that nothing ran: the earlier process may have written the disk before it restored the boot settings. Check the disk before relying on it", nil)
 }
@@ -666,6 +672,10 @@ type installRecord struct {
 	BootOrder []string           `json:"o"`
 	Style     redfish.ClearStyle `json:"c"`
 	MACs      []string           `json:"a"`
+	// ArmOn is the arm mode: the one-time HTTP boot is armed with the
+	// server on and then restarted into, not armed with it off and then
+	// powered on. See armsOn.
+	ArmOn bool `json:"w,omitempty"`
 	// read, powered and enroll are what this process read of the server:
 	// that it read it at all, that the server is on, and that the boot
 	// root is absent. They are not journaled, so a resumed worker reads
@@ -730,7 +740,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 			orderReturn = armed && !adopted
 		}
 		if errors.Is(err, errNothingFetched) {
-			err = k.returnPower(ctx, work, plan, err)
+			err = k.returnPower(ctx, work, plan, record, err)
 		}
 		if orderReturn {
 			err = k.returnOrder(ctx, work, plan, record, err)
@@ -769,7 +779,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// The server is made ready inside the open window. A failure here
 	// closes the window, and a server powered off stays off.
 	if !closed && !armed {
-		if err := k.ready(ctx, work, window, &unsent.root); err != nil {
+		if err := k.ready(ctx, work, record, window, &unsent.root); err != nil {
 			return nil, err
 		}
 	}
@@ -821,7 +831,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 	// so one a failed delete leaves behind is harmless.
 	_ = work.Store().DeleteRecord(work.Device, installEnrollRecord, work.Key())
 	_ = work.Store().DeleteRecord(work.Device, installOverwrittenRecord, work.Key())
-	if note := joinNotes(k.leftoverNote(work), k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root)); note != "" {
+	if note := joinNotes(k.leftoverNote(work), k.firmwareNote(work), k.loaderNote(ctx, plan.key), k.rootNote(work, root), k.hiddenURINote(work)); note != "" {
 		return site.Noted{Evidence: evidence, Message: note}, nil
 	}
 	return evidence, nil
@@ -873,6 +883,9 @@ func (k HTTPSInstall) serverChanges(work *site.Work, unsent unsentWrites) string
 	var outcome enrollOutcome
 	_, _ = work.Store().GetRecord(work.Device, flow.enrollRecord, work.Key(), &outcome)
 	note(flow.powerOff, "powered the server off")
+	if !unsent.armPowerOn && !work.Journaled(flow.arm+armPowerOnSuffix+armPowerUndoSuffix) {
+		note(flow.arm+armPowerOnSuffix, "powered the server on with no boot override, to arm the HTTP boot with it on")
+	}
 	if !unsent.root && !outcome.Dropped && (flow.removeRoot == "" || (!work.Journaled(flow.removeRoot) && !work.Journaled(flow.removeRoot+removeStaged))) {
 		note(flow.enrollRoot, "enrolled the boot root")
 	}
@@ -1128,7 +1141,7 @@ func (k HTTPSInstall) prepareWait(resetTypes []string, record installRecord) tim
 		// the read back.
 		wait += request + 2*request + k.enrollWait() + overshoot
 	}
-	if record.powered {
+	if record.powered && !record.ArmOn {
 		// The read before the step and the one the step starts with.
 		wait += 2 * request
 		if contains(resetTypes, "GracefulShutdown") {
@@ -1153,9 +1166,10 @@ func fetchWindow(now, deadline time.Time, prepare, least time.Duration) (time.Ti
 // prepare reads, with GETs only, everything the install needs before its
 // first effect, and refuses unless nobody else's boot is pending, Secure
 // Boot is off, the boot certificates can be read, a server that is on can be
-// powered off and the endpoint serves the configured loader. A boot root
-// that is not enrolled and a server that is on are not refused: ready
-// changes them, once the window is open.
+// powered off or restarted and the endpoint serves the configured loader. A
+// boot root that is not enrolled and a server that is on are not refused:
+// ready changes them, once the window is open. It also picks the arm mode,
+// as armsOn describes.
 func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan installPlan) (installRecord, error) {
 	connection := conn(work)
 	settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -1163,19 +1177,27 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		return installRecord{}, &site.Cause{Message: "the boot settings could not be read", Err: err}
 	}
 	offers := connection.System.ResetTypes
+	hidden := settings.URIState == redfish.URIAbsent
+	armOn := armsOn(settings, offers)
 	switch {
 	case settings.PowerState == "":
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the BMC reports no power state, so the server cannot be shown off")
-	case settings.PowerState != "Off" && !contains(offers, "GracefulShutdown") && !contains(offers, "ForceOff"):
+	case settings.PowerState != "Off" && !armOn && !contains(offers, "GracefulShutdown") && !contains(offers, "ForceOff"):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the server is powered on and the BMC offers neither GracefulShutdown nor ForceOff; power it off before "+k.as().purpose)
 	case !settings.UEFIOverride():
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not boot in UEFI mode")
-	case settings.URIState == redfish.URIAbsent:
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri")
+	case hidden && settings.PowerState != "Off":
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri, even with the server on")
+	case hidden && !armOn:
+		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not report HttpBootUri while the server is off, and the BMC offers no power on and ForceRestart or GracefulRestart to arm the HTTP boot with the server on and restart it")
 	// A BiosSetup target, armed or already consumed by a boot into firmware
 	// setup, is refused like any other until a person sets the override to
-	// Disabled with target None.
-	case !redfish.Cleared(settings):
+	// Disabled with target None. A BMC that hides HttpBootUri while the
+	// server is off is read again once the server is on, before anything is
+	// armed.
+	case hidden && !redfish.ClearedHidingURI(settings):
+		return installRecord{}, refuse(ReasonUnsupportedTarget, pendingOverride)
+	case !hidden && !redfish.Cleared(settings):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, pendingOverride)
 	case len(settings.AllowedTargets) > 0 && !slices.Contains(settings.AllowedTargets, "UefiHttp"):
 		return installRecord{}, refuse(ReasonUnsupportedTarget, "the system does not offer UefiHttp")
@@ -1228,7 +1250,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 		style = redfish.ClearWithEmptyString
 	}
 	return installRecord{Enabled: settings.OverrideEnabled, Target: settings.OverrideTarget, Mode: settings.OverrideMode, URIState: settings.URIState,
-		BootNext: settings.BootNext, BootOrder: settings.BootOrder, Style: style, MACs: macs,
+		BootNext: settings.BootNext, BootOrder: settings.BootOrder, Style: style, MACs: macs, ArmOn: armOn,
 		read: true, powered: settings.PowerState != "Off", enroll: !enrolled}, nil
 }
 
@@ -1294,12 +1316,16 @@ func rootRemovalWaits(work *site.Work, rootSHA256, power string, now func() time
 // is journaled when the server needs no change. rootUnsent is set when the
 // worker knows the BMC took no enrollment. A loader URL too long for some
 // BMCs is refused before either.
-func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, window installWindow, rootUnsent *bool) error {
+func (k HTTPSInstall) ready(ctx context.Context, work *site.Work, record installRecord, window installWindow, rootUnsent *bool) error {
 	if length := len(k.BootURL.WindowURL(window.BootSecret)); length > httpsboot.MaxWindowURLLength {
 		return refuse(ReasonUnsupportedTarget, fmt.Sprintf("the boot endpoint opened a window whose loader URL is %d characters long, and Fleet arms none over %d, because a longer one can stop a BMC from showing its boot settings until it restarts; the server was not armed. Update the boot endpoint to this site's version", length, httpsboot.MaxWindowURLLength))
 	}
 	if err := k.enrollRoot(ctx, work, rootUnsent); err != nil {
 		return err
+	}
+	if record.ArmOn {
+		// The server stays on: it is armed on and restarted.
+		return nil
 	}
 	return k.powerOff(ctx, work)
 }
@@ -1803,7 +1829,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 		if err := k.armedWindow(work, window); err != nil {
 			return err
 		}
-		if err := k.powerOn(ctx, work, stepInstallPowerOn, plan, window, redfish.BootSettings{}, httpsboot.InstallerStatus{}); err != nil {
+		if err := k.bootArmed(ctx, work, plan, record, window); err != nil {
 			return err
 		}
 		if err := k.awaitInstaller(ctx, work, plan, window); err != nil {
@@ -1857,7 +1883,11 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	if err != nil {
 		return err
 	}
-	return work.Step(ctx, site.Step{Name: stepReportVerified, Payload: first, Idempotent: true, Send: func(context.Context) error { return nil }})
+	if err := work.Step(ctx, site.Step{Name: stepReportVerified, Payload: first, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
+		return err
+	}
+	k.clearHiddenURI(ctx, work, plan)
+	return nil
 }
 
 // armPayload is journaled before the arm: the loader URL with its boot
@@ -1936,8 +1966,8 @@ func (k HTTPSInstall) confirmWindow(ctx context.Context, work *site.Work, plan i
 }
 
 // arm sends a PATCH, conditional on the ETag of a read that still shows the
-// recorded settings with the server off, arming a one-time UEFI HTTP boot
-// from the window's loader URL. That URL carries the window's boot secret,
+// recorded settings with the server off, or on for a record that arms on,
+// arming a one-time UEFI HTTP boot from the window's loader URL. That URL carries the window's boot secret,
 // so only its redacted form and the secret's digest are journaled. A BMC that
 // refuses the precondition while a fresh read still shows those settings is
 // sent the arm again, up to six times. A resumed worker never arms: it
@@ -1955,7 +1985,13 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
-	guard := func(b redfish.BootSettings) bool { return b.PowerState == "Off" && record.unchanged(b) }
+	// The arm is sent only in the power state the mode arms in: off, or on
+	// for a BMC that is armed on and restarted.
+	power := "Off"
+	if record.ArmOn {
+		power = "On"
+	}
+	guard := func(b redfish.BootSettings) bool { return b.PowerState == power && record.unchanged(b) }
 	err := work.Step(ctx, k.armStep(work, plan, window, func(ctx context.Context) error {
 		for attempt := 1; ; attempt++ {
 			err := connection.BMC.SetHTTPBootOnce(ctx, connection.System, uri, guard)
@@ -1979,10 +2015,23 @@ func (k HTTPSInstall) arm(ctx context.Context, work *site.Work, plan installPlan
 	if ctx.Err() == nil && (errors.Is(err, redfish.ErrUnverified) || (work.Journaled(flow.arm+armAcknowledged) && redfish.Unrenderable(err))) {
 		return work.Step(ctx, site.Step{Name: flow.arm + armAcknowledged, Send: func(context.Context) error { return nil }})
 	}
+	var partly *redfish.NotApplied
+	if errors.As(err, &partly) && (partly.After.OverrideEnabled != "Once" || partly.After.OverrideTarget != "UefiHttp" || partly.After.URIState != redfish.URIValue) {
+		return k.armedPartly(ctx, work, record, partly.After, err)
+	}
 	var status redfish.Status
 	switch {
 	case errors.Is(err, redfish.ErrBootChanged):
-		if settings, readErr := connection.BMC.BootSettings(ctx, connection.System); readErr == nil && record.unchanged(settings) && settings.PowerState != "Off" {
+		// A BMC that hides HttpBootUri while the server is off reads it
+		// differently once the server is off.
+		same := record.unchanged
+		if record.ArmOn {
+			same = record.unchangedButURI
+		}
+		if settings, readErr := connection.BMC.BootSettings(ctx, connection.System); readErr == nil && same(settings) && settings.PowerState != power {
+			if record.ArmOn {
+				return refuse(ReasonUnsupportedTarget, "the server powered off after the boot settings were recorded with it on; the arm was not sent")
+			}
 			return refuse(ReasonUnsupportedTarget, "the server powered on after the boot settings were recorded; the arm was not sent")
 		}
 		return refuse(ReasonUnsupportedTarget, "the boot settings changed after they were recorded; the arm was not sent and they were left in place")
@@ -2137,7 +2186,7 @@ func (k HTTPSInstall) powerOn(ctx context.Context, work *site.Work, name string,
 			return powerOnWait, nil
 		case readErr == nil && name == k.as().powerOn && !ownedByInstall(settings, k.BootURL, k.armedSecretSHA256(ctx, work, plan)):
 			return powerOnWait, &site.Cause{Message: "the BMC no longer shows this " + k.as().noun + "'s boot override"}
-		case readErr == nil && name != k.as().powerOn && !redfish.Cleared(settings):
+		case readErr == nil && name != k.as().powerOn && !clearedRead(settings):
 			return powerOnWait, &site.Cause{Message: "a boot override was armed"}
 		case readErr == nil && name == k.as().powerOn && settings.OverrideEnabled != "Once":
 			return powerOnWait, nil
@@ -2440,12 +2489,15 @@ func (k HTTPSInstall) configFate(ctx context.Context, work *site.Work, plan inst
 // instead, such as the old OS. A server the install found on, which the
 // worker powered off itself, is left as firmware left it. It is a
 // journaled step, so a superseded worker sends nothing.
-func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan installPlan, cause error) error {
+func (k HTTPSInstall) returnPower(ctx context.Context, work *site.Work, plan installPlan, record installRecord, cause error) error {
 	flow := k.as()
 	if flow.powerReturn == "" || !work.Journaled(flow.powerOn) {
 		return cause
 	}
-	if _, begun, _ := journalEntry(work, flow.powerOff); begun {
+	// An install that arms on found the server off only when it powered it
+	// on for the arm.
+	_, powered, _ := journalEntry(work, flow.arm+armPowerOnSuffix)
+	if _, begun, _ := journalEntry(work, flow.powerOff); begun || (record.ArmOn && !powered) {
 		return appendCause(ctx, cause, "the server was on before the install, so its power was left as firmware left it")
 	}
 	if superseded(work) {
@@ -2670,6 +2722,8 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan install
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusBadRequest:
 		return redfish.BootSettings{}, &site.Cause{Message: "the BMC rejected the restore", Err: err}
+	case errors.Is(err, errArmedHidden):
+		return redfish.BootSettings{}, &site.Cause{Message: "the boot override still reads set with the server off, and the BMC hides HttpBootUri then, so it could not be shown this " + k.as().noun + "'s and was left in place", Err: err}
 	case errors.Is(err, redfish.ErrBootChanged), errors.Is(err, redfish.ErrPrecondition):
 		return redfish.BootSettings{}, &site.Cause{Message: "someone else changed the boot settings after the arm; they were left in place and not restored", Err: err}
 	case errors.Is(err, redfish.ErrUnguarded):
@@ -2683,7 +2737,7 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan install
 		if err != nil {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
-		if !redfish.Cleared(settings) {
+		if !clearedRead(settings) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings did not stay restored; the override or URI came back"}
 		}
 		if reads >= 2 && !k.now().Before(end) {
@@ -2718,12 +2772,20 @@ func (k HTTPSInstall) armedSecretSHA256(ctx context.Context, work *site.Work, pl
 // override can be neither called someone else's nor cleared as its own.
 var errUnprovenBootURI = errors.New("the BMC stores an install loader URL and no record proves it is this install's")
 
+// errArmedHidden means the override reads set with the server off from a BMC
+// that hides HttpBootUri then, so it can be neither called this run's nor
+// cleared as such. Nothing was sent.
+var errArmedHidden = errors.New("the boot override reads set, and the BMC hides HttpBootUri while the server is off")
+
 // restoreStep clears the boot override and URI if they are still this
 // install's own: the URI the BMC stores must carry the boot secret whose
 // SHA-256 is secretSHA256. An empty style is taken from the BMC's model. It
 // is sent again after a restore that may not have applied: the PATCH is
 // guarded by the ETag of a read that still shows this install's own
-// settings, and a cleared read sends nothing.
+// settings, or the read back of an arm the BMC took only in part, and a
+// cleared read sends nothing. A disabled override read from a BMC that hides
+// HttpBootUri while the server is off is taken as restored, and journaled
+// as such so the run says its URI could not be shown cleared.
 func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle, secretSHA256 string) site.Step {
 	connection := conn(work)
 	return site.Step{Name: k.as().restore, Payload: string(style), Idempotent: true,
@@ -2732,8 +2794,15 @@ func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle, sec
 			if err != nil {
 				return err
 			}
-			if redfish.Cleared(settings) {
+			switch {
+			case redfish.Cleared(settings):
 				return nil
+			case redfish.ClearedHidingURI(settings):
+				// The override can no longer boot the server, and its URI
+				// cannot be read until the server is on.
+				return k.noteHiddenURI(ctx, work)
+			case settings.HidesURI() && !k.partlyArmed(work, settings, secretSHA256):
+				return errArmedHidden
 			}
 			if _, windowURL := bootURISecret(settings.URI, k.BootURL); secretSHA256 == "" && windowURL {
 				return errUnprovenBootURI
@@ -2742,11 +2811,19 @@ func (k HTTPSInstall) restoreStep(work *site.Work, style redfish.ClearStyle, sec
 			if clearStyle == "" {
 				clearStyle = redfish.HTTPBootURIClearStyle(settings.Manufacturer, settings.Model)
 			}
-			return connection.BMC.ClearHTTPBoot(ctx, connection.System, clearStyle, func(b redfish.BootSettings) bool { return ownedByInstall(b, k.BootURL, secretSHA256) })
+			if err := connection.BMC.ClearHTTPBoot(ctx, connection.System, clearStyle, func(b redfish.BootSettings) bool {
+				return ownedByInstall(b, k.BootURL, secretSHA256) || k.partlyArmed(work, b, secretSHA256)
+			}); err != nil {
+				return err
+			}
+			if after, err := connection.BMC.BootSettings(ctx, connection.System); err == nil && redfish.ClearedHidingURI(after) {
+				return k.noteHiddenURI(ctx, work)
+			}
+			return nil
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
-			return err == nil && redfish.Cleared(settings), err
+			return err == nil && clearedRead(settings), err
 		}}
 }
 
@@ -2879,6 +2956,8 @@ func (k HTTPSInstall) undo(ctx context.Context, work *site.Work, plan installPla
 	if clearBoot {
 		if err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan))); err != nil && !errors.Is(err, redfish.ErrBootChanged) {
 			unproven = append(unproven, "the boot override could not be shown cleared and may still be armed")
+		} else if note := k.hiddenURINote(work); err == nil && note != "" {
+			unproven = append(unproven, note)
 		}
 	}
 	closing := k.ownedCloseStep(work, plan)

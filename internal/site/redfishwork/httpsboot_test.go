@@ -166,6 +166,34 @@ type diagBMC struct {
 	// fw, when set, serves the firmware's BIOS settings, their registry and
 	// the BootOptions, and runs a power-on self test on each power on.
 	fw *fakeFirmware
+	// hideURIOff leaves HttpBootUri out of the System while the server is
+	// off, and applies only BootSourceOverrideEnabled of a Boot PATCH taken
+	// then, as one AST2600 BMC does. The URI it holds is kept and shown
+	// again once the server is on.
+	hideURIOff bool
+	// partialOff applies only BootSourceOverrideEnabled of a Boot PATCH
+	// taken while the server is off, and still reports HttpBootUri, as such
+	// a BMC does for a while after a power off. noURI never reports it.
+	partialOff, noURI bool
+}
+
+// likeAST2600 serves what a synthetic AST2600 BMC reports: HttpBootUri
+// only while the host is on, null at rest, and power on, ForceOff,
+// GracefulShutdown, GracefulRestart and ForceRestart.
+func (d *diagBMC) likeAST2600() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.manufacturer, d.uri, d.hideURIOff = "Example Systems", json.RawMessage(`null`), true
+	d.acceptNull = true
+	d.resetTypes = []string{"On", "ForceOff", "GracefulShutdown", "GracefulRestart", "ForceRestart"}
+}
+
+// labPower is the lab's power state. The caller does not hold d.mu: the
+// lab's lock is taken before it, never after.
+func (d *diagBMC) labPower() string {
+	d.lab.mu.Lock()
+	defer d.lab.mu.Unlock()
+	return d.lab.power
 }
 
 // likeCX171 serves what the MSI CX171-S4056's AMI BMC reported at rest: its
@@ -229,6 +257,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && p == path:
 		var body struct{ Boot map[string]json.RawMessage }
 		json.NewDecoder(r.Body).Decode(&body)
+		off := d.labPower() != "On"
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.patches = append(d.patches, body.Boot)
@@ -264,6 +293,10 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer d.afterPatch(d, enabled)
 		}
 		json.Unmarshal(body.Boot["BootSourceOverrideEnabled"], &d.enabled)
+		if (d.hideURIOff || d.partialOff) && off {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		json.Unmarshal(body.Boot["BootSourceOverrideTarget"], &d.target)
 		json.Unmarshal(body.Boot["BootSourceOverrideMode"], &d.mode)
 		if raw, ok := body.Boot["HttpBootUri"]; ok {
@@ -274,6 +307,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && p == path+"/Actions/ComputerSystem.Reset":
 		var body struct{ ResetType string }
 		json.NewDecoder(r.Body).Decode(&body)
+		boots := body.ResetType == "On" || (isRestart(body.ResetType) && d.labPower() == "On")
 		d.mu.Lock()
 		d.resets = append(d.resets, body.ResetType)
 		status, after := d.resetStatus[body.ResetType], d.onReset
@@ -290,7 +324,10 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			case "ForceOff":
 				d.lab.power = "Off"
-			case "On":
+			case "On", "ForceRestart", "GracefulRestart":
+				if !boots {
+					break
+				}
 				d.lab.power = "On"
 				d.mu.Lock()
 				d.booted = true
@@ -318,7 +355,7 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(status)
 			return
 		}
-		if body.ResetType == "On" {
+		if boots {
 			d.mu.Lock()
 			var stored string
 			json.Unmarshal(d.uri, &stored)
@@ -526,6 +563,9 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(d.noModeWhen, d.enabled) {
 			boot["BootSourceOverrideMode"] = nil
 		}
+		if d.noURI || (d.hideURIOff && doc["PowerState"] != "On") {
+			delete(boot, "HttpBootUri")
+		}
 		if d.allowedModes != nil {
 			boot["BootSourceOverrideMode@Redfish.AllowableValues"] = d.allowedModes
 		}
@@ -553,6 +593,8 @@ func (d *diagBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	d.lab.ServeHTTP(w, r)
 }
+
+func isRestart(kind string) bool { return kind == "ForceRestart" || kind == "GracefulRestart" }
 
 // rootMember is the boot root's member of Boot.Certificates, which echoes
 // the owner GUID it was enrolled under. The caller holds the lock.

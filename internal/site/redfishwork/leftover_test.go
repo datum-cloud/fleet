@@ -234,7 +234,7 @@ func TestALeftoverThatChangesBeforeItsClearIsNotCleared(t *testing.T) {
 			}
 		}
 		edit.read.Store(&read)
-		cleared = r.worker.clearLeftover(ctx, work)
+		cleared = r.worker.clearLeftover(ctx, work, stepInstallRecord+clearLeftoverSuffix)
 	}}
 	if _, err := r.runner.Run(t.Context(), r.work); err != nil {
 		t.Fatal(err)
