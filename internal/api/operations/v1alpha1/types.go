@@ -687,7 +687,28 @@ type DriveWipeEvidence struct {
 	OverwrittenBytes int64 `json:"overwrittenBytes"`
 	// VerifiedBytes is how much was read back: every byte of the drive for
 	// Full verification, and the bytes of the sampled ranges for Canary.
+	// Both are zero for a drive the BMC erased: nothing reads it back.
 	VerifiedBytes int64 `json:"verifiedBytes"`
+	// BMCTask is the BMC's erase task for a drive behind a RAID controller,
+	// the only proof of its erase. It is set only for BMCSecureErase.
+	BMCTask *BMCTaskEvidence `json:"bmcTask,omitempty"`
+}
+
+// BMCTaskEvidence is one Drive.SecureErase the site sent to the BMC and the
+// task the BMC ran for it, as the site last read it.
+type BMCTaskEvidence struct {
+	// Drive is the Redfish path of the drive the erase was sent to.
+	Drive string `json:"drive"`
+	// Task is the task or task monitor URI the BMC answered with.
+	Task string `json:"task"`
+	// State and Status are the task's TaskState and TaskStatus. A task
+	// monitor that stopped answering 202 with no task reads Completed.
+	State  string `json:"state"`
+	Status string `json:"status,omitempty"`
+	// SentAt is when the site sent the erase, and CompletedAt when it read
+	// the task ended, by the site's clock.
+	SentAt      metav1.Time `json:"sentAt"`
+	CompletedAt metav1.Time `json:"completedAt"`
 }
 
 func (in *DeviceInstallation) Envelope() *OperationEnvelope      { return &in.Spec.OperationEnvelope }

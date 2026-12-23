@@ -55,6 +55,12 @@ const (
 	MethodFormat             CleaningMethod = "Format"
 	MethodSecureErase        CleaningMethod = "SecureErase"
 	MethodOverwrite          CleaningMethod = "Overwrite"
+	// MethodBMCSecureErase asks the BMC to erase a drive that sits behind a
+	// RAID controller and that the host cannot address: a Redfish
+	// Drive.SecureErase sent to the drive, and the BMC's task for it
+	// followed until it ends. What the controller does to the media is the
+	// controller's; a policy runs it only on the models it qualifies.
+	MethodBMCSecureErase CleaningMethod = "BMCSecureErase"
 )
 
 type VerifyMode string
@@ -67,7 +73,32 @@ const (
 	// range must read back as the value the drive says an erased block
 	// holds. Sites run it only for BlockErase.
 	VerifyCanary VerifyMode = "Canary"
+	// VerifyBMCTask reads nothing back: the host cannot see the drive. The
+	// proof is the BMC's erase task, which must end Completed with no
+	// Critical status. Only BMCSecureErase uses it.
+	VerifyBMCTask VerifyMode = "BMCTask"
 )
+
+// DriveAttachment is how the host reaches a drive.
+type DriveAttachment string
+
+const (
+	// AttachmentHost is a drive the host addresses directly, such as an NVMe
+	// namespace on a backplane. A rule that names no attachment matches it.
+	AttachmentHost DriveAttachment = "Host"
+	// AttachmentRAIDController is a drive a RAID controller lists and that
+	// backs no volume. The controller shows the host only the volumes it
+	// builds, so the host cannot read or erase the drive; only the BMC can.
+	AttachmentRAIDController DriveAttachment = "RAIDController"
+)
+
+// OrHost returns the attachment, or Host when it is empty.
+func (a DriveAttachment) OrHost() DriveAttachment {
+	if a == "" {
+		return AttachmentHost
+	}
+	return a
+}
 
 type CleaningPolicySpec struct {
 	// Assurance is what every drive must reach.
@@ -92,10 +123,14 @@ type CleaningRule struct {
 	TimePerTiB metav1.Duration `json:"timePerTiB"`
 }
 
-// DriveMatch selects drives by protocol and media type.
+// DriveMatch selects drives by protocol, media type and attachment. A match
+// that names no attachment selects only drives the host addresses, so a
+// policy covers a drive behind a RAID controller only with a rule that names
+// that attachment.
 type DriveMatch struct {
-	Protocol  DriveProtocol `json:"protocol"`
-	MediaType MediaType     `json:"mediaType"`
+	Protocol   DriveProtocol   `json:"protocol"`
+	MediaType  MediaType       `json:"mediaType"`
+	Attachment DriveAttachment `json:"attachment,omitempty"`
 }
 
 // QualifiedModel is one drive model's hardware qualification.
@@ -166,13 +201,27 @@ const (
 
 // PlannedDrive is one step of a wipe: a drive as discovery reports it now,
 // and the methods and check the pinned policy plans for it. State is set
-// only for a drive the plan cannot clean.
+// only for a drive the plan cannot clean. Attachment is RAIDController for a
+// drive discovery reports behind a RAID controller, which the site erases
+// through the BMC and never names to the installer; it is empty for a drive
+// the host addresses.
 type PlannedDrive struct {
 	ManifestDrive `json:",inline"`
 	Methods       []CleaningMethod `json:"methods,omitempty"`
 	Verify        *VerifySpec      `json:"verify,omitempty"`
 	TimePerTiB    *metav1.Duration `json:"timePerTiB,omitempty"`
 	State         DriveState       `json:"state,omitempty"`
+	Attachment    DriveAttachment  `json:"attachment,omitempty"`
+}
+
+// BMCMethod returns the first of the drive's planned methods, in the rule's
+// order, that is one of runs, for a drive behind a RAID controller whose plan
+// is checked by the BMC's task. It returns false for any other drive.
+func (d PlannedDrive) BMCMethod(runs ...CleaningMethod) (CleaningMethod, bool) {
+	if d.Attachment != AttachmentRAIDController {
+		return "", false
+	}
+	return d.methodVerifiedBy(VerifyBMCTask, runs)
 }
 
 // OverwriteDrives returns the names of the planned drives when every one can

@@ -643,17 +643,18 @@ spec:
                               properties:
                                 protocol: {type: string, enum: [NVMe, SATA, SAS]}
                                 mediaType: {type: string, enum: [SSD, HDD]}
+                                attachment: {type: string, enum: [Host, RAIDController]}
                             methods:
                               type: array
                               minItems: 1
-                              maxItems: 6
+                              maxItems: 7
                               x-kubernetes-list-type: set
-                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite]}
+                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite, BMCSecureErase]}
                             verify:
                               type: object
                               required: [mode]
                               properties:
-                                mode: {type: string, enum: [Full, Canary]}
+                                mode: {type: string, enum: [Full, Canary, BMCTask]}
                                 samples: {type: integer, format: int32, minimum: 0, maximum: 1024}
                             timePerTiB: {type: string, minLength: 1, maxLength: 32, pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$'}
                       qualified:
@@ -673,9 +674,9 @@ spec:
                             methods:
                               type: array
                               minItems: 1
-                              maxItems: 6
+                              maxItems: 7
                               x-kubernetes-list-type: set
-                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite]}
+                              items: {type: string, enum: [CryptographicErase, BlockErase, SanitizeOverwrite, Format, SecureErase, Overwrite, BMCSecureErase]}
                             alwaysEncrypts: {type: boolean}
               drives:
                 type: array

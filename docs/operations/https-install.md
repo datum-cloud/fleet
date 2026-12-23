@@ -35,6 +35,7 @@ and what has been tested.
 | A build followed from the bundle | The publish run stamps the endpoint image by digest and builds a site image that carries its digests, and both were read back from the registry. Not proven: no published site image has run against a published endpoint, because the simulated acceptance builds the site locally and gives it the lab's digests through its settings; the endpoint's Deployment was rendered and validated and never applied to a cluster; and the bundle's Deployment carries no amd64 node selector, which an environment adds. See [Following a build](#following-a-build) |
 | Worker turns on the firmware's HTTP boot setting and powers the server on once to apply it | Built; unit tested with a fake BMC modelled on what one MSI CX171-S4056 did, and the setting finder against that board's BIOS attribute registry. On real hardware the BIOS write was accepted, and a boot into firmware setup applied nothing; the normal power on has not run there. The finder is also tested against a Supermicro registry whose Bios resource reports display names rather than value names; by hand on that model, the BIOS write applied on a forced restart and Fleet's one-time `UefiHttp` override and its clear worked unchanged, but the worker has not run there (#558). See [Preparing the firmware](#preparing-the-firmware) |
 | Disk wipe, release wipe and burn-in arm with the server on and restart it into the HTTP boot | Built; unit tested with a fake BMC that hides `HttpBootUri` while the server is off and takes only part of an arm sent then, as one AST2600-based BMC did. The install refuses such a BMC. Not run on real hardware. See [Arming with the server on](#arming-with-the-server-on) |
+| Release wipes erase drives behind a RAID controller through the BMC | Built; unit tested with a fake BMC modelled on an AST2600 BMC with a hardware RAID controller. Not run on real hardware. See [Drives behind a RAID controller](#drives-behind-a-raid-controller) |
 | Real hardware | The install has not run. One certificate enrollment exchange was observed on one BMC; see [Preparing the server](#preparing-the-server) |
 
 ## The sequence
@@ -1075,6 +1076,8 @@ installer sees:
    behind a RAID controller, or if you can't account for an empty bay. The
    missing partner may be on it, and the installer cannot refuse a disk it
    cannot see. Wipe or remove that drive first.
+   A [release wipe](#drives-behind-a-raid-controller) can erase such a
+   drive through the BMC; an installation cannot.
 
 Only a staff installation that uses network boot can set the opt-in; an
 allocation's installation and a virtual media installation are refused.
@@ -1194,6 +1197,87 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 | `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
 | `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
 | `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
+
+### Drives behind a RAID controller
+
+Some servers have drives behind a hardware RAID controller that the host
+does not address while the controller holds them, so the installer cannot
+erase them. A release wipe, and a recovery's wipe, erases such a drive
+through the BMC instead, with the drive's Redfish `SecureErase` action.
+
+Discovery records a drive as `behindRAIDController` when the Redfish
+storage that lists it has a controller that builds RAID volumes. A cleaning
+policy covers such a drive only with a rule whose match names
+`attachment: RAIDController`. That rule must list only `BMCSecureErase` and
+verify by `BMCTask`; a rule that names no attachment covers only drives the
+host addresses. For example, with a synthetic model name:
+
+```yaml
+spec:
+  assurance: Purge
+  rules:
+    - name: raid-boot
+      match: {protocol: NVMe, mediaType: SSD, attachment: RAIDController}
+      methods: [BMCSecureErase]
+      verify: {mode: BMCTask}
+      timePerTiB: 30m
+    - name: nvme-ssd
+      match: {protocol: NVMe, mediaType: SSD}
+      methods: [BlockErase, Overwrite]
+      verify: {mode: Full}
+      timePerTiB: 1h
+  qualified:
+    - model: EXAMPLE-BOOT-1920
+      firmware: [EX10]
+      methods: [BMCSecureErase]
+```
+
+`BMCSecureErase` counts as a Purge, and like every Purge method it runs only
+on a model and firmware the policy qualifies for it. The qualification is
+the operator's claim that the BMC's secure erase on that model purges the
+drive. Fleet cannot read the drive back, so the BMC task's completion is the
+only proof the custody evidence carries. Qualify a model only after you have
+confirmed what its BMC's erase does.
+
+A wipe plans each hidden drive from the current discovery status, and
+refuses the plan, so the server is held, when a hidden drive is a member of
+a volume, is missing or absent, or no rule covers it. A wipe whose every
+planned drive is hidden is refused too, because the site erases hidden drives
+only in a wipe that also boots the installer. Disk wipes and installations
+refuse a hidden drive.
+
+The site erases the hidden drives once the boot endpoint has opened the
+window and before it boots the installer, which is given only the drives
+the host addresses. For each drive the site:
+
+1. Finds the drive by serial in the BMC's storage under its RAID
+   controller, and checks its size against the plan.
+2. Refuses before sending anything if that storage holds any volume, if the
+   drive's path is not under `/redfish/v1/Chassis/HA-RAID.*/Drives/`, if
+   the path is an NVMe backplane drive, or if the BMC's task service has a
+   task that has not finished. Fleet never deletes a volume.
+3. Records the drive and the time before it posts `{}` to the drive's
+   `Drive.SecureErase` action, then records the task the BMC returns, from
+   the body or the `202` answer's `Location`.
+4. Waits for the task, for up to 30 minutes. A task under
+   `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
+   `Critical` status. Any other path is a task monitor, which is done when
+   it answers `200` or `204` without a task state after its `202`s.
+
+The wipe fails, with the drives the BMC already erased named in its
+evidence, if the BMC returns no task, the task ends in `Exception`,
+`Killed`, `Cancelled` or `Critical`, has no state the site can read, does
+not end in time, or a monitor answers another code. The evidence records
+each hidden drive's task, its state and status, and when the site sent the
+erase and saw it finish. Custody closes the cleaning gate only with the
+installer's evidence for every visible drive and a completed BMC task for
+every hidden one.
+
+A site that restarts loses its record of the erase. If the window is still
+open and the installer has finished, the site erases the hidden drives
+again, unless the BMC runs a task that has not finished, which fails the
+wipe. A restart during the BMC erase itself leaves the wipe unknown and
+held. Recover it once the BMC shows no running task.
 
 ### Who can order a disk wipe
 
@@ -2481,6 +2565,23 @@ erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
   fails with no drive erased. Create it again once the endpoint has rolled.
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe may block erase a drive, and the earlier manager refuses its evidence.
+
+### Rolling onto the build that erases drives behind a RAID controller
+
+- **Apply the CRDs first:** the `CleaningPolicy`, `DeviceWipe` and
+  `Device` CRDs carry the new method, verify mode, attachment and
+  `behindRAIDController` fields. With an old CRD the API server drops them.
+- **Roll the manager before the sites.** A manager from this build sets
+  `wipeEvidenceBMCErase: accepted` in a release wipe's admitted snapshot. A
+  site from this build sends a BMC erase only under it. A site from an
+  earlier build reports no BMC method, so a wipe that plans a hidden drive is
+  refused before anything is sent.
+- **Add the rule before the next release.** An allocation pins its cleaning
+  policy. Once discovery records hidden drives, a release under a policy with
+  no `RAIDController` rule finds them uncovered and holds the server. Add the
+  rule to the policy new allocations pin before you allocate such a server.
+  This build gives an allocation that pinned a policy without the rule no way
+  to erase its hidden drives.
 
 ### Rolling onto the build that checks block erases by Canary samples
 

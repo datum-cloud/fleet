@@ -41,6 +41,9 @@ type HTTPSDeviceWipe struct {
 	// Silence is how long the worker waits for the next accepted post of a
 	// running erase. It defaults to httpsboot.EraseSilence and five minutes.
 	Silence time.Duration
+	// BMCEraseWait bounds how long the worker follows one BMC erase task
+	// of a drive behind a RAID controller. It defaults to 30 minutes.
+	BMCEraseWait time.Duration
 }
 
 var (
@@ -77,14 +80,29 @@ func erasedBy(disk httpsboot.ErasedDisk) (ops.CleaningMethod, bool) {
 	return "", false
 }
 
-var releaseEvidenceSteps = []string{releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
+var releaseEvidenceSteps = []string{stepReleaseBMCErased, releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
+
+// releaseSteps is the evidence of each of the wipe's journaled steps.
+func releaseSteps(work *site.Work) []ops.StepEvidence {
+	var steps []ops.StepEvidence
+	for _, name := range releaseEvidenceSteps {
+		if at, ok := work.JournaledAt(name); ok {
+			steps = append(steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
+		}
+	}
+	return steps
+}
 
 type releasePlan struct {
 	spec ops.DeviceWipeSpec
 	// disks is what this process asks the installer for, and runs the
 	// methods it may count under the wipe's admission. opened says this
 	// process opened the window, so disks is what the installer was told.
+	// host are the planned drives disks names, in the same order, and bmc
+	// the drives behind a RAID controller, which the BMC erases.
 	disks  []httpsboot.EraseDisk
+	host   []ops.PlannedDrive
+	bmc    []ops.PlannedDrive
 	runs   []ops.CleaningMethod
 	canary []ops.CleaningMethod
 	opened bool
@@ -160,12 +178,18 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	if assignment.Snapshot.Extra[custody.SnapshotWipeCanary] == custody.WipeCanaryAccepted {
 		canary = custody.ProvenCanaryMethods
 	}
+	// The BMC erases a drive behind a RAID controller only where the
+	// manager that admitted the wipe takes the BMC's task as its proof.
+	if assignment.Snapshot.Extra[custody.SnapshotWipeBMCErase] == custody.WipeBMCEraseAccepted {
+		accepted = append(accepted, ops.MethodBMCSecureErase)
+	}
 	capability := httpsEraseCapability.Accepting(accepted...).AcceptingCanary(canary...)
 	disks, err := custody.PlanErase(capability, spec.Drives)
 	if err != nil {
 		return releasePlan{}, &custody.Refusal{Reason: custody.ReasonTargetDisks, Message: err.Error()}
 	}
-	plan := releasePlan{spec: spec, runs: capability.Methods, canary: capability.CanaryMethods, disks: disks}
+	bmc, host := custody.BMCDrives(spec.Drives)
+	plan := releasePlan{spec: spec, runs: capability.Methods, canary: capability.CanaryMethods, disks: disks, host: host, bmc: bmc}
 	systemUUID := strings.ToLower(assignment.Snapshot.SystemUUID)
 	if systemUUID == "" {
 		return releasePlan{}, &custody.Refusal{Reason: site.ReasonInputMismatch, Message: "the admission snapshot names no system UUID"}
@@ -181,12 +205,14 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 // httpsEraseCapability is what the HTTPS release wipe erases: NVMe drives,
 // by overwrite or by the drive's block erase, each read back in full, or a
 // block erase checked by Canary samples, as many as one erase config names,
-// each named to the installer.
+// each named to the installer; and drives behind a RAID controller, which
+// the BMC erases.
 var httpsEraseCapability = custody.WipeCapability{
 	Protocols:     []ops.DriveProtocol{ops.ProtocolNVMe},
 	Methods:       []ops.CleaningMethod{ops.MethodOverwrite, ops.MethodBlockErase},
 	CanaryMethods: []ops.CleaningMethod{ops.MethodBlockErase},
 	MaxDrives:     httpsboot.MaxEraseDisks,
+	BMCMethods:    []ops.CleaningMethod{ops.MethodBMCSecureErase},
 	Installer:     true,
 }
 
@@ -321,6 +347,11 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	case found:
 		run.adopted = true
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's erase window, which nothing here opened; which drives were erased is unknown"}
+	}
+	// The BMC erases the drives the host cannot see before anything else is
+	// sent, so the installer is told only of the drives it can find.
+	if err := k.eraseBMC(ctx, work, core, plan); err != nil {
+		return nil, err
 	}
 	var err error
 	if run.record, err = core.prepareRecord(ctx, work, plan.boot, core.minFetch(), &run.unsent); err != nil {
@@ -477,7 +508,7 @@ func plannedOnly(plan releasePlan, disks []httpsboot.ErasedDisk) error {
 			runs = plan.canary
 		}
 		switch {
-		case !known || !slices.Contains(runs, method) || !slices.Contains(plan.spec.Drives[index].Methods, method):
+		case !known || !slices.Contains(runs, method) || !slices.Contains(plan.host[index].Methods, method):
 			return &site.Cause{Message: "the installer reports erasing drive " + disk.Serial + " by a method its plan does not list or the manager that admitted the wipe does not accept"}
 		case disk.Verify != plan.disks[index].Verify || disk.Samples != plan.disks[index].Samples:
 			return &site.Cause{Message: "the installer reports checking drive " + disk.Serial + " another way than its plan says"}
@@ -676,15 +707,16 @@ func (k HTTPSDeviceWipe) partly(work *site.Work, plan releasePlan, status httpsb
 	return &site.FailedWith{Err: &site.Cause{Message: message}, Evidence: k.evidence(work, plan, status)}
 }
 
+// evidence is what the installer reports for each drive it erased, and what
+// this process's journal records of each drive the BMC erased.
 func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status httpsboot.WindowStatus) ops.WipeEvidence {
-	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, SourceAddress: status.Source}
-	for _, name := range releaseEvidenceSteps {
-		if at, ok := work.JournaledAt(name); ok {
-			evidence.Steps = append(evidence.Steps, ops.StepEvidence{Name: name, CompletedAt: metaNow(at)})
-		}
+	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, SourceAddress: status.Source, Steps: releaseSteps(work)}
+	for _, drive := range k.bmcEvidence(work, plan) {
+		evidence.Drives = append(evidence.Drives, drive)
+		evidence.WipedDisks = append(evidence.WipedDisks, drive.Name)
 	}
 	for index, disk := range status.Erase.Disks {
-		planned := plan.spec.Drives[index]
+		planned := plan.host[index]
 		verify := ops.VerifyFull
 		if disk.Verify == httpsboot.EraseVerifyCanary {
 			verify = ops.VerifyCanary
@@ -705,6 +737,11 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	}
 	if slices.ContainsFunc(status.Erase.Disks, func(disk httpsboot.ErasedDisk) bool { return !disk.Complete() }) {
 		return nil, k.partly(work, plan, status, "the installer reported an erase that did not finish")
+	}
+	// A process that resumed a wipe whose journal is lost has no record of
+	// the BMC erases an earlier one sent, and erases those drives again.
+	if err := k.eraseBMC(ctx, work, core, plan); err != nil {
+		return nil, withInstallerEvidence(err, k.evidence(work, plan, status))
 	}
 	if err := work.Step(ctx, site.Step{Name: stepReleaseErased, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
 		return nil, err

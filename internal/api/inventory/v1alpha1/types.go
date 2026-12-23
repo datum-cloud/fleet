@@ -419,6 +419,11 @@ type ObservedDrive struct {
 	// address it directly.
 	InVolume bool `json:"inVolume,omitempty"`
 	Absent   bool `json:"absent,omitempty"`
+	// BehindRAIDController means a Storage whose controller builds RAID
+	// volumes lists the drive. Such a controller shows the host only its
+	// volumes, so a drive in none is hidden from the host and only the BMC
+	// can erase it.
+	BehindRAIDController bool `json:"behindRAIDController,omitempty"`
 }
 
 // ObservedNetworkInterface is one Redfish EthernetInterface.

@@ -110,6 +110,10 @@ type Drive struct {
 	// InVolume means a Volume with a RAID type links the drive.
 	InVolume bool
 	Absent   bool
+	// BehindRAIDController means a Storage whose controller reports a RAID
+	// type it supports lists the drive. Such a controller shows the host
+	// only the volumes it builds.
+	BehindRAIDController bool
 }
 
 // NetworkInterface is one Redfish EthernetInterface.
@@ -511,8 +515,16 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			Drives  []link
 			Volumes link
 			Links   struct{ Enclosures []link }
+			// Decoded on their own, so an off-schema controller list fails
+			// nothing: it reads as no RAID controller.
+			StorageControllers json.RawMessage
+			Controllers        json.RawMessage
 		}
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
+			return nil, err
+		}
+		raid, err := raidController(api, storage, doc.StorageControllers, doc.Controllers)
+		if err != nil {
 			return nil, err
 		}
 		for _, d := range doc.Drives {
@@ -527,7 +539,8 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 				}
 				id = strings.TrimPrefix(p, "/redfish/v1/")
 			}
-			if _, seen := index[p]; seen {
+			if i, seen := index[p]; seen {
+				out[i].BehindRAIDController = out[i].BehindRAIDController || raid
 				continue
 			}
 			if len(out) == MaxInventoryDrives {
@@ -537,6 +550,7 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 			if err != nil {
 				return nil, err
 			}
+			found.BehindRAIDController = raid
 			index[p] = len(out)
 			out = append(out, found)
 		}
@@ -575,6 +589,45 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		}
 	}
 	return out, nil
+}
+
+// raidController reports whether a Storage's controllers build RAID volumes:
+// one of them lists a supported RAID type other than None, inline in
+// StorageControllers or, when the Storage lists none inline, in its
+// Controllers collection, which must sit under the Storage. A controller
+// list that does not decode reads as none, so the drive is planned as one the
+// host addresses and the installer refuses it if the host cannot find it.
+func raidController(api *gofish.APIClient, storage string, inline, collection json.RawMessage) (bool, error) {
+	var controllers []struct{ SupportedRAIDTypes []string }
+	if json.Unmarshal(inline, &controllers) == nil && len(controllers) > 0 {
+		return slices.ContainsFunc(controllers, func(c struct{ SupportedRAIDTypes []string }) bool { return buildsRAID(c.SupportedRAIDTypes) }), nil
+	}
+	var linked link
+	if json.Unmarshal(collection, &linked) != nil || linked.ID == "" {
+		return false, nil
+	}
+	if p, err := cleanPath(linked.ID); err != nil || !strings.HasPrefix(p, storage+"/") {
+		return false, errors.New("redfish: Controllers outside its Storage")
+	}
+	members, err := exactMembers(api, linked.ID, maxInventoryStorage)
+	if err != nil {
+		return false, err
+	}
+	for _, member := range members {
+		var controller struct{ SupportedRAIDTypes json.RawMessage }
+		if err := readDoc(api, member, &controller, "StorageController"); err != nil {
+			return false, err
+		}
+		var types []string
+		if json.Unmarshal(controller.SupportedRAIDTypes, &types) == nil && buildsRAID(types) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func buildsRAID(types []string) bool {
+	return slices.ContainsFunc(types, func(t string) bool { return t != "" && t != "None" })
 }
 
 // enclosed checks that drive sits under one of the Chassis a Storage names

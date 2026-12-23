@@ -26,14 +26,26 @@ var virtualMediaModels = []string{"Virtual Cdrom Device", "Virtual HDisk Device"
 // MaxDrives bounds a manifest and a plan.
 const MaxDrives = 16
 
-func driveOf(d inventory.ObservedDrive) Drive {
-	return Drive{Protocol: ops.DriveProtocol(d.Protocol), MediaType: ops.MediaType(d.MediaType), Model: d.Model, Firmware: d.Firmware}
+// AttachmentOf is how the host reaches a drive discovery reports: through a
+// RAID controller when one lists it, and directly otherwise. A drive that
+// backs a volume is never planned, so its attachment decides nothing.
+func AttachmentOf(d inventory.ObservedDrive) ops.DriveAttachment {
+	if d.BehindRAIDController {
+		return ops.AttachmentRAIDController
+	}
+	return ops.AttachmentHost
 }
 
-// Manifest pins a server's drives under a policy. Every drive must be
-// addressed directly by the host, identify itself, and have a planned method;
-// otherwise the server is not covered. Drives are named disk-0, disk-1 and so
-// on, ordered by protocol and serial number.
+func driveOf(d inventory.ObservedDrive) Drive {
+	return Drive{Protocol: ops.DriveProtocol(d.Protocol), MediaType: ops.MediaType(d.MediaType), Model: d.Model, Firmware: d.Firmware, Attachment: AttachmentOf(d)}
+}
+
+// Manifest pins a server's drives under a policy. Every drive must back no
+// RAID volume, identify itself, and have a planned method; otherwise the
+// server is not covered. A drive behind a RAID controller that backs no
+// volume is covered only by a rule for that attachment, whose methods the BMC
+// runs. Drives are named disk-0, disk-1 and so on, ordered by protocol and
+// serial number.
 func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) ([]ops.ManifestDrive, error) {
 	if storage == nil {
 		return nil, fmt.Errorf("%w: %w", ErrUncovered, ErrStorageUnknown)
@@ -64,7 +76,11 @@ func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) (
 		seen[d.SerialNumber] = true
 		rule := Match(spec, driveOf(d))
 		if rule == nil || len(Methods(spec, *rule, driveOf(d))) == 0 {
-			return nil, fmt.Errorf("%w: no qualified method cleans drive %s (%s %s %s)", ErrUncovered, d.SerialNumber, d.Protocol, d.MediaType, d.Model)
+			hidden := ""
+			if d.BehindRAIDController {
+				hidden = ", behind a RAID controller and hidden from the host"
+			}
+			return nil, fmt.Errorf("%w: no qualified method cleans drive %s (%s %s %s%s)", ErrUncovered, d.SerialNumber, d.Protocol, d.MediaType, d.Model, hidden)
 		}
 		out = append(out, ops.ManifestDrive{Name: "disk-" + strconv.Itoa(i), SerialNumber: d.SerialNumber, Model: d.Model, Firmware: d.Firmware,
 			Protocol: ops.DriveProtocol(d.Protocol), MediaType: ops.MediaType(d.MediaType), CapacityBytes: d.CapacityBytes, Rule: rule.Name})
@@ -77,7 +93,10 @@ func Manifest(spec ops.CleaningPolicySpec, storage *inventory.ObservedStorage) (
 // unless it was disposed of and remains absent. A disposed serial reported
 // again is Uncovered. Drives outside the manifest also get a step.
 // Methods come from the pinned policy and the drive as
-// discovery reports it now, so changed firmware must still be qualified. A
+// discovery reports it now, so changed firmware must still be qualified, and
+// so does the drive's attachment: a drive discovery now reports behind a RAID
+// controller is planned only by a rule for that attachment, and a drive that
+// backs a RAID volume is Uncovered. A
 // pinned drive discovery no longer reports is Missing. A drive with no
 // planned method is Uncovered, and so is every drive that shares its serial
 // number with another, a pinned drive whose model, protocol, media type or
@@ -100,7 +119,7 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 		return d.SerialNumber == "" || count[d.SerialNumber] > 1 || d.CapacityBytes <= 0 || d.Absent
 	}
 	uncovered := func(p ops.PlannedDrive) ops.PlannedDrive {
-		p.State, p.Methods, p.Verify, p.TimePerTiB, p.Rule = ops.DriveUncovered, nil, nil, nil, ""
+		p.State, p.Methods, p.Verify, p.TimePerTiB, p.Rule, p.Attachment = ops.DriveUncovered, nil, nil, nil, "", ""
 		return p
 	}
 	step := func(name string, d inventory.ObservedDrive) ops.PlannedDrive {
@@ -117,6 +136,9 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 		}
 		verify, bound := rule.Verify, rule.TimePerTiB
 		planned.Rule, planned.Methods, planned.Verify, planned.TimePerTiB = rule.Name, methods, &verify, &bound
+		if AttachmentOf(d) == ops.AttachmentRAIDController {
+			planned.Attachment = ops.AttachmentRAIDController
+		}
 		return planned
 	}
 	var out []ops.PlannedDrive

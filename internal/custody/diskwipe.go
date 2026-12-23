@@ -177,6 +177,8 @@ func recordedDrive(storage *inventory.ObservedStorage, serial string) string {
 		return fmt.Sprintf("the Device's hardware record lists %d drives with this serial", len(matched))
 	case matched[0].InVolume:
 		return "the drive backs a RAID volume, so the host does not address it"
+	case matched[0].BehindRAIDController:
+		return "the drive sits behind a RAID controller, so the host does not address it; only a release wipe erases it, through the BMC"
 	}
 	return ""
 }
