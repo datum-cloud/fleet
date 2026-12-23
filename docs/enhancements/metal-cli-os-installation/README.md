@@ -31,15 +31,16 @@ OS is installed until the service says so.
 
 ## Status
 
-Provisional. The service side already exists: images published to a
-project, the Installation request with an expected predecessor, reinstall,
-and the result with what happened to the disk.
+Provisional: the commands are implemented but not released, and may still
+change. The service side already exists: images published to a project, the
+Installation request with an expected predecessor, reinstall, and the result
+with what happened to the disk.
 
-The commands below are implemented in the plugin as designed here, and tested
-against a fake project API. No release has published them, and no live project
-has run them. The [implementation status](../../development/README.md) lists
-what is tested. The API accepts SSH keys for [logging in](#logging-in); no live
-install with a key has been run through the plugin yet.
+The commands below are implemented in the plugin as designed here. They are
+tested against a fake project API, and their requests against an API server
+that runs the packaged API definitions. No release has published them, and no
+live project has run them. The [implementation status](../../development/README.md)
+lists what is tested.
 
 ## Why a separate document
 
@@ -251,6 +252,12 @@ the same name every time, and a Machine deleted and created again under the
 same name gets other names. SSH keys are not part of the name: the same
 request with other keys is a conflict, not a second request.
 
+The request names its Machine by name only. If the Machine is deleted and
+created again under the same name between the CLI's read and its write, which
+includes the time the user takes to confirm, the request is for the new
+Machine. The CLI cannot close that window, because a request does not carry
+the identity of one Machine.
+
 ### Run it again
 
 A rerun looks up the request's name first, and writes nothing when it finds
@@ -264,7 +271,9 @@ one:
 | One with a different request | Refuses with exit 1. Nothing is changed. |
 
 So a script that lost the answer to `install` and reruns it after the install
-succeeded gets exit 0 and the Installation, not a refusal.
+succeeded gets exit 0 and the Installation, not a refusal. When the Machine
+has since been reinstalled, the CLI adds that the Machine now runs another
+installation.
 
 `reinstall` without `--replaces` derives its name from the Machine's current
 installation at the moment it runs. A rerun after the first reinstall finished
@@ -275,7 +284,8 @@ under the name this command derives for that installation. A first install
 never counts, and neither does a stale current installation (see
 [inspect history](#inspect-history)), whose OS may be gone. If the current
 installation is such a reinstall, the CLI treats it like the name lookup
-above. Otherwise it plans as usual:
+above. A rerun with `--name` and no `--replaces` replaces what the request of
+that name replaces, so it finds that request too. Otherwise it plans as usual:
 
 ```text
 Nothing was reinstalled. worker-01 already runs worker-01-a41f0b37, which this

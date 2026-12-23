@@ -137,7 +137,8 @@ The `datumctl metal` plugin's `power`, `boot` and `bmc` commands, its Bare
 Metal access check and its release workflow are **implemented and tested
 against a simulated session**; no release has published the plugin yet.
 Its OS install commands, `images`, `install`, `reinstall` and
-`installations`, are **implemented and tested against a fake project API**,
+`installations`, are **implemented and tested against a fake project API
+and an envtest API server with the packaged CRDs**,
 as [OS installs from the plugin](bmc-management-sessions.md#os-installs-from-the-plugin)
 describes. With `--ssh-key`, the plugin sends the keys with the fixed
 `bootstrapConfigRef.name: ssh-authorized-keys` the CRD requires.

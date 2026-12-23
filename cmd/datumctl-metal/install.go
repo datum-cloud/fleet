@@ -217,9 +217,14 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 
 	r := &request{reinstall: reinstall, machine: machine, imageName: opts.image, predecessor: noPredecessor, keys: keys}
 	if reinstall {
+		named := h.named(opts.name)
 		switch {
 		case opts.replaces != "":
 			r.predecessor = opts.replaces
+		case opts.name != "" && named != nil && belongs(named, machine) && predecessorOf(named) != noPredecessor:
+			// A rerun with --name: the request of that name already says
+			// what it replaces, and may since have become current itself.
+			r.predecessor = predecessorOf(named)
 		case current != "":
 			r.predecessor = current
 		default:
@@ -385,6 +390,9 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 		if output == "table" {
 			fmt.Fprintf(stdout, "Installation %s already exists and is ready.\n", existing.Name)
 			fmt.Fprintln(stdout, readyLine(existing))
+		}
+		if now := r.machine.Status.CurrentInstallationRef; now != nil && now.Name != existing.Name {
+			fmt.Fprintf(stderr, "Machine %s now runs %s, not %s.\n", r.machine.Name, now.Name, existing.Name)
 		}
 		return nil
 	case phaseFailed:
@@ -569,6 +577,10 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 	}
 }
 
+// maxKeyFile is the most a --ssh-key file may hold. Five public keys fit
+// many times over.
+const maxKeyFile = 64 << 10
+
 // readKeys reads OpenSSH public key files: one key a line, blank lines and
 // comments skipped. It checks them with the service's own rules and never
 // prints a file's contents.
@@ -576,11 +588,11 @@ func readKeys(files []string) ([]string, error) {
 	var keys []string
 	for _, file := range files {
 		before := len(keys)
-		data, err := os.ReadFile(file)
+		data, err := readKeyFile(file)
 		if err != nil {
-			return nil, &usageError{err: fmt.Errorf("--ssh-key: %w", err)}
+			return nil, err
 		}
-		if strings.Contains(string(data), "PRIVATE KEY") {
+		if holdsPrivateKey(data) {
 			return nil, usagef("--ssh-key %s holds a private key: give the public key file, such as %s.pub", file, file)
 		}
 		for _, line := range strings.Split(string(data), "\n") {
@@ -598,6 +610,36 @@ func readKeys(files []string) ([]string, error) {
 		return nil, usagef("%s", message)
 	}
 	return keys, nil
+}
+
+// readKeyFile reads at most maxKeyFile bytes, and refuses a larger file.
+func readKeyFile(file string) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, &usageError{err: fmt.Errorf("--ssh-key: %w", err)}
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxKeyFile+1))
+	if err != nil {
+		return nil, &usageError{err: fmt.Errorf("--ssh-key: %w", err)}
+	}
+	if len(data) > maxKeyFile {
+		return nil, usagef("--ssh-key %s is larger than %d KiB: give a public key file", file, maxKeyFile>>10)
+	}
+	return data, nil
+}
+
+// holdsPrivateKey reports whether a file has a PEM private key block, such
+// as "-----BEGIN OPENSSH PRIVATE KEY-----". A public key whose comment says
+// "PRIVATE KEY" does not count.
+func holdsPrivateKey(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "-----BEGIN ") && strings.HasSuffix(line, "PRIVATE KEY-----") {
+			return true
+		}
+	}
+	return false
 }
 
 // keyCount is "1 SSH key" or "2 SSH keys".

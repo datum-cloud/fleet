@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.datum.net/datumctl/plugin"
 	"golang.org/x/term"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -100,8 +101,10 @@ func checkOutput(cmd *cobra.Command) (string, error) {
 	return output, nil
 }
 
-// printObject writes one API object as JSON or YAML.
-func printObject(w io.Writer, output string, object any) error {
+// printObject writes one API object as JSON or YAML, without its
+// managedFields, which are the API server's bookkeeping.
+func printObject(w io.Writer, output string, object runtime.Object) error {
+	object = withoutManagedFields(object)
 	if output == "yaml" {
 		data, err := yaml.Marshal(object)
 		if err != nil {
@@ -117,6 +120,24 @@ func printObject(w io.Writer, output string, object any) error {
 
 // typed sets the kind of an object read with the typed client, which leaves
 // it empty, so a printed object says what it is.
+// withoutManagedFields copies an object, or a list and its items, with no
+// managedFields.
+func withoutManagedFields(object runtime.Object) runtime.Object {
+	object = object.DeepCopyObject()
+	clearFields := func(o runtime.Object) error {
+		if accessor, err := meta.Accessor(o); err == nil {
+			accessor.SetManagedFields(nil)
+		}
+		return nil
+	}
+	if meta.IsListType(object) {
+		_ = meta.EachListItem(object, clearFields)
+	} else {
+		_ = clearFields(object)
+	}
+	return object
+}
+
 func typed(object runtime.Object, kind string) runtime.Object {
 	object.GetObjectKind().SetGroupVersionKind(fleetv1.GroupVersion.WithKind(kind))
 	return object

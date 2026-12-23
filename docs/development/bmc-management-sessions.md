@@ -250,7 +250,10 @@ that ends first reports its result.
 
 `images list|get`, `install`, `reinstall` and `installations list|get|describe|wait`
 are implemented in `cmd/datumctl-metal` and tested against a fake project API
-(`go test ./cmd/datumctl-metal`). They read and write Machines, Installations
+(`go test ./cmd/datumctl-metal`). One test runs `install` and `reinstall`
+against an envtest API server with the packaged CRDs, and checks the stored
+requests with the manager's SSH key check; it needs `KUBEBUILDER_ASSETS`, as
+`task test:envtest` sets. They read and write Machines, Installations
 and MachineImages directly; they open no session. They check Bare Metal access
 like the session commands and take `--namespace`, `--kubeconfig` and
 `--context`.
@@ -270,9 +273,12 @@ with, so one deleted and created again under the same name exits 3.
 With `--ssh-key`, the plugin sets `spec.bootstrapConfigRef.name` to
 `ssh-authorized-keys` with the keys, as the CRD requires, and counts both as
 part of the request when a rerun looks for it. Against an API without the SSH
-key field, `--ssh-key` exits 1 at its dry run. The tests use a fake API that
-applies the CRD's rule for the two fields; no live API server has run the
+key field, `--ssh-key` exits 1 at its dry run. No live project has run the
 plugin's install yet.
+
+`-o json` and `-o yaml` print objects without `metadata.managedFields`. A
+`--ssh-key` file may hold at most 64 KiB, and only a PEM private key block,
+such as `-----BEGIN OPENSSH PRIVATE KEY-----`, counts as a private key.
 
 ### Releases
 

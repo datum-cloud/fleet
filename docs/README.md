@@ -80,7 +80,7 @@ Each topic folder has a `README.md` entry point:
 | [Planned capacity](enhancements/planned-capacity/README.md) | Reservation of planned machines for a project before delivery |
 | [BMC hardware telemetry](enhancements/hardware-telemetry/README.md) | Proposed operator and tenant hardware metrics from server BMCs |
 | [Secure customer BMC access](enhancements/secure-bmc-access/README.md) | Design of the short-lived Redfish sessions that observe, power, and boot an allocated server |
-| [CLI OS installation](enhancements/metal-cli-os-installation/README.md) | Proposed `datumctl metal` commands to choose an image, install, reinstall and follow an OS install |
+| [CLI OS installation](enhancements/metal-cli-os-installation/README.md) | `datumctl metal` commands to choose an image, install, reinstall and follow an OS install |
 | [Talos installs](enhancements/install-talos/README.md) | How the HTTPS install puts Talos on a server, and what has run |
 | [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
 

@@ -1084,3 +1084,86 @@ func TestScope(t *testing.T) {
 		t.Fatalf("scope = %q", got)
 	}
 }
+
+// A reinstall rerun with --name but no --replaces, after it finished and
+// became current, finds the request instead of planning to replace it.
+func TestReinstallRerunWithNameAfterItFinished(t *testing.T) {
+	m := machine("worker-01", "worker-01-os-2")
+	w := newAPIWorld(t, m, image("debian-13", imageAvailable, true),
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
+		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+	code, stdout, stderr := executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--name", "worker-01-os-2")
+	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || strings.Contains(stderr, "another request") || strings.Contains(stderr, "Type the Machine name") || w.creates != 0 {
+		t.Fatalf("reinstall = %d %q %q", code, stdout, stderr)
+	}
+}
+
+// A rerun of the first install, after the Machine was reinstalled, says
+// the Machine now runs another installation.
+func TestInstallRerunAfterAReinstall(t *testing.T) {
+	first := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	newAPIWorld(t, machine("worker-01", "worker-01-b"), image("debian-12", imageAvailable, true),
+		installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
+		installation("worker-01-b", "worker-01", first, "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || !strings.Contains(stderr, "Machine worker-01 now runs worker-01-b, not "+first) {
+		t.Fatalf("install = %d %q %q", code, stdout, stderr)
+	}
+}
+
+// Objects printed as JSON or YAML carry no managedFields, and printing
+// does not change the caller's object.
+func TestPrintObjectDropsManagedFields(t *testing.T) {
+	fields := []metav1.ManagedFieldsEntry{{Manager: "synthetic-manager", Operation: metav1.ManagedFieldsOperationUpdate}}
+	one := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	one.ManagedFields = fields
+	list := &fleetv1.InstallationList{Items: []fleetv1.Installation{*one.DeepCopyObject().(*fleetv1.Installation)}}
+	for _, output := range []string{"json", "yaml"} {
+		for _, object := range []runtime.Object{typed(one, "Installation"), typed(list, "InstallationList")} {
+			var out strings.Builder
+			if err := printObject(&out, output, object); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), "managedFields") || strings.Contains(out.String(), "synthetic-manager") || !strings.Contains(out.String(), "worker-01-a") {
+				t.Fatalf("%s %T: %s", output, object, out.String())
+			}
+		}
+	}
+	if len(one.ManagedFields) != 1 || len(list.Items[0].ManagedFields) != 1 {
+		t.Fatal("printing changed the object")
+	}
+}
+
+// A key file is read up to a limit, and only a PEM private key block counts
+// as a private key: a public key whose comment says so is accepted.
+func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.pub")
+	if err := os.WriteFile(big, []byte(strings.Repeat("#", maxKeyFile+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readKeys([]string{big}); err == nil || !strings.Contains(err.Error(), "larger than 64 KiB") {
+		t.Fatalf("big file: %v", err)
+	}
+
+	data, err := os.ReadFile(keyFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commented := filepath.Join(dir, "commented.pub")
+	line := strings.TrimSpace(strings.TrimSuffix(string(data), "alice@example.com\n")) + " not a PRIVATE KEY\n"
+	if err := os.WriteFile(commented, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := readKeys([]string{commented}); err != nil || len(keys) != 1 {
+		t.Fatalf("commented key: %v %v", keys, err)
+	}
+
+	rsa := filepath.Join(dir, "id_rsa")
+	if err := os.WriteFile(rsa, []byte("-----BEGIN RSA PRIVATE KEY-----\nc3ludGhldGlj\n-----END RSA PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readKeys([]string{rsa}); err == nil || !strings.Contains(err.Error(), "holds a private key") || strings.Contains(err.Error(), "c3ludGhldGlj") {
+		t.Fatalf("rsa: %v", err)
+	}
+}
