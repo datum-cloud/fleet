@@ -36,12 +36,14 @@ see [Upgrading from Device-named capacity](inventory-capacity-registration.md#up
 [Planned capacity](../enhancements/planned-capacity/README.md) is
 **implemented**. Staff register capacity for a rack slot before its server
 arrives, with no Device and an expected machine profile, and reserve it for a
-project. The reserved-only offering is published to that project, whose
-Machines are accepted, claim quota and wait with reason `AwaitingDelivery`,
-unbound. The capacity projector reports the slot's `Delivered` condition from
-the Devices recorded at its DeviceClaim. Staff attach the Device once, through
-the registration webhook, and enable the capacity as before; a waiting Machine
-then binds it. A DeviceClaim that capacity names cannot be deleted. The
+project. The reserved-only offering is published to that project, whose Machines
+are accepted and wait with reason `AwaitingDelivery`, unbound. No mode claims
+machine quota yet, so a waiting Machine holds none; see [Milo quota
+claim](#milo-quota-claim). The capacity projector reports the slot's `Delivered`
+condition from the Devices recorded at its DeviceClaim. Staff attach the Device
+once, through the registration webhook, and enable the capacity as before; a
+waiting Machine then binds it. A DeviceClaim that capacity names cannot be
+deleted. The
 [enhancement](../enhancements/planned-capacity/README.md#implementation-history)
 lists what is not yet done.
 
@@ -871,11 +873,15 @@ are deleted. Production source-use, entitlement and admission-fence integration
 is not implemented.
 
 The quota claim is **implemented and verified** by unit tests, and **implemented
-and inert** end to end: no mode in this repository has Milo quota. The allocator
-creates a Milo `ResourceClaim` named `fleet-machine-` and 16 hex characters of the
-SHA-256 of the consumer project UID and the Machine UID, in the Machine's
-namespace, before it creates the MachineAllocation. A retried create finds the
-claim by name. Only a granted claim reserves quota, so a pending claim returns
+and inert** end to end: no mode in this repository has Milo quota. The Fleet
+manager builds its allocator without a quota client, so no Machine it admits,
+bound or waiting for planned capacity, holds a claim. Quota stays off while Milo
+supplies no quota custody anchor or release acknowledgment and the claim has no
+end-to-end run; see [Explicit gaps](#explicit-gaps). The allocator creates a
+Milo `ResourceClaim` named `fleet-machine-` and 16 hex characters of the SHA-256
+of the consumer project UID and the Machine UID, in the Machine's namespace,
+before it creates the MachineAllocation. A retried create finds the claim by
+name. Only a granted claim reserves quota, so a pending claim returns
 `ErrQuotaPending` and the allocator retries. A claim that is not the claim Fleet
 would create for that Machine is `ErrQuotaInvalid`.
 
