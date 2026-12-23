@@ -136,6 +136,11 @@ roles, and the connector's use of the API through datumctl or a kubeconfig.
 The `datumctl metal` plugin's `power`, `boot` and `bmc` commands, its Bare
 Metal access check and its release workflow are **implemented and tested
 against a simulated session**; no release has published the plugin yet.
+Its OS install commands, `images`, `install`, `reinstall` and
+`installations`, are **implemented and tested against a fake project API**,
+as [OS installs from the plugin](bmc-management-sessions.md#os-installs-from-the-plugin)
+describes. The API does not accept SSH keys yet, so an install from the plugin
+produces an OS nobody can log in to.
 The smoke's `session` phase opens a session with the real connector, power
 cycles the simulated server, sets a one-time network boot, and deletes the
 Machine, which stops the session before the release's wipe. No physical site

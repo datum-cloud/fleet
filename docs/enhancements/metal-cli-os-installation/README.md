@@ -31,11 +31,15 @@ OS is installed until the service says so.
 
 ## Status
 
-Provisional. Everything below is proposed behavior. The service side already
-exists: images published to a project, the Installation request with an
-expected predecessor, reinstall, and the result with what happened to the disk.
-What the plugin implements and has tested is listed in the
-[implementation status](../../development/README.md).
+Provisional. The service side already exists: images published to a
+project, the Installation request with an expected predecessor, reinstall,
+and the result with what happened to the disk.
+
+The commands below are implemented in the plugin as designed here, and tested
+against a fake project API. No release has published them, and no live project
+has run them. The [implementation status](../../development/README.md) lists
+what is tested. Customer use stays blocked on
+[logging in](#blocking-dependency-logging-in).
 
 ## Why a separate document
 
@@ -268,8 +272,9 @@ checks whether the current installation is itself a reinstall made by this
 same command: one that replaced another installation, with the same image,
 under the name this command derives for that installation. A first install
 never counts, and neither does a stale current installation (see
-[inspect history](#inspect-history)), whose OS may be gone. If it is, the CLI treats it like the name lookup above, and
-otherwise plans as usual:
+[inspect history](#inspect-history)), whose OS may be gone. If the current
+installation is such a reinstall, the CLI treats it like the name lookup
+above. Otherwise it plans as usual:
 
 ```text
 Nothing was reinstalled. worker-01 already runs worker-01-a41f0b37, which this
@@ -369,7 +374,8 @@ No login: this Installation set no SSH keys.
 
 `wait` reads the Installation until it finishes. On stderr it reports each
 change of phase or reason with the service's own sentence, so an Installation
-that stays pending says what it waits for. It exits 0 when the Installation is
+that stays pending says what it waits for. The result, the `Ready` and login
+lines, goes to stdout. It exits 0 when the Installation is
 ready, 1 when it failed or does not exist, 3 when the time runs out or the
 Installation is deleted while waiting, and 130 when interrupted. Deleting an
 Installation does not stop its install, so its outcome is then unknown.

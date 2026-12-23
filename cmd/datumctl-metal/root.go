@@ -22,7 +22,8 @@ func newRootCommand() *cobra.Command {
 		}
 		return runActivationGate(cmd)
 	}
-	root.AddCommand(newBMCCommand(), newPowerCommand(), newBootCommand(), newAccessCommand())
+	root.AddCommand(newBMCCommand(), newPowerCommand(), newBootCommand(), newAccessCommand(),
+		newImagesCommand(), newInstallCommand(), newReinstallCommand(), newInstallationsCommand())
 	return root
 }
 

@@ -1,0 +1,616 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/sshkeys"
+)
+
+// An Installation's phases, as the service writes them. An Installation
+// with no phase has not been seen yet.
+const (
+	phaseReady  = "Ready"
+	phaseFailed = "Failed"
+)
+
+const (
+	// exitDeclined: the confirmation was declined or mistyped. It is the
+	// activation SDK's code for a declined prompt.
+	exitDeclined = 9
+	// exitInterrupted: Ctrl-C. Anything already created continues.
+	exitInterrupted = 130
+)
+
+const noPredecessor = "None"
+
+// finished reports whether the service wrote an Installation's result.
+func finished(installation *fleetv1.Installation) bool {
+	return installation.Status.Phase == phaseReady || installation.Status.Phase == phaseFailed
+}
+
+// belongs reports whether an Installation is the Machine's: the service
+// recorded it for this Machine, or has not matched it to a Machine yet and
+// may still match it to this one. One recorded for an earlier Machine of the
+// same name is not.
+func belongs(installation *fleetv1.Installation, machine *fleetv1.Machine) bool {
+	if installation.Spec.MachineRef.Name != machine.Name {
+		return false
+	}
+	recorded := installation.Status.MachineUID
+	return recorded == "" || recorded == string(machine.UID)
+}
+
+// mayHaveWritten reports whether a failed Installation may have written the
+// disk. A result without a disk value is treated as if it may have.
+func mayHaveWritten(installation *fleetv1.Installation) bool {
+	return installation.Status.Phase == phaseFailed && installation.Status.Disk != fleetv1.DiskUnchanged
+}
+
+// predecessorOf is the name of the Installation this one replaces, or None.
+func predecessorOf(installation *fleetv1.Installation) string {
+	if installation.Spec.ExpectedPredecessor.Type == "Installation" {
+		return installation.Spec.ExpectedPredecessor.Name
+	}
+	return noPredecessor
+}
+
+// history is the Installations of one namespace and its Machines.
+type history struct {
+	installations []fleetv1.Installation
+	machines      map[string]*fleetv1.Machine
+}
+
+func readHistory(ctx context.Context, c client.Client, namespace string) (*history, error) {
+	var installations fleetv1.InstallationList
+	if err := c.List(ctx, &installations, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("listing Installations: %w", err)
+	}
+	var machines fleetv1.MachineList
+	if err := c.List(ctx, &machines, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("listing Machines: %w", err)
+	}
+	h := &history{installations: installations.Items, machines: map[string]*fleetv1.Machine{}}
+	for index := range machines.Items {
+		h.machines[machines.Items[index].Name] = &machines.Items[index]
+	}
+	slices.SortFunc(h.installations, func(a, b fleetv1.Installation) int {
+		if c := b.CreationTimestamp.Compare(a.CreationTimestamp.Time); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return h, nil
+}
+
+// of returns the Machine's Installations, newest first.
+func (h *history) of(machine *fleetv1.Machine) []*fleetv1.Installation {
+	var result []*fleetv1.Installation
+	for index := range h.installations {
+		if belongs(&h.installations[index], machine) {
+			result = append(result, &h.installations[index])
+		}
+	}
+	return result
+}
+
+func (h *history) named(name string) *fleetv1.Installation {
+	for index := range h.installations {
+		if h.installations[index].Name == name {
+			return &h.installations[index]
+		}
+	}
+	return nil
+}
+
+func (h *history) exists(name string) bool { return h.named(name) != nil }
+
+// current is the Machine's current Installation, as the Machine names it,
+// and whether that one is stale: another Installation of the Machine failed
+// and may have written the disk, after the current one completed or at a
+// time not known. The Machine's record still names the current one, but its
+// OS may be gone.
+func (h *history) current(machine *fleetv1.Machine) (name string, stale bool) {
+	ref := machine.Status.CurrentInstallationRef
+	if ref == nil || ref.Name == "" {
+		return "", false
+	}
+	current := h.named(ref.Name)
+	for _, other := range h.of(machine) {
+		if other.Name == ref.Name || !mayHaveWritten(other) {
+			continue
+		}
+		if other.Status.CompletedAt == nil || current == nil || current.Status.CompletedAt == nil || other.Status.CompletedAt.After(current.Status.CompletedAt.Time) {
+			return ref.Name, true
+		}
+	}
+	return ref.Name, false
+}
+
+// currentMark is the CURRENT column of an Installation: yes, stale or "".
+func (h *history) currentMark(installation *fleetv1.Installation) string {
+	machine := h.machines[installation.Spec.MachineRef.Name]
+	if machine == nil || !belongs(installation, machine) {
+		return ""
+	}
+	name, stale := h.current(machine)
+	switch {
+	case name != installation.Name:
+		return ""
+	case stale:
+		return "stale"
+	}
+	return "yes"
+}
+
+// newInstallationsCommand returns "datumctl metal installations".
+func newInstallationsCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "installations",
+		Short: "Show and follow OS Installations",
+		Long: "Show OS Installations and follow them until they finish. These commands\n" +
+			"write nothing. An Installation cannot be cancelled, and deleting one does\n" +
+			"not remove the OS it installed.",
+	}
+	markCheckOnly(cmd)
+	cmd.AddCommand(newInstallationsListCommand(), newInstallationsGetCommand(), newInstallationsDescribeCommand(), newInstallationsWaitCommand())
+	return cmd
+}
+
+func newInstallationsListCommand() *cobra.Command {
+	var opts apiOptions
+	var machineName string
+	cmd := &cobra.Command{
+		Use:     "list",
+		Short:   "List Installations, newest first, with each Machine's current one marked",
+		Example: "  datumctl metal installations list --machine worker-01",
+		Args:    exactArgs(0),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			output, err := checkOutput(cmd)
+			if err != nil {
+				return err
+			}
+			c, err := opts.client(cmd)
+			if err != nil {
+				return err
+			}
+			h, err := readHistory(cmd.Context(), c, opts.namespace)
+			if err != nil {
+				return err
+			}
+			items := h.installations
+			if machineName != "" {
+				if h.machines[machineName] == nil {
+					return fmt.Errorf("Machine %q does not exist in namespace %q", machineName, opts.namespace)
+				}
+				items = slices.DeleteFunc(slices.Clone(items), func(i fleetv1.Installation) bool { return i.Spec.MachineRef.Name != machineName })
+			}
+			if output != "table" {
+				list := &fleetv1.InstallationList{Items: items}
+				for index := range list.Items {
+					typed(&list.Items[index], "Installation")
+				}
+				return printObject(cmd.OutOrStdout(), output, typed(list, "InstallationList"))
+			}
+			return printInstallationTable(cmd.OutOrStdout(), h, items)
+		},
+	}
+	opts.register(cmd)
+	cmd.Flags().StringVar(&machineName, "machine", "", "list only the Installations of this Machine")
+	return cmd
+}
+
+func printInstallationTable(w io.Writer, h *history, items []fleetv1.Installation) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tMACHINE\tIMAGE\tPHASE\tDISK\tCREATED (UTC)\tCOMPLETED (UTC)\tCURRENT")
+	for index := range items {
+		installation := &items[index]
+		created := installation.CreationTimestamp
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", installation.Name, installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name,
+			orDash(installation.Status.Phase), orDash(installation.Status.Disk), tableTime(&created), tableTime(installation.Status.CompletedAt), h.currentMark(installation))
+	}
+	return tw.Flush()
+}
+
+func newInstallationsGetCommand() *cobra.Command {
+	var opts apiOptions
+	cmd := &cobra.Command{
+		Use:     "get NAME",
+		Short:   "Show one Installation, or with -o the API object",
+		Example: "  datumctl metal installations get worker-01-7c2e91d4 -o json",
+		Args:    exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			output, err := checkOutput(cmd)
+			if err != nil {
+				return err
+			}
+			c, err := opts.client(cmd)
+			if err != nil {
+				return err
+			}
+			installation, err := getInstallation(cmd.Context(), c, opts.namespace, args[0])
+			if err != nil {
+				return err
+			}
+			if output != "table" {
+				return printObject(cmd.OutOrStdout(), output, typed(installation, "Installation"))
+			}
+			h, err := readHistory(cmd.Context(), c, opts.namespace)
+			if err != nil {
+				return err
+			}
+			return printInstallationTable(cmd.OutOrStdout(), h, []fleetv1.Installation{*installation})
+		},
+	}
+	opts.register(cmd)
+	return cmd
+}
+
+func getInstallation(ctx context.Context, c client.Client, namespace, name string) (*fleetv1.Installation, error) {
+	installation := &fleetv1.Installation{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, installation); apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("Installation %q does not exist in namespace %q", name, namespace)
+	} else if err != nil {
+		return nil, fmt.Errorf("reading Installation %q: %w", name, err)
+	}
+	return installation, nil
+}
+
+func newInstallationsDescribeCommand() *cobra.Command {
+	var opts apiOptions
+	cmd := &cobra.Command{
+		Use:     "describe NAME",
+		Short:   "Explain one Installation: request, result, disk and what to do next",
+		Example: "  datumctl metal installations describe worker-01-7c2e91d4",
+		Args:    exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if output := outputOf(cmd); output != "table" {
+				return usagef("describe has no --output %s; use datumctl metal installations get -o %s", output, output)
+			}
+			c, err := opts.client(cmd)
+			if err != nil {
+				return err
+			}
+			installation, err := getInstallation(cmd.Context(), c, opts.namespace, args[0])
+			if err != nil {
+				return err
+			}
+			h, err := readHistory(cmd.Context(), c, opts.namespace)
+			if err != nil {
+				return err
+			}
+			describe(cmd.OutOrStdout(), h, installation)
+			if installation.Status.Phase == phaseFailed {
+				fmt.Fprintln(cmd.OutOrStdout())
+				guidance(cmd.OutOrStdout(), h, installation, opts.scope(cmd))
+			}
+			return nil
+		},
+	}
+	opts.register(cmd)
+	return cmd
+}
+
+func describe(w io.Writer, h *history, installation *fleetv1.Installation) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "Installation:\t%s\n", installation.Name)
+	machine := h.machines[installation.Spec.MachineRef.Name]
+	mark := h.currentMark(installation)
+	about := "not its current installation"
+	switch {
+	case machine == nil:
+		about = "the Machine does not exist"
+	case !belongs(installation, machine):
+		about = "for an earlier Machine of this name"
+	case mark == "yes":
+		about = "current installation"
+	case mark == "stale":
+		about = "current installation, but a later install may have written the disk"
+	}
+	fmt.Fprintf(tw, "Machine:\t%s (%s)\n", installation.Spec.MachineRef.Name, about)
+	requested := "image " + installation.Spec.ImageRef.Name
+	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
+		requested += fmt.Sprintf(", %d SSH key(s)", n)
+	}
+	fmt.Fprintf(tw, "Requested:\t%s\n", requested)
+	installed := "-"
+	if resolved := installation.Status.ResolvedImage; resolved != nil && installation.Status.Phase == phaseReady {
+		installed = resolved.Name + ", " + resolved.Digest
+	} else if resolved != nil {
+		installed = "- (admitted " + resolved.Name + ", " + resolved.Digest + ")"
+	}
+	fmt.Fprintf(tw, "Installed:\t%s\n", installed)
+	replaces := predecessorOf(installation)
+	if replaces == noPredecessor {
+		replaces = "nothing (a first install)"
+	}
+	fmt.Fprintf(tw, "Replaces:\t%s\n", replaces)
+	fmt.Fprintf(tw, "Phase:\t%s\n", orDash(installation.Status.Phase))
+	fmt.Fprintf(tw, "Disk:\t%s\n", orDash(installation.Status.Disk))
+	created := installation.CreationTimestamp
+	fmt.Fprintf(tw, "Created:\t%s\n", longTime(&created))
+	fmt.Fprintf(tw, "Completed:\t%s\n", longTime(installation.Status.CompletedAt))
+	fmt.Fprintf(tw, "Login:\t%s\n", loginLine(installation, mark == "stale"))
+	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
+		fmt.Fprintf(tw, "Status:\t%s: %s\n", ready.Reason, ready.Message)
+	}
+	_ = tw.Flush()
+}
+
+func loginLine(installation *fleetv1.Installation, stale bool) string {
+	login := installation.Status.Login
+	switch {
+	case login != nil && login.Address != "":
+		line := "ssh " + login.User + "@" + login.Address
+		if stale {
+			line += " (a later install may have written the disk, so this OS may be gone)"
+		}
+		return line
+	case login != nil:
+		return "user " + login.User + "; the service has no address for it"
+	case len(installation.Spec.SSHAuthorizedKeys) == 0:
+		return "none. This Installation set no SSH keys."
+	case installation.Status.Phase == phaseReady:
+		return "none reported"
+	}
+	return "-"
+}
+
+// Reasons for which another attempt with the same inputs cannot help.
+var noRetry = []string{
+	catalog.ReasonImageWithdrawn, catalog.ReasonImageIncompatible, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotFound,
+	sshkeys.ReasonInvalid, "BootstrapUnsupported",
+	"ServerTakenBack", "MachineReplaced", "MachineConflict", "InstallationConflict",
+}
+
+// Reasons for which another installation got there first.
+var overtaken = []string{"PredecessorMismatch", "PredecessorUnknown"}
+
+// guidance explains a failed Installation: the service's reason and
+// sentence, what is known of the disk, and the command to try again when it
+// can help.
+func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope string) {
+	reason, message := "InstallationFailed", ""
+	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
+		reason, message = ready.Reason, ready.Message
+	}
+	fmt.Fprintf(w, "Installation %s failed (%s). %s\n", installation.Name, reason, message)
+	if mayHaveWritten(installation) {
+		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine.")
+	} else {
+		fmt.Fprintln(w, "The disk was not written.")
+	}
+	if slices.Contains(noRetry, reason) {
+		return
+	}
+	machine := h.machines[installation.Spec.MachineRef.Name]
+	if machine == nil {
+		fmt.Fprintf(w, "Machine %s does not exist any more.\n", installation.Spec.MachineRef.Name)
+		return
+	}
+	if !belongs(installation, machine) {
+		return
+	}
+	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
+	image := installation.Spec.ImageRef.Name
+	current, _ := h.current(machine)
+	var command string
+	switch {
+	case slices.Contains(overtaken, reason) || mayHaveWritten(installation):
+		// Act on the Machine as it is now.
+		if current != "" {
+			fmt.Fprintf(w, "The Machine now runs %s. To replace it, run:\n", current)
+		} else {
+			fmt.Fprintln(w, "The Machine has no current installation. To install it, run:")
+		}
+		command = suggestion(h, machine, current, image, keys, scope)
+	default:
+		fmt.Fprintln(w, "To try again, run:")
+		replaces := predecessorOf(installation)
+		if replaces == noPredecessor {
+			replaces = ""
+		}
+		command = suggestion(h, machine, replaces, image, keys, scope)
+	}
+	fmt.Fprintln(w, "  "+command)
+}
+
+// suggestion is the command to request an install of image on the Machine
+// that replaces the named installation, or none for "". It adds a new
+// --name when the request's derived name is taken.
+func suggestion(h *history, machine *fleetv1.Machine, replaces, image string, keys bool, scope string) string {
+	predecessor := replaces
+	verb := "reinstall"
+	if replaces == "" {
+		predecessor, verb = noPredecessor, "install"
+	}
+	parts := []string{"datumctl metal", verb, shellQuote(machine.Name), "--image", shellQuote(image)}
+	if keys {
+		parts = append(parts, "--ssh-key KEY-FILE")
+	} else {
+		parts = append(parts, "--no-ssh-key")
+	}
+	if replaces != "" {
+		parts = append(parts, "--replaces", shellQuote(replaces))
+	}
+	if derived := derivedName(machine, predecessor, image); h.exists(derived) {
+		parts = append(parts, "--name", retryName(h, derived))
+	}
+	return strings.Join(parts, " ") + scope
+}
+
+// retryName is the first unused name of base-2, base-3 and so on.
+func retryName(h *history, base string) string {
+	for n := 2; ; n++ {
+		if name := fmt.Sprintf("%s-%d", base, n); !h.exists(name) {
+			return name
+		}
+	}
+}
+
+func newInstallationsWaitCommand() *cobra.Command {
+	var opts apiOptions
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "wait NAME",
+		Short: "Wait for an Installation to finish; it writes nothing",
+		Long: "Wait for an Installation to finish. It exits 0 when the Installation is\n" +
+			"ready, 1 when it failed or does not exist, 3 when the time runs out or the\n" +
+			"Installation is deleted, and 130 when interrupted. Neither a timeout nor\n" +
+			"Ctrl-C stops the install.",
+		Example: "  datumctl metal installations wait worker-01-7c2e91d4 --timeout 30m",
+		Args:    exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			output, err := checkOutput(cmd)
+			if err != nil {
+				return err
+			}
+			if timeout <= 0 {
+				return usagef("--timeout must be positive")
+			}
+			c, err := opts.client(cmd)
+			if err != nil {
+				return err
+			}
+			return waitAndReport(cmd.Context(), cmd, c, opts, args[0], timeout, output)
+		},
+	}
+	opts.register(cmd)
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "how long to wait")
+	return cmd
+}
+
+// waitAndReport waits for the Installation, prints the result, and returns
+// the error that carries its exit code. Ctrl-C stops the wait, not the
+// install.
+func waitAndReport(ctx context.Context, cmd *cobra.Command, c client.Client, opts apiOptions, name string, timeout time.Duration, output string) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	fmt.Fprintf(stderr, "Waiting for Installation %s. Ctrl-C stops waiting; the install continues.\n", name)
+	last, code, err := waitFor(ctx, c, opts.namespace, name, timeout, stderr)
+	if err != nil {
+		return err
+	}
+	if output != "table" && last != nil {
+		if err := printObject(stdout, output, typed(last, "Installation")); err != nil {
+			return err
+		}
+	}
+	switch code {
+	case 0:
+		if output == "table" {
+			fmt.Fprintln(stdout, readyLine(last))
+			fmt.Fprintln(stdout, loginResult(last))
+		}
+		return nil
+	case exitError:
+		if output == "table" {
+			fmt.Fprintf(stdout, "Installation %s failed.\n", name)
+		}
+		h, err := readHistory(context.WithoutCancel(ctx), c, opts.namespace)
+		if err != nil {
+			return errors.Join(err, &exitCodeError{code: exitError})
+		}
+		guidance(stderr, h, last, opts.scope(cmd))
+	}
+	return &exitCodeError{code: code}
+}
+
+func readyLine(installation *fleetv1.Installation) string {
+	line := "Ready: installed"
+	if resolved := installation.Status.ResolvedImage; resolved != nil {
+		line += " " + resolved.Name + ", " + resolved.Digest
+	}
+	if completed := installation.Status.CompletedAt; completed != nil {
+		line += ", at " + longTime(completed)
+	}
+	return line + "."
+}
+
+func loginResult(installation *fleetv1.Installation) string {
+	if login := installation.Status.Login; login != nil && login.Address != "" {
+		return "Log in with: ssh " + login.User + "@" + login.Address
+	}
+	if len(installation.Spec.SSHAuthorizedKeys) == 0 {
+		return "No login: this Installation set no SSH keys."
+	}
+	return "No login address reported."
+}
+
+// waitFor reads the Installation until it finishes, the time runs out or ctx
+// ends. It reports each change of phase or reason on w, and returns the last
+// Installation read and the exit code: 0 ready, 1 failed or missing, 3 timed
+// out or deleted, 130 interrupted. Neither a timeout nor ctx stops the
+// install.
+func waitFor(ctx context.Context, c client.Client, namespace, name string, timeout time.Duration, w io.Writer) (*fleetv1.Installation, int, error) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var last *fleetv1.Installation
+	seen, readFailing := "", false
+	for {
+		installation := &fleetv1.Installation{}
+		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, installation)
+		switch {
+		case ctx.Err() != nil:
+			fmt.Fprintf(w, "Interrupted. Installation %s continues; follow it with installations wait.\n", name)
+			return last, exitInterrupted, nil
+		case apierrors.IsNotFound(err) && last == nil:
+			return nil, 0, fmt.Errorf("Installation %q does not exist in namespace %q", name, namespace)
+		case apierrors.IsNotFound(err):
+			fmt.Fprintf(w, "Installation %s was deleted while waiting. Deleting it does not stop its install, so its outcome is unknown.\n", name)
+			return last, exitNotProven, nil
+		case err != nil:
+			if !readFailing {
+				fmt.Fprintf(w, "Reading Installation %s failed, retrying: %v\n", name, err)
+			}
+			readFailing = true
+		default:
+			readFailing = false
+			last = installation
+			state := installation.Status.Phase
+			if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
+				state += ": " + ready.Message
+			}
+			if state != seen && !finished(installation) {
+				seen = state
+				if installation.Status.Phase == "" {
+					fmt.Fprintln(w, "Not yet seen by the service.")
+				} else {
+					fmt.Fprintln(w, state)
+				}
+			}
+			switch installation.Status.Phase {
+			case phaseReady:
+				return installation, 0, nil
+			case phaseFailed:
+				return installation, exitError, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Fprintf(w, "Interrupted. Installation %s continues; follow it with installations wait.\n", name)
+			return last, exitInterrupted, nil
+		case <-deadline.C:
+			fmt.Fprintf(w, "Stopped waiting after %s. Installation %s continues; it is not finished.\n", timeout, name)
+			return last, exitNotProven, nil
+		case <-time.After(pollInterval):
+		}
+	}
+}
