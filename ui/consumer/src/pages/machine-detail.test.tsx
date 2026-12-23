@@ -11,6 +11,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+// With installs on, whatever the page ships with.
+vi.mock('../install-switch', () => ({ INSTALLS_OFFERED: true }));
+
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
   return { ...actual, useMachine: vi.fn(), useReleaseMachine: vi.fn(), useCatalog: vi.fn(), useSetMachinePower: vi.fn(), useRestartMachine: vi.fn(), useInstalls: vi.fn(), useImages: vi.fn() };

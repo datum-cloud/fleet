@@ -12,6 +12,7 @@ import {
 } from '../../shared/installation-api';
 import {
   ALLOCATION_ONLY_REASON,
+  INSTALL_FAILURE_ADVICE,
   INSTALL_FAILURE_DEFAULT,
   INSTALL_FAILURE_WORDS,
   INSTALL_WAIT_DEFAULT,
@@ -21,6 +22,7 @@ import {
   SERVER_TAKEN_BACK_REASON,
   reclaimedCondition,
 } from '../../shared/wording';
+import { INSTALLS_OFFERED } from './install-switch';
 import { isExistingSystem, serverGone, type Machine, type MachineDetail } from './types';
 
 export interface Login {
@@ -192,7 +194,7 @@ export const isReleaseUnproven = (machine: Pick<MachineDetail, 'conditions'>) =>
 export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
 
 /**
- * Whether the page offers Install, Reinstall or Try again on this Machine.
+ * Whether an install can run on this Machine.
  * Nothing says before the binding that the server runs an existing workload,
  * so none is offered until then.
  */
@@ -285,7 +287,7 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
 
 /** The one install the page offers now, if any. */
 export function installAction(machine: MachineDetail, { state, settling }: OsView): 'install' | 'reinstall' | 'retry' | undefined {
-  if (settling || !canInstall(machine)) return undefined;
+  if (!INSTALLS_OFFERED || settling || !canInstall(machine)) return undefined;
   switch (state.kind) {
     case 'none':
     case 'disk-changed':
@@ -331,10 +333,16 @@ export const waitReason = (install: Install) => INSTALL_WAIT_WORDS[install.reaso
 // install that may have changed the disk.
 const NOTHING_INSTALLED_REASONS = new Set(['SSHLoginUnavailable', SERVER_TAKEN_BACK_REASON]);
 export const saysNothingInstalled = ({ reason = '', touchedDisk }: Install) => NOTHING_INSTALLED_REASONS.has(reason) && !touchedDisk;
-export function failureReason({ reason = '', touchedDisk }: Install): string {
+function failureCause({ reason = '', touchedDisk }: Install): string {
   if (touchedDisk && reason === SERVER_TAKEN_BACK_REASON) return INSTALL_WORDS.takenBackUnrecorded;
   if (touchedDisk && NOTHING_INSTALLED_REASONS.has(reason)) return INSTALL_FAILURE_DEFAULT;
   return INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
+}
+
+/** Why an install failed, and what to do about it while the page offers installs. */
+export function failureReason(install: Install): string {
+  const advice = INSTALLS_OFFERED ? INSTALL_FAILURE_ADVICE[install.reason ?? ''] : undefined;
+  return [failureCause(install), advice].filter(Boolean).join(' ');
 }
 
 /** What a new install replaces, as the page shows it now. Fleet refuses it if that changed. */

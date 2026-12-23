@@ -25,6 +25,14 @@ vi.mock('../lib/api', async () => ({
   useImages: vi.fn(),
 }));
 
+// The install flow is tested with installs on, whatever the page ships with.
+const installs = vi.hoisted(() => ({ offered: true }));
+vi.mock('../install-switch', () => ({
+  get INSTALLS_OFFERED() {
+    return installs.offered;
+  },
+}));
+
 const machineOf = (name: string) => {
   const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === name);
   if (!raw) throw new Error(`no fixture ${name}`);
@@ -51,7 +59,28 @@ beforeEach(() => {
   vi.mocked(api.useInstalls).mockReturnValue({ data: fixtureInstallList().map(toInstall), error: null } as never);
   vi.mocked(api.useImages).mockReturnValue({ data: FIXTURE_IMAGES.map(toImage), error: null } as never);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  installs.offered = true;
+  vi.restoreAllMocks();
+});
+
+describe('while no installs are offered', () => {
+  beforeEach(() => (installs.offered = false));
+
+  it.each(fixtureMachines.list().map(({ metadata }) => metadata.name))('%s offers and suggests none', (name) => {
+    open(name);
+    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(chip()).not.toBe(PAGE.readyForSystem);
+    expect(document.body).not.toHaveTextContent(/install an operating system|pick an image|to install,|choose another|try again/i);
+    expect(document.querySelector('.fleet-next')).toBeNull();
+  });
+
+  it('keeps the charts and their sample mark', () => {
+    open('os-none');
+    expect(screen.getByTestId('fleet-plugin-sample-data')).toHaveTextContent('Sample data');
+  });
+});
 
 describe('the status chip', () => {
   it.each([

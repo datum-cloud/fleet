@@ -16,6 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@datum-cloud/datum-ui/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+// The install flow is tested with installs on, whatever the page ships with.
+const installs = vi.hoisted(() => ({ offered: true }));
+vi.mock('../install-switch', () => ({
+  get INSTALLS_OFFERED() {
+    return installs.offered;
+  },
+}));
+
 const BASE = '/api/proxy/apis/resourcemanager.miloapis.com/v1alpha1/projects/p1/control-plane/apis/metal.datumapis.com/v1alpha1';
 const INSTALLS = `${BASE}/namespaces/default/installations`;
 const NOW = Date.parse('2026-12-21T12:00:00Z');
@@ -86,6 +94,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  installs.offered = true;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -402,7 +411,7 @@ describe('the Operating system slot', () => {
     server.machine = withReasons('RecoveredByStaff');
     server.installs = [A, install('b', 30, { ...STATUS.refused('ServerTakenBack', ago(29)), disk: 'MayHaveChanged' }, replaces('a'))];
     const os = await card();
-    expect(os).toHaveTextContent(`${INSTALL_WORDS.takenBackUnrecorded}${INSTALL_WORDS.diskChanged}`);
+    expect(os).toHaveTextContent(`${INSTALL_WORDS.takenBackUnrecorded} To install, use another machine.${INSTALL_WORDS.diskChanged}`);
     expect(os).not.toHaveTextContent(/nothing was installed|previous system|ssh /i);
     expect(buttons(os)).toEqual([]);
   });
@@ -512,6 +521,59 @@ describe('the Operating system slot', () => {
       expect(document.body.textContent).not.toContain('Installation');
       cleanup();
     }
+  });
+});
+
+describe('while no installs are offered', () => {
+  beforeEach(() => (installs.offered = false));
+
+  it.each([
+    ['an empty machine', () => machine()],
+    ['a server Fleet does not install on', () => withReasons('', 'AllocationOnly')],
+  ])('says so in one line on %s, with no button', async (_, target) => {
+    server.machine = target();
+    const os = await card();
+    expect(os.textContent).toBe(`${INSTALL_WORDS.title}${INSTALL_WORDS.off}`);
+    expect(buttons(os)).toEqual([]);
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Assigned · on');
+    expect(screen.queryByText('Address set at first boot')).toBeNull();
+  });
+
+  it('still shows an installed system and its login, without Reinstall', async () => {
+    server.machine = running('a');
+    server.installs = [A];
+    const os = await card();
+    expect(os).toHaveTextContent('Debian 12');
+    expect(os).toHaveTextContent('ssh debian@203.0.113.7');
+    expect(buttons(os)).toEqual(['Copy']);
+  });
+
+  it.each([
+    ['SSHKeyInvalid', "One of the SSH keys couldn't be used."],
+    ['ImageWithdrawn', "This image isn't available to the project any more."],
+  ])('still says why an install failed (%s), without telling anyone to install again', async (reason, words) => {
+    const failed = install('b', 30, STATUS.refused(reason, ago(29)));
+    server.installs = [failed];
+    const os = await card();
+    expect(os.textContent).toBe(`Install failed${words}${INSTALL_WORDS.diskUnchanged}`);
+    expect(buttons(os)).toEqual([]);
+
+    cleanup();
+    installs.offered = true;
+    server.installs = [failed];
+    expect(await card()).toHaveTextContent(/Try again with another key\.|Choose another image\./);
+  });
+
+  it('still lets a waiting install be cancelled', async () => {
+    server.installs = [install('a', 5, STATUS.waiting('AddressUnavailable', ago(5)))];
+    expect(buttons(await card())).toEqual(['Cancel']);
+  });
+
+  it('offers nothing after a disk may have changed', async () => {
+    server.installs = [install('b', 30, STATUS.refused('PredecessorUnknown', ago(29)))];
+    const os = await card();
+    expect(os).toHaveTextContent(INSTALL_WORDS.diskChanged);
+    expect(buttons(os)).toEqual([]);
   });
 });
 

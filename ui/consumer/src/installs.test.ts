@@ -6,6 +6,14 @@ import type { Installation } from '../../shared/installation-api';
 import { INSTALL_FAILURE_WORDS, INSTALL_WAIT_WORDS } from '../../shared/wording';
 import { describe, expect, it, vi } from 'vitest';
 
+// The install flow is tested with installs on, whatever the page ships with.
+const installs = vi.hoisted(() => ({ offered: true }));
+vi.mock('./install-switch', () => ({
+  get INSTALLS_OFFERED() {
+    return installs.offered;
+  },
+}));
+
 const T = (minute: number) => new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString();
 const LOGIN = { user: 'debian', address: '203.0.113.7' };
 
@@ -281,6 +289,21 @@ describe('what the page offers', () => {
   it.each(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached'])('offers no install on a server that ran a workload before (%s)', (reason) => {
     expect(canInstall(conditions(['Bound', 'True', 'MachineAllocationActive'], ['Ready', 'True', reason]))).toBe(false);
     expect(canInstall(conditions(['Bound', 'True', 'MachineAllocationActive'], ['Ready', 'True', 'ServerHandedOver']))).toBe(true);
+  });
+});
+
+describe('while no installs are offered', () => {
+  it('offers no install, reinstall or retry', () => {
+    const cases = [
+      [machine(), []],
+      [machine('a'), [A]],
+      [machine(), [install('b', 10, STATUS.failed('StepFailed', T(20)))]],
+    ] as const;
+    const actions = () => cases.map(([target, list]) => installAction(target, view(target, ...list)));
+    expect(actions()).toEqual(['install', 'reinstall', 'retry']);
+    installs.offered = false;
+    expect(actions()).toEqual([undefined, undefined, undefined]);
+    installs.offered = true;
   });
 });
 

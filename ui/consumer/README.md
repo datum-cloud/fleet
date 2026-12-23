@@ -185,6 +185,8 @@ In fixture mode a released Machine stays Releasing until the page reloads.
 The **Operating system** slot shows where the Machine's installs stand. The
 logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 
+**The page offers no installs today**; see "Installs are off" below.
+
 | State | The slot shows | Button |
 | --- | --- | --- |
 | No server | No slot: the server card says there is none, or that one is on its way | None |
@@ -261,23 +263,18 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   every 3 seconds while one of this Machine's waits, runs or has just finished.
   The interval grows with the number of pages, as for the other lists.
 
-**Installs don't work against today's API.** These fields are not in the live API
-yet, and their names in `ui/shared/installation-api.ts` are assumed:
+**Installs are off.** `INSTALLS_OFFERED` in `src/install-switch.ts` is `false`,
+because the Installation CRD has no `spec.sshAuthorizedKeys` yet, so nobody could
+sign in to what the page installs. The page then has no Install, Reinstall or
+Try again. An empty Machine and an allocation-only one say "Operating system
+installs aren't available yet.", and no text says to install. Installs already
+on record still show, and one that waits can still be cancelled.
 
-- on an Installation, `spec.sshAuthorizedKeys`, `status.login` and `status.disk`
-- on a MachineImage, `status.resolved.loginUser`
-
-Fleet doesn't write the failure reason `ServerTakenBack` yet either. Until it does,
-an install on a Machine whose server was taken back keeps waiting.
-
-Until an image has a `loginUser`, the dialog says that no images are available.
-The plugin creates with `fieldValidation=Strict`, so today's API refuses the
-request with a 400 rather than dropping the keys and installing a system no one
-can sign in to. The dialog then says that installs with SSH keys aren't
-available yet. Until Fleet writes
-the two status fields, an installed system shows "No login reported", and a
-failed install says the disk may have changed unless Fleet refused it before a
-server job existed.
+To turn installs on, set the constant to `true` once the live CRD has the field.
+The table and rules above describe the page with installs on. The tests cover
+both settings, whatever the constant is. The plugin creates with
+`fieldValidation=Strict`, so an API without the field refuses the request with a
+400 rather than dropping the keys.
 
 This started as the MVP from [#16](https://github.com/datum-cloud/fleet/issues/16).
 It is deployed by `config/components/consumer-ui-plugin` and registered through

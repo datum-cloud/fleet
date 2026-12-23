@@ -12,7 +12,7 @@ import type { RawMachine } from '../types';
 
 // One synthetic Machine and its Installations for each state of the Operating
 // system slot. The statuses are what internal/staging/installation.go writes,
-// plus the login and disk fields that are not in the live API yet. Addresses
+// with the login and disk fields. Addresses
 // are documentation ranges (RFC 5737, RFC 3849).
 
 /** A public key with every byte zero, so it belongs to no one. */

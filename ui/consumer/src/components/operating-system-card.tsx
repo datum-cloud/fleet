@@ -16,6 +16,7 @@ import {
   type OsState,
   type OsView,
 } from '../installs';
+import { INSTALLS_OFFERED } from '../install-switch';
 import { ApiError, useCancelInstall } from '../lib/api';
 import { useNow } from '../lib/use-now';
 import { formatElapsed, hasServer, isExistingSystem, type MachineDetail } from '../types';
@@ -100,9 +101,10 @@ function diskWords({ install, reinstall, touched }: Extract<OsState, { kind: 'fa
 // What a slot without installs says. Only a server that Fleet installs on, and
 // that ran nothing before, is "Not installed".
 function noneWords(machine: MachineDetail): string {
-  if (isAllocationOnly(machine)) return WORDS.unavailable;
   if (isReleaseUnproven(machine)) return WORDS.releaseUnproven;
-  return isExistingSystem(machine) ? WORDS.existing : WORDS.none;
+  if (isExistingSystem(machine)) return WORDS.existing;
+  if (!INSTALLS_OFFERED && !machine.deletingSince) return WORDS.off;
+  return isAllocationOnly(machine) ? WORDS.unavailable : WORDS.none;
 }
 
 function State({ view, machine, images, offersInstall }: {

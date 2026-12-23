@@ -16,7 +16,7 @@ it('has no customer word that names Fleet', () => {
   const customer = [W.MACHINE_WORDS, W.POWER_WORDS, W.POWER_REQUEST_WORDS, W.MACHINE_STEP_WORDS, W.STEP_STATE_WORDS, W.REASON_WORDS].flatMap((table) =>
     Object.values(table).flatMap((words) => [words.customer, 'sentence' in words ? words.sentence : undefined])
   );
-  const page = [W.MACHINE_PAGE_WORDS, W.INSTALL_WORDS, W.INSTALL_WAIT_WORDS, W.INSTALL_WAIT_DEFAULT, W.INSTALL_FAILURE_WORDS, W.INSTALL_FAILURE_DEFAULT];
+  const page = [W.MACHINE_PAGE_WORDS, W.INSTALL_WORDS, W.INSTALL_WAIT_WORDS, W.INSTALL_WAIT_DEFAULT, W.INSTALL_FAILURE_WORDS, W.INSTALL_FAILURE_DEFAULT, W.INSTALL_FAILURE_ADVICE];
   const all = texts([customer, page]);
   expect(all.length).toBeGreaterThan(150);
   expect(all.filter((text) => /fleet/i.test(text))).toEqual([]);

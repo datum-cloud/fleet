@@ -6,10 +6,8 @@
 // MachineImage as a consumer project reads them, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml.
 //
-// NOT IN THE LIVE API YET: an Installation's spec.sshAuthorizedKeys,
-// status.login and status.disk, and a MachineImage's
-// status.resolved.loginUser. The names and values below are assumed until the
-// CRD carries them; change them here only.
+// NOT IN THE CRD YET: an Installation's spec.sshAuthorizedKeys. The CRD gets it
+// last, once every manager reads it.
 
 import type { Condition } from './conditions';
 import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-api';
@@ -18,7 +16,7 @@ export type InstallationPhase = 'Pending' | 'Installing' | 'Ready' | 'Failed';
 
 export type ExpectedPredecessor = { type: 'None' } | { type: 'Installation'; name: string };
 
-/** What an ended install did to the disk. Not in the live API yet. */
+/** What an ended install did to the disk. */
 export const INSTALLATION_DISK = {
   unchanged: 'Unchanged',
   mayHaveChanged: 'MayHaveChanged',
@@ -29,7 +27,7 @@ export interface InstallationSpec {
   machineRef: LocalReference;
   imageRef: LocalReference;
   expectedPredecessor: ExpectedPredecessor;
-  /** OpenSSH public keys, one per entry. Not in the live API yet. */
+  /** OpenSSH public keys, one per entry. Not in the CRD yet. */
   sshAuthorizedKeys?: string[];
 }
 
@@ -50,9 +48,9 @@ export interface Installation {
     /** Set once a server job exists. */
     resolvedImage?: { name: string; digest: string };
     completedAt?: string;
-    /** How to sign in to the installed system. Not in the live API yet. */
+    /** How to sign in to the installed system. */
     login?: { user?: string; address?: string };
-    /** One of INSTALLATION_DISK. Not in the live API yet. */
+    /** One of INSTALLATION_DISK. */
     disk?: string;
     /** Accepted and Ready. */
     conditions?: Condition[];
@@ -76,7 +74,7 @@ export interface ImageDefinition {
   architecture: string;
   firmwareModes?: string[];
   bootstrapFormats?: string[];
-  /** The user who gets the SSH keys. An image without one takes no keys. Not in the live API yet. */
+  /** The user who gets the SSH keys. An image without one takes no keys. */
   loginUser?: string;
   digest?: string;
 }

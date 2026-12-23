@@ -428,6 +428,8 @@ export const INSTALL_WORDS = {
   /** With the button of a first install. */
   start: 'Install an operating system to start using it',
   startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
+  /** The page offers no installs at all (INSTALLS_OFFERED in ui/consumer). */
+  off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
   /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
@@ -456,7 +458,7 @@ export const INSTALL_WORDS = {
   previousGone: 'The previous system may be gone.',
   previousKept: 'The previous system is still installed.',
   /** The server was taken back, and the install may have run (ServerTakenBack with a changed disk). */
-  takenBackUnrecorded: "The provider took the server back, and there's no record of what this install did. To install, use another machine.",
+  takenBackUnrecorded: "The provider took the server back, and there's no record of what this install did.",
   /** The second of two installs asked for at about the same time. */
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
@@ -534,8 +536,8 @@ const FAILED = {
   controller: "The server's management controller couldn't be reached.",
   delivery: "There's no working way to install on this server. Contact support.",
   keys: "The first-boot data for this install couldn't be used.",
-  image: "This image can't be installed on this server. Choose another image.",
-  imageGone: "This image isn't available to the project any more. Choose another image.",
+  image: "This image can't be installed on this server.",
+  imageGone: "This image isn't available to the project any more.",
   replaced: 'The machine this install was for was replaced.',
 } as const;
 
@@ -602,9 +604,9 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   DeliveryMethodMismatch: FAILED.delivery,
   VirtualMediaTLSUnverified: FAILED.delivery,
   MediaWindowRefused: FAILED.delivery,
-  SSHKeyInvalid: "One of the SSH keys couldn't be used. Try again with another key.",
+  SSHKeyInvalid: "One of the SSH keys couldn't be used.",
   SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
-  [SERVER_TAKEN_BACK_REASON]: 'The provider took the server back before the install started. Nothing was installed. To install, use another machine.',
+  [SERVER_TAKEN_BACK_REASON]: 'The provider took the server back before the install started. Nothing was installed.',
   BootstrapUnsupported: "SSH keys can't be delivered to this server yet.",
   BootstrapUnavailable: FAILED.keys,
   BootstrapUnverified: FAILED.keys,
@@ -613,6 +615,19 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   BootstrapDigestMismatch: FAILED.keys,
 };
 export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
+
+const OTHER_IMAGE = 'Choose another image.';
+
+/** What to do after a failed install, by its reason. It only helps where the page offers installs. */
+export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
+  InstallDownloadUnpinned: OTHER_IMAGE,
+  ImageIncompatible: OTHER_IMAGE,
+  ImageNotFound: OTHER_IMAGE,
+  ImageNotEntitled: OTHER_IMAGE,
+  ImageWithdrawn: OTHER_IMAGE,
+  SSHKeyInvalid: 'Try again with another key.',
+  [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
+};
 
 // ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----
 
