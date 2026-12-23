@@ -252,6 +252,12 @@ Diagnostics explain the failing boundary without leaking provider internals:
 
 ### Install later or reinstall
 
+> [!NOTE]
+> [Installing an OS with the Bare Metal CLI](../metal-cli-os-installation/README.md)
+> replaces this section, the installation commands in the command map, and the
+> bootstrap Secret in [Allocate and install](#allocate-and-install). It designs
+> them against the image catalog and Installation API that now exist.
+
 ```sh
 datumctl metal machines install worker-01 \
   --project example-project --namespace default \
