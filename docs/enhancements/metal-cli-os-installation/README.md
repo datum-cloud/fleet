@@ -240,7 +240,7 @@ writing the disk. A request for a Machine that has no server yet waits until
 it has one.
 
 The derived name is the Machine name, shortened if needed to keep the whole
-name within 63 characters, and a short code made from the Machine's
+name within 63 characters with room for a retry suffix, and a short code made from the Machine's
 identity, the image and the installation it replaces. The same request gets
 the same name every time, and a Machine deleted and created again under the
 same name gets other names. SSH keys are not part of the name: the same
@@ -267,7 +267,8 @@ would see the new installation as current. So before it plans, `reinstall`
 checks whether the current installation is itself a reinstall made by this
 same command: one that replaced another installation, with the same image,
 under the name this command derives for that installation. A first install
-never counts. If it is, the CLI treats it like the name lookup above, and
+never counts, and neither does a stale current installation (see
+[inspect history](#inspect-history)), whose OS may be gone. If it is, the CLI treats it like the name lookup above, and
 otherwise plans as usual:
 
 ```text
@@ -371,9 +372,10 @@ change of phase or reason with the service's own sentence, so an Installation
 that stays pending says what it waits for. It exits 0 when the Installation is
 ready, 1 when it failed or does not exist, 3 when the time runs out or the
 Installation is deleted while waiting, and 130 when interrupted. Deleting an
-Installation does not stop its install, so its outcome is then unknown. Neither a timeout nor Ctrl-C stops the install, and the
-message says so. `install --wait` and `reinstall --wait` behave the same once
-the request is created.
+Installation does not stop its install, so its outcome is then unknown.
+Neither a timeout nor Ctrl-C stops the install, and the message says so.
+`install --wait` and `reinstall --wait` behave the same once the request is
+created.
 
 ### Inspect history
 
