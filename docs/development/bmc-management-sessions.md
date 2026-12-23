@@ -277,8 +277,10 @@ key field, `--ssh-key` exits 1 at its dry run. No live project has run the
 plugin's install yet.
 
 `-o json` and `-o yaml` print objects without `metadata.managedFields`. A
-`--ssh-key` file may hold at most 64 KiB, and only a PEM private key block,
-such as `-----BEGIN OPENSSH PRIVATE KEY-----`, counts as a private key.
+`--ssh-key` file may hold at most 64 KiB. A file with a PEM private key
+block, such as `-----BEGIN OPENSSH PRIVATE KEY-----`, is refused by name, and
+any other entry that says `PRIVATE KEY`, even in its comment, is refused by
+the service's own key check, as the CRD refuses it.
 
 ### Releases
 

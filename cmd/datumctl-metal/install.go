@@ -630,8 +630,9 @@ func readKeyFile(file string) ([]byte, error) {
 }
 
 // holdsPrivateKey reports whether a file has a PEM private key block, such
-// as "-----BEGIN OPENSSH PRIVATE KEY-----". A public key whose comment says
-// "PRIVATE KEY" does not count.
+// as "-----BEGIN OPENSSH PRIVATE KEY-----", so the error can name the file
+// and its public key. Any other entry that says "PRIVATE KEY" is refused by
+// the service's own key check, as the CRD does.
 func holdsPrivateKey(data []byte) bool {
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)

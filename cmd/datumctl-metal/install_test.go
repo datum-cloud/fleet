@@ -1134,8 +1134,9 @@ func TestPrintObjectDropsManagedFields(t *testing.T) {
 	}
 }
 
-// A key file is read up to a limit, and only a PEM private key block counts
-// as a private key: a public key whose comment says so is accepted.
+// A key file is read up to a limit. A PEM private key block is refused by
+// file, and any other entry that says "PRIVATE KEY", even in its comment, by
+// the service's own rule. Neither error quotes the file.
 func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
 	dir := t.TempDir()
 	big := filepath.Join(dir, "big.pub")
@@ -1155,8 +1156,8 @@ func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
 	if err := os.WriteFile(commented, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if keys, err := readKeys([]string{commented}); err != nil || len(keys) != 1 {
-		t.Fatalf("commented key: %v %v", keys, err)
+	if _, err := readKeys([]string{commented}); err == nil || !strings.Contains(err.Error(), "private key") || strings.Contains(err.Error(), "ssh-ed25519") {
+		t.Fatalf("commented key: %v", err)
 	}
 
 	rsa := filepath.Join(dir, "id_rsa")

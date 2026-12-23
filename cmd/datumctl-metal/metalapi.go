@@ -118,8 +118,6 @@ func printObject(w io.Writer, output string, object runtime.Object) error {
 	return encoder.Encode(object)
 }
 
-// typed sets the kind of an object read with the typed client, which leaves
-// it empty, so a printed object says what it is.
 // withoutManagedFields copies an object, or a list and its items, with no
 // managedFields.
 func withoutManagedFields(object runtime.Object) runtime.Object {
@@ -138,6 +136,8 @@ func withoutManagedFields(object runtime.Object) runtime.Object {
 	return object
 }
 
+// typed sets the kind of an object read with the typed client, which leaves
+// it empty, so a printed object says what it is.
 func typed(object runtime.Object, kind string) runtime.Object {
 	object.GetObjectKind().SetGroupVersionKind(fleetv1.GroupVersion.WithKind(kind))
 	return object
