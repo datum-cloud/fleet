@@ -104,9 +104,9 @@ CLI, are convenience aliases rather than a second documented vocabulary.
 | `datumctl metal machines list/get/describe` | Inspect allocations, requested and observed state, conditions, and safe diagnostics. | Customer Machine API. |
 | `datumctl metal machines create` | Allocate only, or allocate with an initial installation. | Admission and optional installation support. |
 | `datumctl metal machines wait` | Observe a selected lifecycle condition without submitting work. | Public status with explicit freshness limitations. |
-| `datumctl metal installations list/get/describe/wait` | Inspect installation requests and retained outcomes. | Installation API. |
-| `datumctl metal machines install` | Create the first Installation for an allocation-only Machine. | Verified blank-allocation admission. |
-| `datumctl metal machines reinstall` | Create a successor Installation with a predecessor precondition. | Successor admission and fencing. |
+| `datumctl metal installations list/get/describe/wait` | Replaced by [CLI OS installation](../metal-cli-os-installation/README.md). | Installation API. |
+| `datumctl metal install` | Replaced by [CLI OS installation](../metal-cli-os-installation/README.md), as a top-level verb. | Verified blank-allocation admission. |
+| `datumctl metal reinstall` | Replaced by [CLI OS installation](../metal-cli-os-installation/README.md), as a top-level verb. | Successor admission and fencing. |
 | `datumctl metal machines power on/off` | Change persistent power intent. | Authorized power reconciliation. |
 | `datumctl metal machines delete` | Request release and optionally wait for verified completion. | Cleanup and quota-release evidence. |
 | `datumctl metal machines console` | Open a short-lived, allocation-scoped brokered session. | Future session API and qualified provider. |
