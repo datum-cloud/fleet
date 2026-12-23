@@ -272,7 +272,7 @@ export function reservationPlan(
 }
 
 /** Save's tooltip when it also creates the Machine of a planned server. */
-export const PLANNED_MACHINE = "Also creates the project's Machine now. It waits for delivery and uses the project's quota meanwhile.";
+export const PLANNED_MACHINE = "Also creates the project's Machine now. It waits for delivery.";
 
 /**
  * Reserves one server for a project, moves its reservation, or releases it.
@@ -582,7 +582,7 @@ export function ReserveCapacityDialog({
               <Form.Button type="quaternary" theme="outline" onClick={close} disableOnSubmit>
                 Cancel
               </Form.Button>
-              {/* A planned server's Machine is created now and waits for delivery, holding the project's quota meanwhile. */}
+              {/* A planned server's Machine is created now and waits for delivery. */}
               <Tooltip message={PLANNED_MACHINE} hidden={!(createsMachine && server?.planned)}>
                 <Form.Submit type={takingBack || bindingUnread ? 'danger' : 'primary'} disabled={!!unsaveable || listing || writing || locationsReading || unchanged || missing || bindingPending || nothingToTakeBack} loading={writing}>
                   {live.isPending || offeringsReading || bindingPending ? 'Reading…' : machine.isPending ? 'Creating Machine…' : reservation.isPending ? 'Saving...' : submitLabel(mode, buttonOutcome, moving)}

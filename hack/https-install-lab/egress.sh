@@ -9,6 +9,14 @@
 # connect to the addresses they resolve to. A throwaway network namespace
 # stands in for the target; nothing else changes. The output, with the
 # admitted addresses, goes to the run's evidence.
+#
+# Lab only. Every command runs in the libvirt container of the lab cell's
+# site Pod, reached with kubectl exec through STATE's cell kubeconfig, so the
+# namespace, its firewall rules and the /etc/netns cleanup never touch the
+# machine running this script. It exits before changing anything when that
+# container holds no dnsmasq config for the lab network. The probes that must
+# be refused skip certificate checks (-k) so that any TLS answer counts as a
+# reach, not a refusal. No other lab script skips certificate checks.
 #   egress.sh STATE URL
 set -euo pipefail
 # shellcheck source=hack/https-install-lab/common.sh

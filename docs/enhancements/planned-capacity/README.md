@@ -454,6 +454,10 @@ device reference becomes optional.
   says what it is for. The servers view lists a planned slot only when its
   model is a server, and a slot is refused for a model that is not in the
   catalog or whose rack height differs from the slot's.
+- 2026-12-23: Quota is not claimed yet. Fleet admits machines without a quota
+  claim, so a waiting machine holds no quota, and the staff warning for a
+  project whose quota is below its reservations is not built. The quota
+  statements above describe the design, not current behavior.
 
 ## Drawbacks
 
