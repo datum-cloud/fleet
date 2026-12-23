@@ -252,13 +252,17 @@ func TestAReleaseWipeErasesDrivesBehindARAIDControllerThroughTheBMC(t *testing.T
 }
 
 // A 202 that names a task monitor in its Location header is followed until
-// the monitor stops answering 202.
+// the monitor stops answering 202, and then the task it monitors must report
+// Completed.
 func TestAReleaseWipeFollowsTheBMCsTaskMonitor(t *testing.T) {
 	r, raid := newBMCReleaseTest(t)
 	raid.answer = func(n int, _ string) (int, http.Header, string) {
-		return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("/redfish/v1/TaskMonitors/m%d", n)}}, ""
+		return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("/redfish/v1/TaskService/Tasks/m%d/Monitor", n)}}, ""
 	}
-	raid.task = func(_ string, read int) (int, string) {
+	raid.task = func(path string, read int) (int, string) {
+		if !strings.HasSuffix(path, "/Monitor") {
+			return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+		}
 		if read < 2 {
 			return http.StatusAccepted, ""
 		}
@@ -266,9 +270,28 @@ func TestAReleaseWipeFollowsTheBMCsTaskMonitor(t *testing.T) {
 	}
 	result := r.finish(t)
 	r.requireProven(t, result)
-	if drives := bmcEvidence(t, result.Evidence); len(drives) != 2 || drives[1].BMCTask.Task != "/redfish/v1/TaskMonitors/m1" || drives[1].BMCTask.State != "Completed" {
+	if drives := bmcEvidence(t, result.Evidence); len(drives) != 2 || drives[1].BMCTask.Task != "/redfish/v1/TaskService/Tasks/m1/Monitor" || drives[1].BMCTask.State != "Completed" {
 		t.Fatalf("evidence %+v", drives)
 	}
+}
+
+// A failed read of the task a finished monitor names is read again, so one
+// dropped answer does not fail the erase.
+func TestAReleaseWipeReadsAMonitorsTaskAgain(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	raid.answer = func(n int, _ string) (int, http.Header, string) {
+		return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("/redfish/v1/TaskService/Tasks/m%d/Monitor", n)}}, ""
+	}
+	raid.task = func(path string, read int) (int, string) {
+		if strings.HasSuffix(path, "/Monitor") {
+			return http.StatusNoContent, ""
+		}
+		if read == 0 {
+			return http.StatusServiceUnavailable, `{"error":{}}`
+		}
+		return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+	}
+	r.requireProven(t, r.finish(t))
 }
 
 // Each way the BMC erase cannot be shown done stops the wipe before the
@@ -298,6 +321,23 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
 			}
 			l.task = func(string, int) (int, string) { return http.StatusInternalServerError, `{"error":{}}` }
+		}, "did not complete", 1},
+		"a monitor that ends with no task state": {func(l *raidLab) {
+			l.answer = func(int, string) (int, http.Header, string) {
+				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
+			}
+			l.task = func(string, int) (int, string) { return http.StatusOK, `<html>error</html>` }
+		}, "did not complete", 1},
+		"a monitor whose task has no state": {func(l *raidLab) {
+			l.answer = func(int, string) (int, http.Header, string) {
+				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskService/Tasks/m/Monitor"}}, ""
+			}
+			l.task = func(path string, _ int) (int, string) {
+				if strings.HasSuffix(path, "/Monitor") {
+					return http.StatusNoContent, ""
+				}
+				return http.StatusOK, `{"TaskStatus":"OK"}`
+			}
 		}, "did not complete", 1},
 		"a 202 that names no task": {func(l *raidLab) {
 			l.answer = func(int, string) (int, http.Header, string) { return http.StatusAccepted, nil, `{}` }

@@ -310,34 +310,47 @@ func TestSecureEraseDriveRefusesABackplaneDriveSendingNothing(t *testing.T) {
 func TestEraseTaskStateRules(t *testing.T) {
 	const task = "/redfish/v1/TaskService/Tasks/7"
 	const monitor = "/redfish/v1/TaskService/Tasks/7/Monitor"
+	const other = "/redfish/v1/TaskMonitors/abc"
 	for name, tc := range map[string]struct {
 		task   EraseTask
 		answer func(w http.ResponseWriter)
 		done   bool
 		err    error
+		// state is what the task itself answers, when it differs from answer.
+		state func(w http.ResponseWriter)
 	}{
-		"completed":                       {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil},
-		"completed with no status":        {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed"}`), true, nil},
-		"completed Critical":              {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"Critical"}`), false, ErrTaskFailed},
-		"running":                         {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Running","TaskStatus":"OK"}`), false, nil},
-		"starting":                        {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Starting"}`), false, nil},
-		"exception":                       {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Exception","TaskStatus":"Critical"}`), false, ErrTaskFailed},
-		"killed":                          {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Killed"}`), false, ErrTaskFailed},
-		"no TaskState":                    {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskStatus":"OK"}`), false, ErrTaskUnreadable},
-		"unknown TaskState":               {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Finished"}`), false, ErrTaskUnreadable},
-		"task gone":                       {EraseTask{URI: task}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, Status{Code: http.StatusNotFound}},
-		"monitor running":                 {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusAccepted, nil, ""), false, nil},
-		"monitor done with no content":    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), true, nil},
-		"monitor done with a body":        {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"Messages":[]}`), true, nil},
-		"monitor answering a task":        {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil},
-		"monitor answering a failed task": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"Critical"}`), false, ErrTaskFailed},
-		"monitor answering no state":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":""}`), false, ErrTaskUnreadable},
-		"monitor gone":                    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, ErrTaskFailed},
-		"monitor error":                   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusInternalServerError, nil, `{"error":{}}`), false, ErrTaskFailed},
-		"a task off-root":                 {EraseTask{URI: "/elsewhere/7"}, reply(http.StatusOK, nil, `{"TaskState":"Completed"}`), false, ErrTaskUnreadable},
+		"completed":                       {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil, nil},
+		"completed with no status":        {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed"}`), true, nil, nil},
+		"completed Critical":              {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"Critical"}`), false, ErrTaskFailed, nil},
+		"running":                         {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Running","TaskStatus":"OK"}`), false, nil, nil},
+		"starting":                        {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Starting"}`), false, nil, nil},
+		"exception":                       {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Exception","TaskStatus":"Critical"}`), false, ErrTaskFailed, nil},
+		"killed":                          {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Killed"}`), false, ErrTaskFailed, nil},
+		"no TaskState":                    {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskStatus":"OK"}`), false, ErrTaskUnreadable, nil},
+		"unknown TaskState":               {EraseTask{URI: task}, reply(http.StatusOK, nil, `{"TaskState":"Finished"}`), false, ErrTaskUnreadable, nil},
+		"task gone":                       {EraseTask{URI: task}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, Status{Code: http.StatusNotFound}, nil},
+		"monitor running":                 {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusAccepted, nil, ""), false, nil, nil},
+		"monitor done, task completed":    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), true, nil, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`)},
+		"monitor done, task body garbled": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"Messages":[]}`), false, ErrTaskUnreadable, reply(http.StatusOK, nil, `<html>error</html>`)},
+		"monitor done, task has no state": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, ErrTaskUnreadable, reply(http.StatusOK, nil, `{"TaskStatus":"OK"}`)},
+		"monitor done, task still runs":   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, nil, reply(http.StatusOK, nil, `{"TaskState":"Running"}`)},
+		"monitor done, task failed":       {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, ""), false, ErrTaskFailed, reply(http.StatusOK, nil, `{"TaskState":"Exception","TaskStatus":"Critical"}`)},
+		"monitor done, task gone":         {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, Status{Code: http.StatusNotFound}, reply(http.StatusNotFound, nil, `{"error":{}}`)},
+		"monitor done, garbled body":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `<html>error</html>`), false, ErrTaskUnreadable, reply(http.StatusOK, nil, `{}`)},
+		"other monitor done, no task":     {EraseTask{URI: other, Monitor: true}, reply(http.StatusNoContent, nil, ""), false, ErrTaskUnreadable, nil},
+		"monitor answering a task":        {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil, nil},
+		"monitor answering a failed task": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"Critical"}`), false, ErrTaskFailed, nil},
+		"monitor answering no state":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":""}`), false, ErrTaskUnreadable, nil},
+		"monitor gone":                    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, ErrTaskFailed, nil},
+		"monitor error":                   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusInternalServerError, nil, `{"error":{}}`), false, ErrTaskFailed, nil},
+		"a task off-root":                 {EraseTask{URI: "/elsewhere/7"}, reply(http.StatusOK, nil, `{"TaskState":"Completed"}`), false, ErrTaskUnreadable, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := &eraseBMC{bmcStub: raidStub(t), tasks: map[string]func(http.ResponseWriter){task: tc.answer, monitor: tc.answer}}
+			state := tc.answer
+			if tc.state != nil {
+				state = tc.state
+			}
+			e := &eraseBMC{bmcStub: raidStub(t), tasks: map[string]func(http.ResponseWriter){task: state, monitor: tc.answer, other: tc.answer}}
 			outcome, err := eraseClient(t, e).EraseTaskState(context.Background(), tc.task)
 			if outcome.Done != tc.done || !errors.Is(err, tc.err) || (tc.err == nil && err != nil) {
 				t.Fatalf("outcome %+v, err %v; want done %v, err %v", outcome, err, tc.done, tc.err)

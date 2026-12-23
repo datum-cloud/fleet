@@ -705,8 +705,8 @@ type BMCTaskEvidence struct {
 	CapacityBytes int64  `json:"capacityBytes"`
 	// Task is the task or task monitor URI the BMC answered with.
 	Task string `json:"task"`
-	// State and Status are the task's TaskState and TaskStatus. A task
-	// monitor that stopped answering 202 with no task reads Completed.
+	// State and Status are the task's TaskState and TaskStatus, as the BMC
+	// reported them from the task or its monitor.
 	State  string `json:"state"`
 	Status string `json:"status,omitempty"`
 	// SentAt is when the site sent the erase, and CompletedAt when it read
