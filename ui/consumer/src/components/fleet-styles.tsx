@@ -32,7 +32,7 @@ const FLEET_CSS = `
 /* The slot: the name takes a fixed part, the commands fill the rest, and each takes a line where they don't fit. */
 .fleet-slot-state[data-login] { flex: 1 1 18rem; }
 .fleet-slot-login { flex: 1 1 20rem; }
-.fleet-chart { height: 11rem; width: 100%; aspect-ratio: auto; }
+.fleet-chart { height: 11rem; }
 /* The drawing of the server's front. Dark in both themes, as metal is. */
 .fleet-server-band { background: var(--glacier-mist-900); padding: 1.25rem; container-type: inline-size; }
 .dark .fleet-server-band { background: var(--sidebar); }

@@ -2,13 +2,10 @@
 // status chip, the server drawing, the readings and the history.
 
 import MachineDetail from './machine-detail';
-import { Readings } from '../components/readings';
-import { scaleOf } from '../components/reading-chart';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from '../lib/fixtures';
 import { FIXTURE_IMAGES, fixtureInstallList } from '../lib/install-fixtures';
-import * as readings from '../lib/readings';
 import { toImage, toInstall } from '../installs';
 import { toCatalog, toMachineDetail } from '../types';
 import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
@@ -74,11 +71,6 @@ describe('while no installs are offered', () => {
     expect(chip()).not.toBe(PAGE.readyForSystem);
     expect(document.body).not.toHaveTextContent(/install an operating system|pick an image|to install,|choose another|try again/i);
     expect(document.querySelector('.fleet-next')).toBeNull();
-  });
-
-  it('keeps the charts and their sample mark', () => {
-    open('os-none');
-    expect(screen.getByTestId('fleet-plugin-sample-data')).toHaveTextContent('Sample data');
   });
 });
 
@@ -254,22 +246,19 @@ describe('the power menu', () => {
 });
 
 describe('the readings', () => {
-  it('start at 24 hours, carry the sample mark, and follow the range switch', async () => {
-    open('os-installed');
-    const section = screen.getByTestId('fleet-plugin-readings');
-    expect(within(section).getByTestId('fleet-plugin-sample-data')).toHaveTextContent('Sample data');
-    expect(within(section).getByRole('tablist', { name: 'Time range' })).toBeInTheDocument();
-    expect(within(section).getByRole('tab', { selected: true })).toHaveTextContent('24 hours');
-    expect(await within(section).findByRole('img', { name: /^Power draw, last 24 hours, sample data\. Now \d+ W, average \d+, peak \d+\.$/ })).toBeInTheDocument();
-    fireEvent.mouseDown(within(section).getByRole('tab', { name: '7 days' }));
-    expect(await within(section).findByRole('img', { name: /^Fan speed, last 7 days, sample data\. Now [\d,]+ RPM/ })).toBeInTheDocument();
-  });
-
-  it.each(['os-allocation-only', 'os-existing-system', 'os-releasing'])('show on %s too, which has a server', (name) => {
-    open(name);
-    expect(screen.getByTestId('fleet-plugin-reading-power')).toBeInTheDocument();
-    expect(screen.getByTestId('fleet-plugin-reading-fan')).toBeInTheDocument();
-    expect(screen.getByTestId('fleet-plugin-sample-data')).toBeInTheDocument();
+  it.each(['os-installed', 'os-allocation-only', 'os-existing-system', 'os-releasing'])('are two empty places on %s, which has a server', (name) => {
+    const text = (['On', 'Off'] as const).map((powerObserved) => {
+      const { unmount } = open(name, { powerObserved });
+      expect(screen.getByTestId('fleet-plugin-reading-power')).toHaveTextContent(/^Power drawMetrics coming soon$/);
+      expect(screen.getByTestId('fleet-plugin-reading-fan')).toHaveTextContent(/^Fan speedMetrics coming soon$/);
+      const section = screen.getByTestId('fleet-plugin-readings');
+      expect(section).not.toHaveTextContent(/\d|sample|average|peak/i);
+      expect(section.querySelector('svg, button, [role="tab"]')).toBeNull();
+      const html = section.innerHTML;
+      unmount();
+      return html;
+    });
+    expect(text[0]).toBe(text[1]);
   });
 
   // Power is set here as if Fleet still reported it, so each card has to leave it out.
@@ -278,7 +267,7 @@ describe('the readings', () => {
     (name) => {
       open(name, { powerObserved: 'On', powerIntent: 'Off' });
       expect(screen.queryByTestId('fleet-plugin-readings')).toBeNull();
-      expect(document.body).not.toHaveTextContent(/power|sample data|fan speed/i);
+      expect(document.body).not.toHaveTextContent(/power|metrics coming soon|fan speed/i);
       expect(screen.queryByTestId('fleet-plugin-power')).toBeNull();
       expect(screen.queryByTestId('fleet-plugin-power-menu')).toBeNull();
       expect(screen.getByTestId('fleet-plugin-machine-server').querySelector('[data-lit]')).toBeNull();
@@ -291,30 +280,6 @@ describe('the readings', () => {
     expect(raw?.status?.power?.state).toBe('On');
     expect(machineOf('os-taken-back').powerObserved).toBeUndefined();
     expect(machineOf('os-none').powerObserved).toBe('On');
-  });
-
-  it('take the sample mark from the readings, so it goes only when none is a sample', () => {
-    const points = [{ time: 0, value: 1 }, { time: 1, value: 2 }];
-    const real = (key: 'power' | 'fan') => ({ key, unit: 'W' as const, sample: false as const, points: readings.measured(points) });
-    const hook = vi.spyOn(readings, 'useMachineReadings');
-    hook.mockReturnValue([{ key: 'power', unit: 'W', sample: true, points }, real('fan')]);
-    const { unmount } = render(<Readings machine={machineOf('os-none')} />);
-    expect(screen.getByTestId('fleet-plugin-sample-data')).toBeInTheDocument();
-    unmount();
-    hook.mockReturnValue([real('power'), real('fan')]);
-    render(<Readings machine={machineOf('os-none')} />);
-    expect(screen.queryByTestId('fleet-plugin-sample-data')).toBeNull();
-  });
-
-  it('scale to three round lines that hold every value', () => {
-    for (const values of [[300, 490], [6_500, 9_800], [0, 0], [438, 438], [1, 2], [399, 401]]) {
-      const [low, middle, high] = scaleOf(values);
-      expect(low).toBeLessThanOrEqual(Math.min(...values));
-      expect(high).toBeGreaterThanOrEqual(Math.max(...values));
-      expect(low).toBeGreaterThanOrEqual(0);
-      expect(high - middle).toBeCloseTo(middle - low);
-      expect(high).toBeGreaterThan(low);
-    }
   });
 });
 

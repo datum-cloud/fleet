@@ -45,9 +45,7 @@ export default defineConfig({
         'react-router': { singleton: true, requiredVersion: false },
         '@tanstack/react-query': { singleton: true, requiredVersion: false },
         // Only subpaths this plugin imports that the host shares
-        // (cloud-portal's federation-host.ts DATUM_UI_SHARED). Not
-        // datum-ui/chart: the host does not share recharts, and its
-        // ChartContainer can't hold charts from this plugin's copy.
+        // (cloud-portal's federation-host.ts DATUM_UI_SHARED).
         '@datum-cloud/datum-ui/badge': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/breadcrumb': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/button': { singleton: true, requiredVersion: false },
@@ -63,7 +61,6 @@ export default defineConfig({
         '@datum-cloud/datum-ui/label': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/page-title': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/skeleton': { singleton: true, requiredVersion: false },
-        '@datum-cloud/datum-ui/tabs': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/toast': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/tooltip': { singleton: true, requiredVersion: false },
         '@datum-cloud/datum-ui/typography': { singleton: true, requiredVersion: false },
