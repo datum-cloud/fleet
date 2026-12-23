@@ -18,6 +18,18 @@ export function categoryMenu(navigation = categoryNavigation()) {
   return screen.getByRole('dialog', { name: 'Inventory categories' });
 }
 
+/**
+ * Opens the menu after a navigation. The switcher closes its menu in an effect
+ * that runs after the new page commits, so a click before that effect is lost.
+ * That click also runs the effect, so a second one holds. There is no third: a
+ * menu that never stays open must fail the test.
+ */
+export function openCategoryMenu(navigation = categoryNavigation()) {
+  const trigger = categoryTrigger(navigation);
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+  return categoryMenu(navigation);
+}
+
 /** Opens the menu (if closed) and returns the link for a category title. */
 export function categoryLink(title: string, navigation = categoryNavigation()) {
   return within(categoryMenu(navigation)).getByRole('link', { name: title });
@@ -39,6 +51,7 @@ export function chooseCategory(title: string, navigation = categoryNavigation())
  * assert the trigger's label independently.
  */
 export async function switchCategory(title: string, navigation = categoryNavigation()) {
+  openCategoryMenu(navigation);
   chooseCategory(title, navigation);
   await waitFor(() => expect(screen.getByRole('searchbox', { name: `Search ${title.toLowerCase()}` })).toBeEnabled());
 }
