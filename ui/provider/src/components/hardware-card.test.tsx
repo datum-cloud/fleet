@@ -87,11 +87,22 @@ describe('HardwareCard', () => {
   it('drops a pending open when it unmounts', () => {
     const { unmount } = render(<HardwareCard spec={spec} profile={profile} />);
     enter(trigger());
+    expect(vi.getTimerCount()).toBe(1);
     unmount();
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    wait(500);
-    expect(errors).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-    errors.mockRestore();
+  });
+
+  it('forgets a pin when another card takes its place, so the pointer leaving closes it again', () => {
+    render(<><HardwareCard spec={spec} profile={profile} /><HardwareCard spec={spec} profile={{ name: 'gpu-4x-eg48', expected: true }} /></>);
+    fireEvent.click(trigger());
+    fireEvent.click(trigger('gpu-4x-eg48'));
+    expect(card()).toHaveTextContent('gpu-4x-eg48');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    enter(trigger());
+    wait(250);
+    expect(card()).toHaveTextContent(profile.name);
+    leave(trigger());
+    wait(200);
+    expect(card()).toBeNull();
   });
 });

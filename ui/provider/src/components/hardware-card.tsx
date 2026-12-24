@@ -55,7 +55,7 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
     if (!next) pinned.current = false;
     if (next && openCard?.id !== id) {
       openCard?.close();
-      openCard = { id, close: () => setOpenState(false) };
+      openCard = { id, close: () => { clearTimeout(timer.current); pinned.current = false; setOpenState(false); } };
     }
     if (!next && openCard?.id === id) openCard = undefined;
     setOpenState(next);
