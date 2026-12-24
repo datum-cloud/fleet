@@ -61,3 +61,7 @@ export const projectMachinesHref = (base: string, project: string) => `${custome
 /** One Machine on its project's own Machines page. */
 export const projectMachineHref = (base: string, project: string, namespace: string, name: string) =>
   `${projectMachinesHref(base, project)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+
+/** A rack's Elevation in Inventory, with one Device selected on it when named, so the link lands on its slot. */
+export const rackElevationHref = (base: string, namespace: string, rack: string, device?: string) =>
+  `${base}/inventory?kind=Rack&record=${encodeURIComponent(rack)}&namespace=${encodeURIComponent(namespace)}${device ? `&tab=elevation&selectedKind=Device&selected=${encodeURIComponent(device)}` : ''}`;

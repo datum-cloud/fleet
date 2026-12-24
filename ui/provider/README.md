@@ -274,19 +274,35 @@ Machine reads **In use**; API phase names stay in popovers.
   the page and its Racks section already split by facility; search, the
   other filters and the other groupings work as on All servers. Its search,
   Filter and Group by sit in one compact row at the right of the card's
-  heading (search on a line of its own on a phone), with no stage strip, and
-  its table leaves out the Operation, Model and Next step columns. A Site none of
-  whose facilities is recorded pins a facility no server has, so its page
-  lists no servers rather than the whole fleet. **Other equipment** lists every
-  other Device placed at the site by its reported placement or planned slot
-  (never by the name guesses the Servers list uses for a server's facility),
-  one table at a time: a switch at the right of the card's heading picks an
-  effective function (`lib/site-scope.ts`), Network, Power and Passive always
-  (disabled at none) and Unclassified when any is, each with its count, and
-  opens on the first with devices. Each row has its model, rack,
-  unit and face where recorded; with several facilities each row also names
-  its facility. Cabling, ports and power connections are left to the
-  Device's Inventory record, which each row links to.
+  heading (search on a line of its own on a phone), with no stage strip. Its
+  table has its own columns for staff supporting the customer on it
+  (`CapacityTable` `layout="site"`, `lib/server-spec.ts`):
+  **Server**, led by the power state the BMC last reported; **Hardware**, the
+  hardware profile the server is expected to satisfy or matches (else its
+  processor or GPUs, else its model), which opens a card on hover, a click, a
+  tap, Enter or Space: the profile, the model and height, and the hardware
+  part by part with an icon each (GPUs, CPU, memory, drives by size and kind,
+  network ports by speed), from the reported hardware else BMC discovery. The
+  column is left out when grouped by hardware; **Where**, the rack and unit,
+  linked to the rack's Elevation with the server selected; **Customer**, the
+  organization then the project, or Available or Not for sale when nobody holds
+  it; **Machine**; **Address**, the Machine's primary address, read from the
+  Machines of the projects using the site's servers; and **Status**, blank when
+  the server is healthy and nothing runs on it, else the running operation or
+  the health reason, with a fault or an issue also marked on the row's leading
+  edge. Stage, Health, Serial, Offering, Operation and Next step are All
+  servers' columns; the serial, the Machine's address and the organization stay
+  searchable. A Site none of whose facilities is recorded pins a facility no
+  server has, so its page lists no servers rather than the whole fleet. **Other
+  equipment** lists every other Device placed at the site by its reported
+  placement or planned slot (never by the name guesses the Servers list uses for
+  a server's facility), one table at a time: a switch at the right of the card's
+  heading picks an effective function (`lib/site-scope.ts`), Network, Power and
+  Passive always (disabled at none) and Unclassified when any is, each with its
+  count, and opens on the first with devices. Each row has its model, rack, unit
+  and face where recorded; with several facilities each row also names its
+  facility. Cabling, ports and power connections are left to the Device's
+  Inventory record, which each row links to.
 - **Sites** (slice P2; decision D14) is the plugin's root and its first rail
   item. **All servers** (`servers`) and **Operations** (`operations`) are pages
   of the same component with no rail item: the rail is Sites, Inventory,

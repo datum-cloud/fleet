@@ -8,6 +8,7 @@ import type { Device, PhysicalRecord } from '../../../shared/fleet-api';
 import type { RawMachineCapacity, RawMachineOffering } from '../types';
 import { CAPACITY_POOL_LABEL } from '../types';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { quantityValue } from './profile-fit';
 import type { AllocationRecord } from './reservation';
 import type { RawServerStatus, ServerHealth, ServerHolderType, ServerStage } from './server-status';
 
@@ -34,10 +35,15 @@ const FACILITIES: FacilityPlan[] = [
   { name: 'example-exa1', code: 'EXA1', site: 'example-site-west-eu', location: 'eu-west-1', servers: 500, pools: [{ pool: 'compute-exa1', model: 'example-1u-compute', share: 1 }] },
 ];
 
-const MODELS: Record<string, { displayName: string; model: string; cores: number; memory: string }> = {
-  'example-1u-compute': { displayName: 'Example 1U compute', model: 'EX-1U-C', cores: 32, memory: '256Gi' },
-  'example-2u-gpu': { displayName: 'Example 2U GPU', model: 'EX-2U-G', cores: 64, memory: '1Ti' },
-  'example-2u-storage': { displayName: 'Example 2U storage', model: 'EX-2U-S', cores: 24, memory: '192Gi' },
+/**
+ * Each model's hardware: what its sale records report (sockets, cores, memory, and a GPU model's GPUs), and what
+ * BMC discovery reads from its Devices (the processor model, drives and network ports), and the profile its
+ * sale records expect (none for a server not for sale), all synthetic.
+ */
+const MODELS: Record<string, { displayName: string; model: string; profile: string; cores: number; memory: string; cpu: string; drives: { count: number; bytes: number; protocol: string; media: string }; nics: { count: number; mbps: number }; gpus?: { count: number; model: string } }> = {
+  'example-1u-compute': { displayName: 'Example 1U compute', model: 'EX-1U-C', profile: 'general-purpose-32c-256g', cores: 32, memory: '256Gi', cpu: 'Example EX-7313 16-Core Processor', drives: { count: 2, bytes: 960e9, protocol: 'NVMe', media: 'SSD' }, nics: { count: 2, mbps: 25_000 } },
+  'example-2u-gpu': { displayName: 'Example 2U GPU', model: 'EX-2U-G', profile: 'gpu-4x-eg48', cores: 64, memory: '1Ti', cpu: 'Example EX-9334 32-Core Processor', drives: { count: 4, bytes: 3.84e12, protocol: 'NVMe', media: 'SSD' }, nics: { count: 2, mbps: 100_000 }, gpus: { count: 4, model: 'Example EG-48' } },
+  'example-2u-storage': { displayName: 'Example 2U storage', model: 'EX-2U-S', profile: 'storage-dense-192tb', cores: 24, memory: '192Gi', cpu: 'Example EX-4310 12-Core Processor', drives: { count: 12, bytes: 16e12, protocol: 'SAS', media: 'HDD' }, nics: { count: 2, mbps: 25_000 } },
 };
 
 const OFFERING_NAMES: Record<string, string> = {
@@ -163,6 +169,32 @@ function summaryFor(kind: Kind, racked: boolean, random: () => number, machine: 
   }
 }
 
+/** Kinds BMC discovery has read: every one but a server never registered or not yet checked. */
+const DISCOVERED = (kind: Kind) => kind !== 'unregistered' && kind !== 'unregistered-unracked' && kind !== 'unchecked';
+
+function discoveryFor(name: string, model: (typeof MODELS)[string], kind: Kind, serial: number): NonNullable<Device['status']>['discovery'] {
+  const endpoint = `https://bmc-${name}.example.invalid`;
+  const off = kind === 'not-for-sale' || kind === 'retired' || serial % 11 === 0;
+  return {
+    lastAttemptAt: '2026-12-01T00:00:00Z',
+    lastAttemptEndpoint: endpoint,
+    inventory: {
+      observedAt: '2026-12-01T00:00:00Z',
+      endpoint,
+      systems: [{
+        id: 'System.Embedded.1',
+        manufacturer: 'Example Maker',
+        model: model.model,
+        powerState: off ? 'Off' : 'On',
+        processors: { model: model.cpu, sockets: 2, cores: model.cores, threads: model.cores * 2 },
+        memoryMiB: (quantityValue(model.memory) ?? 0) / 2 ** 20,
+        storage: { drives: Array.from({ length: model.drives.count }, (_, i) => ({ id: `Disk.${i}`, capacityBytes: model.drives.bytes, protocol: model.drives.protocol, mediaType: model.drives.media })) },
+        networkInterfaces: Array.from({ length: model.nics.count }, (_, i) => ({ id: `NIC.${i + 1}`, linkStatus: 'LinkUp', speedMbps: model.nics.mbps })),
+      }],
+    },
+  };
+}
+
 function build(): FleetScaleFixture {
   const random = generator(0x5eed);
   const meta = (name: string) => ({ name, namespace: INVENTORY_NAMESPACE, resourceVersion: '1' });
@@ -211,6 +243,9 @@ function build(): FleetScaleFixture {
             bmc: { endpoint: `https://bmc-${name}.example.invalid` },
             ...(racked && { reportedPlacement: { revision: 1, observedAt: '2026-11-01T00:00:00Z', reason: 'Racked', reference: 'synthetic', facilityRef: { name: facility.name }, rackRef: { name: rack }, position: 2 + u * 2, height: 1 } }),
           },
+          // What BMC discovery read, for every server it has reached. The power state follows from the kind and the
+          // serial, never from the generator, so adding it leaves every other value the fixture draws unchanged.
+          ...(DISCOVERED(kind) && { status: { discovery: discoveryFor(name, model, kind, serial) } }),
         });
         const registered = kind !== 'unregistered' && kind !== 'unregistered-unracked';
         const project = PROJECTS[Math.floor(random() * PROJECTS.length)];
@@ -255,9 +290,10 @@ function build(): FleetScaleFixture {
             cleaningPolicyRef: { name: 'synthetic-tenant-reuse-v1' },
             reclaimPolicy: 'Retain',
             reservationReleasePolicy: 'Retain',
+            ...(kind !== 'not-for-sale' && { expectedMachineProfileRef: { name: model.profile } }),
             ...(reserved && { reservedFor: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: project } }),
           },
-          ...(conditions && { status: { hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: model.cores, threads: model.cores * 2 }, memory: { capacity: model.memory } }, conditions } }),
+          ...(conditions && { status: { hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: model.cores, threads: model.cores * 2 }, memory: { capacity: model.memory }, ...(model.gpus && { gpus: Array.from({ length: model.gpus.count }, (_, i) => ({ name: `gpu${i}`, vendor: 'Example', model: model.gpus!.model })) }) }, conditions } }),
         });
         const phase = kind === 'allocating' ? 'Pending' : kind === 'releasing' ? 'Releasing' : kind === 'in-use' || kind === 'in-use-stale' ? 'Active' : undefined;
         if (phase !== undefined) {

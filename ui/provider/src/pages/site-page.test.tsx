@@ -253,9 +253,12 @@ describe('a site page', () => {
     expect(heading.parentElement!.contains(within(cards[1]).getByRole('combobox', { name: 'Group by' }))).toBe(true);
     expect(screen.queryByTestId('fleet-plugin-server-stage-totals')).toBeNull();
     expect(cards[0]).not.toHaveTextContent('top of the rack first');
-    // No Operation or Next step column on a site's page; Hardware stays, as it says what each server is.
-    for (const name of [/^Operation$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
-    expect(within(cards[1]).getByRole('columnheader', { name: /^Hardware$/i })).toBeInTheDocument();
+    // A site's page has its own columns: who holds each server and its status, with no Stage, Health, Serial, Operation or Next step.
+    for (const name of [/^Stage$/i, /^Health$/i, /^Serial$/i, /^Operation$/i, /^Offering$/i, /^Next step$/i]) expect(within(cards[1]).queryByRole('columnheader', { name })).toBeNull();
+    for (const name of [/^Where$/i, /^Hardware$/i, /^Customer$/i, /^Machine$/i, /^Status$/i]) expect(within(cards[1]).getByRole('columnheader', { name })).toBeInTheDocument();
+    // Hardware comes before Where.
+    const headers = within(cards[1]).getAllByRole('columnheader').map((header) => header.textContent?.trim().toLowerCase());
+    expect(headers.indexOf('hardware')).toBeLessThan(headers.indexOf('where'));
     // With no checkbox column, the Server name is the pinned first column.
     const siteTable = within(cards[1]).getByTestId('fleet-plugin-capacity-table');
     expect(siteTable).toHaveClass('fleet-server-pins');
@@ -264,7 +267,67 @@ describe('a site page', () => {
     expect(siteTable.querySelectorAll('tbody td [data-pin="name"]').length).toBeGreaterThan(0);
     // Other equipment carries no hint sentence.
     expect(cards[2]).not.toHaveTextContent('placed here by a reported placement');
-    expect(within(cards[1]).getByRole('columnheader', { name: /^Stage$/i })).toBeInTheDocument();
+    // Nor the footnote for the Stage column it no longer has.
+    expect(within(cards[1]).queryByTestId('fleet-plugin-from-records-note')).toBeNull();
+  }, 60_000);
+
+  it('says where each server is with a link to its slot, what it is, who holds it, and only the status that needs a look', async () => {
+    renderAt(`${BASE}/sites/example-site-central`);
+    const card = await screen.findByRole('region', { name: 'Servers' }, { timeout: 10_000 });
+    await waitFor(() => expect(within(card).getAllByTestId('fleet-plugin-server-where').length).toBeGreaterThan(0), { timeout: 10_000 });
+    const rows = within(card).getAllByRole('row').filter((row) => row.querySelector('[data-testid="fleet-plugin-capacity-name"]'));
+    // Where is the rack and unit, linked to the rack's Elevation with this server selected.
+    const where = within(card).getAllByTestId('fleet-plugin-server-where')[0] as HTMLAnchorElement;
+    expect(where.textContent).toMatch(/ · U\d+$/);
+    expect(where.getAttribute('href')).toMatch(/\/inventory\?kind=Rack&record=[^&]+&namespace=default&tab=elevation&selectedKind=Device&selected=[^&]+$/);
+    // Hardware names the server's hardware profile.
+    const profiles = within(card).getAllByTestId('fleet-plugin-server-spec-profile').map((cell) => cell.textContent);
+    expect(profiles).toContain('general-purpose-32c-256g');
+    // A server with no profile names its processor instead.
+    const unprofiled = within(card).getAllByTestId('fleet-plugin-server-spec').filter((cell) => !cell.hasAttribute('data-profile') && cell.hasAttribute('data-discovered'));
+    expect(unprofiled.length).toBeGreaterThan(0);
+    expect(unprofiled[0].textContent).toMatch(/^2× Example EX-\d+$/);
+    // The name opens a card with the hardware part by part: processor, memory, drives and ports.
+    const compute = within(card).getAllByTestId('fleet-plugin-server-spec').find((cell) => cell.textContent === 'general-purpose-32c-256g')!;
+    fireEvent.click(compute);
+    const hardwareCard = await screen.findByTestId('fleet-plugin-hardware-card');
+    const part = (key: string) => Array.from(hardwareCard.querySelectorAll(`[data-part="${key}"] .fleet-hwcard-line`)).map((line) => line.textContent);
+    expect(within(hardwareCard).getByText('general-purpose-32c-256g')).toBeInTheDocument();
+    expect(part('cpu')).toEqual(['2× Example EX-7313', '32 cores · 64 threads']);
+    expect(part('memory')).toEqual(['256 GiB']);
+    expect(part('storage')).toEqual(['2× 960 GB NVMe']);
+    expect(part('network')).toEqual(['2× 25 GbE']);
+    expect(hardwareCard.querySelector('[data-part="gpus"]')).toBeNull();
+    // One card at a time: opening another row's card closes this one.
+    const storage = within(card).getAllByTestId('fleet-plugin-server-spec').find((cell) => cell.textContent === 'storage-dense-192tb')!;
+    fireEvent.click(storage);
+    await waitFor(() => expect(screen.getAllByTestId('fleet-plugin-hardware-card')).toHaveLength(1));
+    expect(within(screen.getByTestId('fleet-plugin-hardware-card')).getByText('storage-dense-192tb')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('fleet-plugin-hardware-card')).toBeNull());
+    // A held server names its organization and project; an unheld one reads Available or Not for sale.
+    const customers = within(card).getAllByTestId('fleet-plugin-server-customer');
+    expect(customers.length).toBeGreaterThan(0);
+    expect(customers[0].querySelector('.fleet-site-org')).not.toBeNull();
+    const unheld = within(card).getAllByTestId('fleet-plugin-server-unheld').map((cell) => cell.textContent);
+    expect(unheld.length).toBeGreaterThan(0);
+    for (const text of unheld) expect(['Available', 'Not for sale']).toContain(text);
+    // Status is blank for a healthy server with nothing running; a server that needs a look carries its tone.
+    const statuses = within(card).queryAllByTestId('fleet-plugin-server-status');
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses.length).toBeLessThan(rows.length);
+    for (const status of statuses) expect(['fault', 'attention', 'operation', 'planned']).toContain(status.getAttribute('data-tone'));
+    // Every row leads with its power state.
+    expect(within(card).getAllByTestId('fleet-plugin-server-power')).toHaveLength(rows.length);
+  }, 60_000);
+
+  it('leaves the Hardware column out when the site\'s servers are grouped by hardware', async () => {
+    renderAt(`${BASE}/sites/example-site-central?group=hardware`);
+    const card = await screen.findByRole('region', { name: 'Servers' }, { timeout: 10_000 });
+    await waitFor(() => expect(within(card).getAllByTestId('fleet-plugin-server-group-title').length).toBeGreaterThan(0), { timeout: 10_000 });
+    // Each group draws its own header row: none names Hardware.
+    expect(within(card).queryAllByRole('columnheader', { name: /^Hardware$/i })).toHaveLength(0);
+    expect(within(card).getAllByRole('columnheader', { name: /^Customer$/i }).length).toBeGreaterThan(0);
   }, 60_000);
 
   it('puts the site\'s totals in the host\'s breadcrumb slot when the host passes one', async () => {
