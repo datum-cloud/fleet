@@ -41,6 +41,8 @@ import type { MachineCapacity, MachineOffering, MachineProfile } from '../types'
 import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { namedType } from '../lib/hardware-catalog';
 import { capacityProfiles } from '../lib/reserved-offering';
+import { hasHardware } from '../lib/profile-fit';
+import { modelHardware } from '../lib/model-hardware';
 import { offeringsFor } from '../lib/device-capacity';
 import { hardwareSummary } from '../lib/server-hardware';
 import { discoveredHardware, hardwareSpec, powerOf, primaryAddress } from '../lib/server-spec';
@@ -732,8 +734,9 @@ export function rowHardware(row: CapacityTableRow, device: Device | undefined, p
   // With no profile expected, the one profile the hardware fits among those its offerings sell; with no offering, none is guessed.
   // The reported hardware when commissioning gave any, else what the BMC's discovery reads.
   const sold = new Set(row.saleRecord === false || expected ? [] : offeringsFor(row, records.offerings ?? []).flatMap((offering) => offering.allowedProfiles));
-  const reported = !!(row.hardware?.cpu?.cores || row.hardware?.memory?.capacity);
-  const observed = reported ? row.hardware : discoveredHardware(device);
+  // Not for a model that declares GPUs: the BMC reads no GPUs, so a CPU-only profile could match until commissioning reports them.
+  const reported = hasHardware(row.hardware);
+  const observed = reported ? row.hardware : modelHardware(type)?.gpus ? undefined : discoveredHardware(device);
   const fitting = sold.size && observed ? capacityProfiles({ ...row, hardware: observed }, records.profiles ?? []).filter((name) => sold.has(name)) : [];
   const model = placement.model ?? (typeName ? { name: typeName, label: (type && displayLabel(type)) || row.slot?.model || typeName } : undefined);
   return hardwareSummary({

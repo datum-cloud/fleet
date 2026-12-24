@@ -41,6 +41,9 @@ function matchesCount(constraint: Count | undefined, value: number): boolean {
 
 const requiredCount = (constraint: Count | undefined) => constraint?.exact ?? constraint?.min ?? 1;
 
+/** Whether the hardware says anything a profile is matched on: an uncommissioned server's record carries empty `cpu` and `memory`. */
+export const hasHardware = (hardware: Hardware | undefined): boolean => !!(hardware?.cpu?.cores || hardware?.memory?.capacity);
+
 /** True when the hardware fits the profile. An inexact profile fits nothing, as in the allocator. */
 export function fitsProfile(profile: ProfileSpec, hardware: Hardware | undefined): boolean {
   if (!hardware) return false;

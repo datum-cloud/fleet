@@ -11,7 +11,7 @@ import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
-import { OBSERVED_SOURCES, sourceWords, type HardwareSummary } from '../lib/server-hardware';
+import { OBSERVED_SOURCES, matchWords, sourceWords, type HardwareSummary } from '../lib/server-hardware';
 import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
@@ -325,7 +325,7 @@ function HardwareCell({ row }: { row: ShownRow }) {
       <span key="profile" className="fleet-hw-profile" data-mismatch={profile.mismatch ? '' : undefined} data-testid="fleet-plugin-server-hardware-profile">
         {profile.mismatch && <TriangleAlert size={12} aria-hidden="true" className="fleet-hw-mismatch" />}
         {profile.name}
-        <span className="sr-only">{profile.mismatch ? ` (${profile.mismatch})` : profile.expected ? ' (expected profile)' : ' (matching profile)'}</span>
+        <span className="sr-only">{profile.mismatch ? ` (${profile.mismatch})` : profile.expected ? ' (expected profile)' : profile.bmc ? ' (matching profile per BMC)' : ' (matching profile)'}</span>
       </span>,
     ] : []),
     ...hardware.parts.map((part, index) => {
@@ -355,7 +355,7 @@ function OfferingCell({ row }: { row: ShownRow }) {
   const why = row.saleRecord === false ? NOT_CAPACITY_LABEL : 'No offering sells it';
   const profile = row.hardwareView?.profile;
   if (profile) {
-    const reason = `${why}. ${profile.expected ? sourceWords('profile', profile.name) : `Matches profile ${profile.name}`}.`;
+    const reason = `${why}. ${profile.expected ? sourceWords('profile', profile.name) : matchWords(profile)}.`;
     return (
       <Tooltip message={reason}>
         <span tabIndex={0} data-testid="fleet-plugin-server-offering-profile"><Muted>{profile.name}</Muted><span className="sr-only">: {reason}</span></span>

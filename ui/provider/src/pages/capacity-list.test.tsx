@@ -2759,6 +2759,19 @@ describe('CapacityList names', () => {
       }
     });
 
+    it('names the profile the BMC\'s report fits while commissioning has reported no hardware, and says so', async () => {
+      offerProfiles(PROFILES[0].name);
+      // 24 cores and 128 GiB, as PROFILES[0] asks; the BMC reads no architecture, so the processor family names it.
+      const bmcServer = { metadata: { name: 'example-bmc', namespace: 'default', uid: 'uid-bmc' }, spec: { displayName: 'Example BMC server', claimRef: { name: 'plan' }, identity: { model: 'example' } }, status: { discovery: { inventory: { systems: [{ id: 'Self', processors: { model: 'Intel Xeon Example 6430', sockets: 2, cores: 24 }, memoryMiB: 128 * 1024 }] } } } };
+      respond({ extraDevices: [bmcServer] });
+      mockResult({ data: [{ ...registered, name: 'example-bmc-capacity', device: 'example-bmc', deviceUID: 'uid-bmc', hardware: { cpu: {}, memory: {} } }] });
+      renderPage();
+      const table = screen.getByTestId('fleet-plugin-capacity-table');
+      await within(table).findByRole('link', { name: 'Example BMC server' });
+      const profile = await within(hardwareCell(table, 'Example BMC server')).findByTestId('fleet-plugin-server-hardware-profile');
+      expect(profile).toHaveTextContent(`${PROFILES[0].name} (matching profile per BMC)`);
+    });
+
     it('marks an expected profile the reported hardware does not fit', async () => {
       const bigger = { ...PROFILES[0], name: 'example-64c', spec: { ...PROFILES[0].spec, cpu: { architecture: 'amd64', cores: 64 } } };
       vi.mocked(api.useMachineProfiles).mockReturnValue({ data: [...PROFILES, bigger], error: null, isPending: false } as never);

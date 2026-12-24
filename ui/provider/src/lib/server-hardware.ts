@@ -18,7 +18,7 @@
 
 import type { Device, Hardware, MachineProfile, PhysicalRecord } from '../../../shared/fleet-api';
 import { modelHardware, type ModelHardware } from './model-hardware';
-import { fitsProfile, quantityValue } from './profile-fit';
+import { fitsProfile, hasHardware, quantityValue } from './profile-fit';
 
 /** Where a value came from. `adopted` is reported hardware staff declared at adoption. */
 export type HardwareSource = 'reported' | 'adopted' | 'discovered' | 'profile' | 'model';
@@ -194,6 +194,9 @@ function heightOf(input: HardwareInput): number | undefined {
   return height && height > 0 ? height : undefined;
 }
 
+/** How a matching profile reads: "Matches profile X", and "per BMC" while commissioning has not confirmed the hardware. */
+export const matchWords = (profile: { name: string; bmc?: true }) => `Matches profile ${profile.name}${profile.bmc ? ' per BMC' : ''}`;
+
 const SOURCE_ORDER: HardwareSource[] = ['reported', 'adopted', 'discovered', 'profile', 'model'];
 
 /**
@@ -217,7 +220,7 @@ export function hardwareSummary(input: HardwareInput): HardwareSummary {
   const all = [...priced, ...(heightPart ? [heightPart] : [])];
   const parts = all.filter((part) => !part.hidden);
   // The reported hardware is what the allocator matches against the expected profile: say when it does not fit.
-  const mismatch = input.expected?.spec && input.reported && (input.reported.cpu || input.reported.memory) && !fitsProfile(input.expected.spec, input.reported)
+  const mismatch = input.expected?.spec && hasHardware(input.reported) && !fitsProfile(input.expected.spec, input.reported)
     ? `The ${input.adopted ? 'declared' : 'reported'} hardware does not fit profile ${input.expected.name}.` : undefined;
   const profile: HardwareSummary['profile'] = input.expected ? { name: input.expected.name, expected: true, ...(mismatch && { mismatch }) } : input.matched ? { name: input.matched, expected: false, ...(input.matchedByBmc && { bmc: true as const }) } : undefined;
   const model = input.model?.label || undefined;
@@ -226,7 +229,7 @@ export function hardwareSummary(input: HardwareInput): HardwareSummary {
   const bySource = new Map<HardwareSource, string[]>();
   for (const part of priced) bySource.set(part.source, [...(bySource.get(part.source) ?? []), part.detail ? `${part.text} (${part.detail})` : part.text]);
   const title = [
-    profile && (profile.expected ? `Expected profile ${profile.name}` : `Matches profile ${profile.name}${profile.bmc ? ' per BMC' : ''}`),
+    profile && (profile.expected ? `Expected profile ${profile.name}` : matchWords(profile)),
     profile?.mismatch,
     ...SOURCE_ORDER.flatMap((source) => (bySource.has(source) ? [`${sourceWords(source, profile?.name)}: ${bySource.get(source)!.join(' · ')}`] : [])),
     (model || height) && ['Model', model, height && `${height}U`].filter(Boolean).join(' '),

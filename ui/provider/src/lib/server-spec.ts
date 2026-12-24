@@ -86,7 +86,9 @@ export function cpuArchitecture(model: string | undefined): 'amd64' | 'arm64' | 
 /**
  * The server as its BMC's discovery reads it, in the allocator's hardware
  * shape: processor and memory only. A profile that also asks for GPUs, drives
- * or ports fits it only once commissioning reports those.
+ * or ports fits it only once commissioning reports those. The cores are the
+ * BMC's total across sockets, as Redfish defines its processor summary; a BMC
+ * that counts one socket's makes no match, and commissioning decides anyway.
  */
 export function discoveredHardware(device: Pick<Device, 'spec' | 'status'> | undefined): Hardware | undefined {
   const system = deviceSystem(device);
