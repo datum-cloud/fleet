@@ -6,8 +6,8 @@
 // it too, and leaving the name and the card closes it; a click on a card opened
 // that way keeps it open. The trigger is described by the card's body, so a
 // screen reader reads the hardware without leaving the table. One card is
-// open at a time, and it opens beside the cell, so it never covers the
-// column a pointer moves down.
+// open at a time. It opens beside the cell, so it never covers the column a
+// pointer moves down, or below it when the window has no room on the right.
 
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
 import { Cpu, EthernetPort, Gpu, HardDrive, MemoryStick, TriangleAlert, type LucideIcon } from 'lucide-react';
@@ -29,6 +29,9 @@ const PARTS: { key: keyof HardwareSections; label: string; icon: LucideIcon }[] 
 const OPEN_DELAY = 200;
 const CLOSE_DELAY = 150;
 
+/** The card's width (20rem) and the margin it keeps from the window's edge. */
+const CARD_ROOM = 320 + 12;
+
 /** The card open now, so opening another closes it: one card at a time. */
 let openCard: { id: string; close: () => void } | undefined;
 
@@ -46,6 +49,9 @@ export interface HardwareCardProps {
 export function HardwareCard({ spec, profile, model, fallback }: HardwareCardProps) {
   const id = useId();
   const [open, setOpenState] = useState(false);
+  // Beside the cell when the window has room on its right, else below it: a phone has no room on either side.
+  const [side, setSide] = useState<'right' | 'bottom'>('right');
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const bodyId = `${id}-body`;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Opened by a click, a tap or a key, rather than by a mouse resting on it: the pointer leaving does not close it.
@@ -53,6 +59,10 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
   const setOpen = (next: boolean) => {
     clearTimeout(timer.current);
     if (!next) pinned.current = false;
+    if (next && !open) {
+      const right = triggerRef.current?.getBoundingClientRect().right ?? 0;
+      setSide(window.innerWidth - right >= CARD_ROOM ? 'right' : 'bottom');
+    }
     if (next && openCard?.id !== id) {
       openCard?.close();
       openCard = { id, close: () => { clearTimeout(timer.current); pinned.current = false; setOpenState(false); } };
@@ -89,6 +99,7 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           className="fleet-hwcard-trigger"
           data-profile={profile ? '' : undefined}
@@ -105,7 +116,7 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
         </button>
       </PopoverTrigger>
       <PopoverContent
-        side="right"
+        side={side}
         align="start"
         collisionPadding={12}
         className="fleet-hwcard"

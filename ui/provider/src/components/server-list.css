@@ -75,8 +75,10 @@
 /* A row that needs a look carries its tone on its leading edge. */
 [data-layout="site"] tr:has([data-row-attention="fault"]) > td:first-child { box-shadow:inset 2px 0 0 var(--destructive); }
 [data-layout="site"] tr:has([data-row-attention="attention"]) > td:first-child { box-shadow:inset 2px 0 0 var(--warning, #b45309); }
-/* Like the list's Hardware column, a site's takes the width the others leave and cuts its line only when that runs out. */
-.fleet-name-lead { white-space:nowrap; }
+/* The power dot stays on the name's line, and a name too long for the pinned column wraps inside it instead of running
+   under the next column. */
+.fleet-name-lead { display:inline-flex; align-items:baseline; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.fleet-name-lead > .fleet-power-dot { flex:none; }
 
 /* A site's Hardware cell: the profile name, opening the hardware card. */
 .fleet-hwcard-trigger { display:inline-flex; min-height:20px; align-items:center; gap:4px; max-width:100%; padding:0; border:0; background:none; color:inherit; font:inherit; font-size:.875rem; text-align:left; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:underline dotted var(--muted-foreground); text-underline-offset:3px; }
