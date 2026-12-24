@@ -55,3 +55,53 @@
 .fleet-hw-sep,.fleet-hw-model { color:var(--muted-foreground); }
 .fleet-hw-title { white-space:pre-line; }
 .fleet-server-pins[data-grouped] [data-testid="fleet-plugin-server-where"] { display:block; overflow:hidden; text-overflow:ellipsis; }
+
+/* ---- A site's list (CapacityTable layout="site"): one line per server. ---- */
+.fleet-power-dot { display:inline-block; width:7px; height:7px; margin-right:7px; border-radius:50%; vertical-align:1px; background:var(--muted-foreground); opacity:.45; }
+.fleet-power-dot[data-power="On"] { background:var(--success, #16a34a); opacity:1; }
+.fleet-power-dot[data-power="unknown"] { background:transparent; border:1px dashed var(--muted-foreground); }
+.fleet-site-where { font-family:var(--font-mono, ui-monospace, monospace); font-size:12px; white-space:nowrap; text-decoration-color:color-mix(in oklab, currentColor 45%, transparent); }
+.fleet-site-customer { white-space:nowrap; }
+.fleet-site-org { font-weight:600; }
+.fleet-site-project { margin-left:6px; color:var(--muted-foreground); font-size:.8125rem; }
+.fleet-site-address { font-family:var(--font-mono, ui-monospace, monospace); font-size:12px; white-space:nowrap; }
+.fleet-site-status { display:inline-flex; align-items:center; gap:6px; font-size:.875rem; white-space:nowrap; }
+.fleet-site-status[data-tone="fault"] { color:var(--destructive); }
+.fleet-site-status[data-tone="attention"] { color:var(--warning, #b45309); }
+/* On the light theme the warning amber is too light for text: darken it to keep 4.5:1. */
+:root:not(.dark) .fleet-site-status[data-tone="attention"] { color:color-mix(in srgb, var(--warning, #b45309) 60%, black); }
+.fleet-site-status[data-tone="operation"] { color:var(--info, #2563eb); }
+.fleet-site-status .fleet-link { color:inherit; }
+/* A row that needs a look carries its tone on its leading edge. */
+[data-layout="site"] tr:has([data-row-attention="fault"]) > td:first-child { box-shadow:inset 2px 0 0 var(--destructive); }
+[data-layout="site"] tr:has([data-row-attention="attention"]) > td:first-child { box-shadow:inset 2px 0 0 var(--warning, #b45309); }
+/* Like the list's Hardware column, a site's takes the width the others leave and cuts its line only when that runs out. */
+.fleet-name-lead { white-space:nowrap; }
+
+/* A site's Hardware cell: the profile name, opening the hardware card. */
+.fleet-hwcard-trigger { display:inline-flex; min-height:20px; align-items:center; gap:4px; max-width:100%; padding:0; border:0; background:none; color:inherit; font:inherit; font-size:.875rem; text-align:left; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:underline dotted var(--muted-foreground); text-underline-offset:3px; }
+.fleet-hwcard-trigger > span { overflow:hidden; text-overflow:ellipsis; }
+.fleet-hwcard-trigger:not([data-profile]):not([data-discovered]) { color:var(--muted-foreground); }
+.fleet-hwcard-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:2px; border-radius:2px; }
+.fleet-hwcard-trigger .fleet-hw-mismatch { flex:none; }
+.fleet-hwcard-none { color:var(--muted-foreground); }
+.fleet-hwcard-trigger:hover, .fleet-hwcard-trigger[data-state="open"] { text-decoration-style:solid; text-decoration-color:currentColor; }
+/* Touch: the cell's controls are 44 px tall, as every control that opens something on the list is (capacity.css). */
+@media (pointer:coarse), (max-width:640px) { .fleet-hwcard-trigger, .fleet-site-where, .fleet-site-customer > a { display:inline-flex; align-items:center; min-height:44px; } }
+
+.fleet-hwcard { width:min(20rem, calc(100vw - 2rem)); padding:12px 14px; font-size:.8125rem; }
+.fleet-hwcard-head { display:flex; flex-direction:column; gap:2px; padding-bottom:10px; border-bottom:1px solid var(--border); }
+.fleet-hwcard-title { display:flex; align-items:center; gap:8px; }
+.fleet-hwcard-name { font-size:.875rem; font-weight:600; overflow-wrap:anywhere; }
+.fleet-hwcard-tag { flex:none; padding:1px 6px; border:1px solid var(--border); border-radius:999px; color:var(--muted-foreground); font-size:.6875rem; line-height:1.4; }
+.fleet-hwcard-model { color:var(--muted-foreground); }
+.fleet-hwcard-mismatch { display:flex; gap:6px; align-items:flex-start; margin:10px 0 0; color:var(--warning); }
+.fleet-hwcard-mismatch svg { flex:none; margin-top:1px; }
+.fleet-hwcard-line { display:block; }
+.fleet-hwcard-parts { display:grid; grid-template-columns:auto 1fr; margin:8px 0 0; }
+.fleet-hwcard-part { display:contents; }
+.fleet-hwcard-part dt, .fleet-hwcard-part dd { margin:0; padding:6px 0; border-top:1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.fleet-hwcard-part:first-child dt, .fleet-hwcard-part:first-child dd { border-top:0; }
+.fleet-hwcard-part dt { display:flex; align-items:flex-start; gap:6px; padding-right:16px; color:var(--muted-foreground); font-weight:500; white-space:nowrap; }
+.fleet-hwcard-part dt svg { flex:none; margin-top:2px; }
+.fleet-hwcard-foot { margin:8px 0 0; color:var(--muted-foreground); font-size:.75rem; }

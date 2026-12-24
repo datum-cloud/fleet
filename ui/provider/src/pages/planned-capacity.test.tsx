@@ -292,10 +292,16 @@ describe('Planned servers on their site', () => {
     const slot = breadcrumb();
     renderPage(`${BASE}/sites/example-site-z`, slot);
     await waitFor(() => expect(screen.getByTestId('fleet-plugin-server-total')).toHaveTextContent('6'));
-    expect(within(row('GPU slot U20')).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent(/^Awaiting delivery$/);
-    expect(within(row('GPU slot U20')).getByTestId('fleet-plugin-capacity-stage')).toHaveTextContent(/^Planned$/);
-    expect(within(row('GPU slot U24')).getByTestId('fleet-plugin-capacity-state')).toHaveTextContent(/^Planned$/);
-    expect(within(row('GPU slot U24')).getByTestId('fleet-plugin-server-where')).toHaveTextContent('EXZ1 · Z · U24');
+    // A site's list says a planned slot's delivery state in its Status column, and its rack and unit in Where.
+    expect(within(row('GPU slot U20')).getByTestId('fleet-plugin-server-status')).toHaveTextContent(/^Awaiting delivery$/);
+    expect(within(row('GPU slot U24')).getByTestId('fleet-plugin-server-status')).toHaveTextContent(/^Planned$/);
+    expect(within(row('GPU slot U24')).getByTestId('fleet-plugin-server-where')).toHaveTextContent(/^Z · U24$/);
+    // Nothing is discovered on a planned slot: its Hardware cell is one short line, never the profile's sources.
+    for (const name of ['GPU slot U20', 'GPU slot U24']) {
+      const spec = within(row(name)).getByTestId('fleet-plugin-server-spec');
+      expect(spec).not.toHaveAttribute('data-discovered');
+      expect(spec.textContent).not.toMatch(/expected|profile/i);
+    }
     expect(await menuActions('GPU slot U20')).toContain('Reserve…');
     expect(await menuActions('GPU slot U24')).toContain('Mark as capacity…');
     // The breadcrumb counts what the list shows.

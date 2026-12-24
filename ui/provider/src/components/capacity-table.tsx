@@ -5,7 +5,8 @@ import { type PlannedStateKey, type PlannedStateView } from '../lib/capacity-sta
 import type { ServerStateView } from '../lib/server-status';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
-import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref, slotServerKey } from '../lib/links';
+import { capacityServerKey, deviceHardwareHref, deviceHref, deviceServerKey, machineHref, projectHref, rackElevationHref, slotServerKey } from '../lib/links';
+import { siteStatusTone, splitProjectLabel, type HardwareSpec, type SiteStatusTone } from '../lib/server-spec';
 import type { CapacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
@@ -28,11 +29,12 @@ import { Label } from '@datum-cloud/datum-ui/label';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Search, TriangleAlert, Undo2 } from 'lucide-react';
+import { CircleAlert, CircleHelp, RefreshCw, Search, TriangleAlert, Undo2 } from 'lucide-react';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ScrollFrame } from './scroll-fade';
-import { OperationCell } from './operations';
+import { HardwareCard } from './hardware-card';
+import { OperationCell, OperationLine } from './operations';
 import type { OperationRecord } from '../lib/operations';
 import './capacity.css';
 import { Pill, stageKeyTone, stageTone } from './fleet-ui';
@@ -96,6 +98,12 @@ export interface CapacityTableRow extends CapacityRow {
   searchText?: string;
   /** What hardware it is, and where each value came from (hardwareSummary). */
   hardwareView?: HardwareSummary;
+  /** The hardware in staff's terms, processor first, for a site's list (hardwareSpec). */
+  spec?: HardwareSpec;
+  /** The power state the BMC last reported. */
+  power?: 'On' | 'Off';
+  /** The address of the Machine on it, when its project's Machines were read. */
+  address?: string;
 }
 
 // A row as the table shows it. When another row shares its label, the row's
@@ -136,7 +144,7 @@ export function slotText(slot: SlotPlace): string {
   return [slot.site, rack, slot.model].filter(Boolean).join(' · ');
 }
 
-function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowAction[] }) {
+function NameCell({ capacity, actions, lead }: { capacity: ShownRow; actions: RowAction[]; lead?: ReactNode }) {
   const { slug } = useParams();
   const identifiers = capacity.slot
     ? [capacity.name !== capacity.label && capacity.name, capacity.expectedProfile && `Expected ${capacity.expectedProfile}`, capacity.expectedDelivery && `Due ${capacity.expectedDelivery}`].filter(Boolean).join(' · ')
@@ -151,9 +159,13 @@ function NameCell({ capacity, actions }: { capacity: ShownRow; actions: RowActio
   return (
     <div className="fleet-name-cell" data-pin="name">
       <span>
-        <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
-          <span data-testid="fleet-plugin-capacity-name">{name}</span>
-        </Tooltip>
+        {/* The lead (a site's power dot) stays on the name's line. */}
+        <span className={lead ? 'fleet-name-lead' : undefined}>
+          {lead}
+          <Tooltip message={identifiers} hidden={!identifiers || identifiers === capacity.label}>
+            <span data-testid="fleet-plugin-capacity-name">{name}</span>
+          </Tooltip>
+        </span>
         {/* The Where column says the place; without it, the slot's own words do. */}
         {capacity.slot && <Muted><span data-testid="fleet-plugin-capacity-slot" title={slotText(capacity.slot)}> · {placementLine(capacity.placement) ? capacity.slot.model : slotText(capacity.slot)}</span></Muted>}
         {noLink && (
@@ -432,6 +444,127 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
   { id: 'next', size: 210, header: () => <span data-pin="next">{SERVER_LIST_WORDS.next}</span>, cell: ({ row }) => <span data-pin="next"><NextStepCell row={row.original} wrap={wrap} /></span> },
 ];
 
+// ---- A site's list: who holds each server and whether anything is wrong, one line per server. ----
+
+// Whether the BMC last reported it on: a filled dot, off a dim one, unread a hollow one.
+function PowerDot({ power }: { power?: 'On' | 'Off' }) {
+  const words = power ? SERVER_LIST_WORDS.power[power] : SERVER_LIST_WORDS.power.unknown;
+  return <span className="fleet-power-dot" data-power={power ?? 'unknown'} role="img" aria-label={words} title={words} data-testid="fleet-plugin-server-power" />;
+}
+
+// The rack and unit, linked to the rack's Elevation with the server selected; the full place is the tooltip.
+function SiteWhereCell({ row }: { row: ShownRow }) {
+  const { slug } = useParams();
+  const rack = row.placement?.rack;
+  if (!rack) return <Muted>—</Muted>;
+  const position = row.placement?.position ?? row.slot?.position;
+  const text = [rack.label, position !== undefined && `U${position}`].filter(Boolean).join(' · ');
+  const device = row.device && row.namespace === INVENTORY_NAMESPACE && !row.planned ? row.device : undefined;
+  return (
+    <Link className="fleet-link fleet-site-where" to={rackElevationHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, rack.name, device)} title={placementLine(row.placement)} aria-label={SERVER_LIST_WORDS.openRack(rack.label, position)} data-testid="fleet-plugin-server-where">
+      {text}
+    </Link>
+  );
+}
+
+// What the hardware is: the server's hardware profile, else its processor (or GPUs), else its model. The card it opens
+// lays out the server's hardware part by part (HardwareCard).
+function SpecCell({ row }: { row: ShownRow }) {
+  const modelLabel = row.placement?.model?.label ?? row.hardwareView?.model;
+  // The height, unless the model's name already says it ("Example 2U storage").
+  const height = row.placement?.height && !/\b\d+U\b/.test(modelLabel ?? '') ? `${row.placement.height}U` : undefined;
+  const model = [modelLabel, height].filter(Boolean).join(' · ');
+  return <HardwareCard spec={row.spec} profile={row.hardwareView?.profile} model={model || undefined} fallback={modelLabel} />;
+}
+
+// The customer: the organization, then the project, muted. The project's resource name, the offering and the reservation are the tooltip.
+// A server nobody holds reads Available when it is offered, else Not for sale.
+function SiteCustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
+  const { slug } = useParams();
+  const project = row.reservedFor ?? row.machineProject;
+  if (!project) {
+    if (row.reservedForRef) return <span><Muted>{`${row.reservedForRef.kind} ${row.reservedForRef.name}`}</Muted><ReclaimMark row={row} /></span>;
+    if (row.bindingUnknown || row.plannedView) return <Muted>—</Muted>;
+    return <Muted><span data-testid="fleet-plugin-server-unheld">{row.verdict?.stage === 'offered' ? SERVER_LIST_WORDS.available : SERVER_LIST_WORDS.notForSale}</span></Muted>;
+  }
+  const label = (row.reservedFor ? row.reservedForLabel : row.machineProjectLabel) ?? project;
+  const { organization, project: own } = splitProjectLabel(label);
+  const offering = row.facets?.offering?.label ?? row.pool;
+  const tip = [`Project ${project}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
+  return (
+    <span className="fleet-site-customer">
+      <Tooltip message={<span className="fleet-hw-title">{tip}</span>}>
+        <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-server-customer">
+          {organization && <><span className="fleet-site-org">{organization}</span><span className="sr-only">, </span></>}
+          <span className={organization ? 'fleet-site-project' : undefined}>{own}</span>
+        </Link>
+      </Tooltip>
+      <ReclaimMark row={row} />
+      {row.reservedFor && row.fix && <MakeUsable fix={row.fix} project={label} capacity={row} onDone={onResult} onUsable={row.usableTarget && onCreateMachine && (() => onCreateMachine(row.usableTarget!, true))} />}
+    </span>
+  );
+}
+
+const STATUS_ICON: Record<SiteStatusTone, typeof CircleAlert> = { fault: CircleAlert, attention: CircleHelp, operation: RefreshCw };
+
+// Blank when the server is healthy and nothing runs on it. Otherwise the running operation, or the health reason in a few words,
+// coloured by how much it matters; the full reason and the next step are the tooltip, and the words link to where the step is done.
+function SiteStatusCell({ row }: { row: ShownRow }) {
+  const { slug } = useParams();
+  const { runningOn, now, unknown } = useContext(OperationsContext);
+  const record = row.device && row.namespace === INVENTORY_NAMESPACE ? runningOn(row.device) : undefined;
+  if (row.plannedView) return <span className="fleet-site-status" data-tone="planned" data-testid="fleet-plugin-server-status"><Muted>{row.plannedView.label}</Muted></span>;
+  const verdict = row.verdict;
+  const tone = verdict && siteStatusTone({ health: verdict.health, reason: verdict.reason, fault: row.state.tone === 'fault', operation: !!record || !!verdict.operation });
+  if (!tone) return unknown ? <Muted>{OPERATIONS_WORDS.unknown}</Muted> : null;
+  const Icon = STATUS_ICON[tone];
+  if (tone === 'operation') {
+    return (
+      <span className="fleet-site-status" data-tone="operation" data-row-attention="operation" data-testid="fleet-plugin-server-status">
+        <Icon size={13} aria-hidden="true" />
+        {record ? <OperationLine record={record} now={now} compact /> : <Text size="sm">{OPERATION_WORDS[verdict!.operation ?? 'none']}</Text>}
+      </span>
+    );
+  }
+  const code = verdict!.reason;
+  const words = (code && HEALTH_REASON_WORDS[code]) || row.state.label;
+  const tip = [row.state.reason, row.state.next && `Next: ${row.state.next}`].filter(Boolean).join('\n');
+  const linked = row.state.next && row.device && !(row.deviceLink && !row.deviceLink.linked) && row.namespace === INVENTORY_NAMESPACE;
+  const to = linked ? (row.saleRecord === false ? deviceHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!) : deviceHardwareHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, row.device!)) : undefined;
+  return (
+    <Tooltip message={<span className="fleet-hw-title">{tip}</span>} hidden={!tip}>
+      <span className="fleet-site-status" data-tone={tone} data-row-attention={tone} tabIndex={to ? undefined : 0} data-testid="fleet-plugin-server-status">
+        <Icon size={13} aria-hidden="true" />
+        {to ? <Link className="fleet-link" to={to}>{words}</Link> : <span>{words}</span>}
+      </span>
+    </Tooltip>
+  );
+}
+
+/** A site's columns: Server · Hardware · Where · Customer · Machine · Address · Status. */
+const siteColumnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (result: string) => void, onCreateMachine?: CreateMachine): CapacityColumn[] => [
+  {
+    id: 'name',
+    accessorKey: 'label', size: 150,
+    header: () => <span data-pin="name">{SERVER_LIST_WORDS.server}</span>,
+    cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} lead={!row.original.plannedView && <PowerDot power={row.original.power} />} />,
+  },
+  { id: 'hardware', size: 220, header: SERVER_LIST_WORDS.hardware, cell: ({ row }) => <SpecCell row={row.original} /> },
+  { id: 'where', size: 90, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <SiteWhereCell row={row.original} /> },
+  { id: 'customer', size: 190, header: SERVER_LIST_WORDS.customer, cell: ({ row }) => <SiteCustomerCell row={row.original} onResult={onResult} onCreateMachine={onCreateMachine} /> },
+  { id: 'machine', size: 130, header: SERVER_LIST_WORDS.machine, cell: ({ row }) => (row.original.machine || row.original.bindingUnknown ? <MachineCell capacity={row.original} withProject={false} /> : null) },
+  { id: 'address', size: 130, header: SERVER_LIST_WORDS.address, cell: ({ row }) => (row.original.address ? <span className="fleet-site-address" data-testid="fleet-plugin-server-address">{row.original.address}</span> : null) },
+  { id: 'status', size: 200, header: SERVER_LIST_WORDS.status, cell: ({ row }) => <SiteStatusCell row={row.original} /> },
+];
+
+/** A site's Machine and Address columns no listed row has a value for: the table leaves them out. */
+export function emptySiteColumns(rows: Pick<CapacityTableRow, 'machine' | 'bindingUnknown' | 'address'>[]): ('machine' | 'address')[] {
+  return [
+    ...(!rows.some((row) => row.machine || row.bindingUnknown) ? ['machine' as const] : []),
+    ...(!rows.some((row) => row.address) ? ['address' as const] : []),
+  ];
+}
+
 /** Columns that collapse when no row the table shows has a value for them. */
 export type CollapsibleColumn = 'serial' | 'operation' | 'reservedFor' | 'offering';
 
@@ -553,8 +686,9 @@ function RowOperation({ row }: { row: ShownRow }) {
  * its rows, opening one draws them. Selecting all then selects the rows in
  * open groups, as the ungrouped table's selects the page shown.
  */
-function GroupedServers({ groups, columns, selection, empty }: {
+function GroupedServers({ groups, columns, selection, empty, layout }: {
   groups: { id: string; title: ReactNode; rows: ShownRow[] }[];
+  layout: 'all' | 'site';
   columns: CapacityColumn[];
   selection?: TableSelection;
   empty: ReactNode;
@@ -573,7 +707,7 @@ function GroupedServers({ groups, columns, selection, empty }: {
   }, [groups, open]);
   return (
     // GroupedTable draws its own frame and scrolls sideways below the columns' sized width.
-    <div className="fleet-server-pins" data-testid="fleet-plugin-capacity-table" data-grouped="true">
+    <div className="fleet-server-pins" data-testid="fleet-plugin-capacity-table" data-grouped="true" data-layout={layout}>
       <GroupedTable
         cellClassName="whitespace-normal px-2 py-1"
         columns={columns}
@@ -622,6 +756,7 @@ export function CapacityTable({
   selection,
   omitColumns,
   columnRows,
+  layout = 'all',
 }: {
   capacities: CapacityTableRow[];
   /** Opens Mark as capacity for a planned slot. */
@@ -652,6 +787,8 @@ export function CapacityTable({
   omitColumns?: readonly string[];
   /** Every server the page lists before search and filters: which columns collapse is read from these, so filtering never changes the columns. */
   columnRows?: CapacityTableRow[];
+  /** A site's page lists who holds each server and its status (siteColumnsFor); All servers keeps its own columns. */
+  layout?: 'all' | 'site';
 }) {
   const colliding = useMemo(() => collidingLabels(capacities.map((capacity) => capacity.label)), [capacities]);
   const shownOf = useMemo(() => (capacity: CapacityTableRow): ShownRow => ({ ...capacity, shown: distinctLabel(capacity.label, capacity.name, colliding) }), [colliding]);
@@ -663,12 +800,16 @@ export function CapacityTable({
   const saleBlocked = sale?.blocked;
   const operations = useContext(OperationsContext);
   // A string, so the columns are rebuilt only when which ones collapse changes.
-  const collapsed = emptyColumns(columnRows ?? capacities, operations).join(' ');
+  const collapsed = (layout === 'site' ? emptySiteColumns(columnRows ?? capacities) : emptyColumns(columnRows ?? capacities, operations)).join(' ');
   const qualifyStart = qualify?.start;
   const qualifyBlocked = qualify?.blocked;
   const withActions = useMemo<CapacityColumn[]>(
-    () => columnsFor((row) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, install: saleInstall, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }), onResult, onCreateMachine, location, !!groups).filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? '')),
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleInstall, saleBlocked, qualifyStart, qualifyBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed]
+    () => {
+      const actionsOf = (row: ShownRow) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, install: saleInstall, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked });
+      const columns = layout === 'site' ? siteColumnsFor(actionsOf, onResult, onCreateMachine) : columnsFor(actionsOf, onResult, onCreateMachine, location, !!groups);
+      return columns.filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? ''));
+    },
+    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleInstall, saleBlocked, qualifyStart, qualifyBlocked, onMark, onAttach, location, !!groups, omitColumns, collapsed, layout]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
@@ -699,7 +840,7 @@ export function CapacityTable({
   );
   if (grouped) {
     // Remount when the grouping changes, so its open groups start over.
-    return <GroupedServers key={grouped.map((group) => group.id).join('|')} groups={grouped} columns={withActions} selection={selection} empty={empty} />;
+    return <GroupedServers key={grouped.map((group) => group.id).join('|')} groups={grouped} columns={withActions} selection={selection} empty={empty} layout={layout} />;
   }
   const selectionValue = selection && { selection, keys: rows.map(rowId) };
   return (
@@ -713,11 +854,11 @@ export function CapacityTable({
         defaultSort={[{ id: 'name', desc: false }]}
         className="space-y-2">
         {/* Its own component, so the scroll fade follows the frame DataTable mounts, not one before it. */}
-        <ScrollFrame className={`fleet-table fleet-phone-columns fleet-server-pins overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table" data-select={selection ? '' : undefined}>
+        <ScrollFrame className={`fleet-table fleet-phone-columns fleet-server-pins overflow-hidden${bare ? '' : ' rounded-lg border'}`} data-testid="fleet-plugin-capacity-table" data-select={selection ? '' : undefined} data-layout={layout}>
           {/* datum-ui's compact density, one step tighter: a server per 32 px line, as the reference lists. */}
           <DataTable.Content emptyMessage={empty} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
         </ScrollFrame>
-        {rows.some((row) => row.verdict?.fromRecords) && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-from-records-note">{SERVER_LIST_WORDS.fromRecordsNote}</Text>}
+        {layout !== 'site' && rows.some((row) => row.verdict?.fromRecords) && <Text as="p" size="xs" textColor="muted" data-testid="fleet-plugin-from-records-note">{SERVER_LIST_WORDS.fromRecordsNote}</Text>}
         {rows.length > SERVER_PAGE_SIZE && <DataTable.Pagination />}
       </DataTable.Client>
     </SelectionContext.Provider>

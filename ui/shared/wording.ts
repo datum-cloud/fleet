@@ -911,6 +911,15 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
 };
 
 /** The Servers table's column headings and the list's own lines. */
+/** The card a site's Hardware cell opens: the server's profile, then its hardware part by part. */
+export const HARDWARE_CARD_WORDS = {
+  noProfile: 'No hardware profile',
+  expected: 'Expected',
+  matches: 'Matches',
+  notDiscovered: 'Not discovered yet',
+  parts: { gpus: 'GPUs', cpu: 'CPU', memory: 'Memory', storage: 'Storage', network: 'Network' },
+} as const;
+
 export const SERVER_LIST_WORDS = {
   server: 'Server',
   where: 'Where',
@@ -939,6 +948,14 @@ export const SERVER_LIST_WORDS = {
   /** The Stage facet's value for a server Device with no sale record. */
   noSaleRecord: 'No sale record',
   placementUnread: 'Some sites, facilities, racks or hardware models could not be read, so those facets and groups are incomplete.',
+  /** A site's list: the Machine's address, and who holds a server nobody does. */
+  address: 'Address',
+  status: 'Status',
+  available: 'Available',
+  notForSale: 'Not for sale',
+  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported' },
+  /** The Where link's name: "Open rk01 at U10". */
+  openRack: (rack: string, position?: number) => `Open ${rack}${position !== undefined ? ` at U${position}` : ''}`,
 } as const;
 
 // ---- Who holds a server (DeviceCustody.holder, through the summary) ----
