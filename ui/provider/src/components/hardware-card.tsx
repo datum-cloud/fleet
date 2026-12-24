@@ -130,7 +130,7 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
           <div className="fleet-hwcard-head">
             <div className="fleet-hwcard-title">
               <span className="fleet-hwcard-name">{title}</span>
-              {profile && <span className="fleet-hwcard-tag" data-expected={profile.expected ? '' : undefined}>{profile.expected ? W.expected : W.matches}</span>}
+              {profile && <span className="fleet-hwcard-tag" data-expected={profile.expected ? '' : undefined} data-bmc={profile.bmc ? '' : undefined} title={profile.bmc ? W.matchesBmcHint : undefined}>{profile.expected ? W.expected : profile.bmc ? W.matchesBmc : W.matches}</span>}
             </div>
             {model && <span className="fleet-hwcard-model">{model}</span>}
           </div>

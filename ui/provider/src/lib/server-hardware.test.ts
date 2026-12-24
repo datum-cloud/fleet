@@ -152,6 +152,12 @@ describe('hardwareSummary', () => {
     expect(summary.title.split('\n')[0]).toBe('Matches profile cpu-medium');
   });
 
+  it('says when the match is on the BMC\'s report', () => {
+    const summary = hardwareSummary({ matched: 'cpu-medium', matchedByBmc: true });
+    expect(summary.profile).toEqual({ name: 'cpu-medium', expected: false, bmc: true });
+    expect(summary.title.split('\n')[0]).toBe('Matches profile cpu-medium per BMC');
+  });
+
   it('falls back to the model\'s declared summary, and its height', () => {
     const summary = hardwareSummary({ type: type({ hardware: { family: 'Example HGX', cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } }, modelShape: { heightUnits: 8 } }), model });
     expect(shown(summary)).toEqual([['8× B200', 'model'], ['2× CPU', 'model'], ['8U', 'model']]);

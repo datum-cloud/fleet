@@ -43,7 +43,7 @@ import { namedType } from '../lib/hardware-catalog';
 import { capacityProfiles } from '../lib/reserved-offering';
 import { offeringsFor } from '../lib/device-capacity';
 import { hardwareSummary } from '../lib/server-hardware';
-import { hardwareSpec, powerOf, primaryAddress } from '../lib/server-spec';
+import { discoveredHardware, hardwareSpec, powerOf, primaryAddress } from '../lib/server-spec';
 import type { ServerPlacement } from '../lib/server-placement';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
@@ -729,16 +729,19 @@ export function rowHardware(row: CapacityTableRow, device: Device | undefined, p
   const type = namedType(device?.metadata.namespace ?? row.slot?.claim.metadata.namespace ?? row.namespace, typeName, records.types ?? []);
   const expectedName = row.expectedProfile;
   const expected = expectedName ? { name: expectedName, spec: records.profiles?.find((profile) => profile.name === expectedName)?.spec } : undefined;
-  // With no profile expected, the one profile the reported hardware fits among those its offerings sell; with no offering, none is guessed.
+  // With no profile expected, the one profile the hardware fits among those its offerings sell; with no offering, none is guessed.
+  // The reported hardware when commissioning gave any, else what the BMC's discovery reads.
   const sold = new Set(row.saleRecord === false || expected ? [] : offeringsFor(row, records.offerings ?? []).flatMap((offering) => offering.allowedProfiles));
-  const fitting = sold.size && row.hardware ? capacityProfiles(row, records.profiles ?? []).filter((name) => sold.has(name)) : [];
+  const reported = !!(row.hardware?.cpu?.cores || row.hardware?.memory?.capacity);
+  const observed = reported ? row.hardware : discoveredHardware(device);
+  const fitting = sold.size && observed ? capacityProfiles({ ...row, hardware: observed }, records.profiles ?? []).filter((name) => sold.has(name)) : [];
   const model = placement.model ?? (typeName ? { name: typeName, label: (type && displayLabel(type)) || row.slot?.model || typeName } : undefined);
   return hardwareSummary({
     reported: row.hardware,
     adopted: row.adopted,
     device,
     expected,
-    ...(fitting.length === 1 && { matched: fitting[0] }),
+    ...(fitting.length === 1 && { matched: fitting[0], ...(!reported && { matchedByBmc: true }) }),
     type,
     model,
     height: placement.height ?? row.slot?.claim.spec.placement.height,

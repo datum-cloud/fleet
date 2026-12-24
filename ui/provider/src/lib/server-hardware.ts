@@ -49,6 +49,8 @@ export interface HardwareInput {
   expected?: { name: string; spec?: MachineProfile['spec'] };
   /** The one profile, among those the server's offerings sell, that the reported hardware fits. Only when none is expected. */
   matched?: string;
+  /** The match is on the BMC's discovery, as commissioning has reported no hardware yet. */
+  matchedByBmc?: boolean;
   /** The hardware model (DeviceType), for its declared summary and height. */
   type?: PhysicalRecord;
   /** The model's name as staff read it: the part number. */
@@ -59,7 +61,7 @@ export interface HardwareInput {
 
 export interface HardwareSummary {
   /** The profile named first: expected, or the one the reported hardware matches. `mismatch` says why the reported hardware does not fit the expected one. */
-  profile?: { name: string; expected: boolean; mismatch?: string };
+  profile?: { name: string; expected: boolean; mismatch?: string; bmc?: true };
   /** What the line shows: what sets the price, then the height, each with its source. */
   parts: HardwarePart[];
   /** Every value, the line's and the hidden ones, for the tooltip. */
@@ -217,14 +219,14 @@ export function hardwareSummary(input: HardwareInput): HardwareSummary {
   // The reported hardware is what the allocator matches against the expected profile: say when it does not fit.
   const mismatch = input.expected?.spec && input.reported && (input.reported.cpu || input.reported.memory) && !fitsProfile(input.expected.spec, input.reported)
     ? `The ${input.adopted ? 'declared' : 'reported'} hardware does not fit profile ${input.expected.name}.` : undefined;
-  const profile = input.expected ? { name: input.expected.name, expected: true, ...(mismatch && { mismatch }) } : input.matched ? { name: input.matched, expected: false } : undefined;
+  const profile: HardwareSummary['profile'] = input.expected ? { name: input.expected.name, expected: true, ...(mismatch && { mismatch }) } : input.matched ? { name: input.matched, expected: false, ...(input.matchedByBmc && { bmc: true as const }) } : undefined;
   const model = input.model?.label || undefined;
   const line = [profile?.name, ...parts.map((part) => part.text), model].filter(Boolean).join(' · ');
   // The tooltip: the profile, one line per source with every value it gave, best first, then the model.
   const bySource = new Map<HardwareSource, string[]>();
   for (const part of priced) bySource.set(part.source, [...(bySource.get(part.source) ?? []), part.detail ? `${part.text} (${part.detail})` : part.text]);
   const title = [
-    profile && (profile.expected ? `Expected profile ${profile.name}` : `Matches profile ${profile.name}`),
+    profile && (profile.expected ? `Expected profile ${profile.name}` : `Matches profile ${profile.name}${profile.bmc ? ' per BMC' : ''}`),
     profile?.mismatch,
     ...SOURCE_ORDER.flatMap((source) => (bySource.has(source) ? [`${sourceWords(source, profile?.name)}: ${bySource.get(source)!.join(' · ')}`] : [])),
     (model || height) && ['Model', model, height && `${height}U`].filter(Boolean).join(' '),

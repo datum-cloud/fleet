@@ -75,6 +75,19 @@ describe('HardwareCard', () => {
     expect(button).not.toHaveAttribute('aria-describedby');
   });
 
+  it('tags a match on the BMC\'s report apart from a confirmed one', () => {
+    render(<HardwareCard spec={spec} profile={{ name: profile.name, expected: false, bmc: true }} />);
+    fireEvent.click(trigger());
+    const tag = card()!.querySelector('.fleet-hwcard-tag')!;
+    expect(tag).toHaveTextContent('Matches per BMC');
+    expect(tag).toHaveAttribute('title', 'Commissioning has not confirmed this hardware yet.');
+    cleanup();
+    render(<HardwareCard spec={spec} profile={{ name: profile.name, expected: false }} />);
+    fireEvent.click(trigger());
+    expect(card()!.querySelector('.fleet-hwcard-tag')).toHaveTextContent(/^Matches$/);
+    expect(card()!.querySelector('.fleet-hwcard-tag')).not.toHaveAttribute('title');
+  });
+
   it('shows one card at a time', () => {
     render(<><HardwareCard spec={spec} profile={profile} /><HardwareCard spec={spec} profile={{ name: 'gpu-4x-eg48', expected: true }} /></>);
     fireEvent.click(trigger());
