@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Device, Machine } from '../../../shared/fleet-api';
-import { driveBytesText, hardwareSpec, linkSpeedText, powerOf, primaryAddress, shortCpu, siteStatusTone, speedMbps, splitProjectLabel } from './server-spec';
+import { cpuArchitecture, discoveredHardware, driveBytesText, hardwareSpec, linkSpeedText, powerOf, primaryAddress, shortCpu, siteStatusTone, speedMbps, splitProjectLabel } from './server-spec';
 
 const UUID = '00000000-0000-4000-8000-000000000001';
 const device = (systems: NonNullable<NonNullable<NonNullable<Device['status']>['discovery']>['inventory']>['systems'], uuid: string | null = UUID): Pick<Device, 'spec' | 'status'> => ({
@@ -99,6 +99,30 @@ describe('hardwareSpec', () => {
     expect(hardwareSpec(undefined, device(two)).lead).toBe('B1');
     expect(hardwareSpec(undefined, device(two, null)).lead).toBeUndefined();
     expect(hardwareSpec(undefined, device([{ id: 'a', processors: { model: 'A1' } }], null)).lead).toBe('A1');
+  });
+});
+
+describe('discoveredHardware', () => {
+  it('reads the BMC\'s processor and memory in the allocator\'s shape, with the architecture its model names', () => {
+    expect(discoveredHardware(device([{ id: 'a', uuid: UUID, processors: { model: 'AMD EPYC 9745 128-Core Processor   ', sockets: 1, cores: 128 }, memoryMiB: 1152 * 1024 }]))).toEqual({
+      cpu: { architecture: 'amd64', cores: 128, model: 'AMD EPYC 9745 128-Core Processor', sockets: 1 },
+      memory: { capacity: '1179648Mi' },
+    });
+    expect(discoveredHardware(device([{ id: 'a', uuid: UUID, processors: { model: 'Ampere Altra Max', cores: 128 }, memoryMiB: 1024 }]))?.cpu?.architecture).toBe('arm64');
+  });
+
+  it('is nothing when the architecture, cores or memory is unknown', () => {
+    expect(discoveredHardware(device([{ id: 'a', uuid: UUID, processors: { model: 'Example EX-7313', cores: 32 }, memoryMiB: 1024 }]))).toBeUndefined();
+    expect(discoveredHardware(device([{ id: 'a', uuid: UUID, processors: { model: 'Intel Xeon Gold 6430' }, memoryMiB: 1024 }]))).toBeUndefined();
+    expect(discoveredHardware(device([{ id: 'a', uuid: UUID, processors: { model: 'Intel Xeon Gold 6430', cores: 32 } }]))).toBeUndefined();
+    expect(discoveredHardware(undefined)).toBeUndefined();
+  });
+
+  it('names architectures only from processor families it knows', () => {
+    expect(cpuArchitecture('Intel(R) Xeon(R) Platinum 8480+')).toBe('amd64');
+    expect(cpuArchitecture('NVIDIA Grace CPU')).toBe('arm64');
+    expect(cpuArchitecture('Example EX-7313')).toBeUndefined();
+    expect(cpuArchitecture(undefined)).toBeUndefined();
   });
 });
 

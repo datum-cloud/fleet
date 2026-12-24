@@ -75,6 +75,32 @@ export function deviceSystem(device: Pick<Device, 'spec' | 'status'> | undefined
   return (uuid && systems.find((system) => system.uuid?.toLowerCase() === uuid)) || (systems.length === 1 ? systems[0] : undefined);
 }
 
+/** The architecture a processor model names: AMD and Intel server parts are amd64; Ampere, Grace and Neoverse are arm64. */
+export function cpuArchitecture(model: string | undefined): 'amd64' | 'arm64' | undefined {
+  if (!model) return undefined;
+  if (/\b(?:Ampere|Altra|Grace|Neoverse|AArch64|ARM)\b/i.test(model)) return 'arm64';
+  if (/\b(?:AMD|EPYC|Intel|Xeon)\b/i.test(model)) return 'amd64';
+  return undefined;
+}
+
+/**
+ * The server as its BMC's discovery reads it, in the allocator's hardware
+ * shape: processor and memory only. A profile that also asks for GPUs, drives
+ * or ports fits it only once commissioning reports those. The cores are the
+ * BMC's total across sockets, as Redfish defines its processor summary; a BMC
+ * that counts one socket's makes no match, and commissioning decides anyway.
+ */
+export function discoveredHardware(device: Pick<Device, 'spec' | 'status'> | undefined): Hardware | undefined {
+  const system = deviceSystem(device);
+  const cpu = system?.processors;
+  const architecture = cpuArchitecture(cpu?.model);
+  if (!architecture || !cpu?.cores || !system?.memoryMiB) return undefined;
+  return {
+    cpu: { architecture, cores: cpu.cores, ...(cpu.model && { model: cpu.model.trim() }), ...(cpu.sockets && { sockets: cpu.sockets }), ...(cpu.threads && { threads: cpu.threads }) },
+    memory: { capacity: `${system.memoryMiB}Mi` },
+  };
+}
+
 /** Whether the BMC last reported the server on or off; undefined when it reported neither or was never read. */
 export function powerOf(device: Pick<Device, 'spec' | 'status'> | undefined): 'On' | 'Off' | undefined {
   const state = deviceSystem(device)?.powerState;

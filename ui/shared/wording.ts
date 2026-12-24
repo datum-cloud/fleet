@@ -915,6 +915,8 @@ export const HARDWARE_CARD_WORDS = {
   noProfile: 'No hardware profile',
   expected: 'Expected',
   matches: 'Matches',
+  matchesBmc: 'Matches per BMC',
+  matchesBmcHint: 'Commissioning has not confirmed this hardware yet.',
   notDiscovered: 'Not discovered yet',
   parts: { gpus: 'GPUs', cpu: 'CPU', memory: 'Memory', storage: 'Storage', network: 'Network' },
 } as const;

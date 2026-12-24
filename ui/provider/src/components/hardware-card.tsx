@@ -9,6 +9,7 @@
 // open at a time. It opens beside the cell, so it never covers the column a
 // pointer moves down, or below it when the window has no room on the right.
 
+import { Badge } from '@datum-cloud/datum-ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
 import { Cpu, EthernetPort, Gpu, HardDrive, MemoryStick, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
@@ -130,7 +131,12 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
           <div className="fleet-hwcard-head">
             <div className="fleet-hwcard-title">
               <span className="fleet-hwcard-name">{title}</span>
-              {profile && <span className="fleet-hwcard-tag" data-expected={profile.expected ? '' : undefined}>{profile.expected ? W.expected : W.matches}</span>}
+              {profile && (
+                <Badge type="muted" theme="outline" className="fleet-hwcard-tag h-5 rounded-sm px-1.5 py-0 text-xs font-medium whitespace-nowrap border-border text-muted-foreground dark:border-border dark:text-muted-foreground" data-expected={profile.expected ? '' : undefined} data-bmc={profile.bmc ? '' : undefined} title={profile.bmc ? W.matchesBmcHint : undefined}>
+                  {profile.expected ? W.expected : profile.bmc ? W.matchesBmc : W.matches}
+                  {profile.bmc && <span className="sr-only">: {W.matchesBmcHint}</span>}
+                </Badge>
+              )}
             </div>
             {model && <span className="fleet-hwcard-model">{model}</span>}
           </div>

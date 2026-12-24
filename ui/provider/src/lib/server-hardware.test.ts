@@ -152,6 +152,18 @@ describe('hardwareSummary', () => {
     expect(summary.title.split('\n')[0]).toBe('Matches profile cpu-medium');
   });
 
+  it('says when the match is on the BMC\'s report', () => {
+    const summary = hardwareSummary({ matched: 'cpu-medium', matchedByBmc: true });
+    expect(summary.profile).toEqual({ name: 'cpu-medium', expected: false, bmc: true });
+    expect(summary.title.split('\n')[0]).toBe('Matches profile cpu-medium per BMC');
+  });
+
+  it('warns of no misfit while the reported hardware says nothing', () => {
+    const expected = { name: 'p', spec: { cpu: { architecture: 'amd64', cores: 64 }, memory: { capacity: '512Gi' } } };
+    expect(hardwareSummary({ reported: { cpu: {}, memory: {} }, expected }).profile).toEqual({ name: 'p', expected: true });
+    expect(hardwareSummary({ reported: { cpu: { cores: 32 }, memory: {} }, expected }).profile?.mismatch).toBe('The reported hardware does not fit profile p.');
+  });
+
   it('falls back to the model\'s declared summary, and its height', () => {
     const summary = hardwareSummary({ type: type({ hardware: { family: 'Example HGX', cpuSockets: 2, gpus: { count: 8, model: 'NVIDIA B200' } }, modelShape: { heightUnits: 8 } }), model });
     expect(shown(summary)).toEqual([['8× B200', 'model'], ['2× CPU', 'model'], ['8U', 'model']]);
