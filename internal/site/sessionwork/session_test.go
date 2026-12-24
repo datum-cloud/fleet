@@ -684,6 +684,31 @@ func TestSimulatedBMCServesASession(t *testing.T) {
 	}
 }
 
+// relayUnavailableAfterRefusal lets the real relay refuse its token, then
+// makes every later registration fail before it reaches the relay.
+type relayUnavailableAfterRefusal struct {
+	relay.Listener
+	mu      sync.Mutex
+	refused bool
+}
+
+func (r *relayUnavailableAfterRefusal) Listen(ctx context.Context, routeID string) (relay.Route, error) {
+	r.mu.Lock()
+	refused := r.refused
+	r.mu.Unlock()
+	if refused {
+		return nil, errors.New("the relay is unavailable after its refusal")
+	}
+	route, err := r.Listener.Listen(ctx, routeID)
+	var refusal *relay.RefusedError
+	if errors.As(err, &refusal) {
+		r.mu.Lock()
+		r.refused = true
+		r.mu.Unlock()
+	}
+	return route, err
+}
+
 // TestRelayRefusalIsLogged: a site whose relay refuses its token ends the
 // session, and the site's log says why. The status keeps fixed words.
 func TestRelayRefusalIsLogged(t *testing.T) {
@@ -702,7 +727,7 @@ func TestRelayRefusalIsLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := w.runner.Kinds[sessionwork.Kind].(sessionwork.Session)
-	session.Relay = listen
+	session.Relay = &relayUnavailableAfterRefusal{Listener: listen}
 	w.runner.Kinds[sessionwork.Kind] = session
 	public, _ := keys(t)
 	result := wait(t, w.start(w.assignment(spec(ops.ProfilePower, public), 5*time.Second)))
