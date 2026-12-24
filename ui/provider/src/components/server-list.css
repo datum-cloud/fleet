@@ -95,7 +95,8 @@
 .fleet-hwcard-name { font-size:.875rem; font-weight:600; overflow-wrap:anywhere; }
 .fleet-hwcard-tag { flex:none; padding:1px 6px; border:1px solid var(--border); border-radius:999px; color:var(--muted-foreground); font-size:.6875rem; line-height:1.4; }
 .fleet-hwcard-model { color:var(--muted-foreground); }
-.fleet-hwcard-mismatch { display:flex; gap:6px; align-items:flex-start; margin:10px 0 0; color:var(--warning); }
+.fleet-hwcard-mismatch { display:flex; gap:6px; align-items:flex-start; margin:10px 0 0; color:var(--warning, #b45309); }
+:root:not(.dark) .fleet-hwcard-mismatch { color:color-mix(in srgb, var(--warning, #b45309) 60%, black); }
 .fleet-hwcard-mismatch svg { flex:none; margin-top:1px; }
 .fleet-hwcard-line { display:block; }
 .fleet-hwcard-parts { display:grid; grid-template-columns:auto 1fr; margin:8px 0 0; }

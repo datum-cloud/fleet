@@ -279,8 +279,8 @@ Machine reads **In use**; API phase names stay in popovers.
   (`CapacityTable` `layout="site"`, `lib/server-spec.ts`):
   **Server**, led by the power state the BMC last reported; **Hardware**, the
   hardware profile the server is expected to satisfy or matches (else its
-  processor or GPUs, else its model), which opens a card on hover, focus or a
-  tap: the profile, the model and height, and the hardware part by part with
+  processor or GPUs, else its model), which opens a card on hover, a click, a
+  tap, Enter or Space: the profile, the model and height, and the hardware part by part with
   an icon each (GPUs, CPU, memory, drives by size and kind, network ports by
   speed), from the reported hardware else BMC discovery. The column is left
   out when grouped by hardware; **Where**, the rack and unit, linked to the

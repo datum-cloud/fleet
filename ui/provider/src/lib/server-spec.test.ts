@@ -25,6 +25,9 @@ describe('units', () => {
     expect(driveBytesText(3.84e12)).toBe('3.8 TB');
     expect(driveBytesText(960e9)).toBe('960 GB');
     expect(driveBytesText(0)).toBeUndefined();
+    // The unit follows the rounded figure: never "1000 GB".
+    expect(driveBytesText(999.99e9)).toBe('1 TB');
+    expect(driveBytesText(999.4e9)).toBe('999 GB');
     expect(linkSpeedText(100_000)).toBe('100G');
     expect(linkSpeedText(25_000)).toBe('25G');
     expect(linkSpeedText(100)).toBe('100M');
@@ -35,6 +38,7 @@ describe('units', () => {
     expect(speedMbps('100G')).toBe(100_000);
     expect(speedMbps('25Gbps')).toBe(25_000);
     expect(speedMbps('10000')).toBe(10_000);
+    expect(speedMbps('100GbE')).toBe(100_000);
     expect(speedMbps('fast')).toBeUndefined();
   });
 });
@@ -66,6 +70,15 @@ describe('hardwareSpec', () => {
     );
     expect(spec.lead).toBe('2× Xeon Platinum 8580');
     expect(spec.rest).toEqual(['120 cores', '2 TiB RAM', '960 GB SSD', '25 GbE']);
+  });
+
+  it('falls back to discovery for drives and ports the reported hardware lists without a usable size or speed', () => {
+    const spec = hardwareSpec(
+      { disks: [{ name: 'sda' }], interfaces: [{ name: 'eth0', speed: 'fast' }] },
+      device([{ id: 'one', uuid: UUID, storage: { drives: [{ id: 'nvme0', capacityBytes: 960e9, protocol: 'NVMe', mediaType: 'SSD' }] }, networkInterfaces: [{ id: 'nic0', speedMbps: 25_000 }] }]),
+    );
+    expect(spec.sections.storage).toEqual(['960 GB NVMe']);
+    expect(spec.sections.network).toEqual(['25 GbE']);
   });
 
   it('leads a GPU server with its GPUs, its processor after them', () => {

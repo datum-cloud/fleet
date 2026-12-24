@@ -48,9 +48,10 @@ export function shortCpu(model: string): string {
 /** Bytes as a drive vendor counts them, in decimal units: "3.8 TB", "960 GB". */
 export function driveBytesText(bytes: number | undefined): string | undefined {
   if (bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return undefined;
-  const [value, unit] = bytes >= 1e12 ? [bytes / 1e12, 'TB'] : [bytes / 1e9, 'GB'];
-  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
-  return `${rounded} ${unit}`;
+  const round = (value: number) => (value >= 100 ? Math.round(value) : Math.round(value * 10) / 10);
+  // Choose the unit by the rounded figure, so 999.99 GB reads "1 TB", not "1000 GB".
+  const gb = round(bytes / 1e9);
+  return gb >= 1000 ? `${round(bytes / 1e12)} TB` : `${gb} GB`;
 }
 
 /** A link speed in megabits as the line reads it: 100000 is "100G", 1000 is "1G", 100 is "100M". */
@@ -61,7 +62,7 @@ export function linkSpeedText(mbps: number | undefined): string | undefined {
 
 /** A reported interface speed ("100G", "25Gbps", "100000") in megabits; undefined when it does not parse. */
 export function speedMbps(speed: string | undefined): number | undefined {
-  const match = speed?.trim().match(/^(\d+(?:\.\d+)?)\s*([GMT]?)(?:b(?:it)?(?:ps|\/s)?)?$/i);
+  const match = speed?.trim().match(/^(\d+(?:\.\d+)?)\s*([GMT]?)(?:b(?:it)?(?:ps|\/s|e)?)?$/i);
   if (!match) return undefined;
   const scale = { '': 1, M: 1, G: 1000, T: 1_000_000 }[match[2].toUpperCase() as '' | 'M' | 'G' | 'T'];
   return Number(match[1]) * scale;
@@ -122,8 +123,10 @@ export function hardwareSpec(reported: Hardware | undefined, device: Pick<Device
   const gpuModels = [...new Set(gpus.map((gpu) => gpu.model?.trim()).filter((model): model is string => !!model))];
   const gpuLead = gpus.length ? `${gpus.length}× ${gpuModels.length === 1 ? shortGpu(gpuModels[0]) : 'GPU'}` : undefined;
 
-  const drives: Drive[] = reported?.disks?.length
-    ? reported.disks.map((disk) => ({ bytes: quantityValue(disk.capacity), media: driveKind(disk.media, disk.interface) }))
+  // The reported hardware when it says something usable, else discovery.
+  const reportedDrives: Drive[] = (reported?.disks ?? []).map((disk) => ({ bytes: quantityValue(disk.capacity), media: driveKind(disk.media, disk.interface) }));
+  const drives: Drive[] = reportedDrives.some((drive) => driveBytesText(drive.bytes))
+    ? reportedDrives
     : (system?.storage?.drives ?? []).filter((drive) => !drive.absent).map((drive) => ({ bytes: drive.capacityBytes, media: driveKind(drive.mediaType, drive.protocol) }));
   // Drives counted by size and kind, as a spec sheet lists them: "12× 16 TB HDD".
   const storage = tally(drives.flatMap((drive) => {
@@ -131,8 +134,9 @@ export function hardwareSpec(reported: Hardware | undefined, device: Pick<Device
     return size ? [[size, drive.media].filter(Boolean).join(' ')] : [];
   })).map(counted);
 
-  const speeds = reported?.interfaces?.length
-    ? reported.interfaces.map((port) => linkSpeedText(speedMbps(port.speed)))
+  const reportedSpeeds = (reported?.interfaces ?? []).map((port) => linkSpeedText(speedMbps(port.speed)));
+  const speeds = reportedSpeeds.some(Boolean)
+    ? reportedSpeeds
     : (system?.networkInterfaces ?? []).map((port) => linkSpeedText(port.speedMbps));
   const network = tally(speeds.filter((speed): speed is string => !!speed));
 
@@ -161,7 +165,7 @@ export function hardwareSpec(reported: Hardware | undefined, device: Pick<Device
     ].filter((line): line is string => !!line),
     memory: memory ? [memory] : [],
     storage,
-    network: network.map(([speed, count]) => `${count}× ${ethernet(speed)}`),
+    network: network.map(([speed, count]) => counted([ethernet(speed), count])),
   };
   return { ...(lead && { lead }), rest, title, search: [cpuModel, ...gpuModels, lead, ...rest].filter(Boolean).join(' '), sections };
 }

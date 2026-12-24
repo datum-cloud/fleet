@@ -910,7 +910,6 @@ export const SERVER_VIEW_WORDS: Record<ServerViewKey, string> = {
   retiring: 'Retiring',
 };
 
-/** The Servers table's column headings and the list's own lines. */
 /** The card a site's Hardware cell opens: the server's profile, then its hardware part by part. */
 export const HARDWARE_CARD_WORDS = {
   noProfile: 'No hardware profile',
@@ -920,6 +919,7 @@ export const HARDWARE_CARD_WORDS = {
   parts: { gpus: 'GPUs', cpu: 'CPU', memory: 'Memory', storage: 'Storage', network: 'Network' },
 } as const;
 
+/** The Servers table's column headings and the list's own lines. */
 export const SERVER_LIST_WORDS = {
   server: 'Server',
   where: 'Where',
@@ -954,8 +954,6 @@ export const SERVER_LIST_WORDS = {
   available: 'Available',
   notForSale: 'Not for sale',
   power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported' },
-  /** The Where link's name: "Open rk01 at U10". */
-  openRack: (rack: string, position?: number) => `Open ${rack}${position !== undefined ? ` at U${position}` : ''}`,
 } as const;
 
 // ---- Who holds a server (DeviceCustody.holder, through the summary) ----

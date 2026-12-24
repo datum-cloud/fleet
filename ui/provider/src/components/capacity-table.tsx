@@ -461,7 +461,7 @@ function SiteWhereCell({ row }: { row: ShownRow }) {
   const text = [rack.label, position !== undefined && `U${position}`].filter(Boolean).join(' · ');
   const device = row.device && row.namespace === INVENTORY_NAMESPACE && !row.planned ? row.device : undefined;
   return (
-    <Link className="fleet-link fleet-site-where" to={rackElevationHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, rack.name, device)} title={placementLine(row.placement)} aria-label={SERVER_LIST_WORDS.openRack(rack.label, position)} data-testid="fleet-plugin-server-where">
+    <Link className="fleet-link fleet-site-where" to={rackElevationHref(`/plugins/${slug}`, INVENTORY_NAMESPACE, rack.name, device)} title={placementLine(row.placement)} data-testid="fleet-plugin-server-where">
       {text}
     </Link>
   );

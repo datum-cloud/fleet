@@ -1,14 +1,17 @@
 // A site's Hardware cell: the server's hardware profile, and a card that lays
 // out the server's hardware part by part, each with its icon.
 // The card is a popover, as StatePopover is: a click, a tap, Enter or Space
-// opens it, so it is reachable by touch and keyboard. A mouse resting on the
-// name opens it too, and leaving the name and the card closes it. One card is
+// opens it, so it is reachable by touch and keyboard, and it stays open until
+// clicked again, Escape or a click elsewhere. A mouse resting on the name opens
+// it too, and leaving the name and the card closes it; a click on a card opened
+// that way keeps it open. The trigger is described by the card's body, so a
+// screen reader reads the hardware without leaving the table. One card is
 // open at a time, and it opens beside the cell, so it never covers the
 // column a pointer moves down.
 
 import { Popover, PopoverContent, PopoverTrigger } from '@datum-cloud/datum-ui/popover';
 import { Cpu, EthernetPort, Gpu, HardDrive, MemoryStick, TriangleAlert, type LucideIcon } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { HARDWARE_CARD_WORDS as W } from '../../../shared/wording';
 import type { HardwareSummary } from '../lib/server-hardware';
 import type { HardwareSections, HardwareSpec } from '../lib/server-spec';
@@ -43,9 +46,13 @@ export interface HardwareCardProps {
 export function HardwareCard({ spec, profile, model, fallback }: HardwareCardProps) {
   const id = useId();
   const [open, setOpenState] = useState(false);
+  const bodyId = `${id}-body`;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Opened by a click, a tap or a key, rather than by a mouse resting on it: the pointer leaving does not close it.
+  const pinned = useRef(false);
   const setOpen = (next: boolean) => {
     clearTimeout(timer.current);
+    if (!next) pinned.current = false;
     if (next && openCard?.id !== id) {
       openCard?.close();
       openCard = { id, close: () => setOpenState(false) };
@@ -59,9 +66,16 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
   }, [id]);
   // A mouse only: a touch or a pen taps, and the tap opens it.
   const later = (next: boolean) => (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return;
+    if (event.pointerType !== 'mouse' || (!next && pinned.current)) return;
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setOpen(next), next ? OPEN_DELAY : CLOSE_DELAY);
+  };
+
+  // The trigger toggles on a click. A click on a card the mouse opened pins it instead of closing it.
+  const click = (event: MouseEvent) => {
+    clearTimeout(timer.current);
+    if (open && !pinned.current) event.preventDefault();
+    pinned.current = true;
   };
 
   const discovered = !!(spec?.lead || spec?.rest.length);
@@ -81,6 +95,8 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
           data-discovered={discovered ? '' : undefined}
           onPointerEnter={later(true)}
           onPointerLeave={later(false)}
+          onClick={click}
+          aria-describedby={open ? bodyId : undefined}
           data-testid="fleet-plugin-server-spec"
         >
           {profile?.mismatch && <TriangleAlert size={12} aria-hidden="true" className="fleet-hw-mismatch" />}
@@ -99,32 +115,34 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
         onOpenAutoFocus={(event) => event.preventDefault()}
         data-testid="fleet-plugin-hardware-card"
       >
-        <div className="fleet-hwcard-head">
-          <div className="fleet-hwcard-title">
-            <span className="fleet-hwcard-name">{title}</span>
-            {profile && <span className="fleet-hwcard-tag" data-expected={profile.expected ? '' : undefined}>{profile.expected ? W.expected : W.matches}</span>}
+        <div id={bodyId}>
+          <div className="fleet-hwcard-head">
+            <div className="fleet-hwcard-title">
+              <span className="fleet-hwcard-name">{title}</span>
+              {profile && <span className="fleet-hwcard-tag" data-expected={profile.expected ? '' : undefined}>{profile.expected ? W.expected : W.matches}</span>}
+            </div>
+            {model && <span className="fleet-hwcard-model">{model}</span>}
           </div>
-          {model && <span className="fleet-hwcard-model">{model}</span>}
+          {profile?.mismatch && (
+            <p className="fleet-hwcard-mismatch"><TriangleAlert size={14} aria-hidden="true" />{profile.mismatch}</p>
+          )}
+          {discovered ? (
+            <dl className="fleet-hwcard-parts">
+              {parts.map(({ key, label: part, icon: Icon }) => (
+                <div key={key} className="fleet-hwcard-part" data-part={key}>
+                  <dt><Icon size={14} aria-hidden="true" />{part}</dt>
+                  <dd>
+                    {server?.[key].length
+                      ? server[key].map((line) => <span key={line} className="fleet-hwcard-line">{line}</span>)
+                      : <span className="fleet-hwcard-none">—</span>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="fleet-hwcard-foot">{W.notDiscovered}</p>
+          )}
         </div>
-        {profile?.mismatch && (
-          <p className="fleet-hwcard-mismatch"><TriangleAlert size={14} aria-hidden="true" />{profile.mismatch}</p>
-        )}
-        {discovered ? (
-          <dl className="fleet-hwcard-parts">
-            {parts.map(({ key, label: part, icon: Icon }) => (
-              <div key={key} className="fleet-hwcard-part" data-part={key}>
-                <dt><Icon size={14} aria-hidden="true" />{part}</dt>
-                <dd>
-                  {server?.[key].length
-                    ? server[key].map((line) => <span key={line} className="fleet-hwcard-line">{line}</span>)
-                    : <span className="fleet-hwcard-none">—</span>}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          <p className="fleet-hwcard-foot">{W.notDiscovered}</p>
-        )}
       </PopoverContent>
     </Popover>
   );
