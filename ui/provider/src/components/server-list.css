@@ -75,8 +75,22 @@
 /* A row that needs a look carries its tone on its leading edge. */
 [data-layout="site"] tr:has([data-row-attention="fault"]) > td:first-child { box-shadow:inset 2px 0 0 var(--destructive); }
 [data-layout="site"] tr:has([data-row-attention="attention"]) > td:first-child { box-shadow:inset 2px 0 0 var(--warning, #b45309); }
-/* Like the list's Hardware column, a site's takes the width the others leave and cuts its line only when that runs out. */
+/* The power dot and the name stay on one line, as wide as the name. */
 .fleet-name-lead { white-space:nowrap; }
+/* A site's Servers table on a phone. The phone rules (capacity.css) share the frame among the first three columns as
+   All servers' Server, Stage and Project need it; here they are Server, Hardware and Where, so Hardware takes Stage's
+   wider share and Where, a short rack and unit, the narrower. A name too long for the pinned column wraps inside it,
+   with the power dot beside it, instead of running under Hardware; a profile wraps rather than cut to "general-…";
+   and Status wraps to fit beside the pinned names, which would otherwise cover its start. */
+@media (max-width:480px) {
+  .fleet-name-lead { display:inline-flex; align-items:baseline; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+  .fleet-name-lead > .fleet-power-dot { flex:none; }
+  .fleet-table.fleet-phone-columns table:has(td:nth-child(2) [data-testid="fleet-plugin-server-spec"]) :is(th,td):nth-child(2) { width:calc(var(--fleet-phone-frame) * .33); min-width:calc(var(--fleet-phone-frame) * .33); max-width:calc(var(--fleet-phone-frame) * .33); }
+  .fleet-table.fleet-phone-columns table:has(td:nth-child(3) [data-testid="fleet-plugin-server-where"]) :is(th,td):nth-child(3) { width:calc(var(--fleet-phone-frame) * .27); min-width:calc(var(--fleet-phone-frame) * .27); max-width:calc(var(--fleet-phone-frame) * .27); }
+  .fleet-table.fleet-phone-columns .fleet-hwcard-trigger,.fleet-table.fleet-phone-columns .fleet-hwcard-trigger > span { white-space:normal; overflow-wrap:break-word; text-overflow:clip; }
+  .fleet-table.fleet-phone-columns td:has([data-testid="fleet-plugin-server-status"]) { white-space:normal; min-width:calc(var(--fleet-phone-frame) * .55); max-width:calc(var(--fleet-phone-frame) * .55); }
+  .fleet-table.fleet-phone-columns .fleet-site-status { white-space:normal; }
+}
 
 /* A site's Hardware cell: the profile name, opening the hardware card. */
 .fleet-hwcard-trigger { display:inline-flex; min-height:20px; align-items:center; gap:4px; max-width:100%; padding:0; border:0; background:none; color:inherit; font:inherit; font-size:.875rem; text-align:left; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-decoration:underline dotted var(--muted-foreground); text-underline-offset:3px; }
@@ -89,7 +103,8 @@
 /* Touch: the cell's controls are 44 px tall, as every control that opens something on the list is (capacity.css). */
 @media (pointer:coarse), (max-width:640px) { .fleet-hwcard-trigger, .fleet-site-where, .fleet-site-customer > a { display:inline-flex; align-items:center; min-height:44px; } }
 
-.fleet-hwcard { width:min(20rem, calc(100vw - 2rem)); padding:12px 14px; font-size:.8125rem; }
+/* In a window too short for the whole card on either side, it scrolls rather than clips. */
+.fleet-hwcard { max-height:var(--radix-popover-content-available-height); overflow-y:auto; width:min(20rem, calc(100vw - 2rem)); padding:12px 14px; font-size:.8125rem; }
 .fleet-hwcard-head { display:flex; flex-direction:column; gap:2px; padding-bottom:10px; border-bottom:1px solid var(--border); }
 .fleet-hwcard-title { display:flex; align-items:center; gap:8px; }
 .fleet-hwcard-name { font-size:.875rem; font-weight:600; overflow-wrap:anywhere; }

@@ -26,7 +26,8 @@
  * track is a tint of the text colour, so it reads on a card and on the page
  * surface, in light and dark.
  */
-.fleet-segmented { height:30px; padding:3px; gap:2px; border-radius:6px; background:color-mix(in srgb, var(--foreground) 6%, transparent); max-width:100%; overflow-x:auto; }
+/* Start from the left: centred tabs wider than a phone would overflow both ends, and the scroll cannot reach the first. */
+.fleet-segmented { height:30px; padding:3px; gap:2px; border-radius:6px; background:color-mix(in srgb, var(--foreground) 6%, transparent); max-width:100%; overflow-x:auto; justify-content:flex-start; }
 .fleet-segmented [role="tab"] { height:100%; flex:none; gap:6px; padding:0 10px; border:1px solid transparent; border-radius:4px; font-size:13px; font-weight:500; color:var(--muted-foreground); background:transparent; box-shadow:none; text-decoration:none; }
 .fleet-segmented [role="tab"][data-state="active"] { background:var(--card); border-color:var(--border); color:var(--foreground); font-weight:600; box-shadow:none; }
 .fleet-segmented [role="tab"]:disabled { opacity:.5; }

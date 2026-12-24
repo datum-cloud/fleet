@@ -84,6 +84,26 @@ describe('HardwareCard', () => {
     expect(card()).toHaveTextContent('gpu-4x-eg48');
   });
 
+  it('opens beside the name when the window has room on its right, else below it', () => {
+    render(<HardwareCard spec={spec} profile={profile} />);
+    const width = window.innerWidth;
+    const at = (right: number) => vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue({ right } as DOMRect);
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+      at(400);
+      fireEvent.click(trigger());
+      expect(card()).toHaveAttribute('data-side', 'right');
+      fireEvent.click(trigger());
+      // A phone: no room on the right, and the left would cover the pinned Server column.
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 430 });
+      at(270);
+      fireEvent.click(trigger());
+      expect(card()).toHaveAttribute('data-side', 'bottom');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    }
+  });
+
   it('drops a pending open when it unmounts', () => {
     const { unmount } = render(<HardwareCard spec={spec} profile={profile} />);
     enter(trigger());
