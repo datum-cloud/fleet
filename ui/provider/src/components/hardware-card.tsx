@@ -132,7 +132,7 @@ export function HardwareCard({ spec, profile, model, fallback }: HardwareCardPro
             <div className="fleet-hwcard-title">
               <span className="fleet-hwcard-name">{title}</span>
               {profile && (
-                <Badge type="muted" theme="outline" className="fleet-hwcard-tag h-5 rounded-sm px-1.5 py-0 text-xs font-medium whitespace-nowrap" data-expected={profile.expected ? '' : undefined} data-bmc={profile.bmc ? '' : undefined} title={profile.bmc ? W.matchesBmcHint : undefined}>
+                <Badge type="muted" theme="outline" className="fleet-hwcard-tag h-5 rounded-sm px-1.5 py-0 text-xs font-medium whitespace-nowrap border-border text-muted-foreground dark:border-border dark:text-muted-foreground" data-expected={profile.expected ? '' : undefined} data-bmc={profile.bmc ? '' : undefined} title={profile.bmc ? W.matchesBmcHint : undefined}>
                   {profile.expected ? W.expected : profile.bmc ? W.matchesBmc : W.matches}
                   {profile.bmc && <span className="sr-only">: {W.matchesBmcHint}</span>}
                 </Badge>
