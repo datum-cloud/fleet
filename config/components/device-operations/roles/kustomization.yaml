@@ -23,3 +23,4 @@ resources:
   - asset-note-author.yaml
   - asset-note-admin.yaml
   - device-release-recovery-operator.yaml
+  - device-wipe-request-operator.yaml

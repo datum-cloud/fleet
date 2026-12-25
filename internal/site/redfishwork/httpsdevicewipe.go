@@ -157,8 +157,13 @@ func (k HTTPSDeviceWipe) plan(assignment site.Assignment) (releasePlan, *custody
 	if refusal := wipeBoots(k.Boot); refusal != nil {
 		return releasePlan{}, refusal
 	}
-	if spec.Authority.AllocationRef == nil || spec.Authority.AllocationRef.Name == "" {
-		return releasePlan{}, unsupported("a release wipe names the allocation it cleans up after")
+	// A release wipe names the allocation it cleans up after. A free
+	// server's wipe names the staff DeviceWipeRequest it is for instead, and
+	// the coordinator admits it only while nobody holds the server.
+	released := spec.Authority.AllocationRef != nil && spec.Authority.AllocationRef.Name != "" && spec.WipeRequest == nil
+	requested := spec.Authority.AllocationRef == nil && spec.Authority.ServiceRequest != nil && spec.WipeRequest != nil && spec.WipeRequest.Name != ""
+	if !released && !requested {
+		return releasePlan{}, unsupported("a release wipe names the allocation it cleans up after, and a free server's wipe its wipe request")
 	}
 	if assignment.Snapshot.Extra[custody.SnapshotWipeDrives] != custody.WipeDrivesAccepted {
 		return releasePlan{}, unsupported("the manager that admitted the wipe does not read evidence for each drive, or gave the wipe no deadline for its drives; nothing was sent")

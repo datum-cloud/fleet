@@ -1,0 +1,171 @@
+package custody
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
+)
+
+// ReasonWipeRequestMismatch means a free server's wipe is not one its
+// DeviceWipeRequest accepted: the request is missing, changed, ended, for
+// another Device, or does not list the wipe.
+const ReasonWipeRequestMismatch = "WipeRequestMismatch"
+
+// checkRequestWipe admits a free server's wipe only for the DeviceWipeRequest
+// it names, while that request is accepted, unchanged, not ended and lists
+// the wipe, for the same Device incarnation, and only if its plan is exactly
+// what the shared planner makes from the request's pin and the drives
+// discovery reports now, and only at the custody fence the request made it
+// at. The row admits it from holder None only; it is also refused while any
+// record shows the server in a customer's use, which custody with no holder
+// does not rule out.
+func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
+	wipe := admission.Operation.(*ops.DeviceWipe)
+	reference := wipe.Spec.WipeRequest
+	switch {
+	case reference == nil || wipe.Spec.Authority.ServiceRequest == nil:
+		return refuse(ReasonWipeRequestMismatch, "a wipe with a service request is a free server's wipe, and names its DeviceWipeRequest")
+	case wipe.Spec.Authority.AllocationRef != nil || wipe.Spec.Recovery != nil:
+		return refuse(ReasonWipeRequestMismatch, "a free server's wipe names no allocation and no recovery")
+	}
+	name := reference.Name
+	request := &ops.DeviceWipeRequest{}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: name}, request); apierrors.IsNotFound(err) {
+		return refuse(ReasonWipeRequestMismatch, "wipe request %s does not exist", quoteBounded(name))
+	} else if err != nil {
+		return undecided(ReasonWipeRequestMismatch, "waiting: wipe request %s could not be read: %v", quoteBounded(name), err)
+	}
+	accepted := request.Status.Acceptance
+	switch {
+	case accepted == nil:
+		return refuse(ReasonWipeRequestMismatch, "wipe request %s recorded no acceptance", quoteBounded(name))
+	case request.Status.Phase != ops.WipeRequestWiping:
+		return refuse(ReasonWipeRequestMismatch, "wipe request %s is %s, not Wiping", quoteBounded(name), request.Status.Phase)
+	}
+	index := slices.IndexFunc(request.Status.Wipes, func(recorded ops.RequestWipe) bool {
+		return recorded.Name == wipe.Name && recorded.Step == wipe.Spec.Step
+	})
+	if index < 0 {
+		return refuse(ReasonWipeRequestMismatch, "wipe request %s does not list this wipe", quoteBounded(name))
+	}
+	if wipe.Labels[ops.LabelWipeRequestUID] != string(request.UID) {
+		return refuse(ReasonWipeRequestMismatch, "the wipe was made for an earlier wipe request named %s", quoteBounded(name))
+	}
+	// Nothing was admitted since the request made the wipe, so the wipe
+	// never runs over an operation that ran after the request looked.
+	if expected := request.Status.Wipes[index].Fence; admission.Custody.Spec.Fence != expected {
+		return refuse(ReasonWipeRequestMismatch, "custody's fence is %d, and wipe request %s made the wipe at fence %d: an operation ran since", admission.Custody.Spec.Fence, quoteBounded(name), expected)
+	}
+	if digest, err := SpecDigest(request.Spec); err != nil || digest != accepted.InputDigest {
+		return refuse(ReasonWipeRequestMismatch, "wipe request %s changed since it was accepted", quoteBounded(name))
+	}
+	if request.Spec.DeviceRef != wipe.Spec.DeviceRef || request.Labels[ops.LabelDeviceUID] != wipe.Labels[ops.LabelDeviceUID] || wipe.Labels[ops.LabelDeviceUID] != string(admission.Device.UID) {
+		return refuse(ReasonWipeRequestMismatch, "the wipe is for another Device than wipe request %s", quoteBounded(name))
+	}
+	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
+		return refusal
+	}
+	if record, err := InUseElsewhere(ctx, admission.Reader, admission.Device); err != nil {
+		return undecided(ReasonHolderMismatch, "waiting: whether a customer uses the server could not be read: %v", err)
+	} else if record != "" {
+		return refuse(ReasonHolderMismatch, "%s shows the server may be in a customer's use", record)
+	}
+	if refusal := storageUnread(admission.Device, ReasonPlanMismatch); refusal != nil {
+		return refusal
+	}
+	pin := accepted.Pin
+	plan, err := cleaning.Plan(pin.CleaningPolicy.Spec, pin.Drives, cleaning.StorageOf(admission.Device), nil)
+	if err != nil {
+		return refuse(ReasonPlanMismatch, "the wipe cannot be planned: %v", err)
+	}
+	if wipe.Spec.Policy != pin.CleaningPolicy.CleaningPolicyReference || wipe.Spec.Assurance != pin.CleaningPolicy.Spec.Assurance || wipe.Spec.BootInterface != pin.BootInterface || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
+		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its request and current discovery give")
+	}
+	return nil
+}
+
+// CurrentProof reports why custody does not show the named wipe as the
+// server's current proof, or nil when it does: custody's current result is
+// that wipe, Succeeded, at its fence, with evidence that names each drive by
+// serial number, and no later record ended its proof. This is what the
+// capacity's Available condition reads, so a wipe that passes it frees the
+// server as a release's wipe does.
+func CurrentProof(spec *ops.DeviceCustodySpec, wipe string, fence int64) error {
+	last := CurrentResult(spec)
+	switch {
+	case last == nil || last.Kind != "DeviceWipe" || last.Name != wipe || last.Fence != fence:
+		return fmt.Errorf("custody's current result is not wipe %s", wipe)
+	case last.Phase != ops.PhaseSucceeded:
+		return fmt.Errorf("custody records wipe %s as %s: %s", wipe, last.Phase, last.Message)
+	case !wiped(spec):
+		return fmt.Errorf("wipe %s's evidence does not name each drive by serial number", wipe)
+	}
+	if ended := unproven(spec); ended != "" {
+		return fmt.Errorf("wipe %s no longer proves the server clean: %s", wipe, ended)
+	}
+	return nil
+}
+
+// InUseElsewhere returns a record that shows the Device's server may be in a
+// customer's use, whatever this Device's custody says, or "": an allocation
+// that is not Released and names the Device, under any incarnation, or pins
+// one of its drives; or the custody of another Device that shares this
+// server's system UUID, serial number or a drive and is held or runs an
+// operation. A Device recorded again, under its name or another, is so never
+// taken for a free server while the server it was serves a customer.
+func InUseElsewhere(ctx context.Context, reader client.Reader, device *inventory.Device) (string, error) {
+	server := serverOf(device)
+	var allocations metal.MachineAllocationList
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return "", err
+	}
+	for index := range allocations.Items {
+		allocation := &allocations.Items[index]
+		if allocation.Status.Phase == metal.AllocationReleased {
+			continue
+		}
+		var pinned ops.HeldServer
+		for _, drive := range allocation.Spec.Drives {
+			pinned.DriveSerials = addIdentity(pinned.DriveSerials, drive.SerialNumber)
+		}
+		if allocation.Spec.DeviceRef.Name == device.Name || sameServer(pinned, server) {
+			return "allocation " + allocation.Name, nil
+		}
+	}
+	var devices inventory.DeviceList
+	if err := reader.List(ctx, &devices, client.InNamespace(device.Namespace)); err != nil {
+		return "", err
+	}
+	byName := make(map[string]*inventory.Device, len(devices.Items))
+	for index := range devices.Items {
+		byName[devices.Items[index].Name] = &devices.Items[index]
+	}
+	var custodies ops.DeviceCustodyList
+	if err := reader.List(ctx, &custodies, client.InNamespace(device.Namespace)); err != nil {
+		return "", err
+	}
+	for index := range custodies.Items {
+		other := &custodies.Items[index]
+		if other.Name == device.Name || (other.Spec.Holder.Type == ops.HolderNone && other.Spec.ActiveOperation == nil) {
+			continue
+		}
+		identities := serverOf(byName[other.Name])
+		if held := other.Spec.Held; held != nil {
+			identities = ops.HeldServer{SystemUUIDs: addIdentity(slices.Clone(identities.SystemUUIDs), held.SystemUUIDs...),
+				SerialNumbers: addIdentity(slices.Clone(identities.SerialNumbers), held.SerialNumbers...), DriveSerials: addIdentity(slices.Clone(identities.DriveSerials), held.DriveSerials...)}
+		}
+		if sameServer(identities, server) {
+			return "custody " + other.Name, nil
+		}
+	}
+	return "", nil
+}

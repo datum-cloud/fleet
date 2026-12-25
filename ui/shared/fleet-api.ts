@@ -632,3 +632,38 @@ export interface DevicePowerOperation {
     evidence?: PowerEvidence;
   };
 }
+
+// DeviceWipeRequest: a staff request for a verified wipe of a free server
+// (internal/api/operations/v1alpha1/wiperequest.go). It is a request, not an
+// operation: custody never names it. The release controller decides it,
+// records its acceptance before any effect, and creates up to three ordinary
+// DeviceWipes named "<request>-wipe-<step>", each with spec.wipeRequest
+// naming it.
+
+export type WipeRequestPhase = 'Pending' | 'Wiping' | 'Succeeded' | 'Failed' | 'Cancelled';
+
+/** One of a request's DeviceWipes: its name, step, the fence it may be admitted at, and how it ended. */
+export interface RequestWipe { name: string; step: number; fence: number; phase?: OperationPhase; reason?: string }
+
+export interface DeviceWipeRequest {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta & { generateName?: string };
+  spec: {
+    creator: OperationCreator;
+    deviceRef: { name: string };
+    /** Always a staff serviceRequest. */
+    authority: { serviceRequest?: { reason: string }; allocationRef?: LocalReference };
+    /** The server staff expect behind the BMC, lowercase. */
+    expectedSystemUUID: string;
+  };
+  status?: {
+    phase?: WipeRequestPhase;
+    reason?: string;
+    message?: string;
+    acceptance?: { at: string; inputDigest: string; fence: number; pin: Record<string, unknown> };
+    /** At most three. */
+    wipes?: RequestWipe[];
+    finishedAt?: string;
+  };
+}

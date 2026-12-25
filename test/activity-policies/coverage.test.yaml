@@ -31,6 +31,7 @@ resource_kinds:
     devicebmcresets: "DeviceBMCReset"
     devicemanagementsessions: "DeviceManagementSession"
     devicereleaserecoveries: "DeviceReleaseRecovery"
+    devicewiperequests: "DeviceWipeRequest"
     cleaningpolicies: "CleaningPolicy"
     assetnotes: "AssetNote"
   metal.datumapis.com:
@@ -46854,6 +46855,1160 @@ tests:
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
     exp_no_match: true
+  - name: "DeviceWipeRequest requested by staff"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request-by-staff"
+    exp_summary: "alice@example.com asked to wipe free server node7-rack9-ex1: Synthetic change for the test"
+  - name: "DeviceWipeRequest requested by staff, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceWipeRequest requested by staff, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest requested by staff, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request-by-staff"
+    exp_summary: "eve@fleet.datumapis.com asked to wipe free server node7-rack9-ex1: Synthetic change for the test"
+  - name: "DeviceWipeRequest metadata-level request with a name"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest metadata-level request with a name, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceWipeRequest metadata-level request with a name, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest metadata-level request with a name, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest metadata-level request with generateName"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a wipe request"
+  - name: "DeviceWipeRequest metadata-level request with generateName, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceWipeRequest metadata-level request with generateName, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest metadata-level request with generateName, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a wipe request"
+  - name: "DeviceWipeRequest request without the device-uid label"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "alice@example.com requested a wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest request without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceWipeRequest request without the device-uid label, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest request without the device-uid label, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "request"
+    exp_summary: "eve@fleet.datumapis.com requested a wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest deleted"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "delete"
+    exp_summary: "alice@example.com deleted wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest deleted, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest deleted, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest deleted, by a person in Fleet's domain"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "delete"
+    exp_summary: "eve@fleet.datumapis.com deleted wipe request node7-rack9-ex1-devicewiperequest-abcde"
+  - name: "DeviceWipeRequest ended Succeeded"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "succeeded"
+    exp_summary: "Wipe request for server node7-rack9-ex1 succeeded"
+  - name: "DeviceWipeRequest ended Succeeded, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest ended Succeeded, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest ended Failed"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "failed"
+    exp_summary: "Wipe request for server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceWipeRequest ended Failed, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest ended Failed, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest ended Cancelled"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "cancelled"
+    exp_summary: "Wipe request for server node7-rack9-ex1 was cancelled: synthetic failure"
+  - name: "DeviceWipeRequest ended Cancelled, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest failure without a message gives its reason"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "failed"
+    exp_summary: "Wipe request for server node7-rack9-ex1 failed: DeadlineExceeded"
+  - name: "DeviceWipeRequest failure without a message gives its reason, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest failure without a message gives its reason, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest cancellation without a message or reason"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Cancelled"}
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "cancelled"
+    exp_summary: "Wipe request for server node7-rack9-ex1 was cancelled"
+  - name: "DeviceWipeRequest cancellation without a message or reason, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"allocationRef": {"name": "alloc-8f2c1"}}
+        status: {"phase": "Cancelled"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest cancellation without a message or reason, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest failed for a wrong device-uid label"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_policy: "fleet.datumapis.com-devicewiperequest"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Wipe request for server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+  - name: "DeviceWipeRequest failed for a wrong device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status:
+          phase: "Failed"
+          reason: "DeviceIdentityMismatch"
+          message: "the device-uid label does not match the Device"
+    exp_no_match: true
+  - name: "DeviceWipeRequest failed for a wrong device-uid label, refused"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest Admitted is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Admitted"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest Dispatched is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Dispatched"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest Verifying is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Verifying"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest admission write without a phase is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"admission": {"fence": 3}}
+    exp_no_match: true
+  - name: "DeviceWipeRequest metadata-level status write is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest spec is immutable, so an update is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest status write whose response has no status is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+    exp_no_match: true
+  - name: "DeviceWipeRequest finalizer write with a body is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+      requestObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata:
+          name: "node7-rack9-ex1-devicewiperequest-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Succeeded"}
+    exp_no_match: true
+  - name: "DeviceWipeRequest create refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest dry-run create is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "create"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "DeviceWipeRequest patch refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest dry-run patch is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest update refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest dry-run update is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest delete refused with 422 is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipeRequest dry-run delete is not a change"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde?dryRun=All"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest status write by a person is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest status write by a person with a body is not described"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests/node7-rack9-ex1-devicewiperequest-abcde/status"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewiperequest-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      requestObject:
+        spec:
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          locationRef: null
+          reservedFor: null
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipeRequest"
+        metadata: {"name": "node7-rack9-ex1-devicewiperequest-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          allocationPolicy: "Enabled"
+          lifecycle: "Retired"
+          lanes: []
+          state: "Suspended"
+          powerState: "Off"
+          machineOfferingRef: {"name": "o"}
+          audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
   - name: "DevicePowerOperation graceful restart requested for an allocation"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -57661,6 +58816,45 @@ tests:
         apiGroup: "fleet.datumapis.com"
         apiVersion: "v1alpha1"
         resource: "devicereleaserecoveries"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest unnamed patch"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest unnamed update"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
+        namespace: "default"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "DeviceWipeRequest unnamed delete"
+    policy: "fleet.datumapis.com-devicewiperequest"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewiperequests"
+      user: {"username": "alice@example.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewiperequests"
         namespace: "default"
       responseStatus: {"code": 200}
     exp_no_match: true

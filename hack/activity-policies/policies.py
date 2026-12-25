@@ -289,7 +289,7 @@ ops = [
      "with a reason; Fleet creates it from a Machine's power intent.",
      f"asked to {{{{ link({POWER_VERB}, {R}) }}}} server {OP_SERVER}",
      f"{{{{ link({POWER_NOUN}, {R}) }}}} of server {OP_SERVER}"),
-    ("DeviceWipe", "wipe", "A DeviceWipe erases a released server's disks under its cleaning policy.",
+    ("DeviceWipe", "wipe", "A DeviceWipe erases a released server's disks, or a free server's, under its\ncleaning policy.",
      f"started {{{{ link('wiping', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
      f"{{{{ link('Wipe', {R}) }}}} of server {OP_SERVER}"),
     ("DeviceInstallation", "install run", "A DeviceInstallation is the install run behind a customer's OS install.",
@@ -311,6 +311,10 @@ ops = [
      "A DeviceReleaseRecovery asks Fleet to wipe and release a server whose release\nstopped, or that nothing releases. Staff create it with a reason; the release\ncontroller writes its status.",
      f"asked to {{{{ link('recover', {R}) }}}} server {OP_SERVER}",
      f"{{{{ link('Recovery', {R}) }}}} of server {OP_SERVER}"),
+    ("DeviceWipeRequest", "wipe request",
+     "A DeviceWipeRequest asks Fleet to give a free server a verified wipe. Staff\ncreate it with a reason; the release controller writes its status.",
+     f"asked to {{{{ link('wipe', {R}) }}}} free server {OP_SERVER}",
+     f"{{{{ link('Wipe request', {R}) }}}} for server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 for kind, word, comment, request, result in ops:
@@ -318,7 +322,7 @@ for kind, word, comment, request, result in ops:
     article = "an" if word[0] in "aeiou" else "a"
     # Staff alone request a recovery, and the release controller writes its
     # status.
-    staff_only = kind == "DeviceReleaseRecovery"
+    staff_only = kind in ("DeviceReleaseRecovery", "DeviceWipeRequest")
     writer = "release controller" if staff_only else "custody coordinator"
     rules = [
         rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",

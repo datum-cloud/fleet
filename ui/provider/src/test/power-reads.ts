@@ -1,8 +1,8 @@
 // The Device page's power reads: power operations, custody, the caller's
-// identity and the permission to power and to qualify. Tests that count inventory
-// reads count these apart.
+// identity, the permission to power, to qualify and to wipe, and the wipe
+// requests. Tests that count inventory reads count these apart.
 export function isPowerRead(url: string, init?: RequestInit) {
-  return /\/(devicepoweroperations|devicecustodies)\b|selfsubjectreviews/.test(url) || (url.includes('selfsubjectaccessreviews') && /"device(poweroperations|commissionings)"/.test(String(init?.body ?? '')));
+  return /\/(devicepoweroperations|devicewiperequests|devicecustodies)\b|selfsubjectreviews/.test(url) || (url.includes('selfsubjectaccessreviews') && /"device(poweroperations|commissionings|wiperequests)"/.test(String(init?.body ?? '')));
 }
 
 // The Devices list and Device page's capacity reads: the Capacity and
@@ -28,9 +28,9 @@ export function isSummaryRead(url: string) {
 /** The Device page's read of what the server itself reported about its network ports. */
 export const isHostReportRead = (url: string) => /\/devicehostreports\/[^/?]+$/.test(url);
 
-// The Server page's Recent operations read: the four operation kinds, read
+// The Server page's Recent operations read: the five operation kinds, read
 // once for every server and filtered to this one. Tests that count inventory
 // reads count it apart.
 export function isOperationsRead(url: string) {
-  return /\/(devicecommissionings|deviceinstallations|devicewipes|devicepoweroperations)\b/.test(url);
+  return /\/(devicecommissionings|deviceinstallations|devicewipes|devicewiperequests|devicepoweroperations)\b/.test(url);
 }

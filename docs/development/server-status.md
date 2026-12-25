@@ -199,7 +199,7 @@ two states counts in both.
 | `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The stage is Releasing, because nobody uses the server. When custody shows nothing ran since the claim, Fleet undoes it by itself and the summary has no next step; otherwise the next step is a recovery |
 | `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
-| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff cannot fix this yet, because Fleet only wipes a server that a release holds |
+| `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff [wipe the free server](device-custody.md#a-verified-wipe-of-a-free-server) |
 | `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
 | `DrivesNotErasable` | `drives_not_erasable` | Its release would wipe it, and a site serving it would refuse one of its drives, so nobody is given it. The message names the drive and why |
 | `Recovering` | `recovering` | A staff `DeviceReleaseRecovery` of the server has not ended. It comes first, with the step to watch it, and health is OK while it runs |

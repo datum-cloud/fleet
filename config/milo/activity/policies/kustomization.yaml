@@ -37,6 +37,7 @@ resources:
   - devicediskwipe-policy.yaml
   - devicebmcreset-policy.yaml
   - devicereleaserecovery-policy.yaml
+  - devicewiperequest-policy.yaml
   - devicemanagementsession-policy.yaml
   - devicecommissioningplan-policy.yaml
   - devicecommissioningplanapproval-policy.yaml

@@ -21,7 +21,8 @@ objects = (('devicecustody', 'server-example-001'), ('devicecommissioning', 'rul
            ('devicecommissioningplanapproval', 'rules-plan-0123456789abcdef'), ('devicecommissioningplan', 'rules-plan'),
            ('devicereleaserecovery', 'rules-recovery'))
 names = ('devicecustodies', 'deviceinstallations', 'devicewipes', 'devicepoweroperations', 'devicecommissionings', 'devicecommissioningplans',
-         'devicecommissioningplanapprovals', 'devicediskwipes', 'devicebmcresets', 'devicemanagementsessions', 'devicereleaserecoveries')
+         'devicecommissioningplanapprovals', 'devicediskwipes', 'devicebmcresets', 'devicemanagementsessions', 'devicereleaserecoveries',
+         'devicewiperequests')
 DIGEST = 'sha256:' + '0' * 64
 
 

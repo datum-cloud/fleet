@@ -62,6 +62,8 @@ spec:
     # A recovery's wipe is admitted only against the recovery's acceptance,
     # and custody moves to a recovery only while no live one holds it.
     - fleet.datumapis.com/devicereleaserecoveries.get
+    # A free server's wipe is admitted only against its request's acceptance.
+    - fleet.datumapis.com/devicewiperequests.get
     - fleet.datumapis.com/devices.get
     - fleet.datumapis.com/devices.list
     - fleet.datumapis.com/devices.watch

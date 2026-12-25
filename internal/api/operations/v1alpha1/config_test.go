@@ -33,7 +33,7 @@ var (
 	// requestKinds are staff requests that custody never admits: an
 	// immutable spec with the operation envelope, and a status only the
 	// release controller writes.
-	requestKinds = []string{"DeviceReleaseRecovery"}
+	requestKinds = []string{"DeviceReleaseRecovery", "DeviceWipeRequest"}
 )
 
 func decodeAll[T any](t *testing.T, path string) []T {
@@ -296,7 +296,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-cleaning-policy-admin": p(group+"cleaningpolicies", "create", "get", "list", "watch", "delete"),
 		"fleet.datumapis.com-device-operations-viewer": slices.Concat(p(group+"cleaningpolicies", read...), p(group+"devicecustodies", read...), p(group+"deviceinstallations", read...), p(group+"devicewipes", read...), p(group+"devicepoweroperations", read...),
 			p(group+"devicecommissionings", read...), p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...),
-			p(group+"devicediskwipes", read...), p(group+"devicebmcresets", read...), p(group+"devicemanagementsessions", read...), p(group+"devicereleaserecoveries", read...)),
+			p(group+"devicediskwipes", read...), p(group+"devicebmcresets", read...), p(group+"devicemanagementsessions", read...), p(group+"devicereleaserecoveries", read...), p(group+"devicewiperequests", read...)),
 		// Notes have a reader of their own: the device operations viewer, and
 		// every operator that inherits it, does not read them. No role updates
 		// or patches a note: its spec is immutable. Only the admin deletes one.
@@ -316,8 +316,10 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-commissioning-plan-guard": {group + "devices.list", group + "devicecommissioningplans.list", group + "devicecommissionings.list", "metal.datumapis.com/machineallocations.list", namespaceRead},
 		"fleet.datumapis.com-server-status-viewer":     p(group+"serverstatuses", read...),
 		"fleet.datumapis.com-device-wipe-requester": slices.Concat(p(group+"devicewipes", "create", "get", "list", "watch"), p(group+"devicebmcresets", "create"), p(group+"devicecustodies", read...),
-			p(group+"devicereleaserecoveries", "get", "list", "watch", "update", "updateStatus"), []string{group + "devicereleaserecoveries/status.update"}),
+			p(group+"devicereleaserecoveries", "get", "list", "watch", "update", "updateStatus"), []string{group + "devicereleaserecoveries/status.update"},
+			p(group+"devicewiperequests", "get", "list", "watch", "updateStatus"), []string{group + "devicewiperequests/status.update"}),
 		"fleet.datumapis.com-device-release-recovery-operator": p(group+"devicereleaserecoveries", "create"),
+		"fleet.datumapis.com-device-wipe-request-operator":     p(group+"devicewiperequests", "create"),
 		"fleet.datumapis.com-device-disk-wipe-operator":        p(group+"devicediskwipes", "create"),
 		"fleet.datumapis.com-device-bmc-reset-operator":        p(group+"devicebmcresets", "create"),
 		"fleet.datumapis.com-device-session-requester":         slices.Concat(p(group+"devicemanagementsessions", "create", "get", "list", "watch", "update", "patch"), p(group+"devicecustodies", read...)),
@@ -328,7 +330,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
-	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"))
+	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"), p(group+"devicewiperequests", "get"))
 	want["fleet.datumapis.com-device-coordinator"] = slices.Concat(coordinator, p(group+"sites", "list"), p(group+"deviceclaims", "get"), p(group+"facilities", "get"), p(group+"racks", "get"))
 	if len(roles) != len(want) {
 		t.Fatalf("roles = %v", roles)
@@ -353,7 +355,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			if !slices.Equal(inherited, []string{"fleet.datumapis.com-device-operations-viewer", "fleet.datumapis.com-asset-note-viewer"}) {
 				t.Fatalf("%s inherits %v, want the viewer and the note viewer", name, inherited)
 			}
-		} else if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") || name == "fleet.datumapis.com-device-bmc-reset-operator" || name == "fleet.datumapis.com-device-release-recovery-operator" {
+		} else if name == "fleet.datumapis.com-device-power-operator" || strings.HasPrefix(name, "fleet.datumapis.com-device-commissioning-") || strings.HasPrefix(name, "fleet.datumapis.com-device-disk-wipe-") || name == "fleet.datumapis.com-device-bmc-reset-operator" || name == "fleet.datumapis.com-device-release-recovery-operator" || name == "fleet.datumapis.com-device-wipe-request-operator" {
 			if !slices.Equal(inherited, []string{"fleet.datumapis.com-device-operations-viewer"}) {
 				t.Fatalf("%s inherits only the viewer", name)
 			}
@@ -374,7 +376,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 			}
 			// The release controller is the one writer of a recovery's
 			// status: custody never admits a recovery.
-			if name == "fleet.datumapis.com-device-wipe-requester" && strings.HasPrefix(resource, "devicereleaserecoveries") {
+			if name == "fleet.datumapis.com-device-wipe-requester" && (strings.HasPrefix(resource, "devicereleaserecoveries") || strings.HasPrefix(resource, "devicewiperequests")) {
 				continue
 			}
 			if name != "fleet.datumapis.com-device-coordinator" && (strings.Contains(permission, "/status.") || strings.HasSuffix(permission, ".updateStatus") || (resource == "devicecustodies" && !slices.Contains(read, verb))) {
@@ -407,6 +409,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-commissioning-plan-approver": group + "devicecommissioningplanapprovals.create",
 		"fleet.datumapis.com-device-disk-wipe-operator":          group + "devicediskwipes.create",
 		"fleet.datumapis.com-device-release-recovery-operator":   group + "devicereleaserecoveries.create",
+		"fleet.datumapis.com-device-wipe-request-operator":       group + "devicewiperequests.create",
 		"fleet.datumapis.com-asset-note-author":                  group + "assetnotes.create",
 		"fleet.datumapis.com-asset-note-admin":                   group + "assetnotes.create",
 	} {

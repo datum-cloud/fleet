@@ -50,6 +50,11 @@ type Rule struct {
 	Naming Naming
 	// Name is the row's deterministic name rule.
 	Name func(ops.Operation) string
+	// Expires cancels an operation on this row that is not admitted within
+	// the staff expiry of its creation, as a staff operation is. A row whose
+	// operation a service creator makes for staff sets it, so a wait never
+	// lets the operation run long after the request.
+	Expires bool
 }
 
 func (r Rule) admitsHolder(holder ops.HolderType) bool {

@@ -363,6 +363,9 @@ func DeviceWipeKind() Kind {
 			if recovery := wipe.Spec.Recovery; recovery != nil {
 				return WipeName(recovery.Name, wipe.Spec.Step)
 			}
+			if request := wipe.Spec.WipeRequest; request != nil {
+				return WipeName(request.Name, wipe.Spec.Step)
+			}
 			return WipeName(allocationName(operation), wipe.Spec.Step)
 		},
 		Deadline:      WipeDeadline,
@@ -385,7 +388,7 @@ func DeviceWipeKind() Kind {
 			return checkWipeTime(wipe)
 		},
 		SnapshotExtra: wipeSnapshot,
-		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonRecoveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
+		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonRecoveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeRequestMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
 		Evidence:      StrictEvidence(wipeEvidenceLimit, validateWipeEvidence),
 		// A wipe's success frees its server for the next holder, so it
 		// counts only with proof for each drive the wipe was admitted to
@@ -430,6 +433,9 @@ func proveWipe(operation ops.Operation, evidence *ops.WipeEvidence) error {
 // cleaned.
 func checkWipePlan(ctx context.Context, admission *Admission) *Refusal {
 	wipe := admission.Operation.(*ops.DeviceWipe)
+	if wipe.Spec.WipeRequest != nil || wipe.Spec.Authority.ServiceRequest != nil {
+		return checkRequestWipe(ctx, admission)
+	}
 	reference := wipe.Spec.Authority.AllocationRef
 	if reference == nil {
 		return refuse(ReasonPlanMismatch, "a wipe names no allocation")
@@ -538,12 +544,17 @@ func DefaultRegistry() (*Registry, error) {
 
 // DefaultRules is the operations table of #174 for installation and wipe,
 // plus the staff installation row: staff install a free Device by service
-// request, under a generated name. PowerRules holds the power rows.
+// request, under a generated name; and the free server's wipe, which the
+// release controller makes for a staff DeviceWipeRequest. PowerRules holds
+// the power rows.
 func DefaultRules() []Rule {
 	return []Rule{
 		{Kind: "DeviceInstallation", Creator: CreatorMetalProvider, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderAllocation}, Queue: true},
 		{Kind: "DeviceInstallation", Creator: CreatorStaff, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}, Naming: GeneratedName},
 		{Kind: "DeviceWipe", Creator: CreatorReleaseController, Authority: AuthorityAllocation, Holders: []ops.HolderType{ops.HolderRelease}, Queue: true},
+		// A free server's verified wipe, for a staff DeviceWipeRequest. It
+		// never queues: a server that is not free refuses it.
+		{Kind: "DeviceWipe", Creator: CreatorReleaseController, Authority: AuthorityService, Holders: []ops.HolderType{ops.HolderNone}, Expires: true},
 	}
 }
 

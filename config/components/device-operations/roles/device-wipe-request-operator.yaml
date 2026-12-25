@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-wipe-request-operator
+  annotations:
+    kubernetes.io/display-name: Fleet Device Wipe Request Operator
+    kubernetes.io/description: Ask the release controller to give a free server a verified wipe, so a server an allocation held can be offered again.
+spec:
+  launchStage: Alpha
+  inheritedRoles:
+    - name: fleet.datumapis.com-device-operations-viewer
+  includedPermissions:
+    - fleet.datumapis.com/devicewiperequests.create

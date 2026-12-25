@@ -2,7 +2,8 @@
 #
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
-# A DeviceWipe erases a released server's disks under its cleaning policy.
+# A DeviceWipe erases a released server's disks, or a free server's, under its
+# cleaning policy.
 # An operation's spec is immutable, so only its request and result are described.
 #
 # Rules are tried in order and the first match wins. The activity processor
