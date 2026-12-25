@@ -332,11 +332,12 @@ plan and replaces the installation the Machine runs when the command starts.
 That is enough for a person at a command line.
 
 A script that may rerun also passes `--replaces` with the name it believes is
-current, or a fixed `--name`. Either one makes a rerun after the first
-reinstall finished find that request instead of reinstalling again, whatever
-image it names. With `--replaces`, if the Machine's current installation is
-another, the CLI refuses with exit 1 and names the current one. It never
-substitutes a newer one on its own.
+current, or a fixed `--name`. Either one keeps a rerun from reinstalling again
+after the first reinstall succeeded, whatever image it names. With `--name`, a
+different image is a conflict. With `--replaces`, if the Machine's current
+installation is another, the CLI refuses with exit 1 and names the current
+one. It never substitutes a newer one on its own. After a failed reinstall, a
+rerun with another image is a new request and reinstalls.
 
 `reinstall` looks up the request's name first, like `install`. Only when there
 is none does it check, and refuse with exit 1 when a check fails:
