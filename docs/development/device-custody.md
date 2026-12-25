@@ -556,6 +556,53 @@ simulator site. Only synthetic staging runs the reclaimer.
   the Machine then completes at once. Its Installations that never ran fail as
   [`ServerTakenBack`](README.md#a-server-taken-back).
 
+### External workloads
+
+**Implemented and verified** by tests against a real API server.
+
+A server can run a workload Fleet did not install, such as a node of a
+running cluster, long before any capacity [adopts](#adopted-capacity) it.
+Custody then has no holder, which would admit staff work and erase the
+workload. `Device.spec.externalWorkload` records that state on the server
+itself, so it needs no capacity, reservation or cleaning policy.
+
+- **The mark.** `state` is `Running` or `Ended`, with a `revision`, a `reason`
+  and an optional `reference`. Staff write it with the permission that edits a
+  Device. Fleet never sets it, and writing it sends nothing to the server.
+- **It cannot be removed.** CEL refuses a removal and requires each change to
+  raise `revision` by exactly one, so a client that does not know the field
+  cannot drop it. Staff clear it by setting `Ended` with a new reason.
+- **What is refused while it is `Running`,** with reason `ExternalWorkload`:
+  every staff operation the adoption fence refuses (commissioning, power, disk
+  wipe and installation), and a `DeviceWipeRequest` or a
+  `DeviceReleaseRecovery`, when it is decided and again when each of its wipes
+  is admitted. The coordinator reads the Device again before it writes custody
+  and decides again if it changed.
+- **Other records of the server.** The same refusals apply to any Device that
+  shares the marked one's serial number or system UUID, even when the marked
+  one is `Retired`. A placeholder serial number matches nothing.
+- **Customers.** The capacity reads `Available` `False`, and an allocation that
+  has not claimed the server is withdrawn, unless it adopts the server. The
+  claim reads the mark again.
+- **A server a customer already holds is not protected.** The customer asked
+  for that work, so their installations, power operations, release and
+  reclaim go on. Mark a server before anyone holds it.
+- **The staff portal** offers no qualification, wipe or power action on a marked
+  server, and its status keeps a duplicate record or a discovery problem as
+  the second reason.
+- **What still works.** BMC discovery and BMC resets, which do not touch the
+  host, and adoption with everything the adopting customer does afterwards. A
+  release of the adopted server still wipes it.
+- **After such a release** the mark still reads `Running`, so staff work and new
+  allocations stay refused until staff record `Ended`.
+- **Limits.** The mark does not stop an operation admitted before it, and a
+  Device deleted and created again starts without it. A manager from before
+  the field ignores it, so roll out the CRDs and every manager before you
+  rely on it. A rollback of the manager removes the protection, and one of the
+  CRDs also drops the stored marks at the next write of each Device. A claim
+  that lands in the moment between the claim's read and its write is not
+  caught, so check the holder after you set the mark.
+
 ### Adopted capacity
 
 **Implemented and verified** by tests against a real API server with the

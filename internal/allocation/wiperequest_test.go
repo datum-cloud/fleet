@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
 )
 
@@ -671,4 +673,140 @@ func TestTwoWipeRequestsOfOneServer(t *testing.T) {
 	e.refuseWipeRequest(newWipeRequest("wipe-second", device), WipeRequestInProgress)
 	long := newWipeRequest(strings.Repeat("w", 250), device)
 	e.refuseWipeRequest(long, WipeRequestNameTooLong)
+}
+
+// markWorkload records the next state of an external workload on the Device,
+// and the discovery that follows the change.
+func (e *env) markWorkload(name string, state inventory.ExternalWorkloadState) {
+	e.t.Helper()
+	device := e.device(name)
+	revision := int32(1)
+	if device.Spec.ExternalWorkload != nil {
+		revision = device.Spec.ExternalWorkload.Revision + 1
+	}
+	device.Spec.ExternalWorkload = &inventory.ExternalWorkload{State: state, Revision: revision, Reason: "synthetic"}
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	storage := *cleaning.StorageOf(device)
+	if err := fixture.Discover(e.ctx, e.admin, fixture.Enrollment{namespace + "/" + name: e.enrollment[namespace+"/"+name]}, time.Now()); err != nil {
+		e.t.Fatal(err)
+	}
+	device = e.device(name)
+	*cleaning.StorageOf(device) = storage
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestAWipeRequestWipesNoServerWithAnExternalWorkload refuses a request for a
+// server that records a running workload, and refuses at admission the wipe of
+// a request that was accepted before the mark. Nothing is sent. A request made
+// once the workload ended wipes the server.
+func TestAWipeRequestWipesNoServerWithAnExternalWorkload(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-before-mark", device)
+	e.create(request)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := e.readWipeRequest(request.Name)
+	if len(made.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v", made.Status)
+	}
+	e.markWorkload(device.Name, inventory.ExternalWorkloadRunning)
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonExternalWorkload {
+		t.Fatalf("request = %+v", got.Status)
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Reason != custody.ReasonExternalWorkload || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, want refused with %s", wipe.Status, custody.ReasonExternalWorkload)
+	}
+	e.refuseWipeRequest(newWipeRequest("wipe-marked", device), custody.ReasonExternalWorkload)
+
+	e.markWorkload(device.Name, inventory.ExternalWorkloadEnded)
+	after := newWipeRequest("wipe-after-end", device)
+	e.create(after)
+	e.wipeFreeUntil(e.allocator, after.Name, ops.WipeRequestSucceeded)
+}
+
+// TestAServerWithAnExternalWorkloadIsOnlyAdopted offers a marked server to no
+// ordinary Machine and withdraws an allocation made before the mark, yet a
+// Machine of the project its capacity adopts still binds it with no effect.
+func TestAServerWithAnExternalWorkloadIsOnlyAdopted(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	ordinary := e.request(1)
+	selected, err := e.allocator.newAllocation(e.ctx, ordinary, e.capacity(device.Name), e.device(device.Name), declared(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.create(selected)
+	e.markWorkload(device.Name, inventory.ExternalWorkloadRunning)
+	e.requireUnavailable(device.Name, custody.ReasonExternalWorkload)
+	if bound, err := e.allocator.Allocate(e.ctx, ordinary); err == nil && bound != nil && bound.Status.Phase == fleetv1.AllocationActive {
+		t.Fatalf("a marked server was given to an ordinary Machine: %+v", bound.Spec)
+	}
+	if !e.withdrawn(selected) {
+		t.Fatal("the allocation made before the mark was not withdrawn")
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("holder = %+v", holder)
+	}
+
+	owner := e.reservedOnly(2)
+	e.adopt(device.Name, owner.Machine.Consumer)
+	before := e.operations(device.Name)
+	bound, err := e.allocator.Allocate(e.ctx, owner)
+	if err != nil || !bound.Spec.Adopted() || bound.Spec.DeviceRef.Name != device.Name {
+		t.Fatalf("adoption of a marked server = %+v, %v", bound, err)
+	}
+	if after := e.operations(device.Name); !reflect.DeepEqual(before, after) {
+		t.Fatalf("adoption ran an operation: %v, then %v", before, after)
+	}
+}
+
+// markOnRead runs after once, just after the first read of a Device.
+type markOnRead struct {
+	client.Client
+	after func()
+}
+
+func (m *markOnRead) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	err := m.Client.Get(ctx, key, object, options...)
+	if _, ok := object.(*inventory.Device); ok && m.after != nil {
+		after := m.after
+		m.after = nil
+		after()
+	}
+	return err
+}
+
+// TestAClaimThatRacesAnExternalWorkloadLoses records the workload after the
+// allocator checked the Device and before it claims custody.
+func TestAClaimThatRacesAnExternalWorkloadLoses(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	selected, err := e.allocator.newAllocation(e.ctx, e.request(1), e.capacity(device.Name), e.device(device.Name), declared(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.create(selected)
+	e.allocator.Provider = &markOnRead{Client: e.allocator.Provider, after: func() { e.markWorkload(device.Name, inventory.ExternalWorkloadRunning) }}
+	if claimed, err := e.allocator.claim(e.ctx, e.read(selected)); claimed || err != nil {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
+	if holder := e.custody(device.Name).Spec.Holder; holder.Type != ops.HolderNone {
+		t.Fatalf("holder = %+v", holder)
+	}
+	if !e.withdrawn(selected) {
+		t.Fatal("the allocation that lost the race was not withdrawn")
+	}
 }

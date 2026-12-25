@@ -262,7 +262,38 @@ spec:
             - rule: '!has(self.lifecycle) || self.lifecycle != ''Retired'' || (has(oldSelf.lifecycle) && oldSelf.lifecycle
                 in [''Decommissioning'', ''Retired''])'
               message: move an Active Device to Decommissioning before Retired
+            - rule: '!has(oldSelf.externalWorkload) || has(self.externalWorkload)'
+              message: a recorded external workload cannot be removed; set its state to Ended
+            - rule: '!has(self.externalWorkload) || (oldSelf.hasValue() && has(oldSelf.value().externalWorkload) ? (self.externalWorkload == oldSelf.value().externalWorkload || self.externalWorkload.revision == oldSelf.value().externalWorkload.revision + 1) : self.externalWorkload.revision == 1)'
+              optionalOldSelf: true
+              message: the first external workload revision must be 1; every change must raise it by exactly one
             properties:
+              externalWorkload:
+                type: object
+                required: [state, revision, reason]
+                description: >-
+                  A workload Fleet did not install, such as a node of a running
+                  cluster. While its state is Running, Fleet refuses staff
+                  operations on the server and gives it to no customer, except by
+                  adoption. It cannot be removed, only moved to Ended.
+                properties:
+                  state:
+                    type: string
+                    enum: [Running, Ended]
+                  revision:
+                    type: integer
+                    minimum: 1
+                    maximum: 2147483647
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+                    pattern: '\S'
+                  reference:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+                    pattern: '\S'
               lifecycle:
                 type: string
                 enum: [Active, Decommissioning, Retired]

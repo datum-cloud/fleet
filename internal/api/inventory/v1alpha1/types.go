@@ -134,6 +134,39 @@ type DeviceSpec struct {
 	// Read the effective function with FunctionOf, never this field or the
 	// class alone. It is a field selector.
 	Function DeviceFunction `json:"function,omitempty"`
+	// ExternalWorkload records that the server runs, or ran, a workload Fleet
+	// did not install, such as a node of a running cluster. While it is
+	// Running, Fleet refuses staff operations on the server and gives it to
+	// no customer, except by adoption. Once set it cannot be removed, only
+	// moved to Ended.
+	ExternalWorkload *ExternalWorkload `json:"externalWorkload,omitempty"`
+}
+
+// ExternalWorkload is a staff statement about a workload Fleet did not
+// install. Fleet never sets it and never checks it against the server.
+type ExternalWorkload struct {
+	State ExternalWorkloadState `json:"state"`
+	// Revision starts at 1 and rises by one with every change.
+	Revision int32 `json:"revision"`
+	// Reason says why the state holds.
+	Reason string `json:"reason"`
+	// Reference optionally names the evidence, such as a ticket.
+	Reference string `json:"reference,omitempty"`
+}
+
+// ExternalWorkloadState is whether the workload still runs.
+type ExternalWorkloadState string
+
+const (
+	ExternalWorkloadRunning ExternalWorkloadState = "Running"
+	ExternalWorkloadEnded   ExternalWorkloadState = "Ended"
+)
+
+// RunsExternalWorkload reports whether staff recorded that the Device runs a
+// workload Fleet did not install. Any recorded state but Ended counts as
+// running.
+func RunsExternalWorkload(device *Device) bool {
+	return device.Spec.ExternalWorkload != nil && device.Spec.ExternalWorkload.State != ExternalWorkloadEnded
 }
 
 // DeviceFunction is one of the four kinds of rack equipment. It is the value

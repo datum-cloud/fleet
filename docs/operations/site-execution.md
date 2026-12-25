@@ -1118,6 +1118,7 @@ It refuses, and changes nothing, when:
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff recover a server |
 | `HeldByCustomer`, `ReleaseNotRequested` | A customer's live Machine still uses the server |
 | `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
+| `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) first |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
@@ -1225,6 +1226,7 @@ refuses, and sends nothing, when:
 | --- | --- |
 | `NotFree` | A holder, or a record of a customer, has the server. A release wipes a customer's server; a [recovery](#recovering-a-stranded-server) wipes a stranded one |
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
+| `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) once the server has left it |
 | `AlreadyWiped` | The server's current result already proves it clean |
 | `OperationInProgress` | An operation runs on the server |
 | `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, or the request names another server |

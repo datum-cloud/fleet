@@ -11,6 +11,7 @@ import { WIPE_WORDS as W } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch } from './api';
 import type { Tone } from './device-discovery';
 import type { Caller } from './device-power';
+import { runsExternalWorkload } from './external-workload';
 import { InventoryValidationError } from './inventory-hardware';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -40,6 +41,7 @@ export interface WipeContext {
 export function wipeBlock(device: Device, { custody, custodyError, requests = [] }: WipeContext): string | undefined {
   const lifecycle = device.spec.lifecycle;
   if (lifecycle && lifecycle !== 'Active') return W.blocked.notActive(lifecycle);
+  if (runsExternalWorkload(device)) return W.blocked.externalWorkload;
   if (!device.spec.identity.systemUUID) return W.blocked.noUUID;
   if (custodyError) return custodyError.status === 403 ? W.blocked.custodyDenied : W.blocked.custodyFailed;
   if (custody === undefined) return W.blocked.checkingCustody;

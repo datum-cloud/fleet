@@ -948,10 +948,20 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
 	}
+	// Nothing staff ask for reaches the host of a server that a record says
+	// runs an external workload. That includes the wipes the release
+	// controller makes for staff, of a free server or for a recovery, even
+	// when the request was accepted before the workload was recorded.
+	forStaff := class == CreatorStaff || row.Authority == AuthorityService
+	if (forStaff || holder.Recovery != nil) && !kind.BMCOnly {
+		if d := c.externalWorkloadFence(ctx, device); d != nil {
+			return *d
+		}
+	}
 	// A staff operation never runs on a server that adopted capacity
 	// protects, before its Machine binds it or after. Neither does a free
 	// server's wipe, which the release controller makes for staff.
-	if (class == CreatorStaff || row.Authority == AuthorityService) && !kind.BMCOnly {
+	if forStaff && !kind.BMCOnly {
 		if d := c.adoptionFence(ctx, device); d != nil {
 			return *d
 		}

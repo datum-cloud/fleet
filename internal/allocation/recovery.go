@@ -236,6 +236,13 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 	if recorded := device.Spec.Identity.SystemUUID; recorded == "" || !strings.EqualFold(recorded, spec.ExpectedSystemUUID) {
 		return refuseRecovery(RecoverySystemUUIDMismatch, "expectedSystemUUID %s is not the Device's recorded system UUID", spec.ExpectedSystemUUID)
 	}
+	// A recovery is staff asking for a wipe, so a recorded workload stops it
+	// too. A customer's own release is not refused.
+	if record, err := custody.ExternalWorkload(ctx, a.Provider, device); err != nil {
+		return waitRecovery(0, "the Devices that may record a running workload could not be read: %v", err)
+	} else if record != "" {
+		return refuseRecovery(custody.ReasonExternalWorkload, "%s", custody.ExternalWorkloadMessage(record))
+	}
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device.Name}, state); apierrors.IsNotFound(err) {
 		return refuseRecovery(RecoveryNotStranded, "the Device has no custody")

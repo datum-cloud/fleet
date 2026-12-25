@@ -64,6 +64,7 @@ var failures = map[string]failure{
 	custody.ReasonOperationInProgress: {"Other work was running on this Machine's server.", tryAgain},
 	custody.ReasonHolderMismatch:      {"Fleet could not confirm that this Machine holds its server.", "Check that the Machine is bound, then create a new Installation, or ask the provider."},
 	custody.ReasonAdoptedDevice:       {"This Machine's server is protected because it may run an existing workload.", askProvider},
+	custody.ReasonExternalWorkload:    {"This Machine's server is protected because it runs an existing workload.", askProvider},
 	custody.ReasonDeviceNotActive:     {"This Machine's server is not in service.", askProvider},
 
 	custody.ReasonDeviceIdentityMismatch: {"Fleet could not confirm that this Machine's server is the one it expects.", askProvider},

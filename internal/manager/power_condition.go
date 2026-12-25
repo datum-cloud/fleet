@@ -73,6 +73,7 @@ var endedPower = map[string]powerAnswer{
 	custody.ReasonNameMismatch:           powerRefused,
 	custody.ReasonSnapshotInvalid:        powerRefused,
 	custody.ReasonAdoptedDevice:          powerRefused,
+	custody.ReasonExternalWorkload:       powerRefused,
 	custody.ReasonSystemUUIDNotRecorded:  powerRefused,
 
 	custody.ReasonOperationInProgress: powerExpired,
