@@ -61,6 +61,9 @@ func recoverer(ctx context.Context, c Config, r *Runner) (ctrl.Manager, error) {
 	if err := staging.SetupRecovery(ctx, mgr, mgr, release, r.Allocator, &staging.Departures{Consumers: r}); err != nil {
 		return nil, err
 	}
+	if err := staging.SetupWipeRequests(ctx, mgr, mgr, release, r.Allocator); err != nil {
+		return nil, err
+	}
 	return mgr, nil
 }
 

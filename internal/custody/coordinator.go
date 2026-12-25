@@ -941,9 +941,17 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		return d
 	}
 	row := rows[0]
+	if row.Expires && !now.Before(operation.GetCreationTimestamp().Add(cfg.StaffExpiry)) {
+		message := "a " + kind.GVK.Kind + " made for a staff request must be admitted within " + cfg.StaffExpiry.String()
+		if current := operation.OperationStatus(); pending && current.Reason != "" {
+			message += "; it was still pending with " + current.Reason + ": " + current.Message
+		}
+		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
+	}
 	// A staff operation never runs on a server that adopted capacity
-	// protects, before its Machine binds it or after.
-	if class == CreatorStaff && !kind.BMCOnly {
+	// protects, before its Machine binds it or after. Neither does a free
+	// server's wipe, which the release controller makes for staff.
+	if (class == CreatorStaff || row.Authority == AuthorityService) && !kind.BMCOnly {
 		if d := c.adoptionFence(ctx, device); d != nil {
 			return *d
 		}
@@ -1220,7 +1228,9 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			return Outcome{}, err
 		}
 	}
-	if (d.row.Creator == CreatorStaff || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
+	// A staff operation, and a free server's wipe that a service request
+	// authorizes, hold a free server for the run, so no allocation claims it.
+	if (d.row.Creator == CreatorStaff || d.row.Authority == AuthorityService || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
 	}
 	outcome, err := c.writeCustody(ctx, custody)

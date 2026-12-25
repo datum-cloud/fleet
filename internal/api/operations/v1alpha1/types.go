@@ -622,8 +622,8 @@ type StepEvidence struct {
 	CompletedAt metav1.Time `json:"completedAt"`
 }
 
-// DeviceWipe cleans an allocation's disks during release. The release
-// controller creates it.
+// DeviceWipe cleans an allocation's disks during release, or a free server's
+// for a DeviceWipeRequest. The release controller creates it.
 type DeviceWipe struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -651,6 +651,11 @@ type DeviceWipeSpec struct {
 	// then the recovery's and its step's, and admission plans it from the
 	// recovery's acceptance, not from the allocation.
 	Recovery *LocalReference `json:"recovery,omitempty"`
+	// WipeRequest names the DeviceWipeRequest the wipe is for: a verified
+	// wipe of a free server, with a serviceRequest authority. Its name is
+	// then the request's and its step's, and admission plans it from the
+	// request's acceptance.
+	WipeRequest *LocalReference `json:"wipeRequest,omitempty"`
 }
 
 // WipeEvidence is the result evidence of a DeviceWipe.
@@ -759,6 +764,9 @@ func addKnown(s *runtime.Scheme) error {
 		return err
 	}
 	if err := addRecovery(s); err != nil {
+		return err
+	}
+	if err := addWipeRequest(s); err != nil {
 		return err
 	}
 	metav1.AddToGroupVersion(s, GroupVersion)

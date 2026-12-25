@@ -194,9 +194,10 @@ rules:
   - apiGroups: [fleet.datumapis.com]
     resources: [devicecommissioningplans, devicecommissioningplanapprovals]
     verbs: [get, list, watch]
-  # A recovery's wipe is admitted against the recovery's acceptance.
+  # A recovery's wipe, and a free server's wipe, is admitted against its
+  # request's acceptance.
   - apiGroups: [fleet.datumapis.com]
-    resources: [devicereleaserecoveries]
+    resources: [devicereleaserecoveries, devicewiperequests]
     verbs: [get]
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]

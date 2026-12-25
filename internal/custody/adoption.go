@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"errors"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,9 +24,25 @@ const ReasonAdoptedDevice = "AdoptedDevice"
 // server, and staff operations are admitted again. A read that fails
 // decides nothing: the operation waits.
 func (c *Coordinator) adoptionFence(ctx context.Context, device *inventory.Device) *decision {
+	protects, err := AdoptionProtects(ctx, c.Client, device)
+	switch {
+	case err != nil:
+		return &decision{phase: ops.PhasePending, reason: ReasonAdoptedDevice, message: "waiting: " + err.Error(), retry: true}
+	case !protects:
+		return nil
+	}
+	d := fail(ReasonAdoptedDevice, "the Device's capacity adopts a server that may run a workload; clear the adoption on the capacity first")
+	return &d
+}
+
+// AdoptionProtects reports whether the Device's capacity carries an adoption
+// that no release of this Device incarnation has wiped yet, so a staff
+// operation would destroy the workload the adoption exists to protect. A
+// read that fails decides nothing.
+func AdoptionProtects(ctx context.Context, reader client.Reader, device *inventory.Device) (bool, error) {
 	var capacities metal.MachineCapacityList
-	if err := c.Client.List(ctx, &capacities, client.InNamespace(device.Namespace)); err != nil {
-		return &decision{phase: ops.PhasePending, reason: ReasonAdoptedDevice, message: "waiting: the capacity that may adopt the Device could not be read", retry: true}
+	if err := reader.List(ctx, &capacities, client.InNamespace(device.Namespace)); err != nil {
+		return false, errors.New("the capacity that may adopt the Device could not be read")
 	}
 	adopted := false
 	for index := range capacities.Items {
@@ -35,18 +52,17 @@ func (c *Coordinator) adoptionFence(ctx context.Context, device *inventory.Devic
 		}
 	}
 	if !adopted {
-		return nil
+		return false, nil
 	}
 	var allocations metal.MachineAllocationList
-	if err := c.Client.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
-		return &decision{phase: ops.PhasePending, reason: ReasonAdoptedDevice, message: "waiting: the allocations that may have adopted the Device could not be read", retry: true}
+	if err := reader.List(ctx, &allocations, client.InNamespace(device.Namespace)); err != nil {
+		return false, errors.New("the allocations that may have adopted the Device could not be read")
 	}
 	for index := range allocations.Items {
 		allocation := &allocations.Items[index]
 		if allocation.Spec.Adopted() && allocation.Spec.DeviceRef.Name == device.Name && allocation.Labels[metal.LabelDeviceUID] == string(device.UID) && allocation.Status.Phase == metal.AllocationReleased {
-			return nil
+			return false, nil
 		}
 	}
-	d := fail(ReasonAdoptedDevice, "the Device's capacity adopts a server that may run a workload; clear the adoption on the capacity first")
-	return &d
+	return true, nil
 }

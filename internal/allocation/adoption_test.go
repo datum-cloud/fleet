@@ -605,7 +605,8 @@ func TestWhileAdoptedStaffOperationsAreRefused(t *testing.T) {
 			Spec: ops.DeviceWipeSpec{OperationEnvelope: envelope, Step: 1, BootInterface: "primary", Assurance: ops.AssuranceClear,
 				Policy: ops.CleaningPolicyReference{Name: "example-cleaning", Generation: 1, Digest: imageDigest},
 				Drives: []ops.PlannedDrive{{ManifestDrive: ops.ManifestDrive{Name: "disk-0", SerialNumber: "EXAMPLE-SN-0001", Model: "EXAMPLE-NVME", Firmware: "EX1", Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD, CapacityBytes: 2 << 30, Rule: "nvme-ssd"},
-					Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: &ops.VerifySpec{Mode: ops.VerifyFull}}}}},
+					Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: &ops.VerifySpec{Mode: ops.VerifyFull}}},
+				WipeRequest: &ops.LocalReference{Name: "staff-request"}}},
 	}
 	for _, operation := range staffOperations {
 		e.create(operation)

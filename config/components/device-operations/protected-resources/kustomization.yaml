@@ -16,3 +16,4 @@ resources:
   - devicemanagementsession.yaml
   - assetnote.yaml
   - devicereleaserecovery.yaml
+  - devicewiperequest.yaml

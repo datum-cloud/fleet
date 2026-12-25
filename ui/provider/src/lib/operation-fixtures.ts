@@ -8,6 +8,7 @@ import type { DeviceCustody } from '../../../shared/fleet-api';
 import { fixtureCommissionings, qualifyScenario } from './commissioning-fixtures';
 import { operationRecord, runningFor, type OperationKind, type OperationRecord, type RawOperation } from './operations';
 import { fixtureCustody, fixturePowerOperations, incarnation } from './power-fixtures';
+import { fixtureWipeRequests } from './wipe-fixtures';
 
 const MIN = 60_000;
 /** One anchor per page load, as real admission times are fixed: every read of the fixtures agrees, and elapsed time grows. */
@@ -64,6 +65,8 @@ function standardOperations(now: number, q: typeof FIXTURE_QUALIFICATION): Opera
     op('DeviceInstallation', 'example-install-1', 'example-srv-a01-02', now, { startedMinutesAgo: 420, deadlineMinutes: 40, endedMinutesAgo: 395, phase: 'Failed' }),
     // The Device page's power fixtures, so a power cycle running there is listed here too.
     ...fixturePowerOperations.map((raw) => operationRecord('DevicePowerOperation', raw as RawOperation)),
+    // The Server page's wipe requests, likewise.
+    ...fixtureWipeRequests.map((raw) => operationRecord('DeviceWipeRequest', raw as RawOperation)),
   ];
 }
 
@@ -75,8 +78,9 @@ function standardOperations(now: number, q: typeof FIXTURE_QUALIFICATION): Opera
 export function fixtureCustodyWithOperation(name: string, now = ANCHOR): DeviceCustody | null {
   const custody = fixtureCustody(name);
   if (custody?.spec.activeOperation) return custody;
-  const running = runningFor(fixtureOperations(now), name);
-  if (!running) return custody;
+  // Custody names operations only: a wipe request is not one.
+  const running = runningFor(fixtureOperations(now).filter((record) => record.kind !== 'DeviceWipeRequest'), name);
+  if (!running || running.phase === 'Wiping') return custody;
   // A new custody carries its Device's incarnation, as the coordinator writes it.
   const base = custody ?? { metadata: { name, namespace: 'default', uid: `synthetic-custody-${name}`, labels: incarnation(name) }, spec: { deviceRef: { name }, holder: { type: 'None' as const }, fence: 1 } };
   return {

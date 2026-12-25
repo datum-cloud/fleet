@@ -1,6 +1,8 @@
 // Long-running operations (proposal slice P4): power operations,
-// qualifications (DeviceCommissioning), wipes (DeviceWipe, from a release)
-// and installs (DeviceInstallation). Every kind carries the coordinator's
+// qualifications (DeviceCommissioning), wipes (DeviceWipe, from a release or
+// a staff DeviceWipeRequest), wipe requests and installs (DeviceInstallation).
+// A wipe request is no operation custody admits: it has its own phases
+// (Wiping while its wipes run) and no admission or deadline. Every kind carries the coordinator's
 // OperationStatus: its phase, when it was admitted, the deadline the
 // coordinator computed and recorded at admission (internal/custody, per
 // kind and per operation) and when it finished. Custody names each Device's
@@ -22,12 +24,15 @@ import { useCustody } from './device-power';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 
-export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceInstallation';
-export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DevicePowerOperation'];
+export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation';
+export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation'];
+/** A phase of any kind: the operation phases, and a wipe request's Wiping. */
+export type RecordPhase = OperationPhase | 'Wiping';
 const PLURAL: Record<OperationKind, string> = {
   DevicePowerOperation: 'devicepoweroperations',
   DeviceCommissioning: 'devicecommissionings',
   DeviceWipe: 'devicewipes',
+  DeviceWipeRequest: 'devicewiperequests',
   DeviceInstallation: 'deviceinstallations',
 };
 
@@ -39,10 +44,12 @@ export interface RawOperation {
     deviceRef: { name: string };
     creator?: { username: string };
     authority?: { serviceRequest?: { reason: string }; allocationRef?: { name: string } };
+    /** A free server's wipe: the DeviceWipeRequest it is for. */
+    wipeRequest?: { name: string };
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { phase?: OperationPhase; reason?: string; message?: string; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
 
 /** One operation, by kind, with the times the page reads. */
@@ -51,7 +58,7 @@ export interface OperationRecord {
   name: string;
   /** The Device it runs on. */
   device: string;
-  phase?: OperationPhase;
+  phase?: RecordPhase;
   reason?: string;
   message?: string;
   createdAt?: string;
@@ -67,13 +74,15 @@ export interface OperationRecord {
    * None does today; "Taking longer than expected" appears only with it.
    */
   expectedMs?: number;
-  /** Who asked: a staff member's reason, or the allocation it serves. */
+  /** Who asked: a staff member's reason, the allocation it serves, or the wipe request it is for. */
   why?: string;
+  /** A wipe request's: whether the release controller recorded an acceptance, so a wipe may have run. */
+  accepted?: boolean;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
   qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
 }
 
-const ENDED = new Set<OperationPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
+const ENDED = new Set<RecordPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
 const isKind = (kind: string): kind is OperationKind => (OPERATION_KINDS as string[]).includes(kind);
 
 /** A Go duration as metav1.Duration writes it ("2h0m0s", "45m", "90s"), in milliseconds. */
@@ -101,12 +110,13 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.message && { message: raw.status.message }),
     ...(raw.metadata.creationTimestamp && { createdAt: raw.metadata.creationTimestamp }),
     ...(raw.status?.admittedAt && { admittedAt: raw.status.admittedAt }),
+    ...(kind === 'DeviceWipeRequest' && raw.status?.acceptance && { accepted: true }),
     ...(raw.status?.deadline && { deadline: raw.status.deadline }),
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
     ...(raw.spec.action && { action: raw.spec.action }),
     ...(requestId && { requestId }),
     ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
-    ...((reason ?? raw.spec.authority?.allocationRef?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name }),
+    ...((reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name }),
   };
 }
 
@@ -152,7 +162,7 @@ export interface OperationOutcome {
 /** The reasons an admitted operation ends Failed without proof that nothing ran (custody.Unproven); the site's other reasons are refusals. */
 const UNPROVEN = new Set(['StepFailed', 'DeadlineExceeded', 'InvalidEvidence', 'UndeclaredReason']);
 
-const OUTCOME_TONE: Partial<Record<OperationPhase, OutcomeTone>> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
+const OUTCOME_TONE: Partial<Record<RecordPhase, OutcomeTone>> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 
 /**
  * How an operation ended. Every kind reads its phase, except a
@@ -165,6 +175,8 @@ export function operationOutcome(record: OperationRecord): OperationOutcome | un
   const { phase } = record;
   if (!phase || !ENDED.has(phase)) return undefined;
   const detail = record.message ?? record.reason;
+  // A wipe request refused before it recorded an acceptance never ran a wipe.
+  if (record.kind === 'DeviceWipeRequest' && phase === 'Failed' && !record.accepted) return { label: W.qualification.refused, tone: 'attention', ...(detail && { detail }) };
   if (record.kind !== 'DeviceCommissioning' || phase === 'Cancelled') return { label: W.phases[phase], tone: OUTCOME_TONE[phase]!, ...(detail && { detail }) };
   const words = W.qualification;
   if (phase === 'Failed') return { label: record.admittedAt && (!record.reason || UNPROVEN.has(record.reason)) ? words.noResult : words.refused, tone: 'attention', ...(detail && { detail }) };
@@ -235,7 +247,7 @@ async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
   return items.map((raw) => operationRecord(kind, raw));
 }
 
-/** Every operation of the four kinds; a kind that cannot be read is named, never shown as empty. */
+/** Every operation of the five kinds; a kind that cannot be read is named, never shown as empty. */
 export async function fetchOperations(): Promise<OperationsRead> {
   if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations(), unreadable: [] };
   const results = await Promise.allSettled(OPERATION_KINDS.map(listKind));
@@ -248,8 +260,8 @@ export async function fetchOperations(): Promise<OperationsRead> {
 export const OPERATIONS_QUERY_KEY = [PLUGIN_ID, 'operations', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
 
 /**
- * Every operation of the four kinds, for Servers › Operations only: it is
- * the whole history of four collections, so it is read while that tab is
+ * Every operation of the five kinds, for Servers › Operations only: it is
+ * the whole history of five collections, so it is read while that tab is
  * open, not for the rows.
  */
 export function useOperations(enabled = true) {

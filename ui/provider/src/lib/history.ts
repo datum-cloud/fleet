@@ -45,7 +45,7 @@ export interface HistoryEntry {
   notes?: string[];
 }
 
-const OPERATION_KINDS = new Set(['DevicePowerOperation', 'DeviceCommissioning', 'DeviceWipe', 'DeviceInstallation']);
+const OPERATION_KINDS = new Set(['DevicePowerOperation', 'DeviceCommissioning', 'DeviceWipe', 'DeviceWipeRequest', 'DeviceInstallation']);
 const REQUEST = /\s*\(request (r-[0-9a-f]{8})\)/;
 
 /**

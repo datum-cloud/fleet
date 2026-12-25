@@ -937,9 +937,8 @@ more, also once the drive is back.
   used elsewhere. Custody's `spec.wipeProof.ended` and the manager's log say
   which drive and where, so do not pass those on. Deleting the Machine wipes the
   server again.
-- If nobody holds it, there is no safe way back today. Fleet cannot wipe a server
-  that no Machine holds, so keep it out of use. Do not edit custody to offer it
-  again.
+- If nobody holds it, [wipe it](#wiping-a-free-server). Its new proof replaces
+  the one that ended. Do not edit custody to offer it again.
 - If other hardware was registered under the name of such a server, it reads
   `WipeProofEnded` too, because the record follows the Device's name. Delete that
   Device and register the hardware under a new name. Always give different
@@ -1011,8 +1010,8 @@ on, so staff test with an install of their own:
    servers must also have different addresses and different host keys.
 9. Set `mode: Tested` in the ConfigMap and restart the site. The site reads the
    setting only at start.
-10. Delete the Secret, and wipe each server before you give it out: your key is on
-    its disk.
+10. Delete the Secret, and [wipe each server](#wiping-a-free-server) before you
+    give it out: your key is on its disk.
 
 **What it does not prove.** The setting is a statement by staff, true on the day
 of the test. Nothing checks it again. It does not show that every server at the
@@ -1076,8 +1075,8 @@ create a [recovery](#recovering-a-stranded-server) instead.
 | `StillAllocated` | Custody has no holder, and an allocation that has not ended names the server | 2 and 3 | Wait, because this normally passes. If it lasts, keep the server out of use |
 | `CleaningStopped` | A release stopped for a reason that this version of the status does not know | 2 | Read the message. Keep the server held |
 | `NotACustomer` | The project is gone or is no longer a customer, so nothing releases the server | 1 | Make the project a customer again. If the next step says so, you can remove the reservation instead: Fleet then takes the server from its Machine for good, and wipes it unless nothing ran on it. Or [recover it](#recovering-a-stranded-server): its allocation is then Released and its quota returned |
-| `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site) |
-| `WipeRequired` | The server was used and has no current wipe | 1 | Nothing yet. Fleet wipes only a server that a release holds |
+| `WipeProofEnded` | A drive was used elsewhere since the wipe | 1 | See [above](#erasing-drives-from-the-site). If nobody holds it, [wipe it](#wiping-a-free-server) |
+| `WipeRequired` | The server was used and has no current wipe | 1 | [Wipe it](#wiping-a-free-server) |
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
 | `DrivesNotErasable` | Its release would wipe it, and its site would refuse one of its drives. The message names the drive | 1 | Replace the drive, or change the cleaning policy; see [release wipes](#release-wipes) |
 | `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
@@ -1178,6 +1177,73 @@ release ended is now undone by itself, once the allocation is Released or
 deleted, when custody shows nothing ran since the claim. A claim made before
 this version records no claim fence, so custody cannot show that. Such a
 server stays `HolderEnded`, and needs a recovery.
+
+#### Wiping a free server
+
+A `DeviceWipeRequest` asks the release controller to give a server that nobody
+holds a verified wipe. Use it for a server that reads `WipeRequired` or
+`WipeProofEnded`, or one you installed by hand. The release controller checks
+the server is free, records what it accepted, and then makes up to three
+ordinary wipes, named `<request>-wipe-<step>`. They run like a release's wipe,
+and the first that proves every drive by serial number frees the server. The
+server's next customer then gets it as after a release. See
+[a verified wipe of a free server](../development/device-custody.md#a-verified-wipe-of-a-free-server).
+
+The staff portal's server page offers **Wipe**. Or create the request in the
+provider project's device namespace. The `fleet.datumapis.com/device-uid` label
+is the Device's UID. The example uses synthetic values:
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: DeviceWipeRequest
+metadata:
+  name: node7-wipe-request-1
+  namespace: fleet-provider
+  labels:
+    fleet.datumapis.com/device-uid: 00000000-0000-4000-8000-000000000007
+spec:
+  creator:
+    username: alice@example.com
+  deviceRef:
+    name: node7
+  authority:
+    serviceRequest:
+      reason: Staff installed the server by hand during an SSH test
+  expectedSystemUUID: 00000000-0000-4000-8000-0000000000a7
+```
+
+Then watch it:
+
+```sh
+kubectl get devicewiperequest node7-wipe-request-1 -o custom-columns='PHASE:.status.phase,REASON:.status.reason,MESSAGE:.status.message,WIPES:.status.wipes[*].name'
+```
+
+It goes `Pending`, `Wiping` and ends `Succeeded`, `Failed` or `Cancelled`. It
+refuses, and sends nothing, when:
+
+| Reason | Why |
+| --- | --- |
+| `NotFree` | A holder, or a record of a customer, has the server. A release wipes a customer's server; a [recovery](#recovering-a-stranded-server) wipes a stranded one |
+| `AdoptedDevice` | The capacity adopts a server that may run a workload |
+| `AlreadyWiped` | The server's current result already proves it clean |
+| `OperationInProgress` | An operation runs on the server |
+| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, or the request names another server |
+| `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
+| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
+| `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
+| `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
+| `WipeRequestInProgress` | Another request for the server has not ended |
+| `ServerChanged` | An operation ran, or the capacity's policy, boot interface or drives changed, since the request looked |
+| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial |
+| `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
+| `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
+| `Expired` | It was not accepted within five minutes, or its wipe was not admitted in that time |
+
+A failed request leaves the server as it was. Fix the cause and create a new
+request. Creating one needs the
+`fleet.datumapis.com-device-wipe-request-operator` role, which also reads
+custody and operations. The creator webhook requires `spec.creator` to be the
+caller, and the spec cannot change once created.
 
 ### Commissioning at a hardware cell
 

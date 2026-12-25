@@ -25,7 +25,7 @@ PLURAL = {
     "DeviceCommissioning": "devicecommissionings", "DeviceCommissioningPlan": "devicecommissioningplans",
     "DeviceCommissioningPlanApproval": "devicecommissioningplanapprovals", "DeviceCustody": "devicecustodies",
     "DeviceDiskWipe": "devicediskwipes", "DeviceBMCReset": "devicebmcresets", "DeviceManagementSession": "devicemanagementsessions",
-    "DeviceReleaseRecovery": "devicereleaserecoveries",
+    "DeviceReleaseRecovery": "devicereleaserecoveries", "DeviceWipeRequest": "devicewiperequests",
     "CleaningPolicy": "cleaningpolicies", "MachineOffering": "machineofferings",
     "MachineOfferingAssignment": "machineofferingassignments", "MachineProfile": "machineprofiles",
     "MachineClass": "machineclasses", "Machine": "machines", "Installation": "installations",
@@ -35,7 +35,7 @@ FLEET, METAL, PROVIDER = "fleet.datumapis.com", "metal.datumapis.com", "provider
 for k in ["Device", "DeviceClaim", "Site", "Facility", "Rack", "PowerPanel", "PowerFeed", "Manufacturer", "DeviceType", "Cable",
           "DevicePowerOperation", "DeviceWipe", "DeviceInstallation", "DeviceCommissioning", "DeviceCommissioningPlan",
           "DeviceCommissioningPlanApproval", "DeviceCustody", "CleaningPolicy", "DeviceDiskWipe", "DeviceBMCReset", "DeviceManagementSession",
-          "AssetNote", "DeviceReleaseRecovery"]:
+          "AssetNote", "DeviceReleaseRecovery", "DeviceWipeRequest"]:
     GROUP_OF[k] = FLEET
 for k in ["MachineCapacity", "MachineAllocation", "MachineProfile", "MachineClass", "Machine", "Installation", "MachineManagementSession"]:
     GROUP_OF[k] = METAL
@@ -419,6 +419,8 @@ ops = [
     ("DeviceReleaseRecovery", "release recovery", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1",
                                                    "allocationRef": {"name": alloc}, "expectedHolder": "Release", "expectedFence": 7},
      f"asked to recover server {dev}", "Recovery of server {s} {o}"),
+    ("DeviceWipeRequest", "wipe request", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
+     f"asked to wipe free server {dev}", "Wipe request for server {s} {o}"),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
@@ -429,7 +431,7 @@ for kind, word, spec, request, result in ops:
     t(f"{kind} requested by staff", kind, audit(kind, "create", None, resp=obj(kind, name, staff_spec, labels=dev_uid)),
       "request-by-staff", f"alice@example.com {request}: {REASON}")
     # Only staff request a recovery.
-    if kind != "DeviceReleaseRecovery":
+    if kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest"):
         t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
           "request-for-allocation", f"Fleet {request} for allocation {alloc}")
     article = "an" if word[0] in "aeiou" else "a"

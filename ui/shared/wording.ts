@@ -1020,6 +1020,7 @@ export const SERVER_PAGE = {
     label: 'Server actions',
     power: 'Power',
     qualify: 'Qualify',
+    wipe: 'Wipe',
   },
   who: {
     title: 'Who’s using it?',
@@ -1430,9 +1431,9 @@ export const INSTALL_SETTINGS_WORDS = {
   inUse: (machine: string, project: string) => `In use by ${machine} (${project}). A change applies from the next assignment, not to this machine.`,
   pending: (machine: string, project: string) => `Being assigned to ${machine} (${project}). A change may or may not reach this assignment.`,
   bindingUnread: 'Whether a machine uses this server could not be read. A change never reaches a machine already on it.',
-  wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it, and nothing staff can run today counts as that wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
-  wipeAfterRelease: 'This machine’s release will not wipe the server. With install settings, Fleet will not assign it again afterwards, and nothing staff can run today counts as a wipe. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
-  wipeNew: 'No verified wipe is recorded for this server. With install settings, Fleet stops assigning it unless Fleet is set to accept new servers without a wipe. Nothing staff can run today counts as that wipe.',
+  wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it until staff wipe it from its Server page. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  wipeAfterRelease: 'This machine’s release will not wipe the server. With install settings, Fleet will not assign it again afterwards until staff wipe it from its Server page. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  wipeNew: 'No verified wipe is recorded for this server. With install settings, Fleet stops assigning it unless Fleet is set to accept new servers without a wipe, or staff wipe it from its Server page.',
   wipeUnread: 'Whether this server has a verified wipe could not be read. Without one, Fleet may stop assigning it once these settings are saved.',
   wipeConfirm: 'I understand this can take the server out of use.',
   /** The install disk of a server that runs a workload, or may. */
@@ -1668,7 +1669,7 @@ export const QUALIFY_WORDS = {
   reasonRequired: 'A reason is required.',
   reasonTooLong: (length: number) => `The reason is ${length} characters; the limit is 512.`,
   /** The sale record has install settings, and the server's latest operation is a verified wipe. */
-  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server. Nothing staff can run today counts as a new wipe. Clear the install settings to offer it as bare hardware, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
+  endsWipe: 'This server has install settings and a verified wipe. Qualifying it replaces that wipe, even if the burn-in fails, and Fleet then stops assigning the server until it is wiped again. Clear the install settings to offer it as bare hardware, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
   confirm: (server: string) => `Type ${server} to confirm`,
   send: 'Qualify',
   sending: 'Sending…',
@@ -1799,6 +1800,52 @@ export const PLAN_WORDS = {
   },
 } as const;
 
+/**
+ * Wipe on the Server page: a staff DeviceWipeRequest, a verified wipe of a
+ * free server. Reasons are tooltips; the dialog names the server and asks for a reason.
+ */
+export const WIPE_WORDS = {
+  title: (server: string) => `Wipe · ${server}`,
+  reason: 'Reason',
+  confirm: (server: string) => `Erase every drive of ${server}?`,
+  send: (server: string) => `Wipe ${server}`,
+  sending: 'Sending…',
+  cancel: 'Cancel',
+  back: 'Back',
+  next: 'Continue',
+  discard: 'Discard this wipe request?',
+  requested: 'Wipe requested',
+  checking: 'Checking access…',
+  blocked: {
+    notActive: (lifecycle: string) => lifecycle === 'Retired' ? 'Retired' : `${lifecycle}, not Active`,
+    noUUID: 'No system UUID recorded',
+    custodyDenied: 'Custody unreadable',
+    custodyFailed: 'Custody could not be read',
+    checkingCustody: 'Checking custody…',
+    noCustody: 'No custody record',
+    allocated: 'Allocated to a customer',
+    retired: 'Retired',
+    running: (kind: string, name: string) => `${kind} ${name} is running`,
+    held: 'Held for a staff operation',
+    requested: (name: string) => `Wipe ${name} is in progress`,
+    caller: 'Your username could not be read',
+    requestsUnreadable: 'Wipe requests unreadable',
+    checkingRequests: 'Checking wipe requests…',
+    uncertain: 'Outcome unknown · check Operations, then reopen this server',
+  },
+  outcome: {
+    denied: 'Wipe access is no longer valid. Nothing was created.',
+    rejected: 'Rejected (422). Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    unknownSent: 'Outcome unknown: the session changed after sending. Check Operations before another request.',
+    unknown: 'Outcome unknown. Check Operations before another request.',
+  },
+  phases: { Pending: 'Pending', Wiping: 'Wiping', Succeeded: 'Wiped', Failed: 'Failed', Cancelled: 'Cancelled', Expired: 'Expired', Refused: 'Refused' },
+  /** A request's wipe, for the tooltip: "Wipe 1 · Succeeded". */
+  wipe: (step: number, phase: string) => `Wipe ${step} · ${phase}`,
+} as const;
+
 /** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */
 export const OPERATIONS_WORDS = {
   tab: 'Operations',
@@ -1806,12 +1853,14 @@ export const OPERATIONS_WORDS = {
     DevicePowerOperation: { running: 'Power', ended: 'Power' },
     DeviceCommissioning: { running: 'Qualifying', ended: 'Qualification' },
     DeviceWipe: { running: 'Wiping', ended: 'Wipe' },
+    DeviceWipeRequest: { running: 'Wipe request', ended: 'Wipe request' },
     DeviceInstallation: { running: 'Installing', ended: 'Install' },
   },
   kindFilter: {
     DevicePowerOperation: 'Power',
     DeviceCommissioning: 'Qualification',
     DeviceWipe: 'Wipe',
+    DeviceWipeRequest: 'Wipe request',
     DeviceInstallation: 'Install',
   },
   phases: {
@@ -1819,6 +1868,8 @@ export const OPERATIONS_WORDS = {
     Admitted: 'Admitted',
     Dispatched: 'Sent to the site',
     Verifying: 'Verifying',
+    /** A wipe request's: its wipes are made. */
+    Wiping: 'Wiping',
     Succeeded: 'Succeeded',
     Failed: 'Failed',
     Cancelled: 'Cancelled',

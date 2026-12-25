@@ -1,0 +1,674 @@
+package allocation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site/simwork"
+)
+
+// newWipeRequest is a staff request to wipe the free Device.
+func newWipeRequest(name string, device *inventory.Device) *ops.DeviceWipeRequest {
+	return &ops.DeviceWipeRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+		Spec: ops.DeviceWipeRequestSpec{
+			OperationEnvelope: ops.OperationEnvelope{Creator: staffCreator, DeviceRef: ops.DeviceReference{Name: device.Name},
+				Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic wipe of a free server"}}},
+			ExpectedSystemUUID: device.Spec.Identity.SystemUUID,
+		},
+	}
+}
+
+func (e *env) readWipeRequest(name string) *ops.DeviceWipeRequest {
+	e.t.Helper()
+	request := &ops.DeviceWipeRequest{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, request); err != nil {
+		e.t.Fatal(err)
+	}
+	return request
+}
+
+// wipeFreeUntil runs request passes and coordinator passes until the request
+// reaches the phase, and fails when it ends in another one.
+func (e *env) wipeFreeUntil(allocator *Allocator, name string, want ops.WipeRequestPhase) *ops.DeviceWipeRequest {
+	e.t.Helper()
+	var request *ops.DeviceWipeRequest
+	e.until("wipe request "+name+" is "+string(want), func() bool {
+		if _, err := allocator.WipeFreeServer(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}); err != nil && !apierrors.IsConflict(err) {
+			e.t.Logf("wipe request: %v", err)
+		}
+		request = e.readWipeRequest(name)
+		if phase := request.Status.Phase; phase != want && phase.Ended() {
+			e.t.Fatalf("wipe request %s ended %s: %s: %s", name, phase, request.Status.Reason, request.Status.Message)
+		}
+		return request.Status.Phase == want
+	})
+	return request
+}
+
+// refuseWipeRequest runs one decision and requires the request to fail for
+// reason, with no acceptance, no wipe, and custody unchanged.
+func (e *env) refuseWipeRequest(request *ops.DeviceWipeRequest, reason string) {
+	e.t.Helper()
+	before := e.custody(request.Spec.DeviceRef.Name)
+	e.create(request)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		e.t.Fatal(err)
+	}
+	got := e.readWipeRequest(request.Name)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != reason || got.Status.Acceptance != nil || len(got.Status.Wipes) != 0 {
+		e.t.Fatalf("wipe request %s = %+v, want Failed %s", request.Name, got.Status, reason)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(request.Name, 1)}, &ops.DeviceWipe{}); !apierrors.IsNotFound(err) {
+		e.t.Fatalf("a refused request made a wipe: %v", err)
+	}
+	if after := e.custody(request.Spec.DeviceRef.Name); before != nil && after.ResourceVersion != before.ResourceVersion {
+		e.t.Fatalf("a refused request changed custody: %+v", after.Spec)
+	}
+}
+
+// requireRequestWipes checks the request's wipes are its own: named and
+// labelled for it, naming it, a service request, and for no allocation.
+func (e *env) requireRequestWipes(request *ops.DeviceWipeRequest) {
+	e.t.Helper()
+	if len(request.Status.Wipes) == 0 {
+		e.t.Fatal("the request made no wipe")
+	}
+	for _, recorded := range request.Status.Wipes {
+		wipe := &ops.DeviceWipe{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: recorded.Name}, wipe); err != nil {
+			e.t.Fatal(err)
+		}
+		if recorded.Name != custody.WipeName(request.Name, recorded.Step) || wipe.Spec.WipeRequest == nil || wipe.Spec.WipeRequest.Name != request.Name ||
+			wipe.Labels[ops.LabelWipeRequestUID] != string(request.UID) || wipe.Spec.Authority.AllocationRef != nil || wipe.Spec.Authority.ServiceRequest == nil ||
+			wipe.Spec.Recovery != nil || wipe.Spec.Creator != e.allocator.ReleaseCreator {
+			e.t.Fatalf("wipe %s = %+v", recorded.Name, wipe.Spec)
+		}
+	}
+}
+
+// available is the capacity's Available condition for the Device.
+func (e *env) available(device string) *metav1.Condition {
+	e.t.Helper()
+	return apiMeta.FindStatusCondition(e.capacity(device).Status.Conditions, custody.ConditionAvailable)
+}
+
+// requireUnavailable waits until the capacity reads Available=False for reason.
+func (e *env) requireUnavailable(device, reason string) {
+	e.t.Helper()
+	e.until("the capacity reads "+reason, func() bool {
+		condition := e.available(device)
+		return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == reason
+	})
+}
+
+// usedServer allocates and releases the first server as a physical HTTPS
+// install server, whose customers need a verified wipe: the release's wipe
+// proves it clean by drive serial.
+func usedServer(t *testing.T) (*env, *inventory.Device) {
+	e := startEnv(t)
+	device := e.server(1)
+	cleaning.StorageOf(device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	capacity := e.capacity(device.Name)
+	capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: device.Spec.Interfaces[0].Name, TargetDiskSerial: cleaning.StorageOf(device).Drives[0].SerialNumber}
+	if err := e.admin.Update(e.ctx, capacity); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.Kinds["DeviceWipe"] = provenWipe{}
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.release(held, machine(1))
+	e.until("the server is free", func() bool { return Free(e.custody(device.Name), e.device(device.Name)) })
+	e.allocator.PhysicalHTTPS, e.projector.PhysicalHTTPS = true, true
+	return e, e.device(device.Name)
+}
+
+// unwipe moves the fence past the release wipe's result, as a staff
+// operation that was admitted and then failed does, so no verified wipe is
+// custody's current result.
+func (e *env) unwipe(device string) {
+	e.t.Helper()
+	state := e.custody(device)
+	state.Spec.Fence++
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestAWipeRequestFreesAServerThatNeedsAWipe wipes a free server whose last
+// verified wipe is no longer custody's current result. Its own wipe is an
+// ordinary DeviceWipe; its proof makes the capacity Available and the
+// allocator's clean handoff gives the server to the next customer.
+func TestAWipeRequestFreesAServerThatNeedsAWipe(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.requireUnavailable(device.Name, "WipeRequired")
+	if _, err := e.allocator.Allocate(e.ctx, e.request(2)); err == nil {
+		t.Fatal("a server with no current wipe was allocated")
+	}
+	request := newWipeRequest("wipe-free-a", device)
+	e.create(request)
+	accepted := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestWiping)
+	if accepted.Status.Acceptance == nil || accepted.Status.Acceptance.Fence != e.custody(device.Name).Spec.Fence || accepted.Status.Acceptance.Pin.CleaningPolicy.Name == "" {
+		t.Fatalf("acceptance = %+v", accepted.Status.Acceptance)
+	}
+	done := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestSucceeded)
+	e.requireRequestWipes(done)
+	if done.Status.Reason != WipeRequestWiped || len(done.Status.Wipes) != 1 || done.Status.Wipes[0].Phase != ops.PhaseSucceeded || done.Status.FinishedAt == nil {
+		t.Fatalf("status = %+v", done.Status)
+	}
+	state := e.custody(device.Name)
+	if last := custody.CurrentResult(&state.Spec); last == nil || last.Name != done.Status.Wipes[0].Name || state.Spec.Holder.Type != ops.HolderNone {
+		t.Fatalf("custody = %+v", state.Spec)
+	}
+	e.until("the capacity is Available", func() bool {
+		condition := e.available(device.Name)
+		return condition != nil && condition.Status == metav1.ConditionTrue
+	})
+	if _, err := e.allocator.Allocate(e.ctx, e.request(2)); err != nil {
+		t.Fatalf("the wiped server is not given to the next customer: %v", err)
+	}
+	if result, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil || !result.Done {
+		t.Fatalf("an ended request = %+v, %v", result, err)
+	}
+}
+
+// TestAWipeRequestReplacesAnEndedProof wipes a free server whose proof ended
+// because a drive was seen elsewhere: the request's wipe is the later proof.
+func TestAWipeRequestReplacesAnEndedProof(t *testing.T) {
+	e, device := usedServer(t)
+	state := e.custody(device.Name)
+	last := state.Spec.LastResult
+	if last == nil || last.Kind != "DeviceWipe" {
+		t.Fatalf("the release's wipe is not the last result: %+v", last)
+	}
+	state.Spec.WipeProof = &ops.WipeProof{Wipe: last.Name, Fence: last.Fence, Began: last.FinishedAt, DriveSerials: []string{cleaning.StorageOf(device).Drives[0].SerialNumber},
+		Ended: "synthetic: a drive of the server was read in another server"}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	e.requireUnavailable(device.Name, "WipeProofEnded")
+	request := newWipeRequest("wipe-free-ended", device)
+	e.create(request)
+	e.requireRequestWipes(e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestSucceeded))
+	e.until("the capacity is Available", func() bool {
+		condition := e.available(device.Name)
+		return condition != nil && condition.Status == metav1.ConditionTrue
+	})
+	if _, err := e.allocator.Allocate(e.ctx, e.request(2)); err != nil {
+		t.Fatalf("the wiped server is not given to the next customer: %v", err)
+	}
+}
+
+// TestAWipeRequestRefusesWhatItCannotShow refuses each request that is not
+// staff's, does not match the Device, or names a server that is not free.
+func TestAWipeRequestRefusesWhatItCannotShow(t *testing.T) {
+	e, device := usedServer(t)
+	n := 0
+	next := func(change func(*ops.DeviceWipeRequest)) *ops.DeviceWipeRequest {
+		n++
+		request := newWipeRequest("wipe-refused-"+string(rune('a'+n)), device)
+		change(request)
+		return request
+	}
+	// The release's wipe is still the current proof.
+	e.refuseWipeRequest(next(func(*ops.DeviceWipeRequest) {}), WipeRequestAlreadyWiped)
+	e.unwipe(device.Name)
+	e.refuseWipeRequest(next(func(r *ops.DeviceWipeRequest) { r.Spec.Creator = e.allocator.ReleaseCreator }), custody.ReasonCreatorNotPermitted)
+	e.refuseWipeRequest(next(func(r *ops.DeviceWipeRequest) { r.Spec.Creator = e.allocator.ProviderCreator }), custody.ReasonCreatorNotPermitted)
+	e.refuseWipeRequest(next(func(r *ops.DeviceWipeRequest) { r.Spec.ExpectedSystemUUID = uid(999) }), RecoverySystemUUIDMismatch)
+	e.refuseWipeRequest(next(func(r *ops.DeviceWipeRequest) { r.Labels[ops.LabelDeviceUID] = uid(998) }), custody.ReasonDeviceIdentityMismatch)
+	e.refuseWipeRequest(next(func(r *ops.DeviceWipeRequest) { r.Spec.DeviceRef.Name = "server-example-404" }), custody.ReasonDeviceIdentityMismatch)
+
+	// A wipe the request would make exists and is not its own.
+	taken := next(func(*ops.DeviceWipeRequest) {})
+	wipes := &ops.DeviceWipeList{}
+	if err := e.admin.List(e.ctx, wipes, client.InNamespace(namespace)); err != nil || len(wipes.Items) == 0 {
+		t.Fatalf("wipes = %v", err)
+	}
+	squatter := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: custody.WipeName(taken.Name, 2), Namespace: namespace, Labels: wipes.Items[0].Labels}, Spec: wipes.Items[0].Spec}
+	e.create(squatter)
+	e.refuseWipeRequest(taken, WipeRequestNameTaken)
+
+	// A manager that hands out boot addresses from claims runs no free wipe.
+	e.allocator.BootAddresses = &bootaddress.Claimer{Class: "provisioning"}
+	e.refuseWipeRequest(next(func(*ops.DeviceWipeRequest) {}), WipeRequestBootAddressClaims)
+	e.allocator.BootAddresses = nil
+
+	// A customer holds the server.
+	state := e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "allocation-synthetic"}}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	e.refuseWipeRequest(next(func(*ops.DeviceWipeRequest) {}), WipeRequestNotFree)
+
+	// Custody has no holder, but an allocation that has not ended names the
+	// server: by name and UID, and by name alone for another incarnation.
+	state = e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	allocations := &fleetv1.MachineAllocationList{}
+	if err := e.admin.List(e.ctx, allocations, client.InNamespace(namespace)); err != nil || len(allocations.Items) != 1 {
+		t.Fatalf("allocations = %d, %v", len(allocations.Items), err)
+	}
+	for index, label := range []string{string(device.UID), uid(990)} {
+		named := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("allocation-occupant-%d", index), Namespace: namespace, Labels: map[string]string{fleetv1.LabelDeviceUID: label}},
+			Spec: allocations.Items[0].Spec}
+		e.create(named)
+		named.Status.Phase = fleetv1.AllocationActive
+		if err := e.admin.Status().Update(e.ctx, named); err != nil {
+			t.Fatal(err)
+		}
+		e.refuseWipeRequest(next(func(*ops.DeviceWipeRequest) {}), WipeRequestNotFree)
+		named.Status.Phase = fleetv1.AllocationReleased
+		if err := e.admin.Status().Update(e.ctx, named); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A request not accepted within the staff expiry is cancelled.
+	late := next(func(*ops.DeviceWipeRequest) {})
+	e.create(late)
+	clock := e.allocator.Now
+	e.allocator.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(late)); err != nil {
+		t.Fatal(err)
+	}
+	e.allocator.Now = clock
+	if got := e.readWipeRequest(late.Name); got.Status.Phase != ops.WipeRequestCancelled || got.Status.Reason != custody.ReasonExpired {
+		t.Fatalf("late = %+v", got.Status)
+	}
+}
+
+// TestAWipeRequestRefusesARetiringDevice refuses a Device that is not Active.
+func TestAWipeRequestRefusesARetiringDevice(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	device.Spec.Lifecycle = inventory.DeviceDecommissioning
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	e.refuseWipeRequest(newWipeRequest("wipe-retiring", e.device(device.Name)), WipeRequestDeviceNotActive)
+}
+
+// TestAWipeRequestWhoseServerChangedSendsNothing moves the fence after the
+// request was accepted and before it made a wipe: another operation ran, so
+// the request fails and makes no wipe.
+func TestAWipeRequestWhoseServerChangedSendsNothing(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-fence-moved", device)
+	e.create(request)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readWipeRequest(request.Name); got.Status.Phase != ops.WipeRequestWiping {
+		t.Fatalf("request = %+v", got.Status)
+	}
+	e.unwipe(device.Name)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	got := e.readWipeRequest(request.Name)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != WipeRequestServerChanged || len(got.Status.Wipes) != 0 {
+		t.Fatalf("request = %+v, want Failed %s", got.Status, WipeRequestServerChanged)
+	}
+}
+
+// TestAClaimBeatsAWipeRequest gives the server to a holder after the request
+// made its wipe and before the coordinator admitted it. The coordinator
+// refuses the wipe, nothing is sent, and the holder keeps the server.
+func TestAClaimBeatsAWipeRequest(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-raced", device)
+	e.create(request)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := e.readWipeRequest(request.Name)
+	if len(made.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v", made.Status)
+	}
+	state := e.custody(device.Name)
+	state.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "allocation-synthetic"}}
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	var got *ops.DeviceWipeRequest
+	e.until("the request ends", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
+			t.Logf("wipe request: %v", err)
+		}
+		got = e.readWipeRequest(request.Name)
+		return got.Status.Phase.Ended()
+	})
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonHolderMismatch {
+		t.Fatalf("request = %+v, want Failed %s", got.Status, custody.ReasonHolderMismatch)
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Status.Admission != nil || wipe.Status.AdmittedAt != nil {
+		t.Fatalf("the wipe was admitted under a holder: %+v", wipe.Status)
+	}
+	if after := e.custody(device.Name); after.Spec.Holder.Type != ops.HolderAllocation || after.Spec.ActiveOperation != nil {
+		t.Fatalf("custody = %+v", after.Spec)
+	}
+}
+
+// TestAWipeRequestRetriesAFailedWipe fails the first wipe at the site, which
+// may have changed the server: it never counts as clean, and the next step
+// wipes again once the site can.
+func TestAWipeRequestRetriesAFailedWipe(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.addDrive(device.Name, "disk-1")
+	request := newWipeRequest("wipe-retried", device)
+	e.create(request)
+	e.until("the first wipe fails", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
+			t.Logf("wipe request: %v", err)
+		}
+		got := e.readWipeRequest(request.Name)
+		if got.Status.Phase.Ended() {
+			t.Fatalf("request ended %+v", got.Status)
+		}
+		return len(got.Status.Wipes) == 2
+	})
+	failed := e.readWipeRequest(request.Name).Status.Wipes[0]
+	if failed.Phase != ops.PhaseFailed {
+		t.Fatalf("first wipe = %+v", failed)
+	}
+	if condition := e.available(device.Name); condition == nil || condition.Status == metav1.ConditionTrue {
+		t.Fatalf("a failed wipe made the capacity Available: %+v", condition)
+	}
+	e.enrollDrive(device.Name, "disk-1")
+	done := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestSucceeded)
+	e.requireRequestWipes(done)
+	if len(done.Status.Wipes) < 2 || done.Status.Wipes[len(done.Status.Wipes)-1].Fence <= failed.Fence {
+		t.Fatalf("wipes = %+v", done.Status.Wipes)
+	}
+}
+
+// failingCreates fails every DeviceWipe create, as a manager that stopped
+// between recording a wipe and creating it.
+type failingCreates struct{ client.Client }
+
+func (f failingCreates) Create(ctx context.Context, object client.Object, options ...client.CreateOption) error {
+	if _, ok := object.(*ops.DeviceWipe); ok {
+		return errors.New("synthetic: the manager stopped")
+	}
+	return f.Client.Create(ctx, object, options...)
+}
+
+// TestAWipeRequestResumesAfterTheManagerRestarts records the wipe and loses
+// its create. A new manager reads the record and makes the same wipe, which
+// frees the server.
+func TestAWipeRequestResumesAfterTheManagerRestarts(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-restarted", device)
+	e.create(request)
+	stopped := *e.allocator
+	stopped.Releaser = failingCreates{e.admin}
+	if _, err := stopped.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stopped.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err == nil {
+		t.Fatal("the create did not fail")
+	}
+	recorded := e.readWipeRequest(request.Name)
+	if len(recorded.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v", recorded.Status)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: recorded.Status.Wipes[0].Name}, &ops.DeviceWipe{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the wipe exists: %v", err)
+	}
+	restarted := *e.allocator
+	done := e.wipeFreeUntil(&restarted, request.Name, ops.WipeRequestSucceeded)
+	if len(done.Status.Wipes) != 1 || done.Status.Wipes[0].Name != recorded.Status.Wipes[0].Name {
+		t.Fatalf("wipes = %+v", done.Status.Wipes)
+	}
+	e.requireRequestWipes(done)
+}
+
+// TestAWipeRequestWipeIsAdmittedOnlyForItsRequest creates wipes that name a
+// request the coordinator cannot match: one the request does not list, one
+// for another request, one misnamed, and one whose fence moved. Each fails at
+// admission and sends nothing, and the server stays free.
+func TestAWipeRequestWipeIsAdmittedOnlyForItsRequest(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-admission", device)
+	e.create(request)
+	accepted := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestWiping)
+	pin := accepted.Status.Acceptance.Pin
+	forged := func(name, by string, step int32, requestUID string) *ops.DeviceWipe {
+		drives, err := cleaning.Plan(pin.CleaningPolicy.Spec, pin.Drives, cleaning.StorageOf(e.device(device.Name)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID), ops.LabelWipeRequestUID: requestUID}}, Spec: ops.DeviceWipeSpec{
+			OperationEnvelope: ops.OperationEnvelope{Creator: e.allocator.ReleaseCreator, DeviceRef: ops.DeviceReference{Name: device.Name}, Authority: ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic forged wipe"}}},
+			Step:              step, Policy: pin.CleaningPolicy.CleaningPolicyReference, Assurance: pin.CleaningPolicy.Spec.Assurance, Drives: drives, BootInterface: pin.BootInterface,
+			WipeRequest: &ops.LocalReference{Name: by},
+		}}
+	}
+	refused := func(object *ops.DeviceWipe, reason string) {
+		t.Helper()
+		e.create(object)
+		e.until("wipe "+object.Name+" ends", func() bool {
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(object), object); err != nil {
+				t.Fatal(err)
+			}
+			return object.Status.Phase.Ended()
+		})
+		if object.Status.Phase != ops.PhaseFailed || object.Status.Reason != reason || object.Status.Admission != nil {
+			t.Fatalf("wipe %s = %+v, want Failed %s", object.Name, object.Status, reason)
+		}
+		if !Free(e.custody(device.Name), e.device(device.Name)) {
+			t.Fatalf("a refused wipe took the server: %+v", e.custody(device.Name).Spec)
+		}
+	}
+	// The request has listed no wipe yet: its own first name is refused.
+	refused(forged(custody.WipeName(request.Name, 1), request.Name, 1, string(accepted.UID)), custody.ReasonWipeRequestMismatch)
+	refused(forged(custody.WipeName("wipe-other", 1), "wipe-other", 1, string(accepted.UID)), custody.ReasonWipeRequestMismatch)
+	refused(forged("wipe-misnamed-1", request.Name, 1, string(accepted.UID)), custody.ReasonNameMismatch)
+	// A wipe with no request names none.
+	orphan := forged(custody.WipeName(request.Name, 3), request.Name, 3, string(accepted.UID))
+	orphan.Spec.WipeRequest = nil
+	if err := e.admin.Create(e.ctx, orphan); err == nil {
+		t.Fatal("the API accepted a service-request wipe that names no request")
+	}
+
+	// The request made its first wipe step, and the fence moved before the
+	// coordinator admitted it: the wipe is refused, and so the request ends.
+	// The first request has not ended, so it is deleted first.
+	if err := e.admin.Delete(e.ctx, accepted); err != nil {
+		t.Fatal(err)
+	}
+	stale := newWipeRequest("wipe-admission-stale", device)
+	e.create(stale)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(stale)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := e.readWipeRequest(stale.Name); len(got.Status.Wipes) != 1 {
+		t.Fatalf("stale = %+v", got.Status)
+	}
+	e.unwipe(device.Name)
+	var got *ops.DeviceWipeRequest
+	e.until("the stale request ends", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(stale)); err != nil && !apierrors.IsConflict(err) {
+			t.Logf("wipe request: %v", err)
+		}
+		got = e.readWipeRequest(stale.Name)
+		return got.Status.Phase.Ended()
+	})
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonWipeRequestMismatch {
+		t.Fatalf("stale = %+v, want Failed %s", got.Status, custody.ReasonWipeRequestMismatch)
+	}
+}
+
+// TestAnUnadmittedRequestWipeExpires leaves a request's wipe unadmitted past
+// the staff expiry, as staff operations are: the coordinator cancels it, and
+// the request ends with nothing sent.
+func TestAnUnadmittedRequestWipeExpires(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-expiring", device)
+	e.create(request)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := e.readWipeRequest(request.Name)
+	if len(made.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v", made.Status)
+	}
+	e.loop.Coordinator.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	wipe := &ops.DeviceWipe{}
+	e.until("the wipe ends", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+			t.Fatal(err)
+		}
+		return wipe.Status.Phase.Ended()
+	})
+	e.loop.Coordinator.Now = nil
+	if wipe.Status.Phase != ops.PhaseCancelled || wipe.Status.Reason != custody.ReasonExpired || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, want Cancelled %s", wipe.Status, custody.ReasonExpired)
+	}
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonExpired {
+		t.Fatalf("request = %+v", got.Status)
+	}
+}
+
+// TestAWipeRequestWipesNoAdoptedServer refuses a request for a server whose
+// capacity adopts it, and refuses at admission the wipe of a request that was
+// accepted before the capacity adopted it. Nothing is sent.
+func TestAWipeRequestWipesNoAdoptedServer(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-before-adoption", device)
+	e.create(request)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := e.readWipeRequest(request.Name)
+	if len(made.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v", made.Status)
+	}
+	e.adopt(device.Name, fleetv1.TypedReference{APIGroup: "resourcemanager.miloapis.com", Kind: "Project", Name: "consumer-adopted"})
+	wipe := &ops.DeviceWipe{}
+	e.until("the wipe ends", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+			t.Fatal(err)
+		}
+		return wipe.Status.Phase.Ended()
+	})
+	if wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Reason != custody.ReasonAdoptedDevice || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, want refused with %s", wipe.Status, custody.ReasonAdoptedDevice)
+	}
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonAdoptedDevice {
+		t.Fatalf("request = %+v", got.Status)
+	}
+	e.refuseWipeRequest(newWipeRequest("wipe-adopted", device), custody.ReasonAdoptedDevice)
+}
+
+// TestAWipeRequestStopsWhenAnOperationRanBetweenSteps fails the first wipe,
+// then lets other operations move the fence before the request makes its next
+// step: the request ends with nothing more sent.
+func TestAWipeRequestStopsWhenAnOperationRanBetweenSteps(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.addDrive(device.Name, "disk-1")
+	request := newWipeRequest("wipe-between-steps", device)
+	e.create(request)
+	for range 2 {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := e.readWipeRequest(request.Name).Status.Wipes[0]
+	wipe := &ops.DeviceWipe{}
+	e.until("the first wipe fails", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: first.Name}, wipe); err != nil {
+			t.Fatal(err)
+		}
+		return wipe.Status.Phase.Ended()
+	})
+	if wipe.Status.Phase != ops.PhaseFailed || wipe.Status.Admission == nil {
+		t.Fatalf("first wipe = %+v", wipe.Status)
+	}
+	e.unwipe(device.Name)
+	e.unwipe(device.Name)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	got := e.readWipeRequest(request.Name)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != WipeRequestServerChanged || len(got.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v, want Failed %s after one wipe", got.Status, WipeRequestServerChanged)
+	}
+}
+
+// TestAWipeRequestWhoseEvidenceProvesNothingStops runs a wipe whose site
+// reports no drive by serial: it succeeds and proves nothing, and since every
+// wipe would end the same way the request stops after one.
+func TestAWipeRequestWhoseEvidenceProvesNothingStops(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.runner.Kinds["DeviceWipe"] = simwork.Wipe{}
+	request := newWipeRequest("wipe-no-serials", device)
+	e.create(request)
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonWipeUnproven || len(got.Status.Wipes) != 1 || got.Status.Wipes[0].Phase != ops.PhaseSucceeded {
+		t.Fatalf("request = %+v", got.Status)
+	}
+	e.requireUnavailable(device.Name, "WipeRequired")
+}
+
+// TestTwoWipeRequestsOfOneServer accepts the first and refuses the second.
+func TestTwoWipeRequestsOfOneServer(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	first := newWipeRequest("wipe-first", device)
+	e.create(first)
+	e.wipeFreeUntil(e.allocator, first.Name, ops.WipeRequestWiping)
+	e.refuseWipeRequest(newWipeRequest("wipe-second", device), WipeRequestInProgress)
+	long := newWipeRequest(strings.Repeat("w", 250), device)
+	e.refuseWipeRequest(long, WipeRequestNameTooLong)
+}

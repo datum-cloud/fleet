@@ -204,16 +204,17 @@ for role in roles:
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations','devicewipes','devicepoweroperations','devicecommissionings','devicediskwipes','devicebmcresets','devicemanagementsessions'],'verbs':['get','list','watch','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicecommissionings/status','devicediskwipes/status','devicebmcresets/status','devicemanagementsessions/status'],'verbs':['get','update']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']},
-                  # A recovery's wipe is admitted only against the recovery's
-                  # acceptance.
-                  {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get']},
+                  # A recovery's wipe, and a free server's wipe, is admitted
+                  # only against its request's acceptance.
+                  {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries','devicewiperequests'],'verbs':['get']},
                   {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations','machinecapacities'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
    # The release controller mirrors wipe-requester.yaml: it creates wipes,
-   # reads custody, and consumes recoveries, whose status and finalizer it
-   # alone writes. The coordinator process watches recoveries and wipes
-   # under this token.
+   # reads custody, and consumes recoveries and wipe requests, whose status
+   # it alone writes. The coordinator process watches recoveries, wipe
+   # requests and wipes under this token.
    'release':[{'apiGroups':['fleet.datumapis.com'],'resources':['devicewipes'],'verbs':['get','list','watch','create']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get','list','watch']},
-              {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get','list','watch','update']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries/status'],'verbs':['update']}]+([claims,allocations] if with_ipam else []),
+              {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries'],'verbs':['get','list','watch','update']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries/status'],'verbs':['update']},
+              {'apiGroups':['fleet.datumapis.com'],'resources':['devicewiperequests'],'verbs':['get','list','watch']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicewiperequests/status'],'verbs':['update']}]+([claims,allocations] if with_ipam else []),
    # The capacity projector is the only writer of capacity status and, as
    # in capacity-projector.yaml, of the server summaries, which read the
    # recoveries of each server.

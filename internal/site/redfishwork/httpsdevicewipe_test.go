@@ -278,6 +278,23 @@ func TestAReleaseWipeErasesEachPlannedDriveAndRecordsItBySerial(t *testing.T) {
 	}
 }
 
+// TestAFreeServersWipeErasesAsAReleaseWipeDoes runs the wipe a staff
+// DeviceWipeRequest made: it names no allocation, and erases and proves
+// each drive the same way.
+func TestAFreeServersWipeErasesAsAReleaseWipeDoes(t *testing.T) {
+	r := newReleaseTest(t)
+	spec := releaseSpec()
+	spec.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic wipe of a free server"}}
+	spec.WipeRequest = &ops.LocalReference{Name: "wipe-free-a"}
+	r.assign(spec)
+	result := r.finish(t)
+	r.requireProven(t, result)
+	var evidence ops.WipeEvidence
+	if err := json.Unmarshal(result.Evidence, &evidence); err != nil || len(evidence.Drives) != 4 || evidence.Drives[1].SerialNumber != "EXAMPLE-NVME-B" {
+		t.Fatalf("evidence %+v, %v", evidence, err)
+	}
+}
+
 // blockEraseSpec plans disk-1 for a block erase, with an overwrite to fall
 // back on, and the other drives for an overwrite.
 func blockEraseSpec() ops.DeviceWipeSpec {
@@ -822,13 +839,17 @@ func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
 		extra  func(*site.Assignment)
 		reason string
 	}{
-		"a drive without a serial":       {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = "" }, reason: custody.ReasonTargetDisks},
-		"two drives with one serial":     {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = s.Drives[0].SerialNumber }, reason: custody.ReasonTargetDisks},
-		"a drive without a size":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].CapacityBytes = 0 }, reason: custody.ReasonTargetDisks},
-		"a SATA drive":                   {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Protocol = ops.ProtocolSATA }, reason: custody.ReasonTargetDisks},
-		"no drive":                       {spec: func(s *ops.DeviceWipeSpec) { s.Drives = nil }, reason: custody.ReasonTargetDisks},
-		"a sampled verification":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Verify = &ops.VerifySpec{Mode: "Sampled"} }, reason: custody.ReasonTargetDisks},
-		"no allocation":                  {spec: func(s *ops.DeviceWipeSpec) { s.Authority.AllocationRef = nil }, reason: ReasonUnsupportedTarget},
+		"a drive without a serial":         {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = "" }, reason: custody.ReasonTargetDisks},
+		"two drives with one serial":       {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].SerialNumber = s.Drives[0].SerialNumber }, reason: custody.ReasonTargetDisks},
+		"a drive without a size":           {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].CapacityBytes = 0 }, reason: custody.ReasonTargetDisks},
+		"a SATA drive":                     {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Protocol = ops.ProtocolSATA }, reason: custody.ReasonTargetDisks},
+		"no drive":                         {spec: func(s *ops.DeviceWipeSpec) { s.Drives = nil }, reason: custody.ReasonTargetDisks},
+		"a sampled verification":           {spec: func(s *ops.DeviceWipeSpec) { s.Drives[1].Verify = &ops.VerifySpec{Mode: "Sampled"} }, reason: custody.ReasonTargetDisks},
+		"no allocation":                    {spec: func(s *ops.DeviceWipeSpec) { s.Authority.AllocationRef = nil }, reason: ReasonUnsupportedTarget},
+		"a wipe request and an allocation": {spec: func(s *ops.DeviceWipeSpec) { s.WipeRequest = &ops.LocalReference{Name: "wipe-free-a"} }, reason: ReasonUnsupportedTarget},
+		"a service request with no wipe request": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic"}}
+		}, reason: ReasonUnsupportedTarget},
 		"a manager from before evidence": {extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeDrives) }, reason: ReasonUnsupportedTarget},
 		"a block erase alone, which the manager does not take": {
 			spec:   func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase} },

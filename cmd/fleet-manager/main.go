@@ -235,6 +235,8 @@ func main() {
 				must(err)
 				must(staging.SetupRecovery(ctx, mgr.GetLocalManager(), providerCluster, releaseCluster, allocator,
 					&staging.Departures{Customers: customers(selection.Discovery), Consumers: miloProjects{reader: rootMiloClient}}))
+				// A free server's wipe request shares the recoverer's cache.
+				must(staging.SetupWipeRequests(ctx, mgr.GetLocalManager(), providerCluster, releaseCluster, allocator))
 				must(staging.SetupOrphans(mgr, projects, providerCluster, allocator))
 				template := staging.Handler{Allocator: allocator, Provider: providerCluster.GetClient(), ProviderLive: providerCluster.GetAPIReader(), ProviderProject: providerProject}
 				// A session's route and pin come from its operation; its relay

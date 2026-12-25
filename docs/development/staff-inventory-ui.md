@@ -1215,7 +1215,8 @@ allocation-only. **Install settings** sets, changes or clears both
   allocation still pending may be withdrawn and made again with the new values.
 - **A server with no verified wipe.** Fleet assigns a server with these
   settings only when a verified wipe is its latest result. An allocation-only
-  release runs no wipe, and nothing staff can run counts as one. A server that
+  release runs no wipe; staff can then [wipe](#server-page-wipe) the free
+  server. A server that
   nobody has held is accepted without one only where the manager runs with
   [`--physical-unverified-handoff`](../../config/README.md#unverified-handoff),
   which only lab roots may set and the UI cannot read. So setting them on any
@@ -1228,7 +1229,7 @@ allocation-only. **Install settings** sets, changes or clears both
   holder](device-custody.md#a-used-server-is-remembered), so the next holder
   may read what the last one left. The dialog says so and asks for a confirm
   when custody shows that someone held the server, or cannot be read. It never
-  refuses, because staff have no wipe to run first. It warns after a verified
+  refuses; staff who want the server clean [wipe](#server-page-wipe) it first. It warns after a verified
   wipe too, because the page cannot tell who had the server after it, and
   during a release, whose wipe may have failed. It stays silent for a server
   nobody held, for an adopted one, which Fleet never offers as bare hardware,
@@ -1258,8 +1259,9 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state, as the site page's
   header. The actions are **Power ▾** (the existing power control as a menu
-  of the actions the BMC offers) and **Qualify**
-  ([below](#server-page-qualify)). The sale button, Edit record, refresh and
+  of the actions the BMC offers), **Qualify**
+  ([below](#server-page-qualify)) and **Wipe**
+  ([below](#server-page-wipe)). The sale button, Edit record, refresh and
   More are left off this page; there is no BMC reset in the UI.
 - **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
   datum-ui Card, with the same header and no hint sentence in it. One card per
@@ -1318,7 +1320,7 @@ and `server-page-history`.
 - **Operations (slice P4).** A Server page's Recent operations card reads
   each operation through `operationView` (`lib/operations.ts`), the same
   reading as the Servers list's Operation column and the Operations page. The
-  card reads the four operation kinds once (the same query as the Operations
+  card reads the five operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
 
@@ -1384,6 +1386,35 @@ words.
   hardware, never its label keys. It counts a disk as Fleet's inspection does,
   only when it is present and has a capacity, as some BMCs also list empty USB
   entries. From here staff can create a plan.
+
+### Server page: Wipe
+
+**Implemented in the UI.** **Wipe** asks Fleet for a verified wipe of a free
+server: one no customer holds, nothing runs on and no allocation names. It
+creates a DeviceWipeRequest, and Fleet's release controller decides it from
+live records. When it accepts, it runs up to three ordinary wipes, and the one
+that succeeds makes the server available again.
+
+- **Who sees it.** Only staff with the wipe request operator role; the page
+  checks whether the caller may create wipe requests.
+- **When it is off.** The button stays visible but disabled, with the reason as
+  its tooltip. The first reason wins: the server is not Active, no system UUID
+  is recorded, custody cannot be read or does not exist, a customer holds it,
+  it is retired, an operation runs on it, staff hold it, or an earlier wipe
+  request is still in progress.
+- **Left to Fleet.** Whether an allocation names the server, whether it is
+  adopted, whether a current wipe already proves it clean, and whether the
+  drives can be wiped. A request Fleet refuses ends Refused with Fleet's
+  reason.
+- **The request.** A reason is required, at most 512 characters. Wiping erases
+  every drive, so the dialog asks again, naming the server. The request names
+  the caller as its creator, the server by name and by its Device UID label,
+  and the system UUID on record. Its name is generated, so the page sends it
+  once; when the answer is lost it stays off until the page is opened again.
+- **The outcome.** The latest request shows beside the button while it runs
+  and for an hour after: Pending, Wiping, Wiped, Refused, Failed or Expired,
+  with Fleet's reason and each wipe's result as the tooltip. Wipe requests and
+  their wipes are listed on the Operations page and in the server's history.
 
 ### Server page: Create plan
 
