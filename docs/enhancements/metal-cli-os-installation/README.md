@@ -337,7 +337,7 @@ after the first reinstall succeeded, whatever image it names. With `--name`, a
 different image is a conflict. With `--replaces`, if the Machine's current
 installation is another, the CLI refuses with exit 1 and names the current
 one. It never substitutes a newer one on its own. After a failed reinstall, a
-rerun with another image is a new request and reinstalls.
+rerun with `--replaces` and another image is a new request and reinstalls.
 
 `reinstall` looks up the request's name first, like `install`. Only when there
 is none does it check, and refuse with exit 1 when a check fails:
