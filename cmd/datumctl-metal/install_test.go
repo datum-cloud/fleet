@@ -795,6 +795,24 @@ func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 			t.Fatalf("describe = %d:\n%s", code, stdout)
 		}
 	})
+	t.Run("failed on an earlier Machine of the same name", func(t *testing.T) {
+		old := earlier.DeepCopyObject().(*fleetv1.Installation)
+		old.Status.MachineUID = "00000000-0000-0000-0000-0000000000aa"
+		newAPIWorld(t, machine("worker-01", later.Name), old, later.DeepCopyObject().(*fleetv1.Installation))
+		code, stdout, _ := execute("installations", "describe", name)
+		if code != 0 || !strings.Contains(stdout, "Reinstall before using the Machine.") || strings.Contains(stdout, "installed over it since") {
+			t.Fatalf("describe = %d:\n%s", code, stdout)
+		}
+	})
+	t.Run("disk not written", func(t *testing.T) {
+		unchanged := earlier.DeepCopyObject().(*fleetv1.Installation)
+		unchanged.Status.Disk = fleetv1.DiskUnchanged
+		newAPIWorld(t, machine("worker-01", later.Name), unchanged, later.DeepCopyObject().(*fleetv1.Installation))
+		code, stdout, _ := execute("installations", "describe", name)
+		if code != 0 || !strings.Contains(stdout, "The disk was not written.") || strings.Contains(stdout, "installed over it since") {
+			t.Fatalf("describe = %d:\n%s", code, stdout)
+		}
+	})
 }
 
 func TestImages(t *testing.T) {
