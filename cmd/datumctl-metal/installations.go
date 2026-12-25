@@ -390,9 +390,12 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 		reason, message = ready.Reason, ready.Message
 	}
 	fmt.Fprintf(w, "Installation %s failed (%s). %s\n", installation.Name, reason, message)
-	if mayHaveWritten(installation) {
+	switch later := installedSince(h, installation); {
+	case mayHaveWritten(installation) && later != "":
+		fmt.Fprintf(w, "The disk may have been written, but %s has installed over it since.\n", later)
+	case mayHaveWritten(installation):
 		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine.")
-	} else {
+	default:
 		fmt.Fprintln(w, "The disk was not written.")
 	}
 	if slices.Contains(noRetry, reason) {
@@ -431,6 +434,24 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 		command = suggestion(h, machine, replaces, image, keys, scope)
 	}
 	fmt.Fprintln(w, "  "+command)
+}
+
+// installedSince names the Machine's current installation when it finished
+// after installation and no installation that may have written the disk
+// finished after it, so what installation left on the disk is gone. It is ""
+// otherwise.
+func installedSince(h *history, installation *fleetv1.Installation) string {
+	machine := h.machines[installation.Spec.MachineRef.Name]
+	if machine == nil || !belongs(installation, machine) {
+		return ""
+	}
+	name, stale := h.current(machine)
+	current := h.named(name)
+	if name == "" || name == installation.Name || stale || current == nil || current.Status.CompletedAt == nil || installation.Status.CompletedAt == nil ||
+		!current.Status.CompletedAt.After(installation.Status.CompletedAt.Time) {
+		return ""
+	}
+	return name
 }
 
 // suggestion is the command to request an install of image on the Machine

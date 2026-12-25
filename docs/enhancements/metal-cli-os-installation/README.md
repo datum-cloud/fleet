@@ -446,6 +446,7 @@ adds the disk outcome and, when trying again can help, the exact command:
 | Unchanged | The disk was not written. | The same install or reinstall with a new `--name`, unless the reason means a retry cannot help. |
 | May have changed | The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine. | `reinstall` replacing the current installation, or `install` with a new `--name` when there is none. |
 | Not reported | Treated as may have changed. | As above. |
+| May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. | `reinstall` replacing the current installation. |
 
 A retry cannot help when the image is withdrawn or does not fit the server, a
 key was refused, the Machine no longer has this server or is another Machine

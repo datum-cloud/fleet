@@ -769,6 +769,34 @@ func TestFailureGuidance(t *testing.T) {
 	}
 }
 
+// A failed install that a later install replaced no longer leaves the
+// Machine's OS unknown, on describe or on a rerun of the same install. One
+// that finished after the current install still does.
+func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
+	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	earlier := failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic sentence.")
+	later := installation(name+"-2", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+	t.Run("replaced since", func(t *testing.T) {
+		newAPIWorld(t, machine("worker-01", later.Name), earlier.DeepCopyObject().(*fleetv1.Installation), later.DeepCopyObject().(*fleetv1.Installation), image("debian-12", imageAvailable, true))
+		code, stdout, _ := execute("installations", "describe", name)
+		if code != 0 || !strings.Contains(stdout, "but "+later.Name+" has installed over it since.") || strings.Contains(stdout, "Reinstall before") || !strings.Contains(stdout, "now runs "+later.Name) {
+			t.Fatalf("describe = %d:\n%s", code, stdout)
+		}
+		code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+		if code != exitError || !strings.Contains(stderr, "has installed over it since.") || strings.Contains(stderr, "Reinstall before") || !strings.Contains(stderr, "--replaces "+later.Name) {
+			t.Fatalf("rerun = %d:\n%s", code, stderr)
+		}
+	})
+	t.Run("failed after the current install", func(t *testing.T) {
+		after := failed(installation(name+"-3", "worker-01", later.Name, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic sentence.")
+		newAPIWorld(t, machine("worker-01", later.Name), earlier.DeepCopyObject().(*fleetv1.Installation), later.DeepCopyObject().(*fleetv1.Installation), after)
+		code, stdout, _ := execute("installations", "describe", after.Name)
+		if code != 0 || !strings.Contains(stdout, "Reinstall before using the Machine.") || strings.Contains(stdout, "installed over it since") {
+			t.Fatalf("describe = %d:\n%s", code, stdout)
+		}
+	})
+}
+
 func TestImages(t *testing.T) {
 	provider := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "definition"}, Spec: fleetv1.MachineImageSpec{Definition: &fleetv1.ImageDefinition{Family: "debian"}}}
 	newAPIWorld(t, image("debian-12", imageAvailable, true), image("debian-11", imageWithdrawn, true), image("talos-1-9", imageAvailable, false), image("pending", "", true), provider)
