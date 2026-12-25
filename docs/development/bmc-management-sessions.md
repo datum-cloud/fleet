@@ -141,6 +141,12 @@ datumctl's plugin SDK. The binary is `datumctl-metal`.
 | `datumctl metal bmc MACHINE` | `--profile`, default `Observe` | Serves the session's Redfish service on a loopback address for any Redfish tool, until Ctrl-C. |
 | `datumctl metal access [request]` | None | Shows or requests Bare Metal for the project. |
 
+The plugin also installs OS images, without a session. Its `images`,
+`install`, `reinstall` and `installations` commands are described in
+[installing an OS with the Bare Metal CLI](../enhancements/metal-cli-os-installation/README.md),
+and [OS installs from the plugin](#os-installs-from-the-plugin) below says what
+is implemented.
+
 ### Install and run
 
 ```sh
@@ -230,13 +236,51 @@ whatever kubeconfig the environment holds; `--context` alone is refused.
 | Code | Meaning |
 | --- | --- |
 | `0` | Done; every command proven. |
-| `1` | An error, or a command refused. |
+| `1` | An error, or a command refused. For install commands, also a check that refused before writing, or a failed Installation. |
 | `2` | Invalid input. Nothing was sent. |
-| `3` | A command was sent, or may have been, and not proven. Read the server before sending another. |
-| `9` to `13` | The access check, as the service catalog documents them. |
+| `3` | A command was sent, or may have been, and not proven. Read the server before sending another. For install commands: the create's answer was lost, a wait ran out of time or lost its Installation, or the request was created other than as confirmed. |
+| `9` | A declined or mistyped install confirmation, or a declined prompt of the access check. Nothing was sent. |
+| `10` to `13` | The access check, as the service catalog documents them. |
+| `130` | Install commands only: interrupted before the create was sent, or while waiting. Anything already created continues. |
 
 The plugin waits up to seven minutes for `Ready`, then gives up. A session
 that ends first reports its result.
+
+### OS installs from the plugin
+
+`images list|get`, `install`, `reinstall` and `installations list|get|describe|wait`
+are implemented in `cmd/datumctl-metal` and tested against a fake project API
+(`go test ./cmd/datumctl-metal`). One test runs `install` and `reinstall`
+against an envtest API server with the packaged CRDs, and checks the stored
+requests with the manager's SSH key check; it needs `KUBEBUILDER_ASSETS`, as
+`task test:envtest` sets. They read and write Machines, Installations
+and MachineImages directly; they open no session. They check Bare Metal access
+like the session commands and take `--namespace`, `--kubeconfig` and
+`--context`.
+
+The tests cover the checks that refuse before writing, a rerun that finds the
+first request, a lost create answer, a predecessor conflict, refusal without a
+terminal and `--yes`, withdrawn and unpublished images, every `wait` exit
+code, the split of `-o json` output from the plan on stderr, the disk-outcome
+guidance, and SSH keys refused, dropped or accepted by the API. No live
+project has run them yet.
+
+Exit 130 before the create is sent is the process ending on Ctrl-C, which
+the tests do not exercise. On Unix, where datumctl replaces itself with the
+plugin, the shell sees 130. A `wait` follows the one Installation it started
+with, so one deleted and created again under the same name exits 3.
+
+With `--ssh-key`, the plugin sets `spec.bootstrapConfigRef.name` to
+`ssh-authorized-keys` with the keys, as the CRD requires, and counts both as
+part of the request when a rerun looks for it. Against an API without the SSH
+key field, `--ssh-key` exits 1 at its dry run. No live project has run the
+plugin's install yet.
+
+`-o json` and `-o yaml` print objects without `metadata.managedFields`. A
+`--ssh-key` file may hold at most 64 KiB. A file with a PEM private key
+block, such as `-----BEGIN OPENSSH PRIVATE KEY-----`, is refused by name, and
+any other entry that says `PRIVATE KEY`, even in its comment, is refused by
+the service's own key check, as the CRD refuses it.
 
 ### Releases
 

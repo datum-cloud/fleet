@@ -31,7 +31,7 @@ type credentials struct {
 func (c credentials) restConfig() (*rest.Config, error) {
 	if c.Kubeconfig == "" && c.Context == "" {
 		if c.Plugin.APIHost == "" {
-			return nil, errors.New("no MachineManagementSession API: run this as datumctl metal, or pass --kubeconfig")
+			return nil, errors.New("no project API: run this as datumctl metal, or pass --kubeconfig")
 		}
 		return projectConfig(c.Plugin, c.Project)
 	}
@@ -42,11 +42,11 @@ func (c credentials) restConfig() (*rest.Config, error) {
 	}
 	file, err := clientcmd.LoadFromFile(c.Kubeconfig)
 	if err != nil {
-		return nil, fmt.Errorf("no MachineManagementSession API: read --kubeconfig: %w", err)
+		return nil, fmt.Errorf("no project API: read --kubeconfig: %w", err)
 	}
 	config, err := clientcmd.NewNonInteractiveClientConfig(*file, c.Context, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("no MachineManagementSession API in --kubeconfig: %w", err)
+		return nil, fmt.Errorf("no project API in --kubeconfig: %w", err)
 	}
 	config.UserAgent = userAgent()
 	return config, nil
