@@ -27,7 +27,8 @@ import { isExistingSystem, serverGone, type Machine, type MachineDetail } from '
 
 export interface Login {
   user: string;
-  address: string;
+  /** Absent when Fleet couldn't confirm it. */
+  address?: string;
 }
 
 /** An Installation without its messages, which are never shown. */
@@ -71,11 +72,12 @@ function isAddress(value: string): boolean {
 
 // Project members can write Installation status (fleet#465), and the page
 // offers these as a command to run, so only a plain user name and an IP
-// address literal count as a login.
+// address literal count as a login. A bad address drops the user too.
 function toLogin(login: { user?: unknown; address?: unknown } | undefined): Login | undefined {
   const { user, address } = login ?? {};
-  if (typeof user !== 'string' || typeof address !== 'string') return undefined;
-  return LINUX_USER.test(user) && isAddress(address) ? { user, address } : undefined;
+  if (typeof user !== 'string' || !LINUX_USER.test(user)) return undefined;
+  if (address === undefined || address === '') return { user };
+  return typeof address === 'string' && isAddress(address) ? { user, address } : undefined;
 }
 
 export function toInstall(raw: Installation): Install {

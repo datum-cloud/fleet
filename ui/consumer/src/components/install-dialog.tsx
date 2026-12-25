@@ -1,6 +1,6 @@
 import { canInstall, type OsImage } from '../installs';
-import { ApiError, useCreateInstall, useImages, useReadMachine } from '../lib/api';
-import { parseSshKeys, reusableKeys } from '../lib/ssh-keys';
+import { useCreateInstall, useImages, useReadMachine, type ApiError } from '../lib/api';
+import { holdsPrivateKey, parseSshKeys, publicKeys, reusableKeys } from '../lib/ssh-keys';
 import type { ExpectedPredecessor } from '../../../shared/installation-api';
 import { INSTALL_WORDS } from '../../../shared/wording';
 import { Alert, AlertDescription } from '@datum-cloud/datum-ui/alert';
@@ -12,7 +12,7 @@ import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { TriangleAlertIcon } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router';
 import { z } from 'zod';
 
@@ -41,13 +41,37 @@ const formSchema = (machineName: string) =>
     confirm: z.string({ error: WORDS.confirmMismatch }).refine((name) => name === machineName, WORDS.confirmMismatch),
   });
 
-// The API's text names resources, fields and paths, so none of it is shown.
-function errorText(error: unknown): string {
-  const status = error instanceof ApiError ? error.status : undefined;
-  if (status === 403) return ERRORS.forbidden;
-  if (status === 400 && /unknown field/i.test((error as ApiError).message)) return ERRORS.keysUnsupported;
-  // Without an answer from the API the request may have been carried out.
-  return status !== undefined && status < 500 ? ERRORS.refused : ERRORS.unconfirmed;
+// A private key leaves the field before anything reads it. React's change event
+// reaches the capture handler first, then Form.Textarea, and only then Conform,
+// which reads the field from a listener on the document.
+function KeysField() {
+  const [removed, setRemoved] = useState(false);
+  // Only "add a key" is hidden: public keys that stay can still be wrong together.
+  const [empty, setEmpty] = useState(false);
+  const check = ({ currentTarget: field }: FormEvent<HTMLTextAreaElement>) => {
+    if (holdsPrivateKey(field.value)) {
+      field.value = publicKeys(field.value.split(/\r\n|\r|\n/)).join('\n');
+      setRemoved(true);
+    } else if (field.value.trim()) setRemoved(false);
+    setEmpty(!field.value.trim());
+  };
+  return (
+    <div className="space-y-2">
+      <Form.Field name="keys" label={WORDS.keys} description={WORDS.keysHint} required showErrors={!(removed && empty)}>
+        <Form.Textarea
+          rows={3}
+          placeholder={WORDS.keysPlaceholder}
+          className="font-mono text-xs break-all"
+          onChangeCapture={check}
+        />
+      </Form.Field>
+      {removed && (
+        <Alert variant="destructive" data-testid="fleet-plugin-private-key">
+          <AlertDescription className="text-inherit">{INSTALL_WORDS.keys.private}</AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
 }
 
 function SubmitButton({ machineName, ready }: { machineName: string; ready: boolean }) {
@@ -126,7 +150,8 @@ function InstallForm({
       toast.success(WORDS.requested(image.label, machineName));
       onClose();
     } catch (failure) {
-      setError(errorText(failure));
+      // createInstall's errors hold only our words.
+      setError((failure as ApiError).message);
     }
   };
 
@@ -160,9 +185,7 @@ function InstallForm({
               <Text as="p" textColor="muted">{WORDS.noImages}</Text>
             )}
           </Form.Field>
-          <Form.Field name="keys" label={WORDS.keys} description={WORDS.keysHint} required>
-            <Form.Textarea rows={3} placeholder={WORDS.keysPlaceholder} className="font-mono text-xs break-all" />
-          </Form.Field>
+          <KeysField />
           <div className="flex flex-col gap-2">
             <span className="text-foreground/80 text-xs font-semibold">{WORDS.disk}</span>
             <span className="text-sm">{WORDS.diskValue}</span>
