@@ -162,7 +162,7 @@ Flags of `install` and `reinstall`:
 | `--ssh-key FILE` | An OpenSSH public key file, repeatable. See [logging in](#logging-in). |
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
-| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Required with `--yes`. |
+| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -294,7 +294,8 @@ To reinstall it again, run:
   datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
 ```
 
-Scripts always pass `--replaces`, so this applies only at a terminal.
+This holds with `--yes` as well. A rerun with another image is a new request
+and reinstalls again.
 
 A failed request is never retried under the same name. The failure guidance
 prints the command to try again with the next unused name, such as
@@ -326,10 +327,16 @@ sends as the predecessor. If the Machine moves on between the prompt and the
 service running the request, the request fails as a conflict; it never
 replaces a newer OS.
 
-A script passes `--replaces` with the name it believes is current, and must
-with `--yes`. If the Machine's current installation is another, the CLI
-refuses with exit 1 and names the current one. It never substitutes a newer
-one on its own.
+With `--yes`, `reinstall` skips the prompt and does the same: it prints the
+plan and replaces the installation the Machine runs when the command starts.
+That is enough for a person at a command line.
+
+A script that may rerun also passes `--replaces` with the name it believes is
+current, or a fixed `--name`. Either one makes a rerun after the first
+reinstall finished find that request instead of reinstalling again, whatever
+image it names. With `--replaces`, if the Machine's current installation is
+another, the CLI refuses with exit 1 and names the current one. It never
+substitutes a newer one on its own.
 
 `reinstall` looks up the request's name first, like `install`. Only when there
 is none does it check, and refuse with exit 1 when a check fails:
@@ -501,7 +508,7 @@ The CLI never turns a failed or unknown result into success.
 | --- | --- |
 | 0 | The request was created or already existed; or the Installation is ready (`wait`, `--wait`, or a rerun that found it ready). |
 | 1 | A check refused the request before writing, the API refused it, the Installation failed, or it does not exist. |
-| 2 | Invalid input, `--yes` missing without terminals, `--replaces` missing with `--yes`, or no SSH key decision. Nothing was sent. |
+| 2 | Invalid input, `--yes` missing without terminals, or no SSH key decision. Nothing was sent. |
 | 3 | The create's answer was lost, a wait ran out of time or lost its Installation, or the request was created other than as confirmed. The request may exist or may still finish. |
 | 9 | The confirmation was declined or mistyped. Nothing was sent. |
 | 10 to 13 | The project's Bare Metal access is not active, as for every other command. |

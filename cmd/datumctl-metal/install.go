@@ -66,10 +66,12 @@ func newReinstallCommand() *cobra.Command {
 		Use:   "reinstall MACHINE",
 		Short: "Request an install that replaces the Machine's current OS",
 		Long: "Request an install that replaces the Machine's current installation and\n" +
-			"erases its install disk. At a terminal it shows the current installation\n" +
-			"and asks for the Machine's name; a script passes --yes and --replaces with\n" +
-			"the installation it means to replace. It never replaces another one.",
-		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-7c2e91d4 --yes",
+			"erases its install disk. It replaces the installation the Machine runs\n" +
+			"when it starts, shows it, and asks for the Machine's name unless --yes is\n" +
+			"given. A script also passes --replaces with the installation it means to\n" +
+			"replace, or a fixed --name, so a rerun never reinstalls a second time.",
+		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes\n" +
+			"  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-7c2e91d4 --yes",
 		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInstall(cmd, &opts, args[0], true)
@@ -91,7 +93,7 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	flags.BoolVar(&o.wait, "wait", false, "wait for the Installation to finish")
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "how long --wait waits")
 	if reinstall {
-		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; required with --yes")
+		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another")
 	}
 }
 
@@ -182,9 +184,6 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		if problems := validation.IsDNS1123Subdomain(opts.name); len(problems) > 0 {
 			return usagef("--name %q is not a valid name: %s", opts.name, strings.Join(problems, "; "))
 		}
-	}
-	if reinstall && opts.yes && opts.replaces == "" {
-		return usagef("--yes needs --replaces: name the installation this one replaces")
 	}
 	if !opts.yes && !(isTerminal(cmd.InOrStdin()) && isTerminal(cmd.ErrOrStderr())) {
 		return usagef("no terminal to confirm on: pass --yes to skip the confirmation")
