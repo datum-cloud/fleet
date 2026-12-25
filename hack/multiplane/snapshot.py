@@ -105,7 +105,7 @@ def section(fn):
 
 def operations(state):
     out = {}
-    for kind in ('devicecustody', 'deviceinstallation', 'devicewipe', 'devicereleaserecovery'):
+    for kind in ('devicecustody', 'deviceinstallation', 'devicewipe', 'devicereleaserecovery', 'devicewiperequest'):
         items = kubectl(state, 'provider/bootstrap-project.json', '-n', 'fleet-provider', 'get', kind)['items']
         out[kind] = []
         for o in items[:50]:
