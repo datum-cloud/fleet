@@ -2681,11 +2681,11 @@ then matches the wipe once more.
 - **A server that a customer holds.** Its installations are refused, and its
   power still works. Delete the Machine. Its release wipes the server again, and
   that wipe replaces the ended proof.
-- **A free server.** There is no safe way back today. Only a release makes a
-  wipe that counts, and a server nobody holds has none. It stays out of use: its
-  capacity reads `Available` `False` with reason `WipeProofEnded`, and the
-  server status says the same. Do not edit custody to revive the proof. That
-  would hand the next customer a server nothing shows to be clean.
+- **A free server.** Its capacity reads `Available` `False` with reason
+  `WipeProofEnded`, and the server status says the same. Order a
+  [verified wipe of the free server](#a-verified-wipe-of-a-free-server). Its
+  success replaces the ended proof. Do not edit custody to revive the proof.
+  That would hand the next customer a server nothing shows to be clean.
 - **Different hardware under the same name.** Custody, and so the ended proof,
   follows the Device's name. A server registered under the name of a retired
   Device whose proof ended reads `WipeProofEnded` although it never had that
@@ -2913,6 +2913,74 @@ on each read after, the worker requires each reported method to be one the
 drive's plan lists and the admission accepts, and a worker that opened the
 window requires the method it asked for. A site process that takes over a wipe
 an earlier build began records what that build asked for.
+
+### A verified wipe of a free server
+
+A server that an allocation held is offered again only when its latest result
+is a verified wipe. Before this, only a release made one. Any later operation,
+such as a staff install, or a drive that was used in another server, left the
+server out of use for good, with `WipeRequired` or `WipeProofEnded`.
+
+A `DeviceWipeRequest` is a staff request to give such a server a verified
+wipe while nobody holds it. Like a
+[recovery](#staff-recovery-of-a-stranded-server), it is a request and not an
+operation: custody never admits it, and the release controller is the only
+writer of its status. The release controller plans the wipe and creates it as
+an ordinary `DeviceWipe`. The coordinator admits that wipe, the release wipe
+worker runs it, and custody checks its evidence exactly as it does a release's.
+So there is one wipe, one worker and one proof, and a wipe made this way frees
+the server as a release's wipe does.
+
+**Why a request and not a staff `DeviceWipe`.** A wipe's spec carries its
+plan: every drive with its rule, methods, check and time per TiB, from the
+shared planner, under the cleaning policy pinned by name, generation and
+digest. Admission refuses any other plan. A person, or the portal, cannot
+write that plan by hand, and a second planner in the portal would drift from
+the one admission compares against. The release controller already plans
+release and recovery wipes with that planner. So staff name only the server
+and why, and the release controller writes the plan.
+
+| Piece | Decision |
+| --- | --- |
+| Request | `spec.creator`, which the creator webhook sets to the caller; `spec.deviceRef`; `spec.authority.serviceRequest.reason`; and `spec.expectedSystemUUID`, the Device's recorded system UUID. The `fleet.datumapis.com/device-uid` label pins the Device's incarnation. CEL requires the service request and refuses an `allocationRef`. The spec cannot change. No spec names an object UID. |
+| Who | Only staff. A request whose creator is a configured Fleet identity is refused with `CreatorNotPermitted`. The **device wipe request operator** role creates it and inherits the device operations viewer. |
+| Which servers | A free server only: custody has no holder and runs no operation, no allocation that has not ended names the server, and the Device is `Active`. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. |
+| Never | A server a customer holds, one a release or a recovery holds, one held for a staff operation, one whose capacity adopts it, and one bound allocation-only. The request is refused with a reason and nothing is sent. |
+| Plan | The release controller accepts the request from live reads and records, before any effect, what it accepted: the input digest, custody's fence, and the pin: the cleaning policy the server's capacity names, the manifest of the drives discovery reports now under that policy, and the boot interface the allocator would pin. Each wipe is planned from that pin and the drives discovery reports when it is created, as a recovery's is. |
+| Wipe | `<request>-wipe-<step>`, created by the release controller, with `authority.serviceRequest` (the request's reason) and `spec.wipeRequest` naming the request. Step 1 first. A wipe that was admitted and failed gets the next step, up to step 3. A wipe the coordinator refused before admission sent nothing, and ends the request with the wipe's reason. |
+| Admission | A row for the release controller with a service request, from holder `None` only, under that name. The wipe is admitted only while its request is accepted and unchanged, lists the wipe and has not ended, for the same Device incarnation, with exactly the plan and boot interface the request's pin and current discovery give. It is refused while an allocation that has not ended names the server, and the [adoption fence](#adopted-capacity) refuses it as it refuses a staff operation. Custody moves to holder `Service` for the run and back to `None` at its end, as for a staff operation, so no allocation can claim the server while it is wiped. |
+| Proof | The wipe is a `DeviceWipe` with the same evidence, the same strict decoding, and the same drive-serial proof. Its success is custody's last result, so the capacity's `wiped` check and the allocator's clean handoff accept it as they accept a release's: the allocator compares the wipe's plan with the plan its own pinned policy and manifest give, and a wipe made from the capacity's current policy and drives matches it. A later wipe's success replaces an ended proof, as a release's does, so it also clears `WipeProofEnded`. |
+| Result | The request records each wipe and how it ended. It ends `Succeeded` when its last wipe succeeded and, where the manager serves physical customers, its evidence proves every drive by serial number. It ends `Failed` with `WipeFailed` or `WipeUnproven` after its last step, or with the reason that refused it. It ends `Cancelled` with `Expired` when it is not accepted within the coordinator's staff expiry. |
+| Site | The release wipe worker takes a wipe with a service request and a `wipeRequest` as it takes a release's. A site from before this refuses it before it sends anything, as `UnsupportedKind`. |
+| Server status | The next step for `WipeRequired` and `WipeProofEnded` is to order a verified wipe with a `DeviceWipeRequest`. While its wipe runs the server reads as busy with that `DeviceWipe`, as for any operation. |
+| Portal | The staff portal lists the wipe with the other operations and on the server page, with the request's reason. The server page offers **Wipe** on a free server to a person whose role may create a request, as it offers power and qualification. |
+| Boot addresses | Not supported where the site's DHCP gives out boot addresses from claims. Such a claim is made for an allocation, so a free server has none to name. The request is refused with `NothingCanWipe`. Hardware sites boot the installer by HTTPS and make no such claim. |
+
+**Races.** The request decides nothing that a later read could make unsafe:
+
+- An allocation that claims the server after the request was accepted wins.
+  The wipe is then refused with `HolderMismatch`, nothing is sent, and the
+  request fails with that reason. The coordinator's admission and the
+  allocator's claim both write custody conditionally, so exactly one of them
+  takes a free server.
+- A drive that is added, removed or changed after the acceptance changes the
+  plan. The wipe planned from the pin then covers it as a release's does, or
+  is refused, and the server stays as it was.
+- A wipe whose admission landed and whose result is uncertain is not taken as
+  clean. A wipe that a site process took over after a restart follows the
+  release wipe worker's [restart rules](#the-release-wipe-worker): the outcome
+  of a wipe whose window is gone is unknown, the wipe fails, and the request
+  makes its next step.
+- While a step fails and the next is made, the server is free again. A server
+  an allocation held before is not offered meanwhile, because its last result is
+  a failed wipe. A server nobody held may be claimed, and the next wipe is then
+  refused.
+
+**What it does not do.** It does not wipe a server a customer holds; a
+customer's server is wiped by its release. It does not wipe a server whose
+release stopped; a [recovery](#staff-recovery-of-a-stranded-server) does that.
+It does not clear signatures for an install target; `DeviceDiskWipe` does that,
+and proves nothing.
 
 ### The disk wipe worker
 
