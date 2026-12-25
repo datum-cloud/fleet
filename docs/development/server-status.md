@@ -147,7 +147,9 @@ The reason codes are the projector's condition reasons where one applies
 `CleaningPolicyUnresolved`, …), discovery causes (`BMCUnreachable`,
 `BMCKeyNotApproved`, `BMCKeyChanged`, `DiscoveryStale`, …), and a few the
 summary adds: `NotRegistered` (a reachable server with no sale record),
-`DiscoveryPending`, `NoInventoryRecord`, `CapacityAmbiguous`,
+`ExternalWorkload` (staff recorded a [workload Fleet did not
+install](device-custody.md#external-workloads), so the next step is never to
+qualify it), `DiscoveryPending`, `NoInventoryRecord`, `CapacityAmbiguous`,
 `AllocationsAmbiguous`, `ReclaimRefused`, `WaitingForDrive`, and the reasons of
 [servers that stay out of use](#servers-that-stay-out-of-use).
 `TestReasonCoverage` fails when a code

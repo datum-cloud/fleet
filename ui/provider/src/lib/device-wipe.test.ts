@@ -21,6 +21,7 @@ describe('wipeBlock', () => {
   it.each<[string, (device: Device) => void, Parameters<typeof wipeBlock>[1]]>([
     ['Retired', device => { device.spec.lifecycle = 'Retired'; }, { custody: free }],
     ['Decommissioning, not Active', device => { device.spec.lifecycle = 'Decommissioning'; }, { custody: free }],
+    ['Runs a workload Fleet did not install', device => { device.spec.externalWorkload = { state: 'Running', revision: 1, reason: 'synthetic' }; }, { custody: free }],
     ['No system UUID recorded', device => { device.spec.identity.systemUUID = undefined; }, { custody: free }],
     ['Custody unreadable', () => undefined, { custodyError: new ApiError(403, 'denied') }],
     ['Custody could not be read', () => undefined, { custodyError: new ApiError(500, 'failed') }],

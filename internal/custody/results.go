@@ -328,6 +328,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		case spec.ActiveOperation != nil:
 			return fmt.Errorf("%w: an operation is running on the Device", ErrUnavailable)
 		}
+		if err := c.claimsExternalWorkload(ctx, device, allocation); err != nil {
+			return err
+		}
 		// Custody with no holder does not show the server is free while an
 		// allocation that held it has not been Released.
 		if occupant, err := Occupant(ctx, c.Client, device); err != nil {

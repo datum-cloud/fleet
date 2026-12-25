@@ -267,6 +267,28 @@ func TestEveryHealthReason(t *testing.T) {
 	dup.Duplicate = true
 	run(t, "Unregistered duplicate", dup, want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "IdentityConflict"})
 	run(t, "Unregistered decommissioning", inputs(newDevice(func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning })), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
+	workload := func(state inventory.ExternalWorkloadState) func(*inventory.Device) {
+		return func(d *inventory.Device) {
+			d.Spec.ExternalWorkload = &inventory.ExternalWorkload{State: state, Revision: 1, Reason: "synthetic"}
+		}
+	}
+	running := workload(inventory.ExternalWorkloadRunning)
+	ended := "Record that the workload ended once the server has left it"
+	run(t, "Unregistered external workload", inputs(newDevice(running)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	run(t, "External workload not qualified", inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"})), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	run(t, "External workload held for staff work", func() Inputs {
+		in := inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"}))
+		in.Custody = holding(ops.HolderService)
+		return in
+	}(), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "NotCommissioned"})
+	copied := inputs(newDevice(running))
+	copied.Duplicate = true
+	if got := run(t, "External workload with a second record", copied, want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: custody.ReasonExternalWorkload, next: "Resolve the duplicate Device"}); len(got.Reasons) != 2 || got.Reasons[1].Reason != "IdentityConflict" {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+	run(t, "External workload with an unapproved key", inputs(newDevice(running, failing(inventory.ConditionAuthenticated, "PinNotApproved")), newCapacity(preparedTrue, healthyTrue, avail(custody.ReasonExternalWorkload))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: custody.ReasonExternalWorkload, next: "Approve the BMC key"})
+	run(t, "External workload ended", inputs(newDevice(workload(inventory.ExternalWorkloadEnded)), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "AllocationDisabled", next: "Put up for sale"})
+	run(t, "External workload decommissioned", inputs(newDevice(running, func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning }), newCapacity(preparedTrue, healthyTrue, avail("DeviceNotActive"))), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
 
 	// Available False.
 	for reason, w := range map[string]want{
@@ -681,6 +703,8 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonAdopted
 		case "ReasonAllocationsUnreadable":
 			reason = custody.ReasonAllocationsUnreadable
+		case "ReasonExternalWorkload":
+			reason = custody.ReasonExternalWorkload
 		case "ReasonNoReleaseWipe":
 			reason = custody.ReasonNoReleaseWipe
 		case "ReasonReleaseWipeUnknown":

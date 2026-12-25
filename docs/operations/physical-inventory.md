@@ -533,6 +533,62 @@ reads as a kind of hardware before discovery runs. It is for display only.
 Allocation, matching and registration never read it; see the
 [hardware catalog](../development/hardware-catalog.md#implemented-contracts).
 
+## Servers that already run a workload
+
+Mark a server that runs something Fleet did not install, such as a node of a
+running cluster, before anyone gets staff access to it. While the mark reads
+`Running`, Fleet refuses staff requests to install, wipe, qualify or power the
+server, and gives it to no customer except by adoption. The mark does not
+protect a server that a customer already holds: that customer's work, and the
+wipe when it is released, still run. The rules are in [External
+workloads](../development/device-custody.md#external-workloads).
+
+The CRDs and the manager must both have this release first. A manager from
+before it ignores the mark, and an API server with the older Device schema
+drops it with only a warning.
+
+1. Set the mark. It changes nothing on the server. If the Device already has
+   a mark that ended, use its `revision` plus one.
+
+   ```sh
+   kubectl patch device "<name>" --type merge -p \
+     '{"spec":{"externalWorkload":{"state":"Running","revision":1,"reason":"Node of a running cluster"}}}'
+   ```
+
+2. Check that the mark was stored. This prints `Running`.
+
+   ```sh
+   kubectl get device "<name>" -o jsonpath='{.spec.externalWorkload.state}'
+   ```
+
+3. Check that nobody holds the server and that no operation was admitted
+   before the mark. This prints `None` and nothing else. If it prints anything
+   more, or another holder, the server is not protected.
+
+   ```sh
+   kubectl get devicecustody "<name>" -o jsonpath='{.spec.holder.type} {.spec.activeOperation.name}'
+   ```
+
+4. After the server has left its cluster, clear the mark. Raise `revision` by
+   one and give a new reason. Fleet refuses to remove the field.
+
+   ```sh
+   kubectl patch device "<name>" --type merge -p \
+     '{"spec":{"externalWorkload":{"state":"Ended","revision":2,"reason":"Drained and removed from the cluster","reference":null}}}'
+   ```
+
+A change to the Device makes BMC discovery read the server again. Staff
+operations wait for that read after the mark is cleared.
+
+A Device that is deleted and created again starts without the mark. Set it
+again first. Before you roll Fleet back past this release, save the marks: the
+older Device schema drops them at the next write. After you roll
+forward, set every mark again with `revision` 1.
+
+```sh
+kubectl get devices -o json | jq '[.items[] | select(.spec.externalWorkload) | {name: .metadata.name, externalWorkload: .spec.externalWorkload}]'
+```
+
 ## Replacing hardware
 
 To replace the hardware, create a new Device with its own name and identity

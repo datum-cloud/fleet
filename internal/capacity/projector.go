@@ -176,6 +176,7 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		return in, nil
 	}
 	in.DeviceActive = inventory.LifecycleOf(device) == inventory.DeviceActive && device.DeletionTimestamp.IsZero()
+	in.ExternalWorkload = inventory.RunsExternalWorkload(device)
 	state := &ops.DeviceCustody{}
 	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(device), state); err == nil {
 		if state.Labels[ops.LabelDeviceUID] == string(device.UID) && !custody.Ending(state) {

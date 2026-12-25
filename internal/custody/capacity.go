@@ -93,6 +93,9 @@ type CapacityInputs struct {
 	// DeviceSerial and DeviceSystemUUID are the Device's recorded identity.
 	DeviceSerial, DeviceSystemUUID string
 	DeviceActive                   bool
+	// ExternalWorkload is true while the Device records a running workload
+	// Fleet did not install.
+	ExternalWorkload bool
 	// NoDevice is true when the capacity has no Device attached: it is
 	// planned, and nothing about it is a real machine.
 	NoDevice bool
@@ -228,6 +231,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
 	case in.Occupant != "":
 		available = no(ConditionAvailable, "StillAllocated", "custody has no holder, but allocation "+in.Occupant+" still names the server")
+	case in.ExternalWorkload:
+		available = no(ConditionAvailable, ReasonExternalWorkload, "the Device records a running workload that Fleet did not install")
 	case unproven(custody) != "":
 		available = no(ConditionAvailable, "WipeProofEnded", unproven(custody))
 	case !in.AllocationPolicyEnabled:

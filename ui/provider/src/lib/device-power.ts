@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type DevicePowerOperation, type List, type ObservedSystem, type PowerAction, type PowerEvidence } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch } from './api';
 import { staleReason, type Tone } from './device-discovery';
+import { runsExternalWorkload } from './external-workload';
 import { InventoryValidationError } from './inventory-hardware';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
@@ -61,6 +62,7 @@ export interface PowerContext {
  * available. The first reason wins: discovery, then custody.
  */
 export function powerBlock(device: Device, { custody, custodyError, operations = [] }: PowerContext): string | undefined {
+  if (runsExternalWorkload(device)) return 'Runs a workload Fleet did not install';
   const discovery = device.status?.discovery?.inventory;
   if (!discovery) return 'Not discovered';
   if (!device.spec.identity.systemUUID) return 'No system UUID recorded';
