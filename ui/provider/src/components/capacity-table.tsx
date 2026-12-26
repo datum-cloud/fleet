@@ -478,7 +478,7 @@ function SpecCell({ row }: { row: ShownRow }) {
   return <HardwareCard spec={row.spec} profile={row.hardwareView?.profile} model={model || undefined} fallback={modelLabel} />;
 }
 
-// The customer: the organization, then the project, muted. The project's resource name, the offering and the reservation are the tooltip.
+// The customer: the organization, then the project, muted, each cut to a width. The whole name, the project's resource name, the offering and the reservation are the tooltip.
 // A server nobody holds reads Available when it is offered, else Not for sale.
 function SiteCustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
@@ -491,13 +491,14 @@ function SiteCustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; o
   const label = (row.reservedFor ? row.reservedForLabel : row.machineProjectLabel) ?? project;
   const { organization, project: own } = splitProjectLabel(label);
   const offering = row.facets?.offering?.label ?? row.pool;
-  const tip = [`Project ${project}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
+  // The whole display name first, as the cell cuts a long one short. A short one repeats here: the cell cannot tell which it cut.
+  const tip = [label !== project && label, `Project ${project}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
   return (
     <span className="fleet-site-customer">
       <Tooltip message={<span className="fleet-hw-title">{tip}</span>}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-server-customer">
-          {organization && <><span className="fleet-site-org">{organization}</span><span className="sr-only">, </span></>}
-          <span className={organization ? 'fleet-site-project' : undefined}>{own}</span>
+          {organization && <><span className="fleet-site-name fleet-site-org">{organization}</span><span className="sr-only">, </span></>}
+          <span className={organization ? 'fleet-site-name fleet-site-project' : 'fleet-site-name'}>{own}</span>
         </Link>
       </Tooltip>
       <ReclaimMark row={row} />

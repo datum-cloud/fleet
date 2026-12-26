@@ -287,7 +287,8 @@ Machine reads **In use**; API phase names stay in popovers.
   network ports by speed), from the reported hardware else BMC discovery. The
   column is left out when grouped by hardware; **Where**, the rack and unit,
   linked to the rack's Elevation with the server selected; **Customer**, the
-  organization then the project, or Available or Not for sale when nobody holds
+  organization then the project, each cut short past 12rem with the whole name
+  in the tooltip, or Available or Not for sale when nobody holds
   it; **Machine**; **Address**, the Machine's primary address, read from the
   Machines of the projects using the site's servers; and **Status**, blank when
   the server is healthy and nothing runs on it, else the running operation or
