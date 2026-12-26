@@ -263,6 +263,8 @@ describe('Wipe from a row\u2019s menu', () => {
   it.each<[string, Partial<CapacityTableRow>]>([
     ['Allocated to a customer', { state: stateOf({ stage: 'InUse', heldBy: { type: 'Customer', summary: 'project-a' } }) }],
     ['Allocated to a customer', { machine: 'machine-a' }],
+    ['Releasing', { state: stateOf({ stage: 'Releasing', heldBy: { type: 'Release' } }), machine: 'machine-a' }],
+    ['Releasing', { state: stateOf({ stage: 'Releasing', heldBy: { type: 'Customer', summary: 'project-a' } }) }],
     ['Retired', { state: stateOf({ stage: 'Retired', heldBy: { type: 'Retired' } }) }],
     ['DeviceWipe example-wipe is running', { state: stateOf({ stage: 'Qualified', operation: { kind: 'DeviceWipe', name: 'example-wipe' } }) }],
     ['Held for a staff operation', { state: stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } }) }],
