@@ -48,6 +48,49 @@ describe('operationView: one reading for the row, the Server page and Operations
   });
 });
 
+describe('a running wipe\'s step', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * MIN).toISOString();
+  const wipe = (progress: RawOperation['status'] extends infer S ? S extends { progress?: infer P } ? P : never : never, phase: 'Dispatched' | 'Succeeded' = 'Dispatched') => operationRecord('DeviceWipe', {
+    metadata: { name: 'w-1', creationTimestamp: at(40) },
+    spec: { deviceRef: { name: 'device-a' } },
+    status: { phase, admittedAt: at(30), deadline: new Date(now + 60 * MIN).toISOString(), progress },
+  } as RawOperation);
+
+  it('reads the step in place of the phase, with the age of the server\'s last report', () => {
+    const view = operationView(wipe({ step: 'Erasing', stepStartedAt: at(20), lastReportAt: at(2) }), now);
+    expect([view.phaseLabel, view.timing]).toEqual(['Erasing', 'normal']);
+    expect(view.line).toBe('Wiping · Erasing · 30 min · report 2 min ago');
+    expect(view.stepHint).toMatch(/^Step since 11:40 UTC · last report 11:58 UTC$/);
+  });
+
+  it('flags a reporting step with no report for 10 minutes, and no other step', () => {
+    const stalled = operationView(wipe({ step: 'Erasing', stepStartedAt: at(20), lastReportAt: at(11) }), now);
+    expect([stalled.timing, stalled.timingLabel]).toEqual(['stalled', 'No report for 11 min']);
+    expect(stalled.timingHint).toBeDefined();
+    // Before the first report, silence counts from the step's start.
+    expect(operationView(wipe({ step: 'InstallerRunning', stepStartedAt: at(12) }), now).timing).toBe('stalled');
+    expect(operationView(wipe({ step: 'InstallerRunning', stepStartedAt: at(9) }), now).timing).toBe('normal');
+    // Waiting for the installer is not silence: its deadline is the boot window's.
+    expect(operationView(wipe({ step: 'AwaitingInstaller', stepStartedAt: at(25) }), now).timing).toBe('normal');
+  });
+
+  it('keeps Needs action ahead of a stall', () => {
+    const view = operationView(wipe({ step: 'Erasing', stepStartedAt: at(20), lastReportAt: at(15) }), now + 61 * MIN);
+    expect(view.timing).toBe('overdue');
+  });
+
+  it('drops the step once the wipe ends', () => {
+    const record = wipe({ step: 'CheckingEvidence', stepStartedAt: at(1) }, 'Succeeded');
+    expect(record.progress).toBeUndefined();
+    expect(operationView(record, now).phaseLabel).toBe('Succeeded');
+  });
+
+  it('shows an unknown step by its name', () => {
+    expect(operationView(wipe({ step: 'Later', stepStartedAt: at(1) }), now).phaseLabel).toBe('Later');
+  });
+});
+
 describe('reading the records', () => {
   it('parses Go durations as metav1.Duration writes them, and nothing else', () => {
     expect([goDurationMs('3h0m0s'), goDurationMs('45m'), goDurationMs('90s'), goDurationMs('1h30m'), goDurationMs('soon'), goDurationMs(undefined)]).toEqual([3 * 3_600_000, 45 * MIN, 90_000, 90 * MIN, undefined, undefined]);

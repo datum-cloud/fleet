@@ -49,8 +49,16 @@ export interface RawOperation {
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { progress?: OperationProgress; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
+
+/** The site's latest report of a running operation's step: status, never evidence. */
+export interface OperationProgress { step: string; stepStartedAt: string; stepDeadline?: string; lastReportAt?: string }
+
+/** The steps in which the installer posts: a wipe in one is stalled once its last report is older than STALL_MS. */
+const REPORTING_STEPS = new Set(['InstallerRunning', 'Erasing', 'Verifying']);
+/** The installer's 5-minute post lease, the site's one-minute write limit and the reads between, with margin. */
+export const STALL_MS = 10 * 60_000;
 
 /** One operation, by kind, with the times the page reads. */
 export interface OperationRecord {
@@ -78,6 +86,8 @@ export interface OperationRecord {
   why?: string;
   /** A wipe request's: whether the release controller recorded an acceptance, so a wipe may have run. */
   accepted?: boolean;
+  /** A running operation's step, as the site last reported it. */
+  progress?: OperationProgress;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
   qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
 }
@@ -112,6 +122,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.admittedAt && { admittedAt: raw.status.admittedAt }),
     ...(kind === 'DeviceWipeRequest' && raw.status?.acceptance && { accepted: true }),
     ...(raw.status?.deadline && { deadline: raw.status.deadline }),
+    ...(raw.status?.progress?.step && !ENDED.has(raw.status.phase) && { progress: progressOf(raw.status.progress) }),
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
     ...(raw.spec.action && { action: raw.spec.action }),
     ...(requestId && { requestId }),
@@ -131,7 +142,14 @@ export function durationWords(ms: number): string {
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
 
-export type OperationTiming = 'normal' | 'slow' | 'overdue';
+const progressOf = (progress: OperationProgress): OperationProgress => ({
+  step: progress.step,
+  stepStartedAt: progress.stepStartedAt,
+  ...(progress.stepDeadline && { stepDeadline: progress.stepDeadline }),
+  ...(progress.lastReportAt && { lastReportAt: progress.lastReportAt }),
+});
+
+export type OperationTiming = 'normal' | 'slow' | 'stalled' | 'overdue';
 
 /** How one operation reads, everywhere. */
 export interface OperationView {
@@ -141,11 +159,13 @@ export interface OperationView {
   phaseLabel: string;
   elapsedMs?: number;
   elapsed?: string;
-  /** Past the plan's expected duration (slow) or past Fleet's deadline (overdue: Needs action). Running only. */
+  /** Past the plan's expected duration (slow), no report from the installer for STALL_MS (stalled) or past Fleet's deadline (overdue: Needs action). Running only. */
   timing: OperationTiming;
   timingLabel?: string;
   timingHint?: string;
-  /** "Qualifying · Sent to the site · 2 h 10 min". */
+  /** A running operation's step tooltip: since when, its deadline and the server's last report. */
+  stepHint?: string;
+  /** "Qualifying · Sent to the site · 2 h 10 min", or "Wiping · Erasing · 2 h 10 min · report 1 min ago". */
   line: string;
 }
 
@@ -204,24 +224,34 @@ export function operationView(record: OperationRecord, now: number): OperationVi
   const words = W.kinds[record.kind];
   // The kind's word only: custody, which the rows and the Server page read, does not record a power operation's action.
   const kindLabel = running ? words.running : words.ended;
-  const phaseLabel = operationOutcome(record)?.label ?? (record.phase ? W.phases[record.phase] : W.phases.unknown);
+  const progress = running ? record.progress : undefined;
+  const phaseLabel = operationOutcome(record)?.label ?? (progress ? W.steps[progress.step] ?? progress.step : record.phase ? W.phases[record.phase] : W.phases.unknown);
   const start = time(record.admittedAt) ?? time(record.createdAt);
   const end = running ? now : time(record.finishedAt);
   const elapsedMs = start !== undefined && end !== undefined ? Math.max(0, end - start) : undefined;
   const deadline = time(record.deadline);
+  const lastReport = time(progress?.lastReportAt);
+  // Silence counts from the last report, or from the step's start before the first one.
+  const heard = lastReport ?? time(progress?.stepStartedAt);
+  const silentMs = progress && REPORTING_STEPS.has(progress.step) && heard !== undefined ? now - heard : undefined;
   const timing: OperationTiming = !running ? 'normal'
     : deadline !== undefined && now > deadline ? 'overdue'
-      : record.expectedMs && elapsedMs !== undefined && elapsedMs > record.expectedMs ? 'slow' : 'normal';
+      : silentMs !== undefined && silentMs > STALL_MS ? 'stalled'
+        : record.expectedMs && elapsedMs !== undefined && elapsedMs > record.expectedMs ? 'slow' : 'normal';
   const elapsed = elapsedMs !== undefined ? durationWords(elapsedMs) : undefined;
+  const reported = progress && lastReport !== undefined ? W.reported(durationWords(now - lastReport)) : undefined;
+  const clock = (value?: string) => { const at = time(value); return at === undefined ? undefined : new Date(at).toISOString().slice(11, 16) + ' UTC'; };
   return {
     running,
     kindLabel,
     phaseLabel,
     ...(elapsedMs !== undefined && { elapsedMs, elapsed }),
     timing,
+    ...(timing === 'stalled' && { timingLabel: W.timing.stalled(durationWords(silentMs!)), timingHint: W.timing.stalledHint }),
+    ...(progress && { stepHint: W.stepHint(clock(progress.stepStartedAt) ?? '—', clock(progress.stepDeadline), clock(progress.lastReportAt)) }),
     ...(timing === 'slow' && { timingLabel: W.timing.slow, timingHint: W.timing.slowHint(durationWords(record.expectedMs!)) }),
     ...(timing === 'overdue' && { timingLabel: W.timing.overdue, timingHint: W.timing.overdueHint(new Date(deadline!).toISOString().replace('T', ' ').slice(0, 16) + ' UTC') }),
-    line: [kindLabel, phaseLabel, elapsed].filter(Boolean).join(' · '),
+    line: [kindLabel, phaseLabel, elapsed, reported].filter(Boolean).join(' · '),
   };
 }
 
@@ -318,7 +348,32 @@ export function useRunningOperations(enabled: boolean, uidOf: (device: string) =
     }
     return out;
   }, [read.data, uidOf]);
-  return { byDevice, failed: read.isError };
+  // Custody does not carry a wipe's step: read each running wipe's status by name, so the read stays the size of what runs.
+  const wipes = useMemo(() => [...byDevice.values()].filter((record) => record.kind === 'DeviceWipe' && !ENDED.has(record.phase)).map((record) => record.name).sort(), [byDevice]);
+  const progress = useQuery({ queryKey: [...OPERATIONS_QUERY_KEY, 'progress', ...wipes], queryFn: () => fetchProgress(wipes), enabled: enabled && wipes.length > 0, refetchInterval: 10_000, retry: false });
+  const merged = useMemo(() => {
+    if (!progress.data?.size) return byDevice;
+    const out = new Map(byDevice);
+    for (const [device, record] of byDevice) {
+      const step = record.kind === 'DeviceWipe' ? progress.data.get(record.name) : undefined;
+      if (step) out.set(device, { ...record, progress: step });
+    }
+    return out;
+  }, [byDevice, progress.data]);
+  return { byDevice: merged, failed: read.isError };
+}
+
+/** Each named DeviceWipe's step, when it has one; a wipe that cannot be read shows its phase alone. */
+async function fetchProgress(names: string[]): Promise<Map<string, OperationProgress>> {
+  const out = new Map<string, OperationProgress>();
+  if (USE_FIXTURES) return out;
+  const reads = await Promise.allSettled(names.map((name) => proxyFetch<RawOperation>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL.DeviceWipe}/${encodeURIComponent(name)}`)));
+  reads.forEach((read, i) => {
+    if (read.status !== 'fulfilled') return;
+    const progress = operationRecord('DeviceWipe', read.value).progress;
+    if (progress) out.set(names[i], progress);
+  });
+  return out;
 }
 
 const startedAt = (record: OperationRecord) => time(record.admittedAt) ?? time(record.createdAt) ?? 0;
