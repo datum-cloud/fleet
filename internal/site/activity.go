@@ -43,17 +43,28 @@ func SameReport(a, b custody.SiteActivity) bool {
 		a.StepStartedAt.Truncate(time.Second).Equal(b.StepStartedAt.Truncate(time.Second)) && same(a.StepDeadline, b.StepDeadline) && same(a.LastReportAt, b.LastReportAt)
 }
 
+// activities holds one report per Device: that of its latest assignment,
+// since custody runs one operation on a Device at a time. A newer fence's
+// report replaces an older one's, so nothing is kept for a superseded run.
 type activities struct {
 	mu sync.Mutex
-	by map[string]Activity
+	by map[string]heldActivity
+}
+
+type heldActivity struct {
+	key      string
+	activity Activity
 }
 
 // Activity returns the step the site keeps for an assignment.
 func (r *Results) Activity(device string, operation ops.OperationReference, fence int64) (Activity, bool) {
 	r.activity.mu.Lock()
 	defer r.activity.mu.Unlock()
-	found, ok := r.activity.by[activityKey(device, operation, fence)]
-	return found, ok
+	held, ok := r.activity.by[device]
+	if !ok || held.key != activityKey(device, operation, fence) {
+		return Activity{}, false
+	}
+	return held.activity, true
 }
 
 // PutActivity stores the step report for an assignment. The runner calls it
@@ -62,15 +73,17 @@ func (r *Results) PutActivity(device string, operation ops.OperationReference, f
 	r.activity.mu.Lock()
 	defer r.activity.mu.Unlock()
 	if r.activity.by == nil {
-		r.activity.by = map[string]Activity{}
+		r.activity.by = map[string]heldActivity{}
 	}
-	r.activity.by[activityKey(device, operation, fence)] = activity
+	r.activity.by[device] = heldActivity{key: activityKey(device, operation, fence), activity: activity}
 }
 
 func (r *Results) forgetActivity(device string, operation ops.OperationReference, fence int64) {
 	r.activity.mu.Lock()
 	defer r.activity.mu.Unlock()
-	delete(r.activity.by, activityKey(device, operation, fence))
+	if held, ok := r.activity.by[device]; ok && held.key == activityKey(device, operation, fence) {
+		delete(r.activity.by, device)
+	}
 }
 
 func activityKey(device string, operation ops.OperationReference, fence int64) string {
@@ -89,6 +102,8 @@ type activity struct {
 	current   Activity
 	published time.Time
 	heard     *time.Time
+	// pending is true when a newer heard time waits for the next write.
+	pending bool
 	// sticky is a step no journaled step replaces, such as Undoing.
 	sticky bool
 	report func(Activity)
@@ -96,8 +111,7 @@ type activity struct {
 
 // Report records that the run began a step. deadline is when the step must
 // end by, or nil. A step the run is already on changes nothing, unless its
-// deadline changes. A step reported here also ends Undo: a later journaled
-// step does not replace it while the run undoes its work.
+// deadline changes.
 func (w *Work) Report(step string, deadline *time.Time) {
 	w.report(step, deadline, false)
 }
@@ -122,6 +136,7 @@ func (w *Work) report(step string, deadline *time.Time, sticky bool) {
 	a.current.Step, a.current.StepStartedAt, a.current.ReportedAt = step, now, now
 	a.current.StepDeadline = cloneTime(deadline)
 	a.current.LastReportAt = cloneTime(a.heard)
+	a.pending = false
 	a.sticky = a.sticky || sticky
 	a.published = now
 	report := a.current
@@ -149,25 +164,26 @@ func (w *Work) stepped(name string) {
 // Heard records when the server last reported to the site: a boot file it
 // fetched, or a post from its installer. A reading of the server's BMC is
 // not one. The report is written again at most once every HeardEvery when
-// only this time moves.
+// only this time moves. A time held back by that limit is written by the
+// first call after the minute, so callers pass the latest time on each read.
 func (w *Work) Heard(at time.Time) {
 	a := w.activity
 	if a == nil || a.report == nil || at.IsZero() {
 		return
 	}
 	a.mu.Lock()
-	if a.heard != nil && !at.After(*a.heard) {
-		a.mu.Unlock()
-		return
+	if a.heard == nil || at.After(*a.heard) {
+		heard := at.UTC()
+		a.heard = &heard
+		a.pending = true
 	}
-	heard := at.UTC()
-	a.heard = &heard
 	now := w.now()
-	if a.current.Step == "" || now.Sub(a.published) < HeardEvery {
+	if !a.pending || a.current.Step == "" || now.Sub(a.published) < HeardEvery {
 		a.mu.Unlock()
 		return
 	}
-	a.current.LastReportAt, a.current.ReportedAt, a.published = cloneTime(&heard), now, now
+	a.pending = false
+	a.current.LastReportAt, a.current.ReportedAt, a.published = cloneTime(a.heard), now, now
 	report := a.current
 	a.mu.Unlock()
 	a.report(report)

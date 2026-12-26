@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,7 +99,7 @@ func init() {
 
 var droppedSteps = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "fleet_delivery_step_reports_dropped_total",
-	Help: "Step reports the coordinator dropped: for no running operation, from another site, stale, or malformed. A report the status already holds is not counted.",
+	Help: "Step reports the coordinator dropped: for no running operation, from another site, stale, or malformed. Each report is counted once, however often the site sends it. A report the status already holds is not counted.",
 })
 
 // StepReporter is a Site that carries each running operation's step report.
@@ -563,6 +564,9 @@ type Courier struct {
 	// without error, so the rest of the sites' payloads are not needed.
 	delivered []site.Assignment
 	complete  bool
+	// dropped is the last step report dropped for each site and Device, so
+	// a report the site keeps sending is counted and logged once.
+	dropped map[string]string
 }
 
 // Deliver sends a Device's active operation to the site it was admitted at,
@@ -799,7 +803,13 @@ func (c *Courier) collectSteps(ctx context.Context, name string, remote Site) er
 		return fmt.Errorf("step reports from %s: %w", name, err)
 	}
 	var failed error
+	if c.dropped == nil {
+		c.dropped = map[string]string{}
+	}
+	prefix := name + "/"
+	seen := map[string]bool{}
 	for _, report := range reports {
+		seen[prefix+report.Device] = true
 		site, err := c.reporter(ctx, report.Device)
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("check step report from %s for Device %s: %w", name, report.Device, err))
@@ -811,11 +821,23 @@ func (c *Courier) collectSteps(ctx context.Context, name string, remote Site) er
 		}
 		switch {
 		case err == nil:
-		case errors.Is(err, custody.ErrActivityRefused), site != name:
+		case errors.Is(err, custody.ErrActivityRefused), site != name, apierrors.IsInvalid(err):
+			// Progress is never worth failing the pass: a status the API server
+			// rejects, such as a step an older CRD does not list, is dropped.
+			key := fmt.Sprintf("%s/%d/%d/%d", report.Operation.Name, report.Fence, report.Series.Unix(), report.Sequence)
+			if c.dropped[prefix+report.Device] == key {
+				continue
+			}
+			c.dropped[prefix+report.Device] = key
 			droppedSteps.Inc()
 			log.FromContext(ctx).V(1).Info("step report dropped", "site", name, "device", report.Device, "operation", report.Operation.Name, "step", report.Step, "sequence", report.Sequence, "reason", err.Error())
 		default:
 			failed = errors.Join(failed, fmt.Errorf("step report from %s for Device %s: %w", name, report.Device, err))
+		}
+	}
+	for key := range c.dropped {
+		if strings.HasPrefix(key, prefix) && !seen[key] {
+			delete(c.dropped, key)
 		}
 	}
 	return failed

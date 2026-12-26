@@ -16,7 +16,7 @@
 // its burn-in plus the method's overhead, not an estimate), so nothing here
 // says "taking longer than expected": that state waits for a recorded one.
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
 import { OPERATIONS_WORDS as W } from '../../../shared/wording';
@@ -350,7 +350,8 @@ export function useRunningOperations(enabled: boolean, uidOf: (device: string) =
   }, [read.data, uidOf]);
   // Custody does not carry a wipe's step: read each running wipe's status by name, so the read stays the size of what runs.
   const wipes = useMemo(() => [...byDevice.values()].filter((record) => record.kind === 'DeviceWipe' && !ENDED.has(record.phase)).map((record) => record.name).sort(), [byDevice]);
-  const progress = useQuery({ queryKey: [...OPERATIONS_QUERY_KEY, 'progress', ...wipes], queryFn: () => fetchProgress(wipes), enabled: enabled && wipes.length > 0, refetchInterval: 10_000, retry: false });
+  const progress = useQuery({ queryKey: [...OPERATIONS_QUERY_KEY, 'progress', ...wipes], queryFn: () => fetchProgress(wipes), enabled: enabled && wipes.length > 0, refetchInterval: 10_000, retry: false, placeholderData: keepPreviousData });
+  // The previous read stands in while a new set of wipes is read, so a wipe that starts or ends does not blank the others' steps; a name it lacks shows its phase.
   const merged = useMemo(() => {
     if (!progress.data?.size) return byDevice;
     const out = new Map(byDevice);

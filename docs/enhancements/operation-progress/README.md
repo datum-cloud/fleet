@@ -90,8 +90,9 @@ The portal shows the step's name in place of "Wiping", with the time since the
 server's last report. The tooltip gives when the step began and its deadline.
 In `InstallerRunning`, `Erasing` and `Verifying` the installer must post within
 5 minutes of its last accepted post, or it stops writing. The site writes the
-server's report time at most once a minute, and the copy reaches the status
-within seconds after that. So the portal marks the wipe stalled when the last
+server's report time at most once a minute. A time held back by that limit is
+written at the site's first read of the server after the minute, and the copy
+reaches the status within seconds after that. So the portal marks the wipe stalled when the last
 report, or the step's start while there is none, is more than 10 minutes old.
 Other steps are never marked stalled, because the server is not expected to
 report in them.
@@ -182,8 +183,10 @@ not fail the operation; the coordinator logs it and counts it in a metric.
 ## Events and logs
 
 The coordinator records a `Normal` Event on the wipe and on its Device when it
-copies a report with a new step, and one when the wipe ends: `Normal` for
-`Succeeded`, `Warning` for `Failed`. It writes the Event before the status.
+copies a report with a new step, and one when it accepts the site's final
+result: `Normal` for `Succeeded`, `Warning` for `Failed` or `Cancelled`. A wipe
+ended before a site ran it, such as one refused at admission, has no end Event.
+It writes the Event before the status.
 
 Events are best-effort:
 

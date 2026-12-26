@@ -2923,7 +2923,8 @@ began, the step's deadline where it has one, and when the server last fetched a
 boot file or posted to the installer endpoint. BMC reads do not count as a
 report. The site keeps the latest report in memory, writes it at most once a
 minute when only the report time moved, and logs each step change at info
-level as `site operation step`.
+level as `site operation step`. A report time held back by the one-minute limit
+is written at the site's next read of the server after the minute.
 
 The cell writes the report to the handoff's observation as `stepReport`, beside
 the result, and numbers it with `stepSequence`. The number grows only when the
@@ -2933,8 +2934,9 @@ handoff's creation time. The manager's delivery pass reads each unanswered
 handoff's report and the coordinator copies it to the wipe's `status.progress`.
 It takes a report only for the active operation at its current fence and site,
 in a known step, and later than the one it holds by series and then number. It
-drops anything else and counts the drop in
-`fleet_delivery_step_reports_dropped_total`. It clamps the step's start and the
+drops anything else, and a progress write the API server rejects, and counts
+each dropped report once in `fleet_delivery_step_reports_dropped_total`, however
+often the site sends it. It clamps the step's start and the
 last report to the report's own time, so a fast site clock does not put either
 in the future.
 
@@ -2944,8 +2946,9 @@ evidence, and the `Cleaning` gate opens only on that. Once the wipe ends,
 `status.progress` is cleared and later reports are refused.
 
 The coordinator records a Kubernetes Event on the wipe and on its Device at
-each step change and once at the end: `Succeeded`, or a `Warning` with
-`Failed` or `Cancelled`. Event names come from the wipe, the fence and the
+each step change and once when it accepts the site's final result:
+`Succeeded`, or a `Warning` with `Failed` or `Cancelled`. A wipe refused before
+a site ran it has none. Event names come from the wipe, the fence and the
 step's start, so a repeated write records nothing new. Events are best effort;
 a failed write is logged and does not hold the status. The coordinator needs
 `core.miloapis.com/events.create`.

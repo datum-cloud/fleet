@@ -172,3 +172,49 @@ func TestANewerFenceStopsAWorkersReports(t *testing.T) {
 		t.Fatalf("stored %+v for a passed fence", activity)
 	}
 }
+
+func TestAHeldBackReportTimeIsWrittenAfterTheMinute(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var stored []Activity
+	work := &Work{clock: func() time.Time { return now }, activity: &activity{report: func(report Activity) { stored = append(stored, report) }}}
+	work.Report(ops.WipeStepErasing, nil)
+	now = now.Add(20 * time.Second)
+	post := now
+	// Inside the minute: kept, not written.
+	work.Heard(post)
+	if len(stored) != 1 {
+		t.Fatalf("stored %d reports inside the minute, want 1", len(stored))
+	}
+	// The installer posts nothing new; the next read after the minute writes the held time.
+	now = now.Add(time.Minute)
+	work.Heard(post)
+	if len(stored) != 2 || stored[1].LastReportAt == nil || !stored[1].LastReportAt.Equal(post) {
+		t.Fatalf("stored = %+v, want the held post written", stored)
+	}
+	// Nothing new after that: no further writes.
+	now = now.Add(2 * time.Minute)
+	work.Heard(post)
+	if len(stored) != 2 {
+		t.Fatalf("stored %d reports with nothing new, want 2", len(stored))
+	}
+}
+
+func TestANewerFenceReplacesTheHeldReport(t *testing.T) {
+	results := &Results{}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	operation := ops.OperationReference{Kind: "DeviceWipe", Name: "wipe-1"}
+	results.PutActivity("device-a", operation, 1, Activity{Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at})
+	results.PutActivity("device-a", operation, 2, Activity{Step: ops.WipeStepPoweringOff, StepStartedAt: at, ReportedAt: at})
+	if _, ok := results.Activity("device-a", operation, 1); ok {
+		t.Fatal("kept the superseded fence's report")
+	}
+	// Forgetting the old fence leaves the newer report alone.
+	results.forgetActivity("device-a", operation, 1)
+	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.WipeStepPoweringOff {
+		t.Fatalf("held = %+v, %v", held, ok)
+	}
+	results.forgetActivity("device-a", operation, 2)
+	if len(results.activity.by) != 0 {
+		t.Fatalf("held %d reports after forgetting, want none", len(results.activity.by))
+	}
+}
