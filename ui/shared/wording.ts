@@ -1895,7 +1895,27 @@ export const OPERATIONS_WORDS = {
     /** A diagnostic tests network boot only: Fleet records it as Failed even when the boot was delivered, as it never qualifies a server. */
     diagnostic: { delivered: 'Boot delivered', notDelivered: 'Boot not delivered' },
   },
+  /** A running wipe's step, as the site reports it, in place of its phase. */
+  steps: {
+    Resuming: 'Resuming',
+    BMCErasing: 'BMC erasing',
+    PoweringOff: 'Powering off',
+    ArmingBoot: 'Arming boot',
+    PoweringOn: 'Powering on',
+    AwaitingInstaller: 'Awaiting installer',
+    InstallerRunning: 'Installer running',
+    Erasing: 'Erasing',
+    Verifying: 'Verifying',
+    CheckingEvidence: 'Checking evidence',
+    Undoing: 'Undoing',
+  } as Record<string, string>,
+  /** Since the server's last report: "report 2 min ago". */
+  reported: (age: string) => `report ${age} ago`,
+  /** The step line's tooltip. */
+  stepHint: (since: string, due?: string, last?: string) => [`Step since ${since}`, due && `due ${due}`, last ? `last report ${last}` : 'no report yet'].filter(Boolean).join(' · '),
   timing: {
+    stalled: (age: string) => `No report for ${age}`,
+    stalledHint: 'The installer posts at least every 5 minutes while it runs. Check the server\'s console and the site.',
     slow: 'Taking longer than expected',
     slowHint: (expected: string) => `Past its expected ${expected}.`,
     overdue: 'Needs action',

@@ -21,19 +21,20 @@ import { FieldSelect } from './field-select';
 import { Panel, Pill, type Tone } from './fleet-ui';
 import { ScrollFrame } from './scroll-fade';
 
-const TIMING_TONE: Record<'slow' | 'overdue', Tone> = { slow: 'info', overdue: 'attention' };
+const TIMING_TONE: Record<'slow' | 'stalled' | 'overdue', Tone> = { slow: 'info', stalled: 'attention', overdue: 'attention' };
 
 /**
  * One operation as a line: "Qualifying · Sent to the site · 2 h 10 min",
- * then "Taking longer than expected" or "Needs action" when it applies,
- * with the reason in the pill's tooltip.
+ * then "Taking longer than expected", "No report for 12 min" or "Needs action"
+ * when it applies, with the reason in the pill's tooltip and a running
+ * wipe's step times in the line's.
  */
 export function OperationLine({ record, now, compact = false }: { record: OperationRecord; now: number; compact?: boolean }) {
   const view = operationView(record, now);
   return (
     <span className="inline-flex flex-wrap items-center gap-1" data-testid="fleet-plugin-operation-line" data-kind={record.kind} data-timing={view.timing} title={view.timingHint}>
-      <Text size="sm" textColor={compact ? 'muted' : undefined}>{view.line}</Text>
-      {view.timingLabel && <Pill tone={TIMING_TONE[view.timing as 'slow' | 'overdue']} testId="fleet-plugin-operation-timing">{view.timingLabel}</Pill>}
+      <span title={view.stepHint}><Text size="sm" textColor={compact ? 'muted' : undefined}>{view.line}</Text></span>
+      {view.timingLabel && <Pill tone={TIMING_TONE[view.timing as 'slow' | 'stalled' | 'overdue']} testId="fleet-plugin-operation-timing">{view.timingLabel}</Pill>}
     </span>
   );
 }

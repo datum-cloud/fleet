@@ -501,6 +501,7 @@ func (r *SiteReconciler) reconcileAssignment(ctx context.Context, handoff *Machi
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	r.stepReport(handoff, assignment, &observation)
 	if err := r.publish(ctx, handoff, assignment.Device, observation); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -551,6 +552,39 @@ func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAl
 		observation.Progress = &progress
 	}
 	return wait, nil
+}
+
+// stepReport sets the step report the handoff's status carries, and the
+// number of the last one written. The number is carried forward on every
+// write, with or without a report. A report is written only while the site
+// holds no result: it then takes the number after the last, unless it says
+// what the handoff's report already says. The handoff's creation time is the
+// report's series, so a recreated handoff, numbered from 1 again, orders
+// after the old one. The status write is conditional on the handoff read,
+// so two site processes cannot give two reports one number.
+func (r *SiteReconciler) stepReport(handoff *MachineAllocationHandoff, assignment site.Assignment, observation *Observation) {
+	var current *Observation
+	if held := handoff.Status.Observation; held != nil && held.Cell == r.Cell && held.AssignmentDigest == observation.AssignmentDigest {
+		current = held
+		observation.StepSequence = held.StepSequence
+	}
+	if observation.Result != nil || answered(handoff) {
+		return
+	}
+	activity, found := r.Runner.Results.Activity(assignment.Device, assignment.Operation, assignment.Fence)
+	if !found {
+		return
+	}
+	report := activity.SiteActivity(assignment)
+	report.Series = handoff.CreationTimestamp.UTC()
+	if current != nil && current.StepReport != nil && site.SameReport(*current.StepReport, report) && current.StepReport.Series.Equal(report.Series) {
+		kept := *current.StepReport
+		observation.StepReport = &kept
+		return
+	}
+	observation.StepSequence++
+	report.Sequence = observation.StepSequence
+	observation.StepReport = &report
 }
 
 // answered reports whether the coordinator answered the handoff.
