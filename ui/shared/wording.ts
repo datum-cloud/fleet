@@ -1829,6 +1829,7 @@ export const WIPE_WORDS = {
     checkingCustody: 'Checking custody…',
     noCustody: 'No custody record',
     allocated: 'Allocated to a customer',
+    releasing: 'Releasing',
     retired: 'Retired',
     /** The operation as "Kind name". */
     running: (operation: string) => `${operation} is running`,

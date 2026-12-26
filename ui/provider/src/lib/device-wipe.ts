@@ -46,17 +46,18 @@ export function wipeBlock(device: Device, { custody, custodyError, requests = []
   if (custody === undefined) return W.blocked.checkingCustody;
   if (custody === null) return W.blocked.noCustody;
   const { holder, activeOperation } = custody.spec;
-  const held = holderBlock(holder.type === 'Allocation' || holder.type === 'Release' ? 'allocated' : holder.type === 'Retired' ? 'retired' : holder.type === 'None' ? 'free' : 'held', activeOperation && `${activeOperation.kind} ${activeOperation.name}`);
+  const held = holderBlock(holder.type === 'Release' ? 'releasing' : holder.type === 'Allocation' ? 'allocated' : holder.type === 'Retired' ? 'retired' : holder.type === 'None' ? 'free' : 'held', activeOperation && `${activeOperation.kind} ${activeOperation.name}`);
   if (held) return held;
   const pending = requests.find(wipeRunning);
   if (pending) return W.blocked.requested(pending.metadata.name);
   return undefined;
 }
 
-type Holder = 'free' | 'allocated' | 'retired' | 'held';
+type Holder = 'free' | 'allocated' | 'releasing' | 'retired' | 'held';
 
 /** Who holds the server and what runs on it, as both the Server page (custody) and the Servers row (its summary) know it. */
 function holderBlock(holder: Holder, operation?: string): string | undefined {
+  if (holder === 'releasing') return W.blocked.releasing;
   if (holder === 'allocated') return W.blocked.allocated;
   if (holder === 'retired') return W.blocked.retired;
   if (operation) return W.blocked.running(operation);
@@ -72,7 +73,8 @@ function holderBlock(holder: Holder, operation?: string): string | undefined {
  */
 export function wipeRowBlock(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation'>, { machine }: { machine?: boolean } = {}): string | undefined {
   const { heldBy, operation } = state;
-  const holder: Holder = heldBy === 'Customer' || heldBy === 'Release' || state.stage === 'InUse' || state.stage === 'Releasing' || machine ? 'allocated'
+  const holder: Holder = heldBy === 'Release' || state.stage === 'Releasing' ? 'releasing'
+    : heldBy === 'Customer' || state.stage === 'InUse' || machine ? 'allocated'
     : heldBy === 'Retired' || state.stage === 'Retired' ? 'retired'
     : heldBy === 'Service' ? 'held' : 'free';
   return holderBlock(holder, operation);
