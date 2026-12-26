@@ -13,7 +13,11 @@ import { RowMenu } from './row-menu';
 import { QualifyDialog, type QualifyTarget } from './qualify-dialog';
 import { SaleDialog, useSalePermission, type SaleTarget } from './sale-dialog';
 import { isReservedFor } from '../lib/capacity-state';
+import { WipeDialog, type WipeTarget } from './device-wipe';
 import { useQualifyDenied } from '../lib/commissioning';
+import { useWipePermission } from '../lib/device-wipe';
+import type { Device } from '../../../shared/fleet-api';
+import { WIPE_WORDS } from '../../../shared/wording';
 import type { ServerStateView } from '../lib/server-status';
 import { capacityActions } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
@@ -34,6 +38,8 @@ export interface ServerActions {
   startQualify?: (target: QualifyTarget) => void;
   /** Why this staff user cannot qualify a server, or undefined when they can. */
   qualifyBlocked?: string;
+  /** Opens Wipe; absent where the page does not offer it or this staff user may not wipe. */
+  startWipe?: (target: { device: string; uid: string; label: string }) => void;
   /** The dialogs; render once on the page. */
   dialogs: ReactNode;
 }
@@ -43,7 +49,7 @@ export interface ServerActions {
  * said with `show`; `onWritten` then refreshes what the page reads beyond the
  * capacities, which every reservation write refreshes itself.
  */
-export function useServerActions({ show, clear, onWritten, projectLabel, sale = false, qualify = false }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean; /** Offer Qualify: the Servers list does, a project's pages do not. */ qualify?: boolean }): ServerActions {
+export function useServerActions({ show, clear, onWritten, projectLabel, sale = false, qualify = false, wipe }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean; /** Offer Qualify: the Servers list does, a project's pages do not. */ qualify?: boolean; /** Offer Wipe, with the Devices the page read: the Servers list does, a project's pages do not. */ wipe?: (device: string) => Device | undefined }): ServerActions {
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const [locating, setLocating] = useState<LocationTarget>();
@@ -51,6 +57,12 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   const [qualifying, setQualifying] = useState<QualifyTarget>();
   const qualifyBlocked = useQualifyDenied(qualify);
   const [installing, setInstalling] = useState<InstallTargetServer>();
+  const [wiping, setWiping] = useState<WipeTarget>();
+  // As on the Server page, Wipe is not offered at all without the wipe request operator role.
+  const wipePermission = useWipePermission(!!wipe);
+  const wipePermitted = !!wipe && wipePermission.data === true && !wipePermission.error;
+  const deviceOf = useRef(wipe);
+  deviceOf.current = wipe;
   const saleBlocked = useSalePermission('default', sale);
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
@@ -75,6 +87,13 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     clear();
     setInstalling(server);
   }, [clear]);
+  const startWipe = useCallback((target: { device: string; uid: string; label: string }) => {
+    clear();
+    // The row and the Device come from the same read; a Device that has since changed incarnation is not the row's server.
+    const device = deviceOf.current?.(target.device);
+    if (device?.metadata.uid !== target.uid) { show(WIPE_WORDS.changed, { failure: true }); return; }
+    setWiping({ device, label: target.label });
+  }, [clear, show]);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
   // A reservation whose Machine failed says so, with Deliver a machine to try again.
@@ -95,6 +114,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     startSetLocation,
     ...(sale && { startSale, startInstall, saleBlocked }),
     ...(qualify && { startQualify, qualifyBlocked }),
+    ...(wipePermitted && { startWipe }),
     dialogs: (
       <>
         <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
@@ -103,6 +123,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
         <InstallSettingsDialog server={installing} onClose={() => setInstalling(undefined)} onDone={created} />
         <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
         <QualifyDialog target={qualifying} onClose={() => setQualifying(undefined)} onDone={created} />
+        <WipeDialog target={wiping} onClose={() => setWiping(undefined)} onDone={created} />
       </>
     ),
   };

@@ -1805,6 +1805,11 @@ export const PLAN_WORDS = {
  * free server. Reasons are tooltips; the dialog names the server and asks for a reason.
  */
 export const WIPE_WORDS = {
+  action: 'Wipe',
+  /** The Servers row menu's entry. */
+  menu: 'Wipe…',
+  /** The row's Device was read again as another incarnation. */
+  changed: 'Server changed · refresh the list',
   title: (server: string) => `Wipe · ${server}`,
   reason: 'Reason',
   confirm: (server: string) => `Erase every drive of ${server}?`,
@@ -1825,13 +1830,14 @@ export const WIPE_WORDS = {
     noCustody: 'No custody record',
     allocated: 'Allocated to a customer',
     retired: 'Retired',
-    running: (kind: string, name: string) => `${kind} ${name} is running`,
+    /** The operation as "Kind name". */
+    running: (operation: string) => `${operation} is running`,
     held: 'Held for a staff operation',
     requested: (name: string) => `Wipe ${name} is in progress`,
     caller: 'Your username could not be read',
     requestsUnreadable: 'Wipe requests unreadable',
     checkingRequests: 'Checking wipe requests…',
-    uncertain: 'Outcome unknown · check Operations, then reopen this server',
+    uncertain: 'Outcome unknown · check Operations, then reload the page',
   },
   outcome: {
     denied: 'Wipe access is no longer valid. Nothing was created.',
