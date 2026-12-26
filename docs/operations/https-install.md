@@ -1345,6 +1345,26 @@ may order wipes. The audit log keeps the real caller beside an impersonated
 one; see the wipe's
 [identity limits](../development/device-custody.md#identity-limits).
 
+### The boot entry the installer writes
+
+The installer creates one UEFI boot entry, labelled `Fleet Debian 12` or
+`Fleet Talos`, puts it first in `BootOrder` and sets `BootNext` to it. Before
+it creates the entry it deletes every entry whose label starts with either
+label, so a server keeps at most one Fleet entry however often it is
+installed. It also clears a `BootNext` that names a deleted entry. It reads
+the entries back and fails with `boot-entry-failed` if one is still there.
+Entries with any other label, such as one the server's earlier OS created,
+are left alone. A Fleet entry that starts an earlier install on another
+disk is deleted too. The console log names each entry it deleted.
+
+When the install then fails, the disarm deletes only the entry this install
+created, even when that entry took the number of a deleted one. It does not
+restore the deleted entries.
+
+**Known limit.** A release wipe does not remove the Fleet entry, so after
+one the entry stays first in `BootOrder` and points at an erased disk. The
+next install deletes it.
+
 ### Which boot entry a disk wipe records
 
 A disk wipe records, as a disk's `bootEntry`, the UEFI boot entry the server
