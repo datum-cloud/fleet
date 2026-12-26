@@ -208,6 +208,11 @@ func TestANewerFenceReplacesTheHeldReport(t *testing.T) {
 	if _, ok := results.Activity("device-a", operation, 1); ok {
 		t.Fatal("kept the superseded fence's report")
 	}
+	// A late write from the older fence's worker does not replace it.
+	results.PutActivity("device-a", operation, 1, Activity{Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at})
+	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.WipeStepPoweringOff {
+		t.Fatalf("after a late older write, held = %+v, %v", held, ok)
+	}
 	// Forgetting the old fence leaves the newer report alone.
 	results.forgetActivity("device-a", operation, 1)
 	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.WipeStepPoweringOff {

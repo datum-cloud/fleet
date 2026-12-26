@@ -53,6 +53,7 @@ type activities struct {
 
 type heldActivity struct {
 	key      string
+	fence    int64
 	activity Activity
 }
 
@@ -68,14 +69,18 @@ func (r *Results) Activity(device string, operation ops.OperationReference, fenc
 }
 
 // PutActivity stores the step report for an assignment. The runner calls it
-// for a running worker.
+// for a running worker. A report for an older fence than the one held is
+// dropped, so a worker that raced a newer fence cannot hide its report.
 func (r *Results) PutActivity(device string, operation ops.OperationReference, fence int64, activity Activity) {
 	r.activity.mu.Lock()
 	defer r.activity.mu.Unlock()
 	if r.activity.by == nil {
 		r.activity.by = map[string]heldActivity{}
 	}
-	r.activity.by[device] = heldActivity{key: activityKey(device, operation, fence), activity: activity}
+	if held, ok := r.activity.by[device]; ok && fence < held.fence {
+		return
+	}
+	r.activity.by[device] = heldActivity{key: activityKey(device, operation, fence), fence: fence, activity: activity}
 }
 
 func (r *Results) forgetActivity(device string, operation ops.OperationReference, fence int64) {
