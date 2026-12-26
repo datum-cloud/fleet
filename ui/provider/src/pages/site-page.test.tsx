@@ -309,6 +309,13 @@ describe('a site page', () => {
     const customers = within(card).getAllByTestId('fleet-plugin-server-customer');
     expect(customers.length).toBeGreaterThan(0);
     expect(customers[0].querySelector('.fleet-site-org')).not.toBeNull();
+    // Long names are cut to a width, so the tooltip leads with the whole name, then the project's resource name.
+    const org = customers[0].querySelector('.fleet-site-org')!.textContent;
+    const own = customers[0].querySelector('.fleet-site-project')!.textContent;
+    fireEvent.focus(customers[0]);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent?.split('\n').slice(0, 2)).toEqual([`${org} / ${own}`, expect.stringMatching(/^Project /)]);
+    fireEvent.blur(customers[0]);
     const unheld = within(card).getAllByTestId('fleet-plugin-server-unheld').map((cell) => cell.textContent);
     expect(unheld.length).toBeGreaterThan(0);
     for (const text of unheld) expect(['Available', 'Not for sale']).toContain(text);
