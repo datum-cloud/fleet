@@ -70,6 +70,15 @@ wrote `Once` to `Disabled` about 2.5 minutes after `On`. The restore
 therefore waits until the override reads consumed, or until the plan's bound
 passes, and never races that write.
 
+Firmware does not always write it back. On the MSI `CX171-S4056`, whose BMC
+answers as AMI MegaRAC, the BIOS writes it back only sometimes, and an HTTP
+boot that fetched the loader can still read `Once`. So `Once` after the
+window shows neither that firmware skipped the override nor that it took
+it. The firmware's DHCP vendor class tells the two apart by hand:
+`HTTPClient` when it takes the HTTP boot override, `PXEClient` when it falls
+back to its boot order. See [Override write-back on AMI
+MegaRAC](https-install.md#override-write-back-on-ami-megarac).
+
 After the restore, the worker re-reads the settings for one minute. Every read
 must show the override disabled with no URI, and `BootOrder` and `BootNext`
 byte for byte as recorded. Any difference ends the operation `Failed`.

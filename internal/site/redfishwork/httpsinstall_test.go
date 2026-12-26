@@ -1678,8 +1678,9 @@ func TestHTTPSInstallNothingFetchedReturnsPower(t *testing.T) {
 		"override never taken": {
 			change: func(r *installRun) { r.bmc.lateConsume = true },
 			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,
-			message: prefix + "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
-				"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device; the server was shown powered off, as it was before the install",
+			message: prefix + "no request for the loader reached the boot endpoint, and the BMC still shows the one-time HTTP boot override, which some BMCs show after firmware takes it. " +
+				"Firmware either skipped the override and booted from its boot order, or tried a network boot that never reached the endpoint. " +
+				"Check HTTP boot and the boot order in the BIOS, DHCP on the boot NIC, and the route and TLS to the endpoint; the server was shown powered off, as it was before the install",
 		},
 		"override taken, nothing fetched": {
 			resets: []string{"On", "GracefulShutdown"}, power: "Off", journalLast: stepInstallPowerReturn,

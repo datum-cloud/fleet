@@ -2459,10 +2459,11 @@ func (k HTTPSInstall) loaderUnfetched(ctx context.Context, work *site.Work, stat
 	case err != nil && k.armUnverified(work):
 		return "no request for the loader reached the boot endpoint, and the BMC accepted the HTTP boot arm but could not show its boot settings after it, so the arm may never have taken effect"
 	case err != nil:
-		return "its config was not received, and no request for the loader reached the boot endpoint; firmware may have refused the loader"
+		return "no request for the loader reached the boot endpoint, and the BMC could not show its boot settings, so whether firmware took the one-time HTTP boot override is unknown"
 	case settings.OverrideEnabled == "Once":
-		return "no request for the loader reached the boot endpoint, and the BMC still holds the one-time HTTP boot override, so firmware never took it. " +
-			"The firmware may have no UEFI HTTP boot option for the boot NIC, as when HTTP boot is off in its BIOS settings, and booted another device"
+		return "no request for the loader reached the boot endpoint, and the BMC still shows the one-time HTTP boot override, which some BMCs show after firmware takes it. " +
+			"Firmware either skipped the override and booted from its boot order, or tried a network boot that never reached the endpoint. " +
+			"Check HTTP boot and the boot order in the BIOS, DHCP on the boot NIC, and the route and TLS to the endpoint"
 	}
 	return "firmware took the one-time HTTP boot override, and no request for the loader reached the boot endpoint: firmware may have refused the endpoint's certificate or could not reach it"
 }
