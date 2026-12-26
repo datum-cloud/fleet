@@ -23,6 +23,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Power P4 | The UI | **Proposed** |
 | Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 | BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
+| Wipe progress | A running `DeviceWipe`'s step and the server's last report in `status.progress`, carried on the handoff, Events at each step and at the end, the site's step log, and the portal's step line. See [Wipe progress](#wipe-progress). | **Implemented.** Verified by unit tests, tests against a real API server and worker tests against a fake BMC and boot endpoint. Only the HTTPS wipe worker reports steps. |
 | Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
@@ -2913,6 +2914,50 @@ on each read after, the worker requires each reported method to be one the
 drive's plan lists and the admission accepts, and a worker that opened the
 window requires the method it asked for. A site process that takes over a wipe
 an earlier build began records what that build asked for.
+
+### Wipe progress
+
+The design is [wipe progress](../enhancements/operation-progress/README.md).
+While the HTTPS wipe worker runs, it reports the step it is on, when the step
+began, the step's deadline where it has one, and when the server last fetched a
+boot file or posted to the installer endpoint. BMC reads do not count as a
+report. The site keeps the latest report in memory, writes it at most once a
+minute when only the report time moved, and logs each step change at info
+level as `site operation step`.
+
+The cell writes the report to the handoff's observation as `stepReport`, beside
+the result, and numbers it with `stepSequence`. The number grows only when the
+report changes, and the cell carries it forward from the handoff it holds, so a
+site restart neither reuses nor loses it. The report's series is the cell
+handoff's creation time. The manager's delivery pass reads each unanswered
+handoff's report and the coordinator copies it to the wipe's `status.progress`.
+It takes a report only for the active operation at its current fence and site,
+in a known step, and later than the one it holds by series and then number. It
+drops anything else and counts the drop in
+`fleet_delivery_step_reports_dropped_total`. It clamps the step's start and the
+last report to the report's own time, so a fast site clock does not put either
+in the future.
+
+**Progress is status, never evidence.** The coordinator writes no custody field
+from a report and reads none at the end. A wipe succeeds only on its result's
+evidence, and the `Cleaning` gate opens only on that. Once the wipe ends,
+`status.progress` is cleared and later reports are refused.
+
+The coordinator records a Kubernetes Event on the wipe and on its Device at
+each step change and once at the end: `Succeeded`, or a `Warning` with
+`Failed` or `Cancelled`. Event names come from the wipe, the fence and the
+step's start, so a repeated write records nothing new. Events are best effort;
+a failed write is logged and does not hold the status. The coordinator needs
+`core.miloapis.com/events.create`.
+
+The staff portal shows the step in place of the phase on the Servers row and
+the Server page, with the time since the last report, and the step's times in
+the tooltip. In `InstallerRunning`, `Erasing` and `Verifying`, a wipe with no
+report for 10 minutes reads `No report for …`.
+
+The simulator, the local VM, virtual media and the site API report no steps,
+and their wipes show the phase as before. Installs, burn-ins, per-drive
+progress and an attempt timeline are left for later.
 
 ### A verified wipe of a free server
 
