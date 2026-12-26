@@ -290,10 +290,11 @@ one:
 | One with a different request | Refuses with exit 1. Nothing is changed. |
 
 So a script that lost the answer to `install` and reruns it after the install
-succeeded gets exit 0 and the Installation, not a refusal. While that
-Installation is still the Machine's current one, the CLI repeats its login
-lines. When the Machine has since been reinstalled, the CLI adds that the
-Machine now runs another installation instead, and shows no login.
+succeeded gets exit 0 and the Installation, not a refusal. While the Machine
+names that Installation as its current one, the CLI repeats its login lines.
+When the Machine has since been reinstalled, the CLI adds that the Machine now
+runs another installation instead. When it names another installation or none,
+the CLI shows no login.
 
 `reinstall` without `--replaces` derives its name from the Machine's current
 installation at the moment it runs. A rerun after the first reinstall finished

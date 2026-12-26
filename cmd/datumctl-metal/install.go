@@ -390,11 +390,13 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 			fmt.Fprintf(stdout, "Installation %s already exists and is ready.\n", existing.Name)
 			fmt.Fprintln(stdout, readyLine(existing))
 		}
-		if now := r.machine.Status.CurrentInstallationRef; now != nil && now.Name != existing.Name {
+		now := r.machine.Status.CurrentInstallationRef
+		switch {
+		case now != nil && now.Name != existing.Name:
 			fmt.Fprintf(stderr, "Machine %s now runs %s, not %s.\n", r.machine.Name, now.Name, existing.Name)
-		} else if output == "table" {
-			// The login is shown only while this request's OS is the
-			// Machine's current one.
+		case now != nil && output == "table":
+			// The login is shown only while the Machine names this
+			// request's OS as its current one.
 			fmt.Fprintln(stdout, loginResult(existing))
 		}
 		return nil
