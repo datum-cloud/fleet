@@ -309,7 +309,7 @@ describe('a site page', () => {
     const customers = within(card).getAllByTestId('fleet-plugin-server-customer');
     expect(customers.length).toBeGreaterThan(0);
     expect(customers[0].querySelector('.fleet-site-org')).not.toBeNull();
-    // Long names are cut to a width, so the tooltip leads with the whole name, then the project's resource name.
+    // The tooltip leads with the whole display name, as the cell may cut it short, then the project's resource name.
     const org = customers[0].querySelector('.fleet-site-org')!.textContent;
     const own = customers[0].querySelector('.fleet-site-project')!.textContent;
     fireEvent.focus(customers[0]);

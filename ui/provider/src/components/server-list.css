@@ -64,8 +64,10 @@
 .fleet-site-customer { white-space:nowrap; }
 .fleet-site-org { font-weight:600; }
 .fleet-site-project { margin-left:6px; color:var(--muted-foreground); font-size:.8125rem; }
-/* Long names end in an ellipsis; the tooltip carries the whole name. */
-.fleet-site-org,.fleet-site-project { display:inline-block; max-width:12rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+/* Long names end in an ellipsis; the tooltip carries the whole name. Blocks inside a link take no underline of their own,
+   so they inherit it; the link lays them out on one baseline. */
+.fleet-site-customer > a { display:inline-flex; align-items:baseline; }
+.fleet-site-name { display:inline-block; max-width:12rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-decoration:inherit; }
 .fleet-site-address { font-family:var(--font-mono, ui-monospace, monospace); font-size:12px; white-space:nowrap; }
 .fleet-site-status { display:inline-flex; align-items:center; gap:6px; font-size:.875rem; white-space:nowrap; }
 .fleet-site-status[data-tone="fault"] { color:var(--destructive); }

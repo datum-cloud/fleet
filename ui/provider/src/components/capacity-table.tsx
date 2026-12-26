@@ -491,14 +491,14 @@ function SiteCustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; o
   const label = (row.reservedFor ? row.reservedForLabel : row.machineProjectLabel) ?? project;
   const { organization, project: own } = splitProjectLabel(label);
   const offering = row.facets?.offering?.label ?? row.pool;
-  // The whole name first, as the cell cuts a long one short; the resource name only when it differs.
+  // The whole display name first, as the cell cuts a long one short. A short one repeats here: the cell cannot tell which it cut.
   const tip = [label !== project && label, `Project ${project}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
   return (
     <span className="fleet-site-customer">
       <Tooltip message={<span className="fleet-hw-title">{tip}</span>}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-server-customer">
-          {organization && <><span className="fleet-site-org">{organization}</span><span className="sr-only">, </span></>}
-          <span className={organization ? 'fleet-site-project' : undefined}>{own}</span>
+          {organization && <><span className="fleet-site-name fleet-site-org">{organization}</span><span className="sr-only">, </span></>}
+          <span className={organization ? 'fleet-site-name fleet-site-project' : 'fleet-site-name'}>{own}</span>
         </Link>
       </Tooltip>
       <ReclaimMark row={row} />
