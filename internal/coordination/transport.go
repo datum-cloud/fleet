@@ -92,6 +92,15 @@ type Observation struct {
 	// never taken for a final result: a site that lost its store runs the
 	// assignment's recovery, not a replay of its progress.
 	Progress *custody.SiteResult `json:"progress,omitempty"`
+	// StepReport is the running assignment's latest step report, on an
+	// assignment's handoff, until the site holds its result. It is progress,
+	// never evidence, and is separate from Progress: the coordinator copies
+	// it to the operation's status and nowhere else.
+	StepReport *custody.SiteActivity `json:"stepReport,omitempty"`
+	// StepSequence is the number of the last step report written on the
+	// handoff. Every later status write carries it forward, with or without
+	// a report, so a new site process numbers its reports after it.
+	StepSequence int64 `json:"stepSequence,omitempty"`
 	// Began is the site's record, on an assignment's handoff, that it began
 	// the assignment. Nil means no site process began it.
 	Began *Began `json:"began,omitempty"`
@@ -531,6 +540,34 @@ func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
 			continue
 		}
 		out = append(out, site.Stored{Device: spec.Device, Result: result})
+	}
+	return out, nil
+}
+
+// Activities returns each unanswered assignment's reflected step report. A
+// report counts only when it is for exactly the assignment the handoff
+// carries, and carries the series and sequence the site gave it.
+func (h *Hub) Activities(ctx context.Context) ([]custody.SiteActivity, error) {
+	list, err := h.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + h.Cell + "," + RoleLabel + "=" + RoleAssignment + "," + AnsweredLabel + "!=true"})
+	if err != nil {
+		return nil, err
+	}
+	var out []custody.SiteActivity
+	for index := range list.Items {
+		spec, observation, err := h.reflected(&list.Items[index])
+		if err != nil || observation.AssignmentDigest != Digest(spec.AssignmentJSON) || observation.StepReport == nil || observation.Result != nil {
+			continue
+		}
+		var assignment site.Assignment
+		if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || list.Items[index].GetName() != AssignmentName(assignment) {
+			continue
+		}
+		report := *observation.StepReport
+		if report.Operation != assignment.Operation || report.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+report.Device ||
+			report.Sequence < 1 || report.Sequence > observation.StepSequence || report.Series.IsZero() {
+			continue
+		}
+		out = append(out, report)
 	}
 	return out, nil
 }

@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -92,7 +93,18 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite, lastPass)
+	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite, lastPass, droppedSteps)
+}
+
+var droppedSteps = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "fleet_delivery_step_reports_dropped_total",
+	Help: "Step reports the coordinator dropped: for no running operation, from another site, stale, or malformed. A report the status already holds is not counted.",
+})
+
+// StepReporter is a Site that carries each running operation's step report.
+// A site that is not one reports no steps.
+type StepReporter interface {
+	Activities(ctx context.Context) ([]custody.SiteActivity, error)
 }
 
 type Answerer interface {
@@ -766,6 +778,44 @@ func (c *Courier) Collect(ctx context.Context) error {
 			if err := remote.Forget(ctx, stored); err != nil {
 				failed = errors.Join(failed, err)
 			}
+		}
+		if err := c.collectSteps(ctx, name, remote); err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
+}
+
+// collectSteps copies the site's step reports to the operations' status. A
+// report from a site that is not the operation's reporter is dropped. A
+// dropped report changes nothing and is not an error.
+func (c *Courier) collectSteps(ctx context.Context, name string, remote Site) error {
+	reporter, ok := remote.(StepReporter)
+	if !ok {
+		return nil
+	}
+	reports, err := reporter.Activities(ctx)
+	if err != nil {
+		return fmt.Errorf("step reports from %s: %w", name, err)
+	}
+	var failed error
+	for _, report := range reports {
+		site, err := c.reporter(ctx, report.Device)
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("check step report from %s for Device %s: %w", name, report.Device, err))
+			continue
+		}
+		err = errors.New("the site is not the Device's reporter")
+		if site == name {
+			err = c.Coordinator.AcceptActivity(ctx, name, report)
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, custody.ErrActivityRefused), site != name:
+			droppedSteps.Inc()
+			log.FromContext(ctx).V(1).Info("step report dropped", "site", name, "device", report.Device, "operation", report.Operation.Name, "step", report.Step, "sequence", report.Sequence, "reason", err.Error())
+		default:
+			failed = errors.Join(failed, fmt.Errorf("step report from %s for Device %s: %w", name, report.Device, err))
 		}
 	}
 	return failed

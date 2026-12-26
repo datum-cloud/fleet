@@ -47,6 +47,7 @@ type HTTPSDeviceWipe struct {
 }
 
 var (
+	_ site.StepReporter = HTTPSDeviceWipe{}
 	_ site.Kind         = HTTPSDeviceWipe{}
 	_ site.InputChecker = HTTPSDeviceWipe{}
 	_ site.Resumer      = HTTPSDeviceWipe{}
@@ -65,6 +66,28 @@ const (
 var releaseFlow = bootFlow{record: "devicewipe-record", window: "devicewipe-window", enrollRoot: "devicewipe-enroll-root", powerOff: "devicewipe-power-off",
 	arm: "devicewipe-arm", powerOn: "devicewipe-power-on", restore: "devicewipe-restore", close: "devicewipe-close",
 	windowRecord: "httpsdevicewipe", enrollRecord: "httpsdevicewipe-enroll", firmware: firmwareStepsOf("devicewipe"), noun: "release wipe", purpose: "a release wipe", armOn: true}
+
+// ReportedStep names the progress step each journaled step of the wipe
+// begins. The steps that undo a failed wipe name none: Undoing covers them.
+func (HTTPSDeviceWipe) ReportedStep(journaled string) (string, bool) {
+	firmware := releaseFlow.firmware
+	switch {
+	case strings.Contains(journaled, "undo"), strings.HasPrefix(journaled, releaseFlow.restore), journaled == releaseFlow.close, journaled == releaseFlow.record:
+		return "", false
+	case strings.HasPrefix(journaled, "devicewipe-bmc-"):
+		return ops.WipeStepBMCErasing, true
+	case journaled == releaseFlow.powerOff, journaled == stepReleaseFinalOff:
+		return ops.WipeStepPoweringOff, true
+	case journaled == releaseFlow.powerOn:
+		return ops.WipeStepPoweringOn, true
+	case journaled == stepReleaseAuthorize:
+		return ops.WipeStepErasing, true
+	case journaled == releaseFlow.window, journaled == releaseFlow.enrollRoot, strings.HasPrefix(journaled, releaseFlow.arm),
+		journaled == firmware.plan, journaled == firmware.enable, journaled == firmware.applyOn, journaled == firmware.applyOff:
+		return ops.WipeStepArmingBoot, true
+	}
+	return "", false
+}
 
 // eraseMethods maps each method this site runs to the installer's name for it.
 var eraseMethods = map[ops.CleaningMethod]string{ops.MethodOverwrite: httpsboot.EraseOverwrite, ops.MethodBlockErase: httpsboot.EraseBlockErase}
@@ -262,6 +285,7 @@ func (k HTTPSDeviceWipe) RecoverWithin() time.Duration {
 }
 
 func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
+	work.Report(ops.WipeStepResuming, nil)
 	plan, unplanned := k.plan(work.Assignment)
 	if unplanned != nil {
 		return lostJournal(releaseFlow.noun, "the worker could not read the wipe's plan ("+unplanned.Message+")")
@@ -308,6 +332,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 		return nil, refusal
 	}
 	core, run := k.core(), releaseRun{adopted: true}
+	work.Report(ops.WipeStepResuming, nil)
 	status, found, err := k.lookup(ctx, work, core, plan, releaseResume)
 	if err == nil && !found {
 		return nil, began(ctx, work, releaseFlow.noun)
@@ -601,6 +626,8 @@ func (k HTTPSDeviceWipe) read(ctx context.Context, work *site.Work, core HTTPSIn
 func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string, fetchExpires time.Time) error {
 	watch := core.watchPower(work)
 	var offSince time.Time
+	var served httpsboot.Served
+	work.Report(ops.WipeStepAwaitingInstaller, &fetchExpires)
 	for {
 		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
@@ -611,6 +638,7 @@ func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core H
 			return err
 		}
 		if read {
+			k.heard(work, core, status, &served)
 			switch erase := status.Erase; {
 			case status.Closed:
 				return &site.Cause{Message: "the erase window closed before the installer was ready; no drive was erased"}
@@ -664,6 +692,10 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 				return status, nil
 			case status.Closed || !status.ReportOpen:
 				return status, k.partly(work, plan, status, "the erase window closed before every drive was erased")
+			}
+			work.Report(eraseStep(erase.Disks), nil)
+			if erase.LastStatusAt != nil {
+				work.Heard(*erase.LastStatusAt)
 			}
 			if erase.LastStatusAt != nil && !erase.LastStatusAt.Equal(last) {
 				heard, last = core.now(), *erase.LastStatusAt
@@ -755,6 +787,7 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 		Send: func(ctx context.Context) error { return core.forceOff(ctx, work, k.offObserve(), k.offObserve()) }}); err != nil {
 		return nil, &site.Cause{Message: "every drive was erased, but the server could not be shown powered off, so the wipe is not recorded", Err: err}
 	}
+	work.Report(ops.WipeStepCheckingEvidence, nil)
 	if err := k.sameServer(ctx, work, core, "after the erase", releaseIdentityWait); err != nil {
 		return nil, err
 	}
@@ -773,6 +806,7 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 }
 
 func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, cause error) error {
+	work.Undoing(ops.WipeStepUndoing)
 	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
 	defer cancel()
 	closing := core.closeStep(plan.boot)
@@ -817,4 +851,35 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 		notes = append(notes, "the boot root the worker enrolled stays enrolled")
 	}
 	return appendCauseOf(releaseFlow.noun, ctx, cause, strings.Join(notes, ", "))
+}
+
+// heard records the server's reports the boot endpoint shows: a boot file
+// fetched since the last read, or a post from the installer. Once the
+// installer's configuration is fetched, the installer runs.
+func (k HTTPSDeviceWipe) heard(work *site.Work, core HTTPSInstall, status httpsboot.WindowStatus, served *httpsboot.Served) {
+	now := status.Served
+	if now.Loader && !served.Loader || now.Script && !served.Script || now.Vmlinuz && !served.Vmlinuz || now.Initrd && !served.Initrd || now.Config && !served.Config {
+		work.Heard(core.now())
+	}
+	*served = now
+	if status.Erase != nil && status.Erase.LastStatusAt != nil {
+		work.Heard(*status.Erase.LastStatusAt)
+	}
+	if now.Config {
+		work.Report(ops.WipeStepInstallerRunning, nil)
+	}
+}
+
+// eraseStep is Verifying once the installer reports every drive fully
+// written, and Erasing before.
+func eraseStep(disks []httpsboot.ErasedDisk) string {
+	if len(disks) == 0 {
+		return ops.WipeStepErasing
+	}
+	for _, disk := range disks {
+		if disk.SizeBytes <= 0 || disk.WrittenBytes < disk.SizeBytes {
+			return ops.WipeStepErasing
+		}
+	}
+	return ops.WipeStepVerifying
 }
