@@ -83,6 +83,7 @@ Each topic folder has a `README.md` entry point:
 | [Secure customer BMC access](enhancements/secure-bmc-access/README.md) | Design of the short-lived Redfish sessions that observe, power, and boot an allocated server |
 | [CLI OS installation](enhancements/metal-cli-os-installation/README.md) | `datumctl metal` commands to choose an image, install, reinstall and follow an OS install |
 | [Talos installs](enhancements/install-talos/README.md) | How the HTTPS install puts Talos on a server, and what has run |
+| [Wipe progress](enhancements/operation-progress/README.md) | The step a running wipe is on, the server's last report, and Events at each step |
 | [Proposals](proposals/fleet-management/README.md) | Broader service proposals, examples, diagrams, and provenance |
 
 ## Read implementation and design separately
