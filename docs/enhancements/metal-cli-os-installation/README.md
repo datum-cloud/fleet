@@ -290,9 +290,10 @@ one:
 | One with a different request | Refuses with exit 1. Nothing is changed. |
 
 So a script that lost the answer to `install` and reruns it after the install
-succeeded gets exit 0 and the Installation, not a refusal. When the Machine
-has since been reinstalled, the CLI adds that the Machine now runs another
-installation.
+succeeded gets exit 0 and the Installation, not a refusal. While that
+Installation is still the Machine's current one, the CLI repeats its login
+lines. When the Machine has since been reinstalled, the CLI adds that the
+Machine now runs another installation instead, and shows no login.
 
 `reinstall` without `--replaces` derives its name from the Machine's current
 installation at the moment it runs. A rerun after the first reinstall finished
@@ -421,7 +422,8 @@ Installation is deleted while waiting, and 130 when interrupted. Deleting an
 Installation does not stop its install, so its outcome is then unknown.
 Neither a timeout nor Ctrl-C stops the install, and the message says so.
 With a login address, the login line is followed by the
-[host key line](#logging-in).
+[host key line](#logging-in). `installations describe` shows the login
+command only.
 `install --wait` and `reinstall --wait` behave the same once the request is
 created.
 

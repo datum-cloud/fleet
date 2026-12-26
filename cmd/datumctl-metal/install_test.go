@@ -1082,6 +1082,18 @@ func TestInstallRerunBeforeChecks(t *testing.T) {
 	}
 }
 
+// A rerun of a request that is ready and current repeats its login hint.
+func TestInstallRerunReadyShowsLogin(t *testing.T) {
+	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	done := installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	done.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.11"}
+	newAPIWorld(t, machine("worker-01", name), done)
+	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || !strings.HasSuffix(stdout, "Log in with: ssh debian@192.0.2.11\nThe install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R 192.0.2.11\n") {
+		t.Fatalf("install = %d %q %q", code, stdout, stderr)
+	}
+}
+
 func TestInstallWaitFindsTheRequest(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), installation(name, "worker-01", noPredecessor, "debian-12", "Installing", "", t0))

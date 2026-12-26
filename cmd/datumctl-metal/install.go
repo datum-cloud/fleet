@@ -392,6 +392,10 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 		}
 		if now := r.machine.Status.CurrentInstallationRef; now != nil && now.Name != existing.Name {
 			fmt.Fprintf(stderr, "Machine %s now runs %s, not %s.\n", r.machine.Name, now.Name, existing.Name)
+		} else if output == "table" {
+			// The login is shown only while this request's OS is the
+			// Machine's current one.
+			fmt.Fprintln(stdout, loginResult(existing))
 		}
 		return nil
 	case phaseFailed:
