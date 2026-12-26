@@ -705,8 +705,21 @@ func TestWaitExitCodes(t *testing.T) {
 			}
 		}
 		code, stdout, stderr := execute("installations", "wait", "i")
-		if code != 0 || !strings.Contains(stderr, "Pending: The installation is waiting for the server.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") {
+		if code != 0 || !strings.Contains(stderr, "Pending: The installation is waiting for the server.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") || strings.Contains(stdout, "ssh-keygen") {
 			t.Fatalf("wait = %d %q %q", code, stdout, stderr)
+		}
+	})
+	t.Run("ready with login", func(t *testing.T) {
+		done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+		done.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}
+		newAPIWorld(t, machine("worker-01", "i"), done)
+		code, stdout, stderr := execute("installations", "wait", "i")
+		want := "Log in with: ssh debian@192.0.2.10\nThe install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R 192.0.2.10\n"
+		if code != 0 || !strings.HasSuffix(stdout, want) {
+			t.Fatalf("wait = %d %q %q", code, stdout, stderr)
+		}
+		if strings.Contains(stdout, "StrictHostKeyChecking") || strings.Contains(stdout, "UserKnownHostsFile") {
+			t.Fatalf("wait suggests turning off host key checks: %q", stdout)
 		}
 	})
 	t.Run("failed", func(t *testing.T) {
