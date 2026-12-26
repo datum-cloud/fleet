@@ -19,6 +19,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -445,21 +446,27 @@ func (h *fakeHost) PowerOff() error {
 
 // fakeRunner answers the commands the installer runs and records them.
 type fakeRunner struct {
-	sys         fstest.MapFS
-	calls       [][]string
-	lsblk       map[string]string
-	lsblkFunc   func(path string) (string, bool)
-	blkid       string
-	probe       map[string]probeAnswer
-	wipefs      map[string]string
-	efi         efiFake
-	failOn      string
-	fail        func(call []string) bool
-	efiCreate   string
-	efiEntry    string
-	efiOrder    string
-	efiDisks    string
-	efiCapture  string
+	sys        fstest.MapFS
+	calls      [][]string
+	lsblk      map[string]string
+	lsblkFunc  func(path string) (string, bool)
+	blkid      string
+	probe      map[string]probeAnswer
+	wipefs     map[string]string
+	efi        efiFake
+	failOn     string
+	fail       func(call []string) bool
+	efiCreate  string
+	efiEntry   string
+	efiOrder   string
+	efiDisks   string
+	efiCapture string
+	// efiOld are entries present before the install, by number, as
+	// efibootmgr -v prints them after the number. efiOldNext is a BootNext
+	// naming one of them, and efiKeep the numbers a delete leaves.
+	efiOld      map[string]string
+	efiOldNext  string
+	efiKeep     map[string]bool
 	keepOnErase map[string]string
 }
 
@@ -519,11 +526,16 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			r.efi.created = true
 			r.efiCreate = strings.Join(args, " ")
 		}
-		if len(args) == 3 && args[0] == "--bootnum" && args[2] == "--delete-bootnum" && args[1] == "0004" {
-			r.efi.created = false
+		if len(args) == 3 && args[0] == "--bootnum" && args[2] == "--delete-bootnum" && !r.efiKeep[args[1]] {
+			if _, old := r.efiOld[args[1]]; old {
+				delete(r.efiOld, args[1])
+			} else if args[1] == "0004" {
+				r.efi.created = false
+			}
 		}
 		if len(args) == 1 && args[0] == "--delete-bootnext" {
 			r.efi.next = false
+			r.efiOldNext = ""
 		}
 		if len(args) > 0 && args[0] == "--bootnext" {
 			if args[1] != "0004" {
@@ -585,8 +597,17 @@ func (r *fakeRunner) efiOutput() string {
 	b.WriteString("BootCurrent: 0001\nTimeout: 1 seconds\n")
 	if r.efi.next {
 		b.WriteString("BootNext: 0004\n")
+	} else if r.efiOldNext != "" {
+		b.WriteString("BootNext: " + r.efiOldNext + "\n")
 	}
+	old := slices.Sorted(maps.Keys(r.efiOld))
 	switch {
+	case len(r.efiOld) > 0:
+		order := old
+		if r.efi.created {
+			order = append([]string{"0004"}, order...)
+		}
+		b.WriteString("BootOrder: " + strings.Join(append(order, "0001", "0000"), ",") + "\n")
 	case r.efi.created:
 		b.WriteString("BootOrder: 0004,0001,0000\n")
 	case r.efiOrder != "":
@@ -597,6 +618,9 @@ func (r *fakeRunner) efiOutput() string {
 	b.WriteString("Boot0000* UiApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)\n")
 	b.WriteString("Boot0001* UEFI HTTPv4 (MAC:AABBCCDDEE01)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()\n")
 	b.WriteString(r.efiDisks)
+	for _, number := range old {
+		fmt.Fprintf(&b, "Boot%s* %s\n", number, r.efiOld[number])
+	}
 	if r.efi.created && r.efiEntry != "" {
 		b.WriteString(r.efiEntry)
 	} else if r.efi.created {

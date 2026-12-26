@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -596,4 +598,198 @@ func TestTheInstallerSendsWhatEarlierGenerationsSend(t *testing.T) {
 		{Name: "an install that overwrites stale members on the target", Lines: stale.requests},
 		{Name: "the installed OS reports its first boot", Lines: []string{reportRequest}},
 	}))
+}
+
+// Entries an earlier install or another OS left. Boot0004 is the number the
+// fake gives the entry the install creates, so an earlier entry there tests
+// a new entry that takes a deleted entry's number.
+const (
+	oldDebianEntry = BootLabel + "\tHD(15,GPT,0e3a1f52-7c1d-4a51-9a3b-000000000001,0x800,0x800)/File(\\EFI\\debian\\shimx64.efi)"
+	oldTalosEntry  = TalosBootLabel + "\tHD(1,GPT,0e3a1f52-7c1d-4a51-9a3b-000000000002,0x800,0x1000)/File(\\EFI\\boot\\BOOTX64.efi)"
+	ubuntuEntry    = "ubuntu\tHD(1,GPT,0e3a1f52-7c1d-4a51-9a3b-000000000003,0x800,0x100000)/File(\\EFI\\ubuntu\\shimx64.efi)"
+	notFleetEntry  = "Debian Fleet Talos\tHD(1,GPT,0e3a1f52-7c1d-4a51-9a3b-000000000004,0x800,0x100000)/File(\\EFI\\debian\\grubx64.efi)"
+)
+
+func efibootmgrCalls(f *fixture, flag string) []string {
+	var out []string
+	for _, call := range f.runner.calls {
+		if call[0] == "efibootmgr" && slices.Contains(call, flag) {
+			out = append(out, strings.Join(call[1:], " "))
+		}
+	}
+	return out
+}
+
+func TestInstallRemovesEarlierFleetBootEntries(t *testing.T) {
+	cases := []struct {
+		name        string
+		fixture     func(*testing.T) *fixture
+		old         map[string]string
+		oldNext     string
+		wantDeleted []string
+		wantLeft    []string
+		wantNext    bool
+	}{
+		{name: "no earlier entries", fixture: newFixture},
+		{
+			name:    "earlier Debian and Talos entries",
+			fixture: newFixture,
+			old:     map[string]string{"0002": oldDebianEntry, "0003": oldTalosEntry, "0004": oldDebianEntry, "0006": strings.ToUpper(BootLabel) + " (2)\tHD(1,GPT,x)", "0005": ubuntuEntry},
+			wantDeleted: []string{
+				"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum",
+				"--bootnum 0004 --delete-bootnum", "--bootnum 0006 --delete-bootnum",
+			},
+			wantLeft: []string{"0005"},
+		},
+		{
+			name:        "Talos install over Debian",
+			fixture:     newTalosFixture,
+			old:         map[string]string{"0002": oldDebianEntry, "0003": oldTalosEntry, "0005": ubuntuEntry},
+			wantDeleted: []string{"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum"},
+			wantLeft:    []string{"0005"},
+		},
+		{
+			name:        "BootNext names an earlier entry",
+			fixture:     newFixture,
+			old:         map[string]string{"0003": oldDebianEntry},
+			oldNext:     "0003",
+			wantDeleted: []string{"--bootnum 0003 --delete-bootnum"},
+			wantNext:    true,
+		},
+		{
+			name:     "entries Fleet did not create",
+			fixture:  newFixture,
+			old:      map[string]string{"0005": ubuntuEntry, "0007": notFleetEntry},
+			oldNext:  "0005",
+			wantLeft: []string{"0005", "0007"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := c.fixture(t)
+			f.runner.efiOld, f.runner.efiOldNext = maps.Clone(c.old), c.oldNext
+			if err := f.run(); err != nil {
+				t.Fatalf("install: %v\n%s", err, f.log.String())
+			}
+			if got := efibootmgrCalls(f, "--delete-bootnum"); !slices.Equal(got, c.wantDeleted) {
+				t.Fatalf("deleted %q; want %q", got, c.wantDeleted)
+			}
+			if got := efibootmgrCalls(f, "--delete-bootnext"); c.wantNext != (len(got) == 1) || len(got) > 1 {
+				t.Fatalf("cleared BootNext %d times; want it cleared %v", len(got), c.wantNext)
+			}
+			if got := slices.Sorted(maps.Keys(f.runner.efiOld)); !slices.Equal(got, c.wantLeft) {
+				t.Fatalf("entries left %v; want %v", got, c.wantLeft)
+			}
+			if !f.runner.efi.created || !f.runner.efi.next || f.host.poweroff != 1 {
+				t.Fatalf("new entry present %v, BootNext set %v, powered off %d times", f.runner.efi.created, f.runner.efi.next, f.host.poweroff)
+			}
+			for _, number := range c.wantDeleted {
+				number = strings.Fields(number)[1]
+				if !strings.Contains(f.log.String(), "removed the earlier boot entry Boot"+number+" ") {
+					t.Errorf("log does not record removing Boot%s:\n%s", number, f.log.String())
+				}
+			}
+		})
+	}
+}
+
+// A failure while removing the earlier entries, or after, disarms the disk
+// and leaves no entry the install added. The disarm deletes only the new
+// entry, even where it took an earlier entry's number, and never restores
+// or deletes an earlier one again.
+func TestEarlierBootEntryCleanupFailuresDisarm(t *testing.T) {
+	cases := []struct {
+		name        string
+		setup       func(*fixture)
+		wantDeleted []string
+		wantOld     []string
+		wantCreate  bool
+	}{
+		{
+			name: "delete fails",
+			setup: func(f *fixture) {
+				f.runner.fail = func(call []string) bool {
+					return slices.Equal(call, []string{"efibootmgr", "--bootnum", "0003", "--delete-bootnum"})
+				}
+			},
+			wantDeleted: []string{"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum"},
+			wantOld:     []string{"0003", "0004", "0005"},
+		},
+		{
+			name:        "delete leaves the entry",
+			setup:       func(f *fixture) { f.runner.efiKeep = map[string]bool{"0003": true} },
+			wantDeleted: []string{"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum", "--bootnum 0004 --delete-bootnum"},
+			wantOld:     []string{"0003", "0005"},
+		},
+		{
+			name: "BootNext naming an earlier entry is not cleared",
+			setup: func(f *fixture) {
+				f.runner.efiOldNext = "0002"
+				f.runner.fail = func(call []string) bool { return slices.Equal(call, []string{"efibootmgr", "--delete-bootnext"}) }
+			},
+			wantDeleted: []string{"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum", "--bootnum 0004 --delete-bootnum"},
+			wantOld:     []string{"0005"},
+		},
+		{
+			name: "BootNext not set after the cleanup",
+			setup: func(f *fixture) {
+				f.runner.fail = func(call []string) bool { return len(call) > 1 && call[1] == "--bootnext" }
+			},
+			wantDeleted: []string{
+				"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum", "--bootnum 0004 --delete-bootnum",
+				"--bootnum 0004 --delete-bootnum",
+			},
+			wantOld:    []string{"0005"},
+			wantCreate: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.runner.efiOld = map[string]string{"0002": oldDebianEntry, "0003": oldTalosEntry, "0004": oldDebianEntry, "0005": ubuntuEntry}
+			c.setup(f)
+			err := f.run()
+			f.assertAfterWrite(err, CodeBootEntry)
+			if f.reportPresent() {
+				t.Fatal("the report token or its unit link is still on the disk")
+			}
+			if got := efibootmgrCalls(f, "--delete-bootnum"); !slices.Equal(got, c.wantDeleted) {
+				t.Fatalf("deleted %q; want %q", got, c.wantDeleted)
+			}
+			if got := slices.Sorted(maps.Keys(f.runner.efiOld)); !slices.Equal(got, c.wantOld) {
+				t.Fatalf("earlier entries left %v; want %v", got, c.wantOld)
+			}
+			if created := f.runner.efiCreate != ""; created != c.wantCreate {
+				t.Fatalf("ran efibootmgr --create %v; want %v", created, c.wantCreate)
+			}
+			if f.runner.efi.created || f.runner.efi.next {
+				t.Fatalf("new entry present %v, BootNext set %v after disarming", f.runner.efi.created, f.runner.efi.next)
+			}
+			if strings.Contains(f.log.String(), "removing the boot entry failed") {
+				t.Fatalf("the disarm could not remove its boot entry:\n%s", f.log.String())
+			}
+		})
+	}
+}
+
+// A written status the endpoint does not take disarms an install that
+// removed earlier entries: the new entry goes, the earlier ones stay gone,
+// and the entry Fleet did not create stays.
+func TestWrittenNotTakenAfterCleanupRemovesOnlyTheNewEntry(t *testing.T) {
+	f := newFixture(t)
+	f.runner.efiOld = map[string]string{"0004": oldDebianEntry, "0005": ubuntuEntry}
+	f.statusAnswers = []int{204, 403}
+	if err := f.run(); RefusalCode(err) != CodeWrittenUnreachable {
+		t.Fatalf("install returned %v", err)
+	}
+	want := []string{"--bootnum 0004 --delete-bootnum", "--bootnum 0004 --delete-bootnum"}
+	if got := efibootmgrCalls(f, "--delete-bootnum"); !slices.Equal(got, want) {
+		t.Fatalf("deleted %q; want %q", got, want)
+	}
+	if f.runner.efi.created || f.runner.efi.next || fmt.Sprint(slices.Sorted(maps.Keys(f.runner.efiOld))) != "[0005]" {
+		t.Fatalf("new entry present %v, BootNext set %v, earlier entries %v", f.runner.efi.created, f.runner.efi.next, f.runner.efiOld)
+	}
+	if !strings.Contains(f.log.String(), "disarm: removed boot entries [0004] and BootNext") {
+		t.Fatalf("log does not record the disarm removing the new entry:\n%s", f.log.String())
+	}
 }
