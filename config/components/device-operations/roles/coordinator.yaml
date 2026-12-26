@@ -85,3 +85,7 @@ spec:
     # copy. It gets no list, watch or write on Secrets.
     - fleet.datumapis.com/sealedpayloads.create
     - core.miloapis.com/secrets.get
+    # The coordinator records an Event on a wipe and its Device at each
+    # step the site reports and when the wipe ends. It names each Event
+    # itself, so it only creates them.
+    - core.miloapis.com/events.create

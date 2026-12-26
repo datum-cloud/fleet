@@ -469,6 +469,11 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		// racing refusal ended an operation that custody then withdrew.
 		if operation != nil && !(operation.OperationStatus().Phase.Ended() && operation.OperationStatus().Phase != result.Phase) {
 			want := resultStatus(*result, operation.OperationStatus())
+			// A kind that reports steps records how it ended, before the
+			// status that says so, as a step's Event is.
+			if kind := c.Registry.Kind(result.Kind); kind != nil && len(kind.Steps) != 0 && !operation.OperationStatus().Phase.Ended() && !statusEqual(*operation.OperationStatus(), want) {
+				c.endEvent(ctx, operation, custody, *result)
+			}
 			if changed, err := c.writeStatus(ctx, operation, want); err != nil || changed {
 				return changed, err
 			}
@@ -494,7 +499,12 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	if operation == nil {
 		return false, nil
 	}
-	return c.writeStatus(ctx, operation, activeStatus(*active))
+	want := activeStatus(*active)
+	// Progress has no copy in custody: its only source is the site's
+	// handoff, and only AcceptActivity changes it. It is kept while the
+	// operation runs, and resultStatus drops it once the operation ends.
+	want.Progress = operation.OperationStatus().Progress
+	return c.writeStatus(ctx, operation, want)
 }
 
 func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
@@ -572,6 +582,19 @@ func statusEqual(left, right ops.OperationStatus) bool {
 		if status.Evidence != nil {
 			status.Evidence = status.Evidence.DeepCopy()
 			status.Evidence.Object = nil
+		}
+		if status.Progress != nil {
+			progress := *status.Progress
+			for _, value := range []*metav1.Time{&progress.StepStartedAt, &progress.ReportedAt, &progress.Series} {
+				*value = metav1.NewTime(value.Time.UTC().Truncate(time.Second))
+			}
+			for _, value := range []**metav1.Time{&progress.StepDeadline, &progress.LastReportAt} {
+				if *value != nil {
+					truncated := metav1.NewTime((*value).Time.UTC().Truncate(time.Second))
+					*value = &truncated
+				}
+			}
+			status.Progress = &progress
 		}
 		return status
 	}

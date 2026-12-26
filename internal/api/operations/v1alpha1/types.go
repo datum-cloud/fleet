@@ -342,7 +342,66 @@ type OperationStatus struct {
 	// Conditions holds ConditionWaiting while the operation is Pending, and
 	// nothing once it is admitted or ended.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Progress is the site's latest report of what the running operation is
+	// doing. It is status, never evidence: custody never records it, and
+	// nothing reads it to decide an outcome. It is set only while the
+	// operation runs, and only for a kind that declares steps.
+	Progress *OperationProgress `json:"progress,omitempty"`
 }
+
+// OperationProgress is one report of a running operation's step. The
+// coordinator copies it from the site's handoff, and only a report later in
+// order replaces it.
+type OperationProgress struct {
+	// Step is one of the steps the operation's kind declares.
+	Step string `json:"step"`
+	// StepStartedAt is when the site began the step.
+	StepStartedAt metav1.Time `json:"stepStartedAt"`
+	// StepDeadline is when the step must end by, for a step with its own
+	// limit, such as the installer fetch.
+	StepDeadline *metav1.Time `json:"stepDeadline,omitempty"`
+	// LastReportAt is when the server last reported to the site: a boot file
+	// it fetched or a post from its installer. It is unset until the server
+	// reports.
+	LastReportAt *metav1.Time `json:"lastReportAt,omitempty"`
+	// ReportedAt is when the site wrote the report. It is shown only; it
+	// orders nothing.
+	ReportedAt metav1.Time `json:"reportedAt"`
+	// Series is when the handoff the report came from was created, and
+	// Sequence the report's number on it. Only a report with a later series,
+	// or the same series and a higher sequence, replaces this one.
+	Series   metav1.Time `json:"series"`
+	Sequence int64       `json:"sequence"`
+}
+
+// Before reports whether p comes before q in the order reports replace each
+// other.
+func (p OperationProgress) Before(q OperationProgress) bool {
+	if !p.Series.Equal(&q.Series) {
+		return p.Series.Before(&q.Series)
+	}
+	return p.Sequence < q.Sequence
+}
+
+// The steps a DeviceWipe reports, in the order a hardware wipe takes them.
+// A step may be skipped. None of them says the wipe succeeded.
+const (
+	WipeStepResuming          = "Resuming"
+	WipeStepBMCErasing        = "BMCErasing"
+	WipeStepPoweringOff       = "PoweringOff"
+	WipeStepArmingBoot        = "ArmingBoot"
+	WipeStepPoweringOn        = "PoweringOn"
+	WipeStepAwaitingInstaller = "AwaitingInstaller"
+	WipeStepInstallerRunning  = "InstallerRunning"
+	WipeStepErasing           = "Erasing"
+	WipeStepVerifying         = "Verifying"
+	WipeStepCheckingEvidence  = "CheckingEvidence"
+	WipeStepUndoing           = "Undoing"
+)
+
+// WipeSteps is every step a DeviceWipe reports.
+var WipeSteps = []string{WipeStepResuming, WipeStepBMCErasing, WipeStepPoweringOff, WipeStepArmingBoot, WipeStepPoweringOn, WipeStepAwaitingInstaller,
+	WipeStepInstallerRunning, WipeStepErasing, WipeStepVerifying, WipeStepCheckingEvidence, WipeStepUndoing}
 
 // ConditionWaiting is True while an operation waits to be admitted. Its
 // reason and message are the status's own, and its transition time is when
