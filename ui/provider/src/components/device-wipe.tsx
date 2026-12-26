@@ -32,6 +32,14 @@ function failureMessage(error: unknown, sent: boolean): { message: string; uncer
   return { message: W.outcome.unknown, uncertain: true };
 }
 
+/** Servers whose request was sent and never answered: a second POST would be a second request, so Wipe stays off for them until the page loads anew. */
+const unanswered = new Set<string>();
+/** For tests: a fresh page. */
+export const forgetUnansweredWipes = () => unanswered.clear();
+
+/** The server a Servers row's Wipe opens the dialog for: its Device and incarnation, and the name the row shows. */
+export interface WipeTarget { device: string; uid: string; label: string }
+
 /**
  * The Wipe button and its dialog. Hidden without the wipe request operator
  * role; disabled, with the reason as its tooltip, when the server cannot be
@@ -39,6 +47,30 @@ function failureMessage(error: unknown, sent: boolean): { message: string; uncer
  * server, before it sends.
  */
 export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; label?: string }) {
+  return <WipeSurface device={device} label={label} />;
+}
+
+/**
+ * The same dialog, opened from a Servers row's menu: no button of its own.
+ * It checks what the Server page checks before it sends, and says the result
+ * with `onDone` once the request is created.
+ */
+export function WipeDialog({ target, deviceOf, onClose, onDone }: {
+  target: WipeTarget | undefined;
+  /** The Device as the page reads it now, so the dialog checks and sends what the list currently shows. */
+  deviceOf: (name: string) => Device | undefined;
+  onClose: () => void;
+  onDone?: (text: string) => void;
+}) {
+  const device = target && deviceOf(target.device);
+  const gone = !!target && device?.metadata.uid !== target.uid;
+  // A Device read again as another incarnation, or no longer listed, is not the server the row offered.
+  useEffect(() => { if (gone) onClose(); }, [gone, onClose]);
+  if (!target || !device || gone) return null;
+  return <WipeSurface key={`${target.device}/${target.uid}`} device={device} label={W.action} opened={{ onClose, onDone }} />;
+}
+
+function WipeSurface({ device, label, opened }: { device: Device; label: string; /** Open from the start, with no trigger: closing calls onClose. */ opened?: { onClose: () => void; onDone?: (text: string) => void } }) {
   const client = useQueryClient();
   const session = useContext(InventoryOperationContext);
   const ready = useContext(InventoryOperationReadyContext);
@@ -49,15 +81,20 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
   const custody = useCustody(device);
   const requests = useWipeRequests(device, permitted);
   const scope = useRef(new InventoryOperationScope());
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(!!opened);
   const [reason, setReason] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   // A create whose outcome is unknown may still land, and a second POST would be a second
-  // request, so the control stays off until the page is opened again.
-  const [uncertain, setUncertain] = useState(false);
+  // request, so the control stays off until the page is loaded again.
+  const key = `${device.metadata.name}/${device.metadata.uid ?? ''}`;
+  const [, setUnanswered] = useState(0);
+  const uncertain = unanswered.has(key);
   const hintID = useId();
+  const closed = useRef(opened?.onClose);
+  closed.current = opened?.onClose;
+  const setOpen = (next: boolean) => { setOpenState(next); if (!next) closed.current?.(); };
   useEffect(() => () => scope.current.invalidate(), []);
   useLayoutEffect(() => {
     const invalidate = () => scope.current.invalidate();
@@ -67,9 +104,16 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
     return () => { window.removeEventListener('pagehide', invalidate); document.removeEventListener('visibilitychange', visibility); };
   }, []);
   // A changed Device, session or generation ends the open request, so the confirmation never names a state the page no longer shows.
+  const shown = useRef<unknown[] | undefined>(undefined);
   useLayoutEffect(() => {
+    const now = [device.metadata.uid, device.metadata.resourceVersion, session, generation];
+    const changed = shown.current && now.some((value, index) => value !== shown.current![index]);
+    shown.current = now;
+    // The menu's dialog opens on its first render with a scope of its own (again after StrictMode's remount); only a later change ends it.
+    if (opened && !changed) { scope.current = new InventoryOperationScope(); return; }
     scope.current.invalidate();
-    setOpen(false); setReason(''); setConfirming(false);
+    setOpenState(false); setReason(''); setConfirming(false);
+    if (changed) closed.current?.();
   }, [device.metadata.uid, device.metadata.resourceVersion, session, generation]);
   if (!permitted) return null;
   const server = labelWithModel(device);
@@ -82,7 +126,7 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
   function dismiss() {
     if (pending) return;
     if (dirty && !uncertain && !window.confirm(W.discard)) return;
-    scope.current.invalidate(); setOpen(false); setReason(''); setConfirming(false);
+    scope.current.invalidate(); setReason(''); setConfirming(false); setOpen(false);
   }
   async function send() {
     if (!caller.data || pending || block) return;
@@ -90,11 +134,13 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
     setPending(true); setMessage('');
     try {
       await createWipeRequest(device, reason, caller.data, operation);
-      setOpen(false); setReason(''); setConfirming(false); setMessage(W.requested);
+      setReason(''); setConfirming(false); setMessage(W.requested);
+      opened?.onDone?.(W.requested);
+      setOpen(false);
     } catch (error) {
       const failure = failureMessage(error, operation.sent);
       setMessage(failure.message);
-      if (failure.uncertain) { setUncertain(true); setConfirming(false); }
+      if (failure.uncertain) { unanswered.add(key); setUnanswered(count => count + 1); setConfirming(false); }
     } finally {
       setPending(false);
       await client.invalidateQueries({ queryKey: WIPE_QUERY_KEY });
@@ -107,31 +153,33 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
     if (!confirming) { setConfirming(true); return; }
     void send();
   }
+  // The menu's dialog says why it cannot send beside its form; the button says it as its tooltip.
   const hint = block ? { id: hintID, text: block } : undefined;
-  const status = <p role="status" className="inventory-management-status">{message}</p>;
+  const status = <p role="status" className="inventory-management-status">{message || (opened && block) || ''}</p>;
   const latest = requests.data?.[0];
   const outcome = latest && wipeOutcome(latest);
   const finished = latest?.status?.finishedAt ? Date.parse(latest.status.finishedAt) : NaN;
-  const recent = outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
+  const recent = !opened && outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
+  const form = <InventoryForm onSubmit={submit} message={uncertain ? message : ''}>
+    <fieldset className="inventory-form-gate" disabled={pending || confirming || !!block}>
+      <Label>{W.reason}<Input required maxLength={512} value={reason} onChange={event => setReason(event.target.value)} /></Label>
+    </fieldset>
+    {confirming && <p className="inventory-power-confirm" role="alert" title={`${device.metadata.name} · system ${device.spec.identity.systemUUID}`}>
+      <strong>{W.confirm(server)}</strong>
+    </p>}
+    <div className="inventory-form-actions">
+      <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={pending} onClick={confirming ? () => setConfirming(false) : dismiss}>{confirming ? W.back : W.cancel}</Button>
+      <Button type={confirming ? 'danger' : 'primary'} theme="solid" size="small" htmlType="submit" disabled={pending || !!block}>
+        {pending ? W.sending : confirming ? W.send(server) : W.next}
+      </Button>
+    </div>
+  </InventoryForm>;
   return <section className="inventory-management inventory-power-control inventory-wipe-control" aria-label={label}>
     {open && <InventoryDraftGuard dirty={dirty} pending={pending} uncertain={false} />}
-    <InventoryFormSurface open={open} title={W.title(server)} status={status} hint={hint} onDismiss={dismiss}
-      trigger={<Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!block} aria-describedby={hint?.id} data-testid="fleet-plugin-wipe"
+    <InventoryFormSurface open={open} title={W.title(server)} status={status} hint={opened ? undefined : hint} onDismiss={dismiss}
+      trigger={opened ? undefined : <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={!!block} aria-describedby={hint?.id} data-testid="fleet-plugin-wipe"
         onClick={() => { if (block) return; scope.current = new InventoryOperationScope(); setReason(''); setConfirming(false); setMessage(''); setOpen(true); }}>{label}</Button>}>
-      <InventoryForm onSubmit={submit} message={uncertain ? message : ''}>
-        <fieldset className="inventory-form-gate" disabled={pending || confirming || !!block}>
-          <Label>{W.reason}<Input required maxLength={512} value={reason} onChange={event => setReason(event.target.value)} /></Label>
-        </fieldset>
-        {confirming && <p className="inventory-power-confirm" role="alert" title={`${device.metadata.name} · system ${device.spec.identity.systemUUID}`}>
-          <strong>{W.confirm(server)}</strong>
-        </p>}
-        <div className="inventory-form-actions">
-          <Button type="secondary" theme="outline" size="small" htmlType="button" disabled={pending} onClick={confirming ? () => setConfirming(false) : dismiss}>{confirming ? W.back : W.cancel}</Button>
-          <Button type={confirming ? 'danger' : 'primary'} theme="solid" size="small" htmlType="submit" disabled={pending || !!block}>
-            {pending ? W.sending : confirming ? W.send(server) : W.next}
-          </Button>
-        </div>
-      </InventoryForm>
+      {form}
     </InventoryFormSurface>
     {recent && latest && <span data-testid="fleet-plugin-wipe-outcome"><PowerOutcomeBadge outcome={outcome} prefix={label} /></span>}
   </section>;

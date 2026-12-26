@@ -1,11 +1,16 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceCustody, DeviceWipeRequest } from '../../../shared/fleet-api';
 import { FIXTURE_NAMES, inventoryFixture } from '../lib/inventory-fixtures';
 import { fixtureCustody } from '../lib/power-fixtures';
 import { fixtureWipeRequests } from '../lib/wipe-fixtures';
-import { DeviceWipeControl } from './device-wipe';
+import { stateOf } from '../test/server-status';
+import { capacityMenu, type CapacityTableRow } from './capacity-table';
+import { DeviceWipeControl, forgetUnansweredWipes } from './device-wipe';
+import { RowMenu } from './row-menu';
+import { useServerActions } from './server-actions';
 
 const named = (name: string) => structuredClone(inventoryFixture.devices.find(device => device.metadata.name === name)!) as Device;
 const SERVER = FIXTURE_NAMES.server;
@@ -51,7 +56,7 @@ const posts = (fetch: ReturnType<typeof stub>) => fetch.mock.calls.filter(([url,
 const reason = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value } });
 
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); forgetUnansweredWipes(); });
 
 describe('Wipe control', () => {
   it('asks again naming the server, then sends the exact request once', async () => {
@@ -143,7 +148,7 @@ describe('Wipe control', () => {
     fireEvent.submit(screen.getByRole('button', { name: 'Continue' }).closest('form')!);
     expect(posts(fetch)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByRole('button', { name: 'Wipe' })).toHaveAccessibleDescription('Outcome unknown · check Operations, then reopen this server');
+    expect(screen.getByRole('button', { name: 'Wipe' })).toHaveAccessibleDescription('Outcome unknown · check Operations, then reload the page');
   });
 
   it('says Fleet’s refusal and that nothing was created', async () => {
@@ -170,5 +175,153 @@ describe('Wipe control', () => {
     show(named(SERVER));
     await waitFor(async () => expect(await wipeButton()).toBeEnabled());
     expect(screen.queryByTestId('fleet-plugin-wipe-outcome')).toBeNull();
+  });
+});
+
+// The Servers row's ⋯ menu opens the same dialog, with the same permission and checks.
+describe('Wipe from a row\u2019s menu', () => {
+  const FREE = stateOf({ stage: 'Qualified' });
+  const row = (device: Device, over: Partial<CapacityTableRow> = {}) => ({ name: SERVER, namespace: 'default', device: SERVER, liveDeviceUID: device.metadata.uid, label: NAME, saleRecord: false, state: FREE, actions: {}, labels: {}, ...over }) as CapacityTableRow;
+  const shown = vi.fn();
+  function Row({ device, over, listed = device }: { device: Device; over?: Partial<CapacityTableRow>; listed?: Device }) {
+    const actions = useServerActions({ show: shown, clear: () => {}, wipe: name => (name === listed.metadata.name ? listed : undefined) });
+    return <><RowMenu label="Actions" actions={capacityMenu(row(device, over), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, actions.startWipe && { start: actions.startWipe })} />{actions.dialogs}</>;
+  }
+  const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const showRow = (device: Device, over?: Partial<CapacityTableRow>, listed?: Device, strict = false) => {
+    const queries = client();
+    const tree = (shownDevice: Device | undefined) => {
+      const node = <QueryClientProvider client={queries}><Row device={device} over={over} listed={shownDevice} /></QueryClientProvider>;
+      return strict ? <StrictMode>{node}</StrictMode> : node;
+    };
+    const view = render(tree(listed));
+    return { ...view, relist: (next: Device) => view.rerender(tree(next)) };
+  };
+  const openMenu = async () => fireEvent.keyDown(await screen.findByTestId('fleet-plugin-row-menu'), { key: 'Enter' });
+  const item = () => screen.getByRole('menuitem', { name: /^Wipe…/ });
+  beforeEach(() => shown.mockClear());
+
+  it('opens the Server page\u2019s dialog and sends the same request once', async () => {
+    const fetch = stub();
+    const device = named(SERVER);
+    showRow(device);
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(`Wipe · ${NAME}`)).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeEnabled());
+    reason('Resale');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(`Erase every drive of ${NAME}?`);
+    fireEvent.click(screen.getByRole('button', { name: `Wipe ${NAME}` }));
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('Wipe requested'));
+    expect(posts(fetch)).toHaveLength(1);
+    expect(JSON.parse(String(posts(fetch)[0][1]!.body)).metadata.labels).toEqual({ 'fleet.datumapis.com/device-uid': device.metadata.uid });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  async function sendFromMenu() {
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
+    reason('Resale');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    fireEvent.click(screen.getByRole('button', { name: `Wipe ${NAME}` }));
+  }
+
+  it('sends under StrictMode, whose remount must not end the dialog\u2019s operation', async () => {
+    const fetch = stub();
+    showRow(named(SERVER), undefined, undefined, true);
+    await sendFromMenu();
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('Wipe requested'));
+    expect(posts(fetch)).toHaveLength(1);
+  });
+
+  it('closes when the list reads the Device again changed, as the Server page does', async () => {
+    const fetch = stub();
+    const device = named(SERVER);
+    const { relist } = showRow(device);
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await screen.findByRole('dialog');
+    relist({ ...device, metadata: { ...device.metadata, resourceVersion: 'changed' }, spec: { ...device.spec, lifecycle: 'Retired' } });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it('closes when the list reads another incarnation of the Device', async () => {
+    stub();
+    const device = named(SERVER);
+    const { relist } = showRow(device);
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await screen.findByRole('dialog');
+    relist({ ...device, metadata: { ...device.metadata, uid: 'another-uid' } });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each<[string, Partial<CapacityTableRow>]>([
+    ['Allocated to a customer', { state: stateOf({ stage: 'InUse', heldBy: { type: 'Customer', summary: 'project-a' } }) }],
+    ['Allocated to a customer', { machine: 'machine-a' }],
+    ['Retired', { state: stateOf({ stage: 'Retired', heldBy: { type: 'Retired' } }) }],
+    ['DeviceWipe example-wipe is running', { state: stateOf({ stage: 'Qualified', operation: { kind: 'DeviceWipe', name: 'example-wipe' } }) }],
+    ['Held for a staff operation', { state: stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } }) }],
+  ])('is disabled with the reason: %s', async (text, over) => {
+    const fetch = stub();
+    showRow(named(SERVER), over);
+    await waitFor(async () => { await openMenu(); expect(item()).toHaveAttribute('aria-disabled', 'true'); });
+    expect(item()).toHaveAccessibleDescription(text);
+    fireEvent.click(item());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it('is not offered without the wipe request operator permission', async () => {
+    const fetch = stub({ allowed: false });
+    showRow(named(SERVER));
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.includes('selfsubjectaccessreviews'))).toBe(true));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(screen.queryByRole('menuitem', { name: /Wipe/ })).toBeNull();
+  });
+
+  it('blocks the send on what only the Server page\u2019s checks see', async () => {
+    const fetch = stub({ requests: [{ ...fixtureWipeRequests[0], status: { phase: 'Pending' } }] });
+    showRow(named(SERVER));
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent(`Wipe ${fixtureWipeRequests[0].metadata.name} is in progress`));
+    expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it('keeps Wipe off after an unknown outcome, when the dialog is opened again', async () => {
+    const fetch = stub({ create: () => json('Upstream timeout', 504) });
+    showRow(named(SERVER));
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
+    reason('Resale');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    fireEvent.click(screen.getByRole('button', { name: `Wipe ${NAME}` }));
+    await waitFor(() => expect(posts(fetch)).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await openMenu();
+    fireEvent.click(item());
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(dialog).toHaveTextContent('Outcome unknown');
+    expect(posts(fetch)).toHaveLength(1);
+  });
+
+  it('does not open on a Device the list has since read as another incarnation', async () => {
+    stub();
+    const device = named(SERVER);
+    showRow(device, {}, { ...device, metadata: { ...device.metadata, uid: 'another-uid' } });
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    expect(shown).toHaveBeenCalledWith('Server changed · refresh the list', { failure: true });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
