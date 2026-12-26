@@ -39,7 +39,7 @@ export interface ServerActions {
   /** Why this staff user cannot qualify a server, or undefined when they can. */
   qualifyBlocked?: string;
   /** Opens Wipe; absent where the page does not offer it or this staff user may not wipe. */
-  startWipe?: (target: { device: string; uid: string; label: string }) => void;
+  startWipe?: (target: WipeTarget) => void;
   /** The dialogs; render once on the page. */
   dialogs: ReactNode;
 }
@@ -87,13 +87,14 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     clear();
     setInstalling(server);
   }, [clear]);
-  const startWipe = useCallback((target: { device: string; uid: string; label: string }) => {
+  const startWipe = useCallback((target: WipeTarget) => {
     clear();
     // The row and the Device come from the same read; a Device that has since changed incarnation is not the row's server.
-    const device = deviceOf.current?.(target.device);
-    if (device?.metadata.uid !== target.uid) { show(WIPE_WORDS.changed, { failure: true }); return; }
-    setWiping({ device, label: target.label });
+    if (deviceOf.current?.(target.device)?.metadata.uid !== target.uid) { show(WIPE_WORDS.changed, { failure: true }); return; }
+    setWiping(target);
   }, [clear, show]);
+  const lookUp = useCallback((name: string) => deviceOf.current?.(name), []);
+  const stopWiping = useCallback(() => setWiping(undefined), []);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
   // A reservation whose Machine failed says so, with Deliver a machine to try again.
@@ -123,7 +124,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
         <InstallSettingsDialog server={installing} onClose={() => setInstalling(undefined)} onDone={created} />
         <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
         <QualifyDialog target={qualifying} onClose={() => setQualifying(undefined)} onDone={created} />
-        <WipeDialog target={wiping} onClose={() => setWiping(undefined)} onDone={created} />
+        <WipeDialog target={wiping} deviceOf={lookUp} onClose={stopWiping} onDone={created} />
       </>
     ),
   };

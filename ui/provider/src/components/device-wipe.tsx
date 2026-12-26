@@ -37,8 +37,8 @@ const unanswered = new Set<string>();
 /** For tests: a fresh page. */
 export const forgetUnansweredWipes = () => unanswered.clear();
 
-/** The server a Servers row's Wipe opens the dialog for: the Device the list read, and the name the row shows. */
-export interface WipeTarget { device: Device; label: string }
+/** The server a Servers row's Wipe opens the dialog for: its Device and incarnation, and the name the row shows. */
+export interface WipeTarget { device: string; uid: string; label: string }
 
 /**
  * The Wipe button and its dialog. Hidden without the wipe request operator
@@ -55,9 +55,19 @@ export function DeviceWipeControl({ device, label = 'Wipe' }: { device: Device; 
  * It checks what the Server page checks before it sends, and says the result
  * with `onDone` once the request is created.
  */
-export function WipeDialog({ target, onClose, onDone }: { target: WipeTarget | undefined; onClose: () => void; onDone?: (text: string) => void }) {
-  if (!target) return null;
-  return <WipeSurface key={`${target.device.metadata.name}/${target.device.metadata.uid ?? ''}`} device={target.device} label={W.action} opened={{ onClose, onDone }} />;
+export function WipeDialog({ target, deviceOf, onClose, onDone }: {
+  target: WipeTarget | undefined;
+  /** The Device as the page reads it now, so the dialog checks and sends what the list currently shows. */
+  deviceOf: (name: string) => Device | undefined;
+  onClose: () => void;
+  onDone?: (text: string) => void;
+}) {
+  const device = target && deviceOf(target.device);
+  const gone = !!target && device?.metadata.uid !== target.uid;
+  // A Device read again as another incarnation, or no longer listed, is not the server the row offered.
+  useEffect(() => { if (gone) onClose(); }, [gone, onClose]);
+  if (!target || !device || gone) return null;
+  return <WipeSurface key={`${target.device}/${target.uid}`} device={device} label={W.action} opened={{ onClose, onDone }} />;
 }
 
 function WipeSurface({ device, label, opened }: { device: Device; label: string; /** Open from the start, with no trigger: closing calls onClose. */ opened?: { onClose: () => void; onDone?: (text: string) => void } }) {
@@ -99,8 +109,8 @@ function WipeSurface({ device, label, opened }: { device: Device; label: string;
     const now = [device.metadata.uid, device.metadata.resourceVersion, session, generation];
     const changed = shown.current && now.some((value, index) => value !== shown.current![index]);
     shown.current = now;
-    // The menu's dialog opens on its first render; only a later change ends it.
-    if (opened && !changed) return;
+    // The menu's dialog opens on its first render with a scope of its own (again after StrictMode's remount); only a later change ends it.
+    if (opened && !changed) { scope.current = new InventoryOperationScope(); return; }
     scope.current.invalidate();
     setOpenState(false); setReason(''); setConfirming(false);
     if (changed) closed.current?.();

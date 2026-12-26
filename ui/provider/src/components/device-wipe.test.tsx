@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceCustody, DeviceWipeRequest } from '../../../shared/fleet-api';
 import { FIXTURE_NAMES, inventoryFixture } from '../lib/inventory-fixtures';
@@ -186,8 +187,16 @@ describe('Wipe from a row\u2019s menu', () => {
     const actions = useServerActions({ show: shown, clear: () => {}, wipe: name => (name === listed.metadata.name ? listed : undefined) });
     return <><RowMenu label="Actions" actions={capacityMenu(row(device, over), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, actions.startWipe && { start: actions.startWipe })} />{actions.dialogs}</>;
   }
-  const showRow = (device: Device, over?: Partial<CapacityTableRow>, listed?: Device) =>
-    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Row device={device} over={over} listed={listed} /></QueryClientProvider>);
+  const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const showRow = (device: Device, over?: Partial<CapacityTableRow>, listed?: Device, strict = false) => {
+    const queries = client();
+    const tree = (shownDevice: Device | undefined) => {
+      const node = <QueryClientProvider client={queries}><Row device={device} over={over} listed={shownDevice} /></QueryClientProvider>;
+      return strict ? <StrictMode>{node}</StrictMode> : node;
+    };
+    const view = render(tree(listed));
+    return { ...view, relist: (next: Device) => view.rerender(tree(next)) };
+  };
   const openMenu = async () => fireEvent.keyDown(await screen.findByTestId('fleet-plugin-row-menu'), { key: 'Enter' });
   const item = () => screen.getByRole('menuitem', { name: /^Wipe…/ });
   beforeEach(() => shown.mockClear());
@@ -208,6 +217,46 @@ describe('Wipe from a row\u2019s menu', () => {
     await waitFor(() => expect(shown).toHaveBeenCalledWith('Wipe requested'));
     expect(posts(fetch)).toHaveLength(1);
     expect(JSON.parse(String(posts(fetch)[0][1]!.body)).metadata.labels).toEqual({ 'fleet.datumapis.com/device-uid': device.metadata.uid });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  async function sendFromMenu() {
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
+    reason('Resale');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    fireEvent.click(screen.getByRole('button', { name: `Wipe ${NAME}` }));
+  }
+
+  it('sends under StrictMode, whose remount must not end the dialog\u2019s operation', async () => {
+    const fetch = stub();
+    showRow(named(SERVER), undefined, undefined, true);
+    await sendFromMenu();
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('Wipe requested'));
+    expect(posts(fetch)).toHaveLength(1);
+  });
+
+  it('closes when the list reads the Device again changed, as the Server page does', async () => {
+    const fetch = stub();
+    const device = named(SERVER);
+    const { relist } = showRow(device);
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await screen.findByRole('dialog');
+    relist({ ...device, metadata: { ...device.metadata, resourceVersion: 'changed' }, spec: { ...device.spec, lifecycle: 'Retired' } });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it('closes when the list reads another incarnation of the Device', async () => {
+    stub();
+    const device = named(SERVER);
+    const { relist } = showRow(device);
+    await waitFor(async () => { await openMenu(); expect(item()).not.toHaveAttribute('aria-disabled'); });
+    fireEvent.click(item());
+    await screen.findByRole('dialog');
+    relist({ ...device, metadata: { ...device.metadata, uid: 'another-uid' } });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
