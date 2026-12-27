@@ -3215,7 +3215,8 @@ done. A site process that takes over then goes by what it finds:
 - The erase done, the window open, and no such drives: the wipe is recorded if
   the server reads off, or turns itself off within 30 seconds. A server that
   stays on is sent nothing, and the wipe fails.
-- The erase still running: the process follows it to its end, as above.
+- The erase still running: the process follows it to its end, as above. It first
+  has the BMC erase its drives again, while the installer holds the server.
 
 An outage that begins while a disk wipe clears the boot override, after the
 server turned off, still fails the wipe at once.
