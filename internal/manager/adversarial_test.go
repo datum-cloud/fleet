@@ -219,7 +219,7 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 							if !ok {
 								continue
 							}
-							if selector.Sel.Name == "RequeueAfter" && !timedRetries[path] {
+							if selector.Sel.Name == "RequeueAfter" {
 								t.Errorf("%s assigns RequeueAfter", fset.Position(target.Pos()))
 							}
 							if selector.Sel.Name == "Requeue" && (value.Tok != token.ASSIGN || len(value.Lhs) != len(value.Rhs) ||
@@ -237,8 +237,8 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 							if !ok {
 								continue
 							}
-							if key.Name == "RequeueAfter" && !timedRetries[path] {
-								t.Errorf("%s sets RequeueAfter", path)
+							if key.Name == "RequeueAfter" && types.ExprString(pair.Value) != timedRetries[path] {
+								t.Errorf("%s sets RequeueAfter to %s", path, types.ExprString(pair.Value))
 							}
 							if key.Name == "Requeue" && !retriesInProgress {
 								if truth, ok := pair.Value.(*ast.Ident); ok && truth.Name == "true" {
