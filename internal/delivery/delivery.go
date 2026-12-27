@@ -107,7 +107,9 @@ var droppedSteps = prometheus.NewCounter(prometheus.CounterOpts{
 // StepReporter is a Site that carries each running operation's step report.
 // A site that is not one reports no steps.
 type StepReporter interface {
-	Activities(ctx context.Context) ([]custody.SiteActivity, error)
+	// Reports returns the results the site holds, as Results does, and the
+	// step reports, both from one read of the site.
+	Reports(ctx context.Context) ([]site.Stored, []custody.SiteActivity, error)
 }
 
 type Answerer interface {
@@ -410,6 +412,7 @@ var (
 	_ custody.Sites           = (*Sites)(nil)
 	_ custody.PayloadCarriers = (*Sites)(nil)
 	_ custody.PlacedSites     = (*Sites)(nil)
+	_ custody.ConfiguredSites = (*Sites)(nil)
 )
 
 // siteOf returns the name of the one site serving the Device, or "".
@@ -446,6 +449,12 @@ func (s *Sites) Serving(device *inventory.Device) []string {
 // no site now, such as before the first pass that can read its placement.
 func (s *Sites) Unplaced(device *inventory.Device) bool {
 	return len(s.Facilities) > 0 && s.siteOf(device.Name) == ""
+}
+
+// Configured reports whether a site of that name is attached.
+func (s *Sites) Configured(name string) bool {
+	_, attached := s.Sites[name]
+	return attached
 }
 
 // ErrSiteUnrecorded means custody does not record which site an operation
@@ -744,6 +753,9 @@ func (c *Courier) SweepPayloads(ctx context.Context) error {
 // result from a site that neither serves its Device nor was recorded at the
 // operation's admission never reaches custody: it is forgotten once stale
 // and refused until then.
+//
+// Each site is read once for its results and its step reports. The results
+// are reported first, so the step report of an operation they end is dropped.
 func (c *Courier) Collect(ctx context.Context) error {
 	var failed error
 	names := make([]string, 0, len(c.Sites.Sites))
@@ -753,7 +765,7 @@ func (c *Courier) Collect(ctx context.Context) error {
 	slices.Sort(names)
 	for _, name := range names {
 		remote := c.Sites.Sites[name]
-		held, err := remote.Results(ctx)
+		held, steps, err := reports(ctx, remote)
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("results from %s: %w", name, err))
 			continue
@@ -785,25 +797,27 @@ func (c *Courier) Collect(ctx context.Context) error {
 				failed = errors.Join(failed, err)
 			}
 		}
-		if err := c.collectSteps(ctx, name, remote); err != nil {
+		if err := c.collectSteps(ctx, name, steps); err != nil {
 			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
 }
 
+// reports reads what a site holds for the coordinator: its results, and the
+// step reports of a site that makes them.
+func reports(ctx context.Context, remote Site) ([]site.Stored, []custody.SiteActivity, error) {
+	if reporter, ok := remote.(StepReporter); ok {
+		return reporter.Reports(ctx)
+	}
+	held, err := remote.Results(ctx)
+	return held, nil, err
+}
+
 // collectSteps copies the site's step reports to the operations' status. A
 // report from a site that is not the operation's reporter is dropped. A
 // dropped report changes nothing and is not an error.
-func (c *Courier) collectSteps(ctx context.Context, name string, remote Site) error {
-	reporter, ok := remote.(StepReporter)
-	if !ok {
-		return nil
-	}
-	reports, err := reporter.Activities(ctx)
-	if err != nil {
-		return fmt.Errorf("step reports from %s: %w", name, err)
-	}
+func (c *Courier) collectSteps(ctx context.Context, name string, reports []custody.SiteActivity) error {
 	var failed error
 	if c.dropped == nil {
 		c.dropped = map[string]string{}
@@ -982,6 +996,7 @@ const maxSteps = 32
 
 // Pass reconciles each Device until it settles, delivers, and collects.
 func (l *Loop) Pass(ctx context.Context) error {
+	ctx = custody.WithEventBudget(ctx)
 	if l.VerifyProvider != nil {
 		if err := l.VerifyProvider(ctx); err != nil {
 			return err

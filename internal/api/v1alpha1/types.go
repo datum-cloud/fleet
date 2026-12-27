@@ -555,6 +555,17 @@ type MachineList struct {
 type MachineReference struct {
 	Name string `json:"name"`
 }
+
+// PredecessorExistingWorkload is the InstallationPredecessor type that says the
+// install may erase a workload Fleet did not install. An adopted server needs
+// it until an installation has succeeded there. It has no name, and like None
+// it never replaces an installation. An older manager refuses it, because it
+// takes only None when the Machine has no current installation.
+const PredecessorExistingWorkload = "ExistingWorkload"
+
+// InstallationPredecessor is what an Installation replaces. Type is None,
+// Installation with the Name of the Machine's current one, or
+// PredecessorExistingWorkload.
 type InstallationPredecessor struct {
 	Type string `json:"type"`
 	Name string `json:"name,omitempty"`

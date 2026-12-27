@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fails when a Kustomize root other than a listed lab root turns on the
 # manager's --physical-unverified-handoff setting, which binds a physical
-# server nobody has held yet without a verified wipe. See
+# server nobody has held yet without a verified wipe, or gives the manager an
+# argument that could turn it on unseen. See
 # config/README.md#unverified-handoff.
 set -eu
 

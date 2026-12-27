@@ -17,6 +17,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/machineadmission"
+	"go.datum.net/fleet/internal/powerwebhook"
 )
 
 func TestTransportServesTheMachineProtectionWebhook(t *testing.T) {
@@ -30,6 +31,31 @@ func TestTransportServesTheMachineProtectionWebhook(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if body := response.Body.String(); !strings.Contains(body, `"allowed":false`) || !strings.Contains(body, "protection finalizer") {
 		t.Fatalf("%d %s", response.Code, body)
+	}
+}
+
+func TestTransportServesTheInstallationStatusWebhook(t *testing.T) {
+	const manager = "manager-example"
+	for name, test := range map[string]struct {
+		power *powerwebhook.Handler
+		user  string
+		want  string
+	}{
+		"the power writer": {&powerwebhook.Handler{Writer: manager}, manager, `"allowed":true`},
+		"a customer":       {&powerwebhook.Handler{Writer: manager}, "customer-example", `"allowed":false`},
+		"no power writer":  {nil, manager, `"allowed":false`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			review := `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-example","operation":"UPDATE","subResource":"status",` +
+				`"resource":{"group":"metal.datumapis.com","version":"v1alpha1","resource":"installations"},"userInfo":{"username":"` + test.user + `"}}}`
+			request := httptest.NewRequest(http.MethodPost, powerwebhook.InstallationStatusPath, strings.NewReader(review))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			(&Handler{}).Transport(nil, test.power, nil).ServeHTTP(response, request)
+			if body := response.Body.String(); !strings.Contains(body, test.want) {
+				t.Fatalf("%d %s", response.Code, body)
+			}
+		})
 	}
 }
 

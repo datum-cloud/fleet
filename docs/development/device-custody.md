@@ -557,6 +557,53 @@ simulator site. Only synthetic staging runs the reclaimer.
   the Machine then completes at once. Its Installations that never ran fail as
   [`ServerTakenBack`](README.md#a-server-taken-back).
 
+### External workloads
+
+**Implemented and verified** by tests against a real API server.
+
+A server can run a workload Fleet did not install, such as a node of a
+running cluster, long before any capacity [adopts](#adopted-capacity) it.
+Custody then has no holder, which would admit staff work and erase the
+workload. `Device.spec.externalWorkload` records that state on the server
+itself, so it needs no capacity, reservation or cleaning policy.
+
+- **The mark.** `state` is `Running` or `Ended`, with a `revision`, a `reason`
+  and an optional `reference`. Staff write it with the permission that edits a
+  Device. Fleet never sets it, and writing it sends nothing to the server.
+- **It cannot be removed.** CEL refuses a removal and requires each change to
+  raise `revision` by exactly one, so a client that does not know the field
+  cannot drop it. Staff clear it by setting `Ended` with a new reason.
+- **What is refused while it is `Running`,** with reason `ExternalWorkload`:
+  every staff operation the adoption fence refuses (commissioning, power, disk
+  wipe and installation), and a `DeviceWipeRequest` or a
+  `DeviceReleaseRecovery`, when it is decided and again when each of its wipes
+  is admitted. The coordinator reads the Device again before it writes custody
+  and decides again if it changed.
+- **Other records of the server.** The same refusals apply to any Device that
+  shares the marked one's serial number or system UUID, even when the marked
+  one is `Retired`. A placeholder serial number matches nothing.
+- **Customers.** The capacity reads `Available` `False`, and an allocation that
+  has not claimed the server is withdrawn, unless it adopts the server. The
+  claim reads the mark again.
+- **A server a customer already holds is not protected.** The customer asked
+  for that work, so their installations, power operations, release and
+  reclaim go on. Mark a server before anyone holds it.
+- **The staff portal** offers no qualification, wipe or power action on a marked
+  server, and its status keeps a duplicate record or a discovery problem as
+  the second reason.
+- **What still works.** BMC discovery and BMC resets, which do not touch the
+  host, and adoption with everything the adopting customer does afterwards. A
+  release of the adopted server still wipes it.
+- **After such a release** the mark still reads `Running`, so staff work and new
+  allocations stay refused until staff record `Ended`.
+- **Limits.** The mark does not stop an operation admitted before it, and a
+  Device deleted and created again starts without it. A manager from before
+  the field ignores it, so roll out the CRDs and every manager before you
+  rely on it. A rollback of the manager removes the protection, and one of the
+  CRDs also drops the stored marks at the next write of each Device. A claim
+  that lands in the moment between the claim's read and its write is not
+  caught, so check the holder after you set the mark.
+
 ### Adopted capacity
 
 **Implemented and verified** by tests against a real API server with the
@@ -662,7 +709,8 @@ Machine, and Fleet still starts nothing on it by itself.
   The API server refuses any change to that list once it is written. An
   Installation named in either record is refused for good, reason
   `CreatedBeforeAdoption`, whose message tells the customer to create a new
-  Installation under a new name. A new Installation under an old name is
+  Installation under a new name that
+  [says it may erase the workload](#installing-over-an-existing-workload). A new Installation under an old name is
   refused too, and so is one created after the bind but before the second
   list, which costs its owner a new Installation and never runs anything
   unasked. Until the second list is written, as after a lost write or a
@@ -748,7 +796,8 @@ The gates a customer Installation passes on an adopted Machine:
 | The Machine holds an `Active` allocation | Unchanged. |
 | Allocation-only refusal | Does not apply: an adopted allocation is never allocation-only. |
 | Created after the bind | Required. An Installation that existed when the Machine was bound, or that the allocation cannot show was not, is refused `CreatedBeforeAdoption` and nothing is created. |
-| Predecessor and image resolution | Unchanged. |
+| Intent to erase the workload | Required until an installation has succeeded on the server: `expectedPredecessor.type` must be `ExistingWorkload`. `None` is refused `WorkloadNotAcknowledged` and nothing is created. See [Installing over an existing workload](#installing-over-an-existing-workload). |
+| Predecessor and image resolution | Unchanged. Once an installation has succeeded, the next one must name it. |
 | Image compatibility (architecture, firmware mode, bootstrap) | Checked against the declared hardware. Without a declared firmware mode, an installation is refused `ImageIncompatible`, except under `--physical-customer-lifecycle`, which assumes UEFI as for any server. Staff declare `firmware.bootMode` to allow it. |
 | Commissioning evidence and `Prepared` | Not an installation gate for any Machine: they gate the offer, which adoption skips. |
 | An install target declared for the server | Required. Without one the Installation is refused `UnsupportedInstallation` and nothing is created; the allocator's global target disks are never used. |
@@ -759,6 +808,95 @@ The gates a customer Installation passes on an adopted Machine:
 | Boot address claims and network boot | Unchanged. |
 | Bootstrap data | Unchanged. |
 | Custody holder and the queue behind other operations | Unchanged. |
+
+### Installing over an existing workload
+
+**Implemented and verified** by tests against a real API server, with no
+hardware.
+
+An adopted server runs a workload that no Installation names, so a request
+cannot name it as the one it replaces. The request says it like this:
+
+```yaml
+spec:
+  machineRef: {name: worker-01}
+  imageRef: {name: debian-12}
+  expectedPredecessor: {type: ExistingWorkload}
+```
+
+| Server | `expectedPredecessor.type` | Result |
+| --- | --- | --- |
+| Adopted, no installation has succeeded on it | `None` | Refused `WorkloadNotAcknowledged`, with `status.disk: Unchanged` |
+| The same, also after an install that failed and may have written the disk | `ExistingWorkload` | Installs, if every other gate passes |
+| Any, with a current installation | `None` or `ExistingWorkload` | Refused `PredecessorMismatch`. The request must name that installation |
+| Not adopted, nothing current | `ExistingWorkload` | The same as `None` |
+
+- **It opens no other gate.** A request made before the bind is still refused
+  `CreatedBeforeAdoption`, and one on a server with no declared target disk
+  `UnsupportedInstallation`.
+- **Fleet reads the adoption from the allocation,** which never changes it. So a
+  Machine that reports `CustodyLost` gets the same answer. A client cannot see
+  the adoption then, and `ExistingWorkload` is safe to send on any server.
+- **Only recorded workloads count.** Fleet does not detect a workload that staff
+  did not record as adopted.
+- **Why a type and not a field of its own.** An older manager ignores a field it
+  does not know. It refuses this type, because it takes only `None` when the
+  Machine has no current installation. The name of the SSH key
+  [bootstrap reference](machine-images.md#ssh-public-keys) works the same way.
+
+**Rollout.** In this order:
+
+1. The Installation CRD. An older one refuses the type when the request is
+   created, and stores nothing.
+2. Every manager. An older one refuses `ExistingWorkload` for good, as
+   `PredecessorMismatch`, and its message suggests `None`. On that manager `None`
+   erases the workload, so do not send customers to the new type before this step
+   is complete.
+3. The clients that send the type, such as `datumctl metal`.
+
+A `datumctl metal` from before this type sends `None`, even when it has a
+`--replace-workload` flag. From step 2 it cannot install on an adopted server
+until an installation has succeeded there. Tell its users to update: the refusal
+says so too. It can still install on every other server.
+
+The protection starts with step 2. While any older manager can still run, it
+installs a `None` request over the workload as before.
+
+**Requests in flight** on an adopted server when the new manager starts:
+
+- One with `None` and no `DeviceInstallation` is refused
+  `WorkloadNotAcknowledged`, also when it was waiting. The customer creates a new
+  one.
+- One that already has a `DeviceInstallation` goes on, even if custody has not
+  admitted it yet. The new check does not stop it.
+
+An older manager can create such a `DeviceInstallation` until it stops. So list
+them before the rollout, and again after the last older manager has stopped: those
+that have not ended, whose allocation has `spec.adoption`, and whose Installation
+says `None`. Ask the customer whether each one should run. For one that should not:
+
+- **Before custody admits it** (no `status.admission`), move its Device to
+  `Decommissioning`. Custody then ends the operation as `DeviceNotActive` instead
+  of admitting it. It ran nothing, and the Installation reports the disk
+  `Unchanged`. One that waits for other work or for a site ends only when its turn
+  comes, so leave the Device there until the operation is `Failed`. Then move the
+  Device back to `Active`. In between, no other install on the server is admitted.
+  The Machine can report `AdoptedUnobserved` until BMC discovery has read the
+  server again.
+- **Custody can admit it first.** Check `status.admission` after the change. If it
+  is set, move the Device back to `Active` at once, and expect the installation to
+  run. Fleet cannot recall one that its site already has, and holds back one that
+  was not delivered yet until the Device is `Active` and BMC discovery has read it
+  again. One held back can end at its deadline, and then reads as one that may
+  have changed the disk.
+- **Do not delete the operation.** No packaged role can, an older manager would
+  create it again, and the customer would read that the disk may have changed.
+
+**Rollback.** An older manager installs `None` requests over the workload again.
+It refuses `ExistingWorkload` requests that have no `DeviceInstallation`, and
+finishes those that have one. Keep the CRD: with the earlier one, nobody can
+create the type, and status writes to stored requests that have it were not
+tested.
 
 ### Machine deletion and protection
 
@@ -1023,7 +1161,69 @@ Within the manager, the staging handler, the requested-hardware projector and
 the runners carry power forward unchanged; admission cannot tell them apart
 from the projector. A render check over every root in `config` fails if any
 other Kubernetes role gains Machine status writes, or any other Milo role gains
-a Machine status, update or patch permission.
+a Machine status, update or patch permission. It covers Installation status the
+same way.
+
+#### The one writer of Installation status
+
+Milo authorizes a write to an Installation's status the same way, so the
+consumer and claimant roles can write the status of their own Installations.
+`config/components/installation-status-admission` closes that. Its webhook,
+served by `fleet-registration` at `/validate-installation-status`, admits a
+write to `installations/status` only from the identity in
+`--machine-power-writer`, the manager's. It covers all of the status, not
+selected fields. Customers still write the Installation itself: that write is
+not routed, and the API server ignores any status in it, because the CRD
+declares the status subresource.
+
+The component is opt-in, and no root here includes it. Without it, consumers
+can still write Installation status. Register it last, in this order:
+
+1. Run a `fleet-registration` that serves the path on every replica. An older
+   one answers 404, which refuses every status write.
+2. Set `--machine-power-writer` on every replica to the username Milo reports
+   for the manager. Unset or wrong, the manager's own writes are refused. If
+   the manager already writes `status.power` through the
+   [power webhook](#the-one-writer-of-power), the value is right.
+3. Patch the webhook as the power webhook is patched: a URL that Milo's root
+   API server reaches, and the serving CA in `clientConfig.caBundle`. On the
+   same host and port, the API server presents the client certificate it
+   already uses there, which `--client-identities` must name.
+4. Add the component to the Milo root, after the `fleet-registration` rollout
+   is healthy. Its readiness probe checks TCP only, so it does not prove that
+   the webhook answers.
+5. Check with server-side dry runs, which reach the webhook. A status write by
+   a customer is refused with `only the Fleet manager writes Installation
+   status`, and the same write by the manager's identity is admitted. If the
+   manager's write gets that refusal too, `--machine-power-writer` is wrong:
+   delete the webhook configuration, fix the flag, and register it again. A
+   failure to call the webhook means that the API server did not get an answer.
+
+To undo it, remove the component and delete the
+`ValidatingWebhookConfiguration` `fleet-installation-status` from Milo, which an
+apply without pruning leaves behind. Confirm that it is gone before you roll
+`fleet-registration` back.
+
+The webhook fails closed, so while `fleet-registration` is down the manager
+cannot write Installation status either:
+
+- An installation whose operation exists runs to its end. The operation is in
+  the provider project, which this webhook does not cover. The Installation
+  keeps its last status until the service returns; then the manager's retry
+  reports the result, with the time the operation ended.
+- An Installation that Fleet has not recorded yet does not start. The manager
+  records which Machine it is for in its status before it creates an operation.
+- One already recorded, such as a reinstall that waited for the install before
+  it, can still start, because that needs no status write. It reads `Pending`
+  while it runs, until the service returns.
+- A Machine whose Installation shows a login is not released, because the
+  manager removes the login first. Its release goes on once the service
+  returns.
+
+The standalone root needs no such guard: its RBAC grants `installations/status`
+to the smoke runner alone. The synthetic Milo root runs no `fleet-registration`,
+so consumers there can still write Installation status. In the multi-plane local
+Milo, customer tokens have no status permission.
 
 ### Deleted, with no compatibility
 
@@ -2106,6 +2306,9 @@ These need a decision before the increment that depends on them.
   field. Closing it needs subresource authorization enabled in Milo, the
   Machine ProtectedResource to declare its status subresource, and the
   controller role alone to hold `machines/status.update` and `.patch`.
+  Installation status has the same gap wherever the opt-in
+  [Installation status webhook](#the-one-writer-of-installation-status) is not
+  registered.
 - **The power guard in synthetic staging and the multi-plane local Milo.**
   Neither runs `fleet-registration`, so neither has the power webhook, as
   neither has the creator webhook.
@@ -2386,6 +2589,13 @@ A running one is stopped in this order:
    worker's own result, at the admission fence, is refused as stale. A
    success becomes `Succeeded` with `Stopped`; evidence that does not prove
    every command ends `Failed` with `InvalidEvidence`.
+
+A stop goes only to the site that admitted the operation. When that site was
+removed from the configuration or renamed, the stop waits, and no other site
+gets it or can report its result. The operation's status keeps the reason
+`Stopping`, and its message names the site and says that it is not configured.
+Configuring the site again under the same name delivers the stop. Otherwise the
+operation ends `Failed` at its deadline plus the skew margin.
 
 While an operation is stopping, it still holds custody, so a release's wipe
 waits in `Pending` behind it and is admitted once the stop's result is in.
@@ -2938,8 +3148,8 @@ site restart neither reuses nor loses it. The report's series is the cell
 handoff's creation time. The manager's delivery pass reads each unanswered
 handoff's report and the coordinator copies it to the wipe's `status.progress`.
 It takes a report only for the active operation at its current fence and site,
-in a known step, and later than the one it holds by series and then number. It
-drops anything else, and a progress write the API server rejects, and counts
+in a known step, and later than the one it holds from that fence, by series and
+then number. A new fence or a stop clears the step. It drops anything else, and a progress write the API server rejects, and counts
 each dropped report once in `fleet_delivery_step_reports_dropped_total`, however
 often the site sends it. It clamps the step's start and the
 last report to the report's own time, so a fast site clock does not put either
@@ -2955,7 +3165,12 @@ each step change and once when it accepts the site's final result:
 `Succeeded`, or a `Warning` with `Failed` or `Cancelled`. A wipe refused before
 a site ran it has none. Event names come from the wipe, the fence and the
 step's start, so a repeated write records nothing new. Events are best effort;
-a failed write is logged and does not hold the status. The coordinator needs
+a failed write is logged and does not hold the status. All the Events of one
+delivery pass, for every wipe and for each retry of a status write that
+conflicted, share two seconds. Once they are spent, the pass skips its remaining
+Events, logs that once, and still writes the statuses, so a slow Events API adds
+at most two seconds to a pass. A skipped Event is recorded later only if its
+status write is retried in a later pass. The coordinator needs
 `core.miloapis.com/events.create`.
 
 The staff portal shows the step in place of the phase on the Servers row and
@@ -2997,12 +3212,12 @@ and why, and the release controller writes the plan.
 | --- | --- |
 | Request | `spec.creator`, which the creator webhook checks is the caller; `spec.deviceRef`; `spec.authority.serviceRequest.reason`; and `spec.expectedSystemUUID`, the Device's recorded system UUID. The `fleet.datumapis.com/device-uid` label pins the Device's incarnation. CEL requires the service request and refuses an `allocationRef`. The spec cannot change. No spec names an object UID. |
 | Who | Only staff. A request whose creator is a configured Fleet identity is refused with `CreatorNotPermitted`. The **device wipe request operator** role creates requests and inherits the device operations viewer. |
-| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. Its site must report that it erases the drives the wipe would plan, or the request is refused with `NoReleaseWipe` or `DrivesNotErasable`, as a bind is; while the site cannot be read, or has not reported on the Device yet, the request waits. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
+| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active` and not being deleted, and exactly one capacity names it. Its site must report that it erases the drives the wipe would plan, or the request is refused with `NoReleaseWipe` or `DrivesNotErasable`, as a bind is; while the site cannot be read, or has not reported on the Device yet, the request waits. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
 | Never | A server a customer holds, one a release or a recovery holds, one held for a staff operation, one whose capacity adopts a server that may run a workload, and one bound allocation-only. Custody with no holder does not rule out a customer, so the request is also refused while any record shows one: an allocation that has not ended and names the Device, in this or an earlier incarnation, or pins one of its drive serials, or another Device's custody that holds or runs an operation on a server with the same identity. Each is refused with a reason, and nothing is sent. |
 | Plan | The release controller accepts the request from live reads and records, before any effect, what it accepted: the input digest, custody's fence, and the pin: the cleaning policy the server's capacity names, the manifest of the drives discovery reports now under that policy, and the boot interface the allocator would pin. Each wipe is planned from that pin and the drives discovery reports when it is made. Before each wipe the release controller reads the capacity again. If its policy, boot interface or drives no longer match the pin, the request ends `Failed` with `ServerChanged`, so the wipe always proves what the allocator will compare against. |
 | Wipe | `<request>-wipe-<step>`, so a request whose name leaves no room for that is refused with `NameTooLong`. Created by the release controller, with `authority.serviceRequest` (the request's reason), `spec.wipeRequest` naming the request, and a label with the request's UID, so a wipe left by an earlier request of the same name is never taken as this one's. The request records each wipe, with custody's fence, before it creates it. A wipe of that name that is not the request's own ends the request with `NameTaken`. |
 | Steps | Step 1 first, up to step 3. A wipe that was admitted and failed, or that succeeded and does not prove the server clean, gets the next step. A wipe the coordinator refused before admission sent nothing: one refused for its plan, which discovery can change between the request and the coordinator, gets the next step, and any other ends the request with the wipe's reason. Before the next step the release controller checks that nothing but the request's own wipe ran since: custody runs no operation, its last result is that wipe, at a higher fence than it was made at, and no BMC operation ran after it. Custody's fence is that result's, or one higher when custody ended the wipe at its deadline or for evidence it could not accept. Otherwise the request ends with `ServerChanged`, except that it waits while custody still names its own last wipe. The coordinator checks the same again at admission. |
-| Admission | A row for the release controller with a service request, from holder `None` only. The wipe is admitted only while its request is accepted, unchanged and `Wiping`, lists the wipe by name and step, carries the request's UID, is for the same Device incarnation, the Device is still `Active`, and custody's fence is still the fence the request recorded for the wipe. Its plan and boot interface must be exactly those the request's pin and current discovery give. It is refused while any record above shows a customer, and the [adoption fence](#adopted-capacity) refuses it as it refuses a staff operation. A wipe not admitted within the staff expiry is cancelled with `Expired`, as a staff operation is. Custody moves to holder `Service` for the run and back to `None` at its end, as for a staff operation, so no allocation can claim the server while it is wiped. |
+| Admission | A row for the release controller with a service request, from holder `None` only. The wipe is admitted only while its request is accepted, unchanged and `Wiping`, lists the wipe by name and step, carries the request's UID, is for the same Device incarnation, the Device is still `Active` and not being deleted, and custody's fence is still the fence the request recorded for the wipe. Its plan and boot interface must be exactly those the request's pin and current discovery give. It is refused while any record above shows a customer, and the [adoption fence](#adopted-capacity) refuses it as it refuses a staff operation. A wipe not admitted within the staff expiry is cancelled with `Expired`, as a staff operation is. Custody moves to holder `Service` for the run and back to `None` at its end, as for a staff operation, so no allocation can claim the server while it is wiped. |
 | Proof | The wipe is a `DeviceWipe` with the same evidence, the same strict decoding, and the same drive-serial proof. Its success is custody's last result, so the capacity's `wiped` check and the allocator's clean handoff accept it as they accept a release's: the allocator compares the wipe's plan with the plan its own pinned policy and manifest give, and a wipe made from the capacity's current policy and drives matches it. A later wipe's success replaces an ended proof, as a release's does, so it also clears `WipeProofEnded`. |
 | Result | The request ends `Succeeded` with `Wiped` only when custody shows its wipe as the current proof: the wipe is custody's current result, it succeeded with drive-serial evidence, and no proof ended since. Where the manager serves physical customers, the evidence must also prove each planned drive, and the wipe must prove the handoff the allocator checks against the capacity as it reads then. A wipe that succeeded and proves nothing for a reason another wipe would share, such as evidence without serials or a capacity that changed, ends the request at once with `WipeUnproven`. A record that cannot be read decides nothing: the request reads it again, and ends with `WipeUnproven` if it still cannot at the first try after the staff expiry, counted from the wipe's end. Custody keeps the proof all the same. Otherwise it ends `Failed` with `WipeFailed` or `WipeUnproven` after its last step, or with the reason that refused it, and `Cancelled` with `Expired` when it is not accepted within the coordinator's staff expiry. A failed request leaves the server as it was: out of use if it was. |
 | Site | The release wipe worker takes a wipe with a service request and a `wipeRequest` as it takes a release's. A site from before this refuses it with `TargetUnsupported`, or with `UnsupportedKind` if it runs no wipe worker, before it sends anything. The request ends with that reason instead of trying again. Roll out the sites before staff use it. |
@@ -3166,8 +3381,8 @@ and what the site saw.
 | --- | --- |
 | Inputs | `expectedSystemUUID`, the recorded system UUID, and optionally `onlyIfHung` and `method`, which is `Redfish` or `IPMI`. Without `method` the site resets over Redfish, and over IPMI if it allows IPMI and Redfish cannot send a reset. A BMC that answers nothing over Redfish gets an IPMI reset only when staff ask for `IPMI`. CEL requires `serviceRequest`. |
 | Rows | Staff and the release controller, with `serviceRequest`, under a generated name, from any holder but `Retired`. The release controller's row queues, for at most 15 minutes. A staff reset still expires after the 5 minutes every staff operation has. The server keeps running, so a customer's server is admitted too, and the holder does not change. |
-| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a failed BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports, for the Device as it stands, `BMCSystemUnanswered`, or `BMCRedfishStuck` with `method: IPMI`. |
-| Site checks | A hardware site refuses a BMC address outside its [management networks](../operations/site-execution.md#bmc-management-networks) with `NotEnrolled`, before it reads the credential or sends anything over Redfish or IPMI. The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
+| Admission checks | `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power uses them. `DiscoveryNotCurrent` when discovery never read the recorded System at the current BMC endpoint. The age of that read is not checked: a hung BMC is the reason for the reset, and it stops discovery. The identity, the endpoint and the BMC's TLS key discovery recorded must still hold. An adopted server is admitted, since nothing on it changes. The release controller may reset only a failed BMC: `CreatorNotPermitted` without `onlyIfHung`, and `BMCNotHung` unless discovery reports, for the Device as it stands, `BMCSystemUnanswered`, or `BMCRedfishStuck` with `method: IPMI`, and `BMCBusy`, for any method but `Redfish`, while the BMC [may still run an erase that Fleet started](#resets-and-bmc-erases). |
+| Site checks | A hardware site refuses a BMC address outside its [management networks](../operations/site-execution.md#bmc-management-networks) with `NotEnrolled`, before it reads the credential or sends anything over Redfish or IPMI. The site connects only to the approved TLS key. If the System answers, it must be the recorded one. If it answers HTTP 5xx, the manager must serve the enrolled System alone. `BMCManagerUnproven`, `BMCBusy` and `ResetTypeNotOffered` refuse with nothing sent: another server may share the manager, media, an update or a task is in use, or the BMC offers no restart. `BMCManagerUnproven` and `BMCBusy` refuse an IPMI reset too. The site looks for media, an update and a task before every reset, also when it cannot read the manager or the manager offers no restart. In those two cases it sends the IPMI reset if it cannot read them, and `BMCBusy` needs one that it saw in use. `IPMINotAllowed` refuses `IPMI` at a site that does not allow it. |
 | Effect | One `Manager.Reset`, `GracefulRestart` if offered and `ForceRestart` otherwise, or one IPMI cold reset. If the BMC refuses the `Manager.Reset` and the site allows IPMI, the cold reset follows. A reset the BMC may have acted on is never sent twice: a resumed run watches for the result, and a site process that lost its journal reports the outcome as unknown. |
 | Evidence | The method, whether the System answered before, the reset type, when it was sent, when the System answered again, and the proof. `ObservedOutage` means the site saw the BMC go away, for at least three reads in a row, and return. `SystemRecovered` means a System that did not answer before answers now. A success needs one of them. `SystemRecovered` does not show that the BMC restarted, since a hung BMC may also have recovered by itself. A failure after the reset was sent keeps the rest. |
 | Failures | `BMCSystemUnanswered` when the System does not answer within 10 minutes, so the BMC needs a reset out of band. `BMCResetUnproven` when a BMC that answered before never went away. `IPMIResetNotSent` when the IPMI login failed or the BMC refused the cold reset. |
@@ -3213,6 +3428,8 @@ the BMC again.
 
 - It orders none while another operation runs, and discovery must have seen
   the hang after the last reset ended.
+- With `ipmi: true`, it orders none while the BMC [may still run an erase that
+  Fleet started](#resets-and-bmc-erases).
 - It orders one at most an hour after the last, and two in 24 hours. It counts
   the reset records, staff resets included, so both limits hold across a
   restart. Deleting a Device's reset records clears its count.
@@ -3229,10 +3446,11 @@ the BMC again.
   ends, whatever its outcome. For example, a reset that ends `BMCAnswered`, or
   one that expired before custody admitted it, starts the hour again.
 - The limit of two resets in 24 hours does not count a cancelled reset, or one
-  that ends `BMCAnswered` or `BMCNotHung`. It counts each other reset that
-  ended in the last 24 hours, also one that sent nothing to the BMC. Examples
-  are a staff reset that custody refused with `SystemUUIDMismatch`, and one
-  that the site refused with `BMCBusy`.
+  that ends `BMCAnswered`, `BMCNotHung` or `BMCBusy`. It counts each other reset
+  that ended in the last 24 hours, also one that sent nothing to the BMC. An
+  example is a staff reset that custody refused with `SystemUUIDMismatch`. So
+  while a BMC stays in use, Fleet orders about one reset an hour, and each ends
+  `BMCBusy` with nothing sent.
 - Custody checks the hang itself, so the release controller's credential cannot
   reset a healthy BMC. It does not check the model: only the manager reads
   `bmcRecovery`.
@@ -3242,6 +3460,33 @@ the BMC again.
   it, for at most 15 minutes.
 - No BMC is reset while the manager is down.
 
+#### Resets and BMC erases
+
+A wipe has the BMC erase each drive behind a RAID controller, and the BMC goes on
+with an erase after its wipe failed. A reset can cut that erase off. A failed BMC
+often cannot show its tasks, so Fleet decides from the wipe records whether to
+order a reset that may go over IPMI. The manager checks before it orders one, and
+custody checks again before it admits one. A reset with `method: Redfish` is never
+held back for these records: the site sends it only once it read that no media,
+update or task is in use, and sends no IPMI reset in its place.
+
+| What the records show | Automatic resets that may use IPMI |
+| --- | --- |
+| No wipe of the server planned a BMC erase, or the wipe was refused before it began | Not held back. |
+| The wipe's evidence shows each of its BMC erases `Completed` | Not held back, by this wipe or an earlier one: the site starts no erase while the BMC runs a task. |
+| The wipe failed after it began, and a drive has no such evidence | Held back from the wipe's end for the drive's size times the policy's `timePerTiB`. The slowest such drive counts, since the BMC erases one at a time. With `1h` and 8 TiB, that is 8 hours. |
+| The wipe failed after it began, and its plan gives such a drive no time | Held back from the wipe's end for the longest time a wipe may allow its drives, just under 7 days. |
+| The wipe's record was deleted | Held back for the same time, but only while the wipe is custody's `lastResult`. The next operation on the server that is not a BMC reset replaces it, and then nothing holds resets back. Do not delete the record of a failed wipe. |
+
+A wipe that failed after it began does not say whether it had sent an erase, so
+one that failed before its first erase holds resets back as well. Only a wipe that
+the site fails from its own run reports the erases that ended. One that ended at
+the coordinator's deadline, or whose site process lost its journal, holds resets
+back even if they had. Staff can reset
+the BMC in that time. Fleet never holds a staff reset back for these records: a
+`DeviceBMCReset` with `method: IPMI` is still sent to a BMC that answers nothing.
+Check first how long the erase can take.
+
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
 an operation starts. Those resets have their own limit and are not counted
 here.
@@ -3250,7 +3495,11 @@ here.
 state: `Healthy`, `Hung`, `RedfishStuck` or `Unread`.
 `fleet_device_bmc_resets_ordered_total` counts automatic resets by model.
 Alert on `fleet_device_bmcs_recovery_exhausted` above zero: that many hung BMCs
-used up the limit and need a person. A Device's reset records and its
+used up the limit and need a person. `fleet_device_bmcs_reset_held` counts failed
+BMCs whose automatic reset waits because the BMC may be in use. Either a wipe may
+have left an erase running, and the manager logs that wipe's name once when the
+wait starts, or the last reset ended `BMCBusy`. The first ends by itself. A BMC
+counted for longer than an erase can take needs a person. A Device's reset records and its
 `Discovered` condition show which one, and since when.
 
 **Limits.** Nothing limits how often staff order a reset, so a script that orders
@@ -3266,6 +3515,13 @@ refuses it with `UnsupportedKind` and sends nothing. Name a model under
 `bmcRecovery` only once every site runs a version that knows `onlyIfHung` and
 `method`. An older site ignores both, so it resets a BMC that answers again and
 tries Redfish where IPMI was asked for.
+
+[Resets do not cut off a BMC erase](#resets-and-bmc-erases) only once the manager
+and every site run a version with that check. An older manager orders resets
+whatever the wipe records show. An older site sends an IPMI reset without a look
+at the tasks when it cannot read the manager or the manager offers no restart, and
+does not report the erases that ended when a wipe fails later. Leave `ipmi: true`
+out until then.
 
 **Rollback.** End every `DeviceBMCReset` before rolling the coordinator back,
 because an older one does not know the kind. An older coordinator also ignores

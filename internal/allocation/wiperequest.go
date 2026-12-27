@@ -24,14 +24,15 @@ import (
 
 // Reasons a wipe request ends or waits for. Shared reasons, such as
 // CreatorNotPermitted, DeviceIdentityMismatch, OperationInProgress,
-// AdoptedDevice and Expired, keep their custody names, and the recovery's
-// SystemUUIDMismatch, NothingCanWipe, NoCleaningPolicy and Undecided are
-// reused.
+// AdoptedDevice, ExternalWorkload and Expired, keep their custody names, and
+// the recovery's SystemUUIDMismatch, NothingCanWipe, NoCleaningPolicy and
+// Undecided are reused.
 const (
 	// WipeRequestNotFree: the server is held, or an allocation that has not
 	// ended still names it.
 	WipeRequestNotFree = "NotFree"
-	// WipeRequestDeviceNotActive: the Device is not Active.
+	// WipeRequestDeviceNotActive: the Device is not Active, or is being
+	// deleted.
 	WipeRequestDeviceNotActive = "DeviceNotActive"
 	// WipeRequestWiped: the request's last wipe proved the server clean.
 	WipeRequestWiped = "Wiped"
@@ -135,7 +136,8 @@ func waitWipeRequest(format string, args ...any) wipeRequestDecision {
 // decideWipeRequest checks a Pending request against live reads of the
 // Device, its custody, the allocations that name it and its capacity. It
 // accepts only a free server: custody with no holder and no operation, no
-// allocation that has not ended, an Active Device that no adoption protects,
+// allocation that has not ended, an Active Device that no recorded external
+// workload or adoption protects,
 // and a capacity that names a cleaning policy and a boot interface.
 func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWipeRequest) wipeRequestDecision {
 	spec := request.Spec
@@ -160,8 +162,8 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 	if recorded := device.Spec.Identity.SystemUUID; recorded == "" || !strings.EqualFold(recorded, spec.ExpectedSystemUUID) {
 		return refuseWipeRequest(RecoverySystemUUIDMismatch, "expectedSystemUUID %s is not the Device's recorded system UUID", spec.ExpectedSystemUUID)
 	}
-	if lifecycle := inventory.LifecycleOf(device); lifecycle != inventory.DeviceActive {
-		return refuseWipeRequest(WipeRequestDeviceNotActive, "the Device is %s, not Active", lifecycle)
+	if state := custody.NotActive(device); state != "" {
+		return refuseWipeRequest(WipeRequestDeviceNotActive, "the Device is %s, not Active", state)
 	}
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device.Name}, state); apierrors.IsNotFound(err) {
@@ -185,6 +187,11 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 		return waitWipeRequest("the allocations that name the Device could not be read: %v", err)
 	} else if occupant != "" {
 		return refuseWipeRequest(WipeRequestNotFree, "allocation %s still names the server", occupant)
+	}
+	if record, err := custody.ExternalWorkload(ctx, a.Provider, device); err != nil {
+		return waitWipeRequest("the Devices that may record a running workload could not be read: %v", err)
+	} else if record != "" {
+		return refuseWipeRequest(custody.ReasonExternalWorkload, "%s", custody.ExternalWorkloadMessage(record))
 	}
 	if protects, err := custody.AdoptionProtects(ctx, a.Provider, device); err != nil {
 		return waitWipeRequest("%v", err)
@@ -482,6 +489,9 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 	if string(device.UID) != request.Labels[ops.LabelDeviceUID] {
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonDeviceIdentityMismatch, "the Device was deleted and recorded again")
 	}
+	if !device.DeletionTimestamp.IsZero() {
+		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonDeviceIdentityMismatch, "the Device is being deleted")
+	}
 	state := &ops.DeviceCustody{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device.Name}, state); apierrors.IsNotFound(err) {
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNotFree, "the Device has no custody")
@@ -534,8 +544,8 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 	return a.createRequestWipe(ctx, request, reference)
 }
 
-// concludeLostDevice ends a request whose Device is gone or was recorded again
-// and whose recorded wipe does not exist. While custody still runs that wipe,
+// concludeLostDevice ends a request whose Device is gone, being deleted or
+// recorded again and whose recorded wipe does not exist. While custody still runs that wipe,
 // its object was deleted and the site may be erasing drives, so the request
 // waits for custody to end it.
 func (a *Allocator) concludeLostDevice(ctx context.Context, request *ops.DeviceWipeRequest, reference ops.RequestWipe) error {
@@ -551,14 +561,14 @@ func (a *Allocator) concludeLostDevice(ctx context.Context, request *ops.DeviceW
 
 // createRequestWipe creates the recorded wipe, or accepts the one a lost
 // answer left, when it is the request's own and keeps the plan it was made
-// with. A Device that is gone or was recorded again has no server to wipe, so
-// the request ends.
+// with. A Device that is gone, being deleted or recorded again has no server to
+// wipe, so the request ends.
 func (a *Allocator) createRequestWipe(ctx context.Context, request *ops.DeviceWipeRequest, reference ops.RequestWipe) error {
 	accepted := request.Status.Acceptance
 	device := &inventory.Device{}
 	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, device); client.IgnoreNotFound(err) != nil {
 		return err
-	} else if err != nil || string(device.UID) != request.Labels[ops.LabelDeviceUID] {
+	} else if err != nil || !device.DeletionTimestamp.IsZero() || string(device.UID) != request.Labels[ops.LabelDeviceUID] {
 		return a.concludeLostDevice(ctx, request, reference)
 	}
 	pin := accepted.Pin

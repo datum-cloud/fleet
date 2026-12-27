@@ -102,6 +102,33 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 		}
 	}
 
+	// What an Installation replaces, and that it never changes.
+	const needsType = "expectedPredecessor must be None or ExistingWorkload without a name, or Installation with a nonempty name"
+	for name, test := range map[string]struct {
+		expects InstallationPredecessor
+		want    string
+	}{
+		"over-none":           {InstallationPredecessor{Type: "None"}, ""},
+		"over-none-named":     {InstallationPredecessor{Type: "None", Name: "first"}, needsType},
+		"over-one":            {InstallationPredecessor{Type: "Installation", Name: "first"}, ""},
+		"over-one-unnamed":    {InstallationPredecessor{Type: "Installation"}, needsType},
+		"over-workload":       {InstallationPredecessor{Type: PredecessorExistingWorkload}, ""},
+		"over-workload-named": {InstallationPredecessor{Type: PredecessorExistingWorkload, Name: "first"}, needsType},
+		"over-another-type":   {InstallationPredecessor{Type: "Workload"}, "Unsupported value"},
+	} {
+		asked := installation(name)
+		asked.Spec.ExpectedPredecessor = test.expects
+		err := strict.Create(ctx, asked)
+		if test.want == "" && err != nil || test.want != "" && (!apierrors.IsInvalid(err) || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
+	}
+	switched := get("over-none")
+	switched.Spec.ExpectedPredecessor.Type = PredecessorExistingWorkload
+	if err := strict.Update(ctx, switched); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "Installation requests are immutable") {
+		t.Errorf("None became ExistingWorkload: %v", err)
+	}
+
 	// The keys never change, even to others that are valid. That rests on the
 	// CRD's one rule that the whole request is immutable.
 	const other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC"

@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-commissioning-plan-author
   annotations:
     kubernetes.io/display-name: Fleet Device Commissioning Plan Author
-    kubernetes.io/description: Write and delete commissioning plans. Creating a plan does not request execution.
+    kubernetes.io/description: Write and delete commissioning plans. Creating a plan does not request execution. No second person approves a plan, and a commissioning operator can run an HTTPS boot burn-in under it, which powers off a server that no customer holds and boots it into the plan's image. Fleet does not check that a holder is staff, so bind this role only to staff. One person may also hold the commissioning operator role.
 spec:
   launchStage: Alpha
   inheritedRoles:

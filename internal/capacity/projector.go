@@ -47,6 +47,14 @@ func init() { metrics.Registry.MustRegister(capacitiesWithoutSlot) }
 // admission keeps it unchanged.
 const RegisteredDeviceUID = "fleet.datumapis.com/registration-device-uid"
 
+// RegisteredFor reports whether registered capacity was created for this
+// Device incarnation. Capacity that registration did not create records
+// none.
+func RegisteredFor(capacity *metal.MachineCapacity, device *inventory.Device) bool {
+	registered, ok := capacity.Annotations[RegisteredDeviceUID]
+	return !ok || registered == string(device.UID)
+}
+
 // ErrUnresolved is what a CleaningResolver returns for a name that does not
 // resolve. Any other error means the owner could not be reached.
 var ErrUnresolved = errors.New("the cleaning policy does not resolve")
@@ -163,7 +171,7 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	} else if err != nil {
 		return in, err
 	}
-	if registered, ok := capacity.Annotations[RegisteredDeviceUID]; ok && registered != string(device.UID) {
+	if !RegisteredFor(capacity, device) {
 		// A Device recreated under the name inherits nothing from capacity
 		// registered for the old incarnation.
 		in.DeviceReplaced = true
@@ -176,6 +184,7 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 		return in, nil
 	}
 	in.DeviceActive = inventory.LifecycleOf(device) == inventory.DeviceActive && device.DeletionTimestamp.IsZero()
+	in.ExternalWorkload = inventory.RunsExternalWorkload(device)
 	state := &ops.DeviceCustody{}
 	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(device), state); err == nil {
 		if state.Labels[ops.LabelDeviceUID] == string(device.UID) && !custody.Ending(state) {

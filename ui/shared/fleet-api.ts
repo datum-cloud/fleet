@@ -348,6 +348,8 @@ export interface Device {
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.
     lifecycle?: DeviceLifecycle;
+    /** A workload Fleet did not install. Any state but Ended counts as running. */
+    externalWorkload?: { state: 'Running' | 'Ended'; revision: number; reason: string; reference?: string };
     /** What this box is deployed as; unset means its DeviceType's class decides. */
     function?: DeviceFunction;
   };
@@ -585,7 +587,8 @@ export interface DeviceCustody {
     holder: { type: CustodyHolderType; allocationRef?: LocalReference; openGates?: string[] };
     fence: number;
     activeOperation?: OperationReference & { fence: number; phase: OperationPhase; admittedAt: string; deadline: string; creator: OperationCreator };
-    lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string };
+    /** `evidence` is a power operation's only when `kind` is DevicePowerOperation. */
+    lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string; evidence?: PowerEvidence };
     /** The same for operations that reach only the BMC, which leave lastResult standing. */
     lastBMCResult?: OperationReference & { fence: number; phase: OperationPhase; finishedAt: string };
     /** Set by the first allocation that held the server, and never removed. */

@@ -758,6 +758,60 @@ func TestAReleaseWipeSurvivesASiteRestart(t *testing.T) {
 	})
 }
 
+// TestAReleaseWipeKeepsTheInstallersLastPostAcrossASiteRestart restarts the
+// site while the installer is silent. Every boot file was fetched before the
+// restart, and the first erase step the next process reports carries the time
+// of the installer's last post: not none, and not the restart's.
+func TestAReleaseWipeKeepsTheInstallersLastPostAcrossASiteRestart(t *testing.T) {
+	resumed := func(t *testing.T, r *releaseTest) {
+		t.Helper()
+		r.worker.Silence = 100 * time.Millisecond
+		post := time.Now().Add(-30 * time.Minute).UTC()
+		r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Erase.LastStatusAt = &post })
+		steps := r.recordSteps()
+		r.requireHeld(t, r.finish(t), "the installer reported nothing")
+		_, reports := steps()
+		first := slices.IndexFunc(reports, func(report site.Activity) bool { return report.Step == ops.WipeStepErasing })
+		if first < 0 {
+			t.Fatalf("the resumed run reported no erase step: %+v", reports)
+		}
+		for _, report := range reports[first:] {
+			if report.LastReportAt == nil || !report.LastReportAt.Equal(post) {
+				t.Fatalf("step %s reports the installer's last post at %v, want %s", report.Step, report.LastReportAt, post)
+			}
+		}
+	}
+	t.Run("while a drive is written", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		defer goOn()
+		resumed(t, r)
+	})
+	t.Run("before the erase was authorized", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.eraser.silent = true
+		reached, release := make(chan struct{}), make(chan struct{})
+		var blocked atomic.Bool
+		r.endpoint.onRead = func(int) {
+			if r.eraseIs(func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseReady }) && blocked.CompareAndSwap(false, true) {
+				close(reached)
+				<-release
+			}
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		lost, gone := *r, make(chan struct{})
+		lost.runner.Kinds["DeviceWipe"] = lost.worker
+		go func() { defer close(gone); _, _ = lost.runner.Run(ctx, lost.work) }()
+		defer func() { stop(); close(release); <-gone }()
+		<-reached
+		r.restart()
+		resumed(t, r)
+		if len(r.authorizations()) != 1 {
+			t.Fatalf("authorized %v, want once, by the resumed run", r.authorizations())
+		}
+	})
+}
+
 // TestAReleaseWipeIsLeftToTheNextSiteProcess asks the site process to stop
 // during the erase, as a rollout does.
 func TestAReleaseWipeIsLeftToTheNextSiteProcess(t *testing.T) {
