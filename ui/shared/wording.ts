@@ -1284,6 +1284,8 @@ export const RESERVE_WORDS = {
     unknown: 'Whether you may change reservations could not be checked.',
     denied: 'You can’t change reservations: your role does not allow reserving servers.',
   },
+  /** Before the reason above, on Delete for a server that is reserved or adopted. */
+  deleteEnds: (blocked: string) => `Deleting it ends its reservation. ${blocked}`,
 } as const;
 
 /**

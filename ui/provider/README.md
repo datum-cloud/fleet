@@ -126,7 +126,8 @@ Machine reads **In use**; API phase names stay in popovers.
   reservation and Take server back are disabled, with the reason, for staff
   without the
   [reserve permission](../../docs/development/inventory-capacity-registration.md#reservation-permission),
-  while it is being checked and when it cannot be checked. Reserve and a move in Edit make the
+  while it is being checked and when it cannot be checked. So is Delete on a
+  reserved or adopted server, because it ends the reservation. Reserve and a move in Edit make the
   chosen project able to use the server in one step: when no reserved-only
   MachineOffering (`spec.capacity.reservedOnly: true`) selects the server,
   they first create `<pool>-reserved` for its pool with the provider profiles
@@ -725,7 +726,8 @@ Location needs `machinecapacities.patch`), and Offerings needs
 of them. Reserve and Open to project also need `list`, `get`, `create` and
 `patch` on `machineofferings` and `list` on `machineprofiles`, since they
 write the reserved-only offering; the same role grants them. Reserve, Edit,
-Release and Take back also need `machinecapacities.reserve`, which only
+Release and Take back, and Delete of a reserved or adopted server, also need
+`machinecapacities.reserve`, which only
 `metal.datumapis.com-capacity-reserver` grants. Creating the
 reservation's Machine needs `metal.datumapis.com/machines.list` and
 `machines.create` and `locations.miloapis.com/locations.list` in the

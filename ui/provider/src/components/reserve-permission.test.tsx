@@ -49,4 +49,16 @@ describe('Who may change reservations', () => {
     expect(reasons()).toEqual({ 'set-location': undefined, reserve: 'Not ready', change: undefined, release: undefined, 'take-back': undefined, delete: undefined });
     expect(reasons(P.denied)).toEqual({ 'set-location': undefined, reserve: P.denied, change: P.denied, release: P.denied, 'take-back': P.denied, delete: undefined });
   });
+
+  it('disables Delete with the reason on a reserved or adopted server only', () => {
+    const base = { ...toMachineCapacity(FIXTURE_CAPACITIES[0]), reservedFor: undefined, reservedForRef: undefined, adopted: undefined, label: 'srv-a02', actions: { delete: { reason: 'Not idle' } } } as unknown as CapacityTableRow;
+    const reason = (over: Partial<CapacityTableRow>, blocked?: string) => capacityMenu({ ...base, ...over }, undefined, vi.fn(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, blocked)[0].disabledReason;
+    const ref = { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'acme' };
+    for (const over of [{ reservedFor: 'acme', reservedForRef: ref }, { reservedForRef: { ...ref, kind: 'Other' } }, { adopted: true }]) {
+      expect(reason(over, P.denied)).toBe(RESERVE_WORDS.deleteEnds(P.denied));
+      expect(reason(over)).toBe('Not idle');
+    }
+    expect(reason({}, P.denied)).toBe('Not idle');
+    expect(reason({ reclaimOnRelease: true }, P.denied)).toBe('Not idle');
+  });
 });

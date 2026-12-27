@@ -7,12 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/tenancy"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -151,6 +153,47 @@ func TestCreatingReservedCapacityNeedsTheReservePermission(t *testing.T) {
 	}
 }
 
+// deletion is the delete of planned capacity in the given state.
+func deletion(t *testing.T, device *inventory.Device, state func(*metal.MachineCapacity)) admission.Request {
+	t.Helper()
+	request := plannedRequest(t, device)
+	changeCapacity(&request, state)
+	request.Operation, request.OldObject, request.Object = admissionv1.Delete, request.Object, runtime.RawExtension{}
+	return request
+}
+
+// TestDeletingReservedCapacityNeedsTheReservePermission: a delete ends the
+// reservation or adoption the capacity carries, so it asks for the permission
+// beside delete, before it reads the Device or the allocations.
+func TestDeletingReservedCapacityNeedsTheReservePermission(t *testing.T) {
+	for name, state := range map[string]func(*metal.MachineCapacity){
+		"reserved":                      reservedFor("consumer-example"),
+		"adopted":                       adopted,
+		"adopted without a reservation": all(adopted, unreserved),
+	} {
+		for _, refusal := range []error{errors.New("current reserve permission on machinecapacities is required"), ErrAuthorizationUnavailable} {
+			t.Run(name+" is refused: "+refusal.Error(), func(t *testing.T) {
+				handler, device := stageTwo(t)
+				asked := reviews(handler, refusal)
+				response := handler.Handle(context.Background(), deletion(t, device, state))
+				if response.Allowed || !strings.Contains(response.Result.Message, refusal.Error()) {
+					t.Fatalf("%+v", response.Result)
+				}
+				if got := strings.Join(*asked, ","); got != "delete machinecapacities slot-a01,reserve machinecapacities slot-a01" {
+					t.Fatalf("reviewed %q before refusing", got)
+				}
+			})
+		}
+		t.Run(name+" is admitted with the permission", func(t *testing.T) {
+			handler, device := stageTwo(t)
+			reviews(handler, nil)
+			if response := handler.Handle(context.Background(), deletion(t, device, state)); !response.Allowed {
+				t.Fatalf("%+v", response.Result)
+			}
+		})
+	}
+}
+
 // TestOtherWritesOfReservedCapacityNeedNoReservePermission covers every other
 // write of capacity that is already reserved, by staff and by Fleet. Fleet has
 // one writer of MachineCapacity, the capacity projector, and it writes status;
@@ -166,11 +209,9 @@ func TestOtherWritesOfReservedCapacityNeedNoReservePermission(t *testing.T) {
 		request.SubResource, request.UserInfo.Username = "status", "capacity-projector"
 		return request
 	}
-	deletion := func() admission.Request {
-		request := plannedRequest(t, device)
-		changeCapacity(&request, reserved)
-		request.Operation, request.OldObject = admissionv1.Delete, request.Object
-		return request
+	unreservedDeletion := func() admission.Request {
+		// A release policy left behind by an ended reservation is not one.
+		return deletion(t, device, all(reserved, unreserved))
 	}
 	for name, request := range map[string]admission.Request{
 		"an unchanged apply":             update(t, device, reserved, func(*metal.MachineCapacity) {}),
@@ -184,7 +225,7 @@ func TestOtherWritesOfReservedCapacityNeedNoReservePermission(t *testing.T) {
 		"a change reason":                update(t, device, reserved, func(c *metal.MachineCapacity) { c.Annotations[ChangeReasonAnnotation] = "example" }),
 		"moving adopted capacity's pool": update(t, device, adopted, func(c *metal.MachineCapacity) { c.Labels = map[string]string{PoolLabel: "general"} }),
 		"attaching the Device":           attachRequest(t, device, reserved, nil),
-		"deleting planned capacity":      deletion(),
+		"deleting unreserved capacity":   unreservedDeletion(),
 		"the projector's status write":   status(),
 	} {
 		t.Run(name, func(t *testing.T) {

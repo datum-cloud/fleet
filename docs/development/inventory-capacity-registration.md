@@ -280,7 +280,8 @@ conflict, and a retry is refused because the Device is already attached.
 Reserving planned capacity is the same write as reserving installed capacity;
 the CRD checks the tenant kind. Planned capacity is deleted under the delete
 rules: it is always `Disabled` and has no Device to read, so it is removed
-whenever no allocation names it, reserved or not.
+whenever no allocation names it. While it is reserved, that also needs the
+[reserve permission](#reservation-permission).
 
 ### Adoption
 
@@ -321,16 +322,27 @@ project, when a write:
   decision.
 
 A create that sets `reservedFor` or `Reclaim` needs it too, beside
-`machinecapacities.create`; it is reviewed without a name. The review comes
+`machinecapacities.create`; it is reviewed without a name. So does a delete of
+capacity that carries `reservedFor` or `adoption`, beside
+`machinecapacities.delete`, because it ends the reservation. The review comes
 before the webhook reads a Device, a DeviceClaim, a policy or an allocation. A
 review that is denied, fails or cannot be completed refuses the write.
 
 No other write asks for it: enabling, disabling, the pool, the Location, the
 cleaning policy, the install target, attaching a Device to reserved planned
-capacity, or an update that repeats the stored reservation. Capacity that is
+capacity, deleting unreserved capacity, or an update that repeats the stored
+reservation. Capacity that is
 already reserved stays as it is. No Fleet service needs the permission. The
 capacity projector writes only status, and the webhook refuses every other
 capacity write by it or by the manager.
+
+**Project and namespace cleanup** has no exemption. Milo's controller manager
+deletes the capacities of a deleted project, and those of a deleting
+namespace. It passes this review as it passes the one for `delete` when its
+identity is in `system:masters`, which the API server allows every verb. If
+yours has narrower grants, give it `machinecapacities.reserve` too, or its
+delete stops at the first reserved capacity. The
+[other delete rules](#removing-orphaned-capacity) apply to cleanup as before.
 
 **Before you install a release that enforces this**, in this order:
 
@@ -345,7 +357,8 @@ capacity write by it or by the manager.
    kubectl auth can-i reserve machinecapacities.metal.datumapis.com -n default
    ```
 
-Without the binding, every reservation change is refused, and nothing else
+Without the binding, every reservation change, and every delete of reserved
+capacity, is refused, and nothing else
 changes: reserved servers stay reserved, and Machines keep running. Bind the
 role to recover; no restart is needed.
 
@@ -1051,7 +1064,8 @@ To resolve a conflict, correct the wrong record's identity, or move it to
 The webhook admits the delete of registered capacity when it is `Disabled`;
 its annotated Device is missing, another incarnation, or `Retired`; no
 MachineAllocation in its namespace that is not `Released` names it; and the
-caller may delete it. Enabling needs an `Active` Device of the annotated
+caller may delete it. Capacity that carries a reservation or an adoption also
+needs the [reserve permission](#reservation-permission). Enabling needs an `Active` Device of the annotated
 incarnation, so the capacity stays `Disabled`. An allocator that selected the
 capacity while it was enabled re-reads it after creating its allocation, and
 withdraws the allocation, before claiming the Device, if the capacity is gone

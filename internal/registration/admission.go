@@ -310,7 +310,7 @@ func reservationChanged(previous, next metal.MachineCapacitySpec) bool {
 // cannot be made refuses.
 func (handler *Handler) mayReserve(ctx context.Context, project Project, actor authenticationv1.UserInfo, name string) error {
 	if err := handler.Authorize(ctx, project, actor, inventoryAccess("reserve", metal.GroupVersion, "machinecapacities", name)); err != nil {
-		return fmt.Errorf("a change of the reservation, its release policy or the adoption was refused: %w", err)
+		return fmt.Errorf("setting, changing or ending a reservation or an adoption was refused: %w", err)
 	}
 	return nil
 }
@@ -391,7 +391,8 @@ func (handler *Handler) evaluatePlannedUpdate(ctx context.Context, name string, 
 // evaluateDelete admits the delete of capacity, whatever its name, only when
 // it is Disabled, it has no Device attached or its annotated Device is missing,
 // another incarnation or Retired, no MachineAllocation that is not Released
-// names it, and the caller may delete it. Enabling needs an Active Device of the annotated
+// names it, and the caller may delete it and, when it is reserved or adopted,
+// may reserve it. Enabling needs an Active Device of the annotated
 // incarnation, so the capacity stays Disabled. An allocator that selected
 // the capacity while it was Enabled re-reads it after creating its
 // allocation and withdraws the allocation if the capacity is gone or
@@ -410,6 +411,14 @@ func (handler *Handler) evaluateDelete(ctx context.Context, name string, request
 	}
 	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("delete", metal.GroupVersion, "machinecapacities", registered.Name)); err != nil {
 		return err
+	}
+	// Deleting the capacity ends its reservation or adoption, and the slot can
+	// then be registered again for anyone. No caller is exempt: an identity
+	// that cleans up a whole project needs the permission as it needs delete.
+	if registered.Spec.ReservedFor != nil || registered.Spec.Adoption != nil {
+		if err := handler.mayReserve(ctx, project, request.UserInfo, registered.Name); err != nil {
+			return err
+		}
 	}
 	// Planned capacity has no Device to read.
 	if registered.Spec.HasDevice() {

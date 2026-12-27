@@ -13,7 +13,7 @@ import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
 import { OBSERVED_SOURCES, matchWords, sourceWords, type HardwareSummary } from '../lib/server-hardware';
-import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE, WIPE_WORDS } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, RESERVE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE, WIPE_WORDS } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
 import type { QualifyTarget } from './qualify-dialog';
@@ -656,7 +656,9 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: reserveBlocked ?? actions.change.reason, onSelect: () => onReserve(row, 'change') });
   if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: reserveBlocked ?? actions.release.reason, onSelect: () => onReserve(row, 'release') });
   if (onReserve && actions.takeBack) entries.push({ key: 'take-back', label: 'Take server back…', destructive: true, disabledReason: reserveBlocked, onSelect: () => onReserve(row, 'take-back') });
-  if (onDelete && actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
+  // Deleting ends the reservation, so Fleet asks for the same permission; an unreserved server needs none.
+  const deleteBlocked = reserveBlocked && (row.reservedFor || row.reservedForRef || row.adopted) ? RESERVE_WORDS.deleteEnds(reserveBlocked) : undefined;
+  if (onDelete && actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: deleteBlocked ?? actions.delete.reason, onSelect: () => onDelete(row) });
   return entries;
 }
 

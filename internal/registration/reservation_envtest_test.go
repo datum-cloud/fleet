@@ -76,6 +76,23 @@ func TestReservingCapacityAgainstAnAPIServer(t *testing.T) {
 		t.Fatalf("the reservation changed: %+v", stored.Spec)
 	}
 
+	// Deleting ends the reservation; unreserved capacity needs only delete.
+	remove := func(caller client.Client, name string) error {
+		return caller.Delete(ctx, &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}})
+	}
+	plan := func(name string, change func(*metal.MachineCapacity)) string {
+		t.Helper()
+		api.claim(name)
+		capacity := api.planned(name)
+		change(capacity)
+		must(api.actor("operator", "system:masters").Create(ctx, capacity))
+		return capacity.Name
+	}
+	must(api.admin.Create(ctx, &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: metal.MachineProfileSpec{CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}}}))
+	kept := plan("slot-kept", reservedFor("consumer-example"))
+	requireDenied(t, remove(writer, kept), permission)
+	must(remove(writer, plan("slot-free", func(*metal.MachineCapacity) {})))
+
 	must(api.admin.Get(ctx, client.ObjectKeyFromObject(role), role))
 	role.Rules = append(role.Rules, rbac.PolicyRule{APIGroups: []string{"metal.datumapis.com"}, Resources: []string{"machinecapacities"}, Verbs: []string{"reserve"}})
 	must(api.admin.Update(ctx, role))
@@ -88,4 +105,65 @@ func TestReservingCapacityAgainstAnAPIServer(t *testing.T) {
 	})
 	must(patch(before.Name, reclaim))
 	must(patch(before.Name, release))
+	must(remove(writer, kept))
+}
+
+// TestCleanupDeletesReservedCapacity: Milo's project cleanup deletes the
+// capacities of default as a collection, without marking the namespace, and
+// its namespace controller deletes the contents of a namespace that is being
+// deleted. Both use the Milo controller manager's identity, which is in
+// system:masters: every review allows that group, so reserved capacity goes.
+// An identity granted the ordinary verbs alone is refused, as it would be
+// without delete.
+func TestCleanupDeletesReservedCapacity(t *testing.T) {
+	api := startAPI(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(api.admin.Create(ctx, &metal.MachineProfile{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: metal.MachineProfileSpec{CPU: metal.CPURequirement{Architecture: "amd64", Cores: 2}, Memory: metal.MemoryRequirement{Capacity: "2Gi"}}}))
+	ending := api.namespace("ending")
+	// Registration admits capacity only in default, so capacity elsewhere is
+	// written before the webhook exists.
+	inEnding := api.planned("slot-ending")
+	inEnding.Namespace = ending.Name
+	reservedFor("consumer-example")(inEnding)
+	must(api.admin.Create(ctx, inEnding))
+	reserved := api.planned("slot-reserved")
+	reservedFor("consumer-example")(reserved)
+	must(api.admin.Create(ctx, reserved))
+	free := api.planned("slot-free")
+	must(api.admin.Create(ctx, free))
+	retired := api.device("retired", "default", "retired-serial", "c1111111-1111-1111-1111-111111111111")
+	adoptedCapacity := api.registration(retired)
+	adopted(adoptedCapacity)
+	must(api.admin.Create(ctx, adoptedCapacity))
+	api.retire(retired)
+	api.installHandler(&Handler{Projects: []string{"datum-cloud"}, Resolve: func(context.Context, string) (Project, error) {
+		return Project{Identity: controller.ProjectIdentity{AuthorityID: "milo", RouteName: "datum-cloud", UID: "project-1"}, Client: api.admin}, nil
+	}, Authorize: Authorize, Projectors: []string{"capacity-projector"}, Managers: []string{"fleet-manager"}})
+
+	role := &rbac.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "limited-cleanup"}, Rules: []rbac.PolicyRule{{APIGroups: []string{"metal.datumapis.com"}, Resources: []string{"machinecapacities"}, Verbs: []string{"get", "list", "delete", "deletecollection"}}}}
+	must(api.admin.Create(ctx, role))
+	must(api.admin.Create(ctx, &rbac.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: role.Name}, Subjects: []rbac.Subject{{Kind: "User", Name: "limited-cleanup"}}}))
+	limited := api.actor("limited-cleanup")
+	api.eventually("the limited grant", func() bool { return limited.List(ctx, &metal.MachineCapacityList{}) == nil })
+	requireDenied(t, limited.Delete(ctx, reserved), "current reserve permission on machinecapacities is required")
+
+	cleanup := api.actor("synthetic-controller-manager", "system:masters")
+	must(cleanup.DeleteAllOf(ctx, &metal.MachineCapacity{}, client.InNamespace("default")))
+	for _, capacity := range []*metal.MachineCapacity{reserved, free, adoptedCapacity} {
+		if api.exists(capacity) {
+			t.Fatalf("%s survived the project cleanup", capacity.Name)
+		}
+	}
+	// No namespace controller runs here, so the test issues its delete.
+	must(api.admin.Delete(ctx, ending))
+	must(cleanup.DeleteAllOf(ctx, &metal.MachineCapacity{}, client.InNamespace(ending.Name)))
+	if api.exists(inEnding) {
+		t.Fatal("capacity survived in a deleting namespace")
+	}
 }
