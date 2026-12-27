@@ -152,6 +152,8 @@ type Coordinator struct {
 	BootstrapKey *sealed.DigestKey
 	// Now is the clock. Tests inject one.
 	Now func() time.Time
+	// eventTimeout replaces defaultEventTimeout when set. Tests set one.
+	eventTimeout time.Duration
 
 	unheld sync.Map
 	// undecided is, by Device name, what the last undecided check logged.

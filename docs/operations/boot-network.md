@@ -393,8 +393,10 @@ names its instance and the exact feed it applied. A WAN outage between the
 site and the central cluster makes the instances silent: an operation waiting
 to power on does not, and one waiting for withdrawal stays unknown until every
 expected instance reports it withdrawn, or the set shrinks.
-An instance that cannot reach the feed keeps its last applied configuration,
-which its last report shows.
+An instance that cannot reach the feed keeps its last applied reservations,
+each until it expires. Its last report can then name a reservation it already
+dropped. That report never proves a withdrawal: only a report of a later feed
+does.
 
 ## Feed and reports
 
@@ -447,20 +449,117 @@ the CA bundle the feed's certificate must chain to. Kea 2.6 accepts a control
 socket only under `/var/run/kea`, which is the synchronizer's default. Each
 cycle it:
 
-1. fetches and verifies the feed over HTTPS;
+1. fetches and verifies the feed over HTTPS, with the token read from
+   `-token-file` for that request, so a rotated token needs no restart here;
 2. reads Kea's PID with `status-get`;
-3. when the revision changed or Kea restarted, adds each reservation to the one
-   base subnet that contains its address and sends `config-set` over Kea's
-   control socket;
-4. reports the feed, unchanged, only after Kea accepted it: at once when the
-   revision changed, and otherwise again once the refresh interval has passed
-   since its last report. A refused report is sent again on a later cycle.
+3. leaves out each expired reservation. When what remains changed or Kea's
+   PID did, adds each reservation to the one base subnet that contains its
+   address and sends `config-set` over Kea's control socket;
+4. reports the feed, unchanged, only after Kea accepted all of it: at once when
+   the revision changed, and otherwise again once the refresh interval has
+   passed since its last report. A refused report is sent again on a later
+   cycle.
+
+Polling every five seconds (`-interval`) is a deliberate exception to Fleet's
+preference for watches. The feed is a plain HTTPS request to the site and Kea is
+not a cluster object, so there is nothing to watch. Expiry also needs a regular
+cycle that does not depend on the feed.
 
 The base configuration supplies each subnet's prefix, gateway (`routers`) and
 boot options. A reservation that no base subnet contains, or that two contain,
 fails the cycle; it is never dropped. A restarted Kea loses its reservations
-and fails closed until the next cycle re-applies them. To remove an instance,
+and answers no server until the next cycle re-applies them. A Kea that restarts
+with the same PID, as the main process of a container does, is not noticed:
+reservations are applied again only when the feed changes. To remove an instance,
 see [Retiring a DHCP instance](#retiring-a-dhcp-instance).
+
+### Addresses a reservation may use
+
+Each base subnet must list the address ranges that reservations may use, in its
+`user-context`:
+
+```json
+{
+  "subnet": "198.51.100.0/24",
+  "user-context": {"fleet-reservation-ranges": ["198.51.100.100-198.51.100.199"]}
+}
+```
+
+Each entry is `first-last`, both included. This is not Kea's own `pools`, which
+the base configuration must not have: Kea gives an address from its pools to
+any client. Kea ignores the `user-context`.
+
+**Breaking change:** a base subnet without this list accepts no reservation.
+Add the list before you update the synchronizer: an older synchronizer ignores
+it. Without the list, the updated one refuses every feed with a reservation in
+that subnet, and logs an error that names the subnet and the missing list. An
+empty feed still applies.
+
+A reservation is also refused, even inside a listed range, when its address
+is:
+
+- the subnet's network or broadcast address;
+- the address of a fixed host in any `reservations` list of the base
+  configuration;
+- a gateway (`routers`) or a relay address;
+- a `next-server`, a `dhcp-server-identifier`, an address Kea is told to listen
+  on, or an address of the synchronizer's own network namespace, which it
+  shares with Kea.
+
+One refused reservation refuses the whole feed: nothing from that feed is
+applied or reported, and the last accepted reservations stay until each
+expires.
+
+### Expiry, restarts and clocks
+
+- **Expiry.** Every cycle drops each reservation whose time has run out, also
+  while the feed is unreachable or refused. The drop normally comes within one
+  poll interval (5 seconds by default). At worst, a reservation ends just after
+  a cycle checked it. The drop then waits for that cycle's report (up to 15
+  seconds), the poll interval, and the next feed request (up to 15 seconds):
+  36 seconds, with one for rounding. Every Kea command in between adds its own
+  time, at most 35 seconds each, and a cycle in which Kea or the base refuses a
+  configuration sends several. While Kea's control socket does not answer,
+  nothing can be dropped, and each cycle logs the failure.
+- **Expiry after the base changed.** The base configuration may have been edited
+  since Kea accepted the last reservations. When a drop is due and there is no
+  feed to apply, each remaining reservation that the base now refuses is
+  dropped too, and the others stay, so one refusal does not cut off another
+  server's boot. When the base cannot be read, declares an unreadable range for
+  the reservation, or is refused by Kea, every reservation it affects goes, if
+  need be by applying the last base Kea accepted without any reservation. The
+  next feed that applies brings back what is still wanted.
+- **Reports.** A drop is not reported by itself, because a report must echo a
+  feed the site served. The instance reports the next feed it fetches and
+  applies whole. If a fetched feed still carries a reservation whose time has
+  run out, the rest is applied and the feed is not reported, since the report
+  would claim the expired one is served. The site leaves it out within about a
+  second, so one such warning right at an expiry is normal.
+- **Synchronizer restart.** A new synchronizer does not know when the
+  reservations already in Kea expire. If its first cycle gets no feed it can
+  apply, it removes them all and reports nothing. A boot in progress may then
+  get no answer until the feed returns. That is the safe side: the alternative
+  is to serve reservations with no known end.
+- **Lost answers.** When a `config-set` fails or its answer is lost, the
+  synchronizer treats Kea's reservations as unknown and applies again before it
+  reports anything.
+- **Clock.** The date on the synchronizer's host does not matter. Each feed
+  carries the site's clock as `issued`, so a reservation has `expires` less
+  `issued` left, counted on the host's monotonic clock from when the request
+  for that feed began. That clock stands still while a host is suspended.
+- **Old feeds.** A feed issued before the last one is refused, and a feed that
+  is late or repeated never extends a reservation it already carried. A new
+  synchronizer has seen no feed, so it cannot tell that its first one is old;
+  the feed's TLS certificate is what vouches for that one. If the site's clock
+  is set back, its feeds are refused until it passes the last issue time again.
+  Restart the synchronizer to accept them sooner.
+
+**Known limit:** dropping a reservation, for expiry or withdrawal, does not end
+a lease Kea already gave. The client may use the address until that lease ends,
+up to the base configuration's `valid-lifetime` (600 seconds in the example)
+after the drop. A withdrawal report therefore proves that Kea reserves the
+address no more, not that no machine uses it. Keep `valid-lifetime` as short as
+the slowest network boot allows.
 
 ## DHCP service
 
@@ -505,14 +604,17 @@ The environment supplies, never in Git:
 The base configuration names the site's provisioning subnet and gateway, the
 relay addresses Kea accepts, and the boot options. Kea answers only relayed
 requests, so the subnet's relay filter is what limits it to the site's relays.
-It has no pools, so Kea answers only reserved MACs, and its control socket is
-the synchronizer's. It sets no TFTP server: firmware in the HTTP boot vendor
+It has no pools, so Kea answers only reserved MACs, and it must list the
+[addresses a reservation may use](#addresses-a-reservation-may-use). Its control
+socket is the synchronizer's. It sets no TFTP server: firmware in the HTTP boot vendor
 class gets the boot service's loader URL.
 
 Both Secrets are required: without them the boot Pod, and so the boot service,
-does not start. The feed loads its certificate and the synchronizer its CA
-once, so rotating either Secret takes a restart of the site Pod or the Kea
-Pods.
+does not start. The feed loads its certificate and token, and the synchronizer its CA,
+once, so rotating the certificate or the token takes a restart of the site Pod,
+and rotating the CA a restart of the Kea Pods. The synchronizer reads a changed
+token from its file without a restart. The two sides must hold the same token,
+so requests fail while they differ.
 `config/site/dhcp/example` renders the component with a synthetic base
 configuration, and `hack/validate-site-dhcp-render.sh` checks that render in
 CI. ISC builds the Kea image for `linux/amd64` only.
@@ -606,6 +708,7 @@ exhaustion through IPAM. See [IPAM in the lab](redfish-lab.md#ipam-in-the-lab).
 | Expected DHCP instance set in the enrollment: the feed refuses other instances, withdrawal needs every expected instance's report of a feed issued after the admission, and retirement only by shrinking the set | Implemented; unit tested, including an instance that never reported and one that stopped after fetching the reservation. Restarting the workers and the feed after a change is an operator step |
 | Refused contacts recorded and blocking withdrawal, so a removed instance whose synchronizer still polls keeps its operations unknown | Implemented; unit tested, including the rate limit, an unauthenticated request and a log that cannot be written. A removed replica whose synchronizer stopped while Kea serves is not detected |
 | Kea synchronizer: containing-subnet placement, restart re-apply, report only after Kea accepted | Implemented; unit tested against a fake Kea control socket |
+| Reservations dropped at their expiry without the feed, limited to declared address ranges, and cleared by a restarted synchronizer that has no feed; a changed token file used without a restart | Implemented; unit tested against a fake Kea control socket. A lease already given is not ended |
 | Feed over TLS beside the boot service; Kea and the synchronizer as a central component, several instances behind one UDP 67 load balancer | Implemented; render checked in CI, and reservation-gated answers proved by the boot network lab with real Kea. Not deployed, and relayed requests across a WAN are not exercised |
 | Boot service and boot files in the central cluster, serving a UEFI HTTP boot loader | Proposed for installation. The [HTTPS boot diagnostic](https-boot-diagnostic.md) serves a non-installing loader over HTTPS from a separate service |
 | Relay, provisioning VLAN, isolation and LACP fallback at a site | Network operations; see the [server networking enhancement][server-networking] |

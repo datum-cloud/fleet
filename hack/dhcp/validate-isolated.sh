@@ -4,8 +4,21 @@ root=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 overlay="$root/config/site/dhcp/isolated-example"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The base itself must deny its Pod all traffic, whatever an overlay adds.
+kustomize build "$root/config/site/dhcp/isolated" > "$work/base.yaml"
 kustomize build "$overlay" > "$work/render.yaml"
 yq -o=json '.' "$work/render.yaml" | jq -s '.' > "$work/render.json"
+yq -o=json '.' "$work/base.yaml" | jq -s '.' > "$work/base.json"
+for name in base render; do
+  jq -e '
+    ([.[] | select(.kind == "StatefulSet") | .spec.template.metadata.labels] | .[0]) as $labels |
+    [.[] | select(.kind == "NetworkPolicy") | .spec] ==
+      [{podSelector: {matchLabels: $labels}, policyTypes: ["Ingress", "Egress"], ingress: [], egress: []}]
+  ' "$work/$name.json" > /dev/null || {
+    echo "FAIL: the isolated $name must hold one NetworkPolicy, denying the DHCP Pod all ingress and egress" >&2
+    exit 1
+  }
+done
 jq -e '
   length > 0 and
   ([.[] | select(.kind == "Namespace") | .metadata.name] == ["fleet-dhcp-proof"]) and

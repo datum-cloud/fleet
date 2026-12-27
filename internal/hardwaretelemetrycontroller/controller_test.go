@@ -246,18 +246,77 @@ func TestRemovalAndMissingLedger(t *testing.T) {
 	}
 }
 
-func TestLegacyOutputsRequireExplicitMigration(t *testing.T) {
+// TestAStateRecordWithMoreThanThisBuildReadsIsRefused covers a record that
+// another build wrote, or that was damaged. Reading it as a current one would
+// drop the rest at the next write.
+func TestAStateRecordWithMoreThanThisBuildReadsIsRefused(t *testing.T) {
+	for name, change := range map[string]func(string) string{
+		"an unknown field":    func(body string) string { return `{"unknown":"value",` + strings.TrimPrefix(body, "{") },
+		"a second value":      func(body string) string { return body + "{}" },
+		"a stray brace after": func(body string) string { return body + "}more" },
+	} {
+		t.Run(name, func(t *testing.T) { refuseStateRecord(t, change) })
+	}
+}
+
+func refuseStateRecord(t *testing.T, change func(string) string) {
 	fixture := newFixture(t)
-	legacy := object("v1", "Secret", "workers", "legacy", "legacy-uid")
-	legacy.SetLabels(fixture.controller.labels("old", "credential-cache"))
-	if _, err := fixture.local.Resource(secrets).Namespace("workers").Create(context.Background(), legacy, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
+	fixture.reconcile(t)
+	states, err := fixture.controller.states(context.Background())
+	if err != nil || len(states) != 1 {
+		t.Fatalf("states = %v, %v", states, err)
 	}
-	if err := fixture.controller.Reconcile(context.Background()); !errors.Is(err, ErrLegacyOutputs) {
-		t.Fatalf("legacy credential copies ignored: %v", err)
+	records := fixture.local.Resource(configMaps).Namespace("workers")
+	for _, retained := range states {
+		name := retained.object.GetName()
+		body, _, _ := unstructured.NestedString(retained.object.Object, "data", "state.json")
+		written := change(body)
+		update(t, records, name, func(record *unstructured.Unstructured) {
+			if err := unstructured.SetNestedField(record.Object, written, "data", "state.json"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if err := fixture.controller.Reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "durable state decode") {
+			t.Fatalf("the record was accepted: %v", err)
+		}
+		record, err := records.Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left, _, _ := unstructured.NestedString(record.Object, "data", "state.json"); left != written {
+			t.Fatal("the refused record was rewritten")
+		}
 	}
-	if fixture.discoveries != 0 {
-		t.Fatal("discovered before migration")
+}
+
+// TestUnexpectedManagedObjectsBlockReconciliation covers objects that carry
+// this controller's labels but are none of its outputs. It neither adopts nor
+// deletes them.
+func TestUnexpectedManagedObjectsBlockReconciliation(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		resource schema.GroupVersionResource
+		kind     string
+		role     string
+	}{
+		"another role":                      {secrets, "Secret", "other"},
+		"a desired role under another name": {secrets, "Secret", "desired-source"},
+		"a ConfigMap that is not state":     {configMaps, "ConfigMap", "desired-source"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newFixture(t)
+			unexpected := object("v1", scenario.kind, "workers", "unexpected", "unexpected-uid")
+			unexpected.SetLabels(fixture.controller.labels(fixture.controller.outputKey(), scenario.role))
+			unexpected.SetAnnotations(map[string]string{ledgerAnnotation: "[]"})
+			if _, err := fixture.local.Resource(scenario.resource).Namespace("workers").Create(context.Background(), unexpected, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := fixture.controller.Reconcile(context.Background()); !errors.Is(err, ErrOwnership) {
+				t.Fatalf("unexpected managed object ignored: %v", err)
+			}
+			if fixture.discoveries != 0 {
+				t.Fatal("discovered beside an unexpected managed object")
+			}
+		})
 	}
 }
 

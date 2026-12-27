@@ -21,9 +21,12 @@ import (
 
 const custodyReadTimeout = 10 * time.Second
 
+// unprovenPower returns custody's last result when it proves no power state:
+// every result except a succeeded power operation. An installation, a wipe or
+// a management session may have changed the power whether it succeeded or not.
 func unprovenPower(state *ops.DeviceCustody) *ops.OperationResult {
 	last := state.Spec.LastResult
-	if last == nil || last.Kind != "DevicePowerOperation" || last.Phase == ops.PhaseSucceeded {
+	if last == nil || (last.Kind == "DevicePowerOperation" && last.Phase == ops.PhaseSucceeded) {
 		return nil
 	}
 	return last
@@ -136,8 +139,8 @@ func (r *Reconciler) reportCustody(ctx context.Context, failed *bool, err error)
 	switch {
 	case !changed:
 	case err != nil:
-		log.FromContext(ctx).Error(err, "refreshAfterPowerOperations is set and DeviceCustody cannot be read, so a failed power operation gets no BMC read; scheduled reads continue. Bind the role fleet.datumapis.com-discovery-power-refresh-reader to discovery's identity")
+		log.FromContext(ctx).Error(err, "refreshAfterPowerOperations is set and DeviceCustody cannot be read, so an operation that leaves power unproven gets no BMC read; scheduled reads continue. Bind the role fleet.datumapis.com-discovery-power-refresh-reader to discovery's identity")
 	default:
-		log.FromContext(ctx).Info("DeviceCustody is readable again; a failed power operation gets a BMC read")
+		log.FromContext(ctx).Info("DeviceCustody is readable again; an operation that leaves power unproven gets a BMC read")
 	}
 }

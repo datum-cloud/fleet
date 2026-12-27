@@ -18,7 +18,7 @@ import { HEALTH_WORDS, HOLDER_WORDS, SERVER_PAGE } from '../../../shared/wording
 import type { RawDevice } from '../inventory';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
 import { displayLabel } from '../lib/display-names';
-import { comparedSystem, conditionChips, hostNics, linkState, powerWord, speedWords, staleReason } from '../lib/device-discovery';
+import { comparedSystem, conditionChips, hostNics, linkState, speedWords, staleReason } from '../lib/device-discovery';
 import { interfaceAddresses } from '../lib/device-connections';
 import { deviceDepth, depthLabel, zeroUInRack } from '../lib/device-depth';
 import { portTraffic, readTraffic } from '../lib/network-traffic';
@@ -31,6 +31,7 @@ import { ageWords, firmwareRows, ladder, powerRows, uplinkRows, whoFacts, type U
 import { useSummaryClock, type ServerHealth } from '../lib/server-status';
 import { DeviceUsage, pluginBase } from './device-usage';
 import { BmcChip } from './device-discovery';
+import { PowerReading, usePowerReading } from './device-power';
 import { drawWords } from './power-feed-path';
 import { readingWords, useTelemetry } from './power-telemetry';
 import { useInstalledHardware } from './device-installed-hardware';
@@ -79,13 +80,14 @@ export function usePlace(device: RawDevice, helpers: DetailHelpers) {
 /** The header: back link, name with stage and health, then model · location · power, and the Power action. */
 export function ServerHeader({ device, helpers, title, back, backLabel, actions, headingRef }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions: ReactNode; headingRef?: React.Ref<HTMLDivElement> }) {
   const { stage, label, health } = useStage(device);
+  const power = usePowerReading(device);
   return <RecordHeader device={device} helpers={helpers} title={title} back={back} backLabel={backLabel} actions={actions} headingRef={headingRef} scope="server"
     badges={<>{stage && label && <Pill tone={stageTone(stage)}>{label}</Pill>}<Pill tone={healthTone(health)}>{HEALTH_WORDS[HEALTH_KEY[health]].staff}</Pill></>}
-    power={powerWord(comparedSystem(device)?.powerState)} />;
+    power={power && <PowerReading reading={power} />} />;
 }
 
 /** The header every Device page shares: back link, name and badges, then model · location · power, and its actions at the right. */
-export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: string; scope: CardScope }) {
+export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: ReactNode; scope: CardScope }) {
   const { placement, facility, units } = usePlace(device, helpers);
   const named = (kind: 'Facility' | 'Rack', name?: string) => { const record = name ? helpers.find(kind, device.metadata.namespace, name)?.record : undefined; return record ? displayLabel(record as PhysicalRecord) : name; };
   const where = [named('Facility', facility), named('Rack', placement?.rackRef?.name), units].filter(Boolean).join(' › ');
@@ -202,16 +204,14 @@ function HealthCard({ device }: { device: RawDevice }) {
   const { state } = useServerSummary(device);
   const now = useSummaryClock();
   const discovery = device.status?.discovery;
-  const system = comparedSystem(device);
-  const power = powerWord(system?.powerState);
-  const observed = age(now, discovery?.inventory?.observedAt);
+  const power = usePowerReading(device);
   const chips = conditionChips(device).filter(chip => ['Reachable', 'Authenticated', 'IdentityMatched'].includes(chip.type));
   const lastCheck = age(now, discovery?.lastAttemptAt);
   const telemetry = useTelemetry();
   const draw = drawWords(telemetry.source, telemetry.now, device);
   return <SiteSection id={serverCardId('health')} title={H.title} testId="fleet-plugin-server-health">
     <Facts rows={[
-      { label: H.power, value: power ? <>{power}{observed && <Text size="xs" textColor="muted"> · {H.observed(observed)}</Text>}</> : NONE },
+      { label: H.power, value: power ? <PowerReading reading={power} /> : NONE },
       ...(draw.freshness === 'missing' ? [] : [{ label: H.draw, value: <span className="inventory-telemetry-line inventory-numeric" data-freshness={draw.freshness} title={draw.text}>
         {draw.freshness === 'stale' && <span aria-hidden="true">◷ </span>}<span aria-hidden="true">{draw.short ?? draw.text}</span><span className="inventory-visually-hidden">{draw.text}</span>
       </span> }]),

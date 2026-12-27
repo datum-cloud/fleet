@@ -102,7 +102,10 @@ func (r orphans) Reconcile(ctx context.Context, request orphanRequest) (reconcil
 				result.Requeue = result.Requeue || checked.Requeue
 			}
 		}
-		return result, failed
+		if failed != nil {
+			return reconcile.Result{}, failed
+		}
+		return result, nil
 	}
 	held := &fleetv1.MachineAllocation{}
 	if err := r.allocator.Provider.Get(ctx, client.ObjectKey{Namespace: r.allocator.Namespace, Name: request.Allocation}, held); apierrors.IsNotFound(err) {

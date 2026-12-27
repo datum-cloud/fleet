@@ -43,6 +43,14 @@ describe('Device page: header', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
   });
 
+  it('marks a power state read over two hours ago as stale, with its age', () => {
+    const inventory = fixtureInventory();
+    const leaf = inventory.slots.flatMap(slot => slot.devices).find(device => device.metadata.name === FIXTURE_NAMES.leaf)!;
+    leaf.status = { ...leaf.status, discovery: { inventory: { observedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(), endpoint: 'https://192.0.2.1', systems: [{ id: 'System.1', uuid: leaf.spec.identity.systemUUID, serialNumber: leaf.spec.identity.serial, powerState: 'On' }] } } };
+    show(FIXTURE_NAMES.leaf, [], inventory);
+    expect(screen.getByTestId('fleet-plugin-device-header').querySelector('.fleet-site-facts')).toHaveTextContent(/On · Stale.* · 3 h ago$/);
+  });
+
   it('reads health from the BMC discovery conditions, and Unknown without them', () => {
     const device = (statuses: string[]) => ({ status: { conditions: ['Reachable', 'Authenticated', 'IdentityMatched'].map((type, index) => ({ type, status: statuses[index] })) } }) as unknown as RawDevice;
     expect(deviceHealth({ status: {} } as RawDevice)).toBe('Unknown');
