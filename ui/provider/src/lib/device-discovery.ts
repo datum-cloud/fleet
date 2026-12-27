@@ -158,6 +158,17 @@ export const shortFingerprint = (value: string) => value.length > 16 ? `${value.
 const POWER_WORDS: Record<string, string> = { On: 'On', Off: 'Off', PoweringOn: 'Starting', PoweringOff: 'Stopping', Paused: 'Paused' };
 export const powerWord = (state?: string) => state ? POWER_WORDS[state] ?? state : undefined;
 
+/**
+ * Why a power state read or proven at `observedAt` may no longer hold: it is
+ * older than DISCOVERY_MAX_AGE_MS, past which the manager reports a Machine's
+ * power as Unknown (internal/manager/power.go). Undefined at the limit or
+ * within it, and before any read.
+ */
+export function powerReadOld(observedAt: string | undefined, now: number): string | undefined {
+  const age = now - Date.parse(observedAt ?? '');
+  return age > DISCOVERY_MAX_AGE_MS ? `Power was last read ${ageWords(age)} ago, over the ${ageWords(DISCOVERY_MAX_AGE_MS)} limit, so it may have changed` : undefined;
+}
+
 /** Redfish LinkStatus as a word, amber unless the link is up. */
 export function linkState(nic: ObservedNetworkInterface): { label: string; tone: Tone } {
   const status = nic.linkStatus ?? '';

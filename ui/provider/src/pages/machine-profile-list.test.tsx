@@ -31,7 +31,7 @@ const remove = vi.fn();
 
 function mockDelete(hook: unknown, result: { error?: unknown } = {}) {
   vi.mocked(hook as () => unknown).mockReturnValue({
-    mutate: remove,
+    mutateAsync: remove,
     reset: vi.fn(),
     error: null,
     isPending: false,
@@ -183,7 +183,7 @@ describe('Hardware profiles', () => {
     const form = await confirmDelete('general-purpose-24c-128g');
     expect(within(form).getByText(/Offered by Standard metal\./)).toBeInTheDocument();
     await waitFor(() => expect(remove).toHaveBeenCalled());
-    expect(remove.mock.calls[0][0]).toBe('general-purpose-24c-128g');
+    expect(remove.mock.calls[0][0]).toMatchObject({ name: 'general-purpose-24c-128g' });
   });
 });
 

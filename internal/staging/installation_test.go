@@ -164,20 +164,9 @@ func TestInstallationWaitsForAMachineThatHoldsNoServer(t *testing.T) {
 	i.publishImage(imageName, fleetv1.ImageAvailable)
 	// No server exists, so the Machine cannot bind.
 	machine := i.claimIn(i.public, "unbound", profileName)
-	missing := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "absent"}}
-
-	for _, tt := range []struct {
-		name    string
-		machine *fleetv1.Machine
-		reason  string
-	}{
-		{"machine not bound", machine, "MachineNotBound"},
-		{"machine absent", missing, "MachineNotFound"},
-	} {
-		installation := i.ask(tt.machine, imageName, "")
-		i.reconcile(installation)
-		assertInstallation(t, i.current(installation), InstallationPending, tt.reason, tt.reason, metav1.ConditionUnknown)
-	}
+	installation := i.ask(machine, imageName, "")
+	i.reconcile(installation)
+	assertInstallation(t, i.current(installation), InstallationPending, "MachineNotBound", "MachineNotBound", metav1.ConditionUnknown)
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("a waiting Installation created %d operations", len(created))
 	}

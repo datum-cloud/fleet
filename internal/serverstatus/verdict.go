@@ -132,6 +132,7 @@ var healthy = map[string]finding{
 // Available=False and Unknown reasons other than Held and NotHealthy.
 var available = map[string]finding{
 	"CustodyMissing":                 {state: stateNotReady, message: "Fleet holds no custody record for the server yet."},
+	custody.ReasonExternalWorkload:   {state: stateAdopted, message: "It runs a workload Fleet did not install, so Fleet changes nothing on it.", next: "Record that the workload ended once the server has left it"},
 	"WipeProofEnded":                 {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Wipe the server"},
 	"StillAllocated":                 {state: stateNotReady, message: "An allocation that has not ended still names the server, so nobody else is given it.", next: "Check the allocation that names it"},
 	"WipeRequired":                   {state: stateNotReady, message: "The server was allocated before, and no verified wipe shows it clean, so no customer can install on it.", next: "Wipe the server"},
@@ -618,6 +619,12 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 	if bound.unknown {
 		return one(finding{state: stateUnknown, reason: "AllocationsAmbiguous", message: "More than one allocation names this server."})
 	}
+	// Nobody holds it. Its evidence would suggest qualifying it, which Fleet
+	// refuses while the workload runs. A server held for an operation says so.
+	free := in.Custody == nil || (in.Custody.Holder.Type == ops.HolderNone && in.Custody.ActiveOperation == nil)
+	if device != nil && inventory.LifecycleOf(device) == inventory.DeviceActive && inventory.RunsExternalWorkload(device) && holder == "" && free {
+		return workloadVerdict(device, awaitsAdoption(capacity, device, in.Allocations), in)
+	}
 
 	reported := false
 	for _, c := range []*metav1.Condition{p, h, a} {
@@ -692,12 +699,47 @@ func heldBy(a *metav1.Condition, state *ops.DeviceCustodySpec) ops.HolderType {
 	return ""
 }
 
+// awaitsAdoption reports whether the capacity adopts the server and no
+// allocation has adopted this Device incarnation and released it since. Its
+// workload stays on the server, for the Machine still to come.
+func awaitsAdoption(capacity *metal.MachineCapacity, device *inventory.Device, allocations []metal.MachineAllocation) bool {
+	return capacity.Spec.Adoption != nil && !slices.ContainsFunc(allocations, func(a metal.MachineAllocation) bool {
+		return a.Spec.Adopted() && a.Spec.DeviceRef.Name == device.Name && a.Labels[metal.LabelDeviceUID] == string(device.UID) && a.Status.Phase == metal.AllocationReleased
+	})
+}
+
+// workloadVerdict is the verdict for a free server that runs a workload Fleet
+// did not install. One that waits for the Machine that adopts it is never told
+// to record that the workload ended. A duplicate record or a discovery problem
+// still needs staff, so it follows as the second reason and the next step.
+func workloadVerdict(device *inventory.Device, adopting bool, in Inputs) verdict {
+	f, _ := withCode(available, custody.ReasonExternalWorkload)
+	if adopting {
+		f.next = "Create the Machine that adopts the server"
+	}
+	problem, found := finding{}, false
+	if in.Duplicate {
+		problem, found = withCode(available, "IdentityConflict")
+	} else if problem, found = discoveryProblem(device); !found && discovered(device) {
+		problem, found = discoveryStale(device, in.Now, in.DiscoveryMaxAge)
+	}
+	if !found {
+		return verdict{findings: []finding{f}}
+	}
+	f.message = strings.TrimSuffix(f.message, ".") + "; " + lowerFirst(problem.message)
+	f.next = problem.next
+	return verdict{findings: []finding{f, problem}, warning: true}
+}
+
 // deviceVerdict is the verdict for a server with no sale record: what its
 // Device's evidence shows, and the step toward sale.
 func deviceVerdict(device *inventory.Device, in Inputs) verdict {
 	one := func(f finding) verdict { return verdict{findings: []finding{f}} }
 	if inventory.LifecycleOf(device) != inventory.DeviceActive {
 		return one(finding{state: stateRetired, reason: "DeviceNotActive", message: "Its Device is being decommissioned or is retired."})
+	}
+	if inventory.RunsExternalWorkload(device) {
+		return workloadVerdict(device, false, in)
 	}
 	if inventory.CapacityBackingError(device) != nil {
 		f, _ := withCode(prepared, "DeviceUnidentified")

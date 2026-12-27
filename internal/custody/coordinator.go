@@ -68,6 +68,13 @@ type PlacedSites interface {
 	Unplaced(device *inventory.Device) bool
 }
 
+// ConfiguredSites is implemented by Sites that can tell whether a site is
+// configured now. An operation stays with the site that admitted it, also
+// after that site was removed from the configuration or renamed.
+type ConfiguredSites interface {
+	Configured(site string) bool
+}
+
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
 	// Seen is the highest fence the site has stored. Admission sets the new
@@ -145,6 +152,8 @@ type Coordinator struct {
 	BootstrapKey *sealed.DigestKey
 	// Now is the clock. Tests inject one.
 	Now func() time.Time
+	// eventTimeout replaces defaultEventTimeout when set. Tests set one.
+	eventTimeout time.Duration
 
 	unheld sync.Map
 	// undecided is, by Device name, what the last undecided check logged.
@@ -502,9 +511,22 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	want := activeStatus(*active)
 	// Progress has no copy in custody: its only source is the site's
 	// handoff, and only AcceptActivity changes it. It is kept while the
-	// operation runs, and resultStatus drops it once the operation ends.
-	want.Progress = operation.OperationStatus().Progress
+	// operation runs, and resultStatus drops it once the operation ends. A
+	// new fence starts without it: a step belongs to the run that reported it.
+	if copiedAtFence(operation.OperationStatus(), *active) {
+		want.Progress = operation.OperationStatus().Progress
+	}
+	if sites, ok := c.Sites.(ConfiguredSites); ok && active.Stop != nil && active.Site != "" && !sites.Configured(active.Site) {
+		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
+	}
 	return c.writeStatus(ctx, operation, want)
+}
+
+// copiedAtFence reports whether status is a copy of the active operation at
+// its current fence, so any progress it holds is that fence's. The status
+// records the admission's fence, and a stop's fence only as ReasonStopping.
+func copiedAtFence(status *ops.OperationStatus, active ops.ActiveOperation) bool {
+	return status.Fence == active.Fence && (status.Reason == ReasonStopping) == (active.Stop != nil)
 }
 
 func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
@@ -980,10 +1002,20 @@ func (c *Coordinator) decide(ctx context.Context, kind *Kind, operation ops.Oper
 		}
 		return decision{phase: ops.PhaseCancelled, reason: ReasonExpired, message: BoundMessage(message)}
 	}
+	// Nothing staff ask for reaches the host of a server that a record says
+	// runs an external workload. That includes the wipes the release
+	// controller makes for staff, of a free server or for a recovery, even
+	// when the request was accepted before the workload was recorded.
+	forStaff := class == CreatorStaff || row.Authority == AuthorityService
+	if (forStaff || holder.Recovery != nil) && !kind.BMCOnly {
+		if d := c.externalWorkloadFence(ctx, device); d != nil {
+			return *d
+		}
+	}
 	// A staff operation never runs on a server that adopted capacity
 	// protects, before its Machine binds it or after. Neither does a free
 	// server's wipe, which the release controller makes for staff.
-	if (class == CreatorStaff || row.Authority == AuthorityService) && !kind.BMCOnly {
+	if forStaff && !kind.BMCOnly {
 		if d := c.adoptionFence(ctx, device); d != nil {
 			return *d
 		}

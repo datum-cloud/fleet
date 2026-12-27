@@ -447,7 +447,7 @@ and so does creating its ConfigMap after the Pod started.
 
 ### Removed configuration
 
-Earlier releases took a per-Device enrollment file and an SSH key. Both are
+Earlier builds took a per-Device enrollment file and an SSH key. Both are
 gone, and a site started with either flag stops at startup and names the
 flag, so a Deployment that was not updated cannot run unnoticed. When you
 move a cell to this release, remove:
@@ -508,6 +508,13 @@ it reads `<device>.<key>`, the older name. If any namespaced file exists the
 older name is not read, so an incomplete namespaced entry is a missing
 credential.
 
+**The older name is deprecated, and a later release stops reading it.** Move
+every site to the namespaced names before that release. Until then the site
+logs a warning when it uses the older name for a Device: `BMC credential files
+are named without the Device's namespace`, with the Device and the prefix its
+files need. It logs this once for each Device until the site restarts, and
+never logs a value.
+
 **Hazard: the older name is shared by every Device of that name.** The site
 cannot see the Devices of other namespaces, so it does not detect two
 Devices that share a name. What stands between one Device's credential and
@@ -519,6 +526,60 @@ a common factory certificate do, are not told apart, and the username and
 password of one would be sent to the other. Use the namespaced names
 wherever two namespaces could hold a Device of the same name, and give each
 BMC its own key.
+
+**Move a site to the namespaced names** in these steps. **The site uses the
+new keys as soon as they reach its Pod**, not when you remove the old ones. A missing
+key, a mistyped suffix or a wrong value then cuts the site off from that BMC,
+although the old keys are still there. So move one Device at a time, while no
+operation runs on it, and run step 3 right after step 2. **To undo step 2,
+delete all of the Device's new keys.** The site then reads the older name
+again.
+
+1. List the keys without a prefix. This prints key names and no values:
+
+   ```sh
+   kubectl --context "<cell-context>" -n fleet-site get secret fleet-site-bmc -o json |
+     jq -r '.data | keys[] | select(contains("_") | not)'
+   ```
+
+2. For each `<device>` listed, add its three values again as
+   `<namespace>_<device>.username`, `.password` and `.tlsPublicKeySHA256`,
+   where the environment keeps the Secret's source. Add the three in one
+   change: once one of them exists, the site no longer reads the older name.
+   If Devices in two namespaces have that name, find out which BMC the
+   credential belongs to first, and give each Device its own three keys.
+3. Before you remove any key, check that each Device whose name is listed has
+   all three keys under its own namespace. This compares the Secret with the
+   Devices themselves, so it finds a mistyped namespace:
+
+   ```sh
+   kubectl --context "<provider-project-context>" get devices.fleet.datumapis.com -A -o json |
+     jq '[.items[].metadata | {namespace, name}]' > devices.json
+   kubectl --context "<cell-context>" -n fleet-site get secret fleet-site-bmc -o json |
+     jq -r --slurpfile devices devices.json '
+       ["username", "password", "tlsPublicKeySHA256"] as $wanted
+       | (.data | keys) as $keys
+       | ([$keys[] | select(contains("_") | not) | sub("\\.[^.]*$"; "")] | unique[]) as $name
+       | [$devices[0][] | select(.name == $name) | "\(.namespace)_\(.name)"] as $prefixes
+       | if $prefixes == [] then "\($name): no Device has this name"
+         else $prefixes[] as $prefix | $wanted[] | "\($prefix).\(.)"
+           | select(. as $key | $keys | index($key) | not) | "missing: \(.)" end'
+   ```
+
+   It prints nothing when every key is there. It also prints nothing on
+   standard output when `kubectl` fails, so an error means that the check did
+   not run. It checks the names of the keys and not their values. Until you
+   have moved every Device, it also lists the ones that are left. Correct each
+   `missing` line of a Device you moved, or undo step 2 for it, unless another
+   cell serves that Device. A name that no Device has is a leftover, or a
+   mistyped Device name: find out which before you remove it.
+
+   Then check that the site still reaches the BMC. The kubelet updates the
+   mounted files a minute or two after the Secret changes, and until then the
+   site still uses the old ones. Wait for that before you check, or the check
+   proves nothing about the new keys.
+4. Remove the keys without a prefix, and run step 1 again. It must print
+   nothing. The site reads the keys on every use, so it needs no restart.
 
 ### Reaching BMCs
 
@@ -1125,6 +1186,7 @@ It refuses, and changes nothing, when:
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff recover a server |
 | `HeldByCustomer`, `ReleaseNotRequested` | A customer's live Machine still uses the server |
 | `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
+| `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) first |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
@@ -1232,6 +1294,7 @@ refuses, and sends nothing, when:
 | --- | --- |
 | `NotFree` | A holder, or a record of a customer, has the server. A release wipes a customer's server; a [recovery](#recovering-a-stranded-server) wipes a stranded one |
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
+| `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) once the server has left it |
 | `AlreadyWiped` | The server's current result already proves it clean |
 | `OperationInProgress` | An operation runs on the server |
 | `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, or the request names another server |

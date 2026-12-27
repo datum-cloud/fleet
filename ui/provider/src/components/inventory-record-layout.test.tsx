@@ -148,7 +148,7 @@ describe('Device page states each fact once', () => {
   it("puts a server's identity on its Identity card and the display-name reason in the button, not on the page", () => {
     const { container } = show(record('Device', 'example-srv-a01-01'));
     const header = container.querySelector<HTMLElement>('.inventory-record-header')!;
-    expect(header.querySelector('.fleet-site-facts')).toHaveTextContent(/Example 1U compute.*On$/);
+    expect(header.querySelector('.fleet-site-facts')).toHaveTextContent(/Example 1U compute.*On · \d+ min ago$/);
     const identity = within(screen.getByTestId('fleet-plugin-server-identity'));
     expect(identity.getByText('Serial', { selector: 'dt' }).nextElementSibling).toHaveTextContent('SYNTH-EX-01');
     expect(identity.getByText('Asset tag', { selector: 'dt' }).nextElementSibling).toHaveTextContent('EX-ASSET-01');

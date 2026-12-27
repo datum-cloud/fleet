@@ -35,7 +35,7 @@ import { serverDevice } from '../lib/device-capacity';
 import { SiteEquipment, SiteHeader, SiteRacks, SiteSection, siteSectionId } from '../components/site-page';
 import { SITE_PAGE_WORDS } from '../../../shared/wording';
 import { deviceVerdict } from '../lib/server-page';
-import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import { LABEL_DEVICE_UID, type Device, type DeviceClaim, type DeviceCustody } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering, MachineProfile } from '../types';
 import type { PhysicalRecord } from '../../../shared/fleet-api';
@@ -47,14 +47,14 @@ import { offeringsFor } from '../lib/device-capacity';
 import { hardwareSummary } from '../lib/server-hardware';
 import { discoveredHardware, hardwareSpec, powerOf, primaryAddress } from '../lib/server-spec';
 import type { ServerPlacement } from '../lib/server-placement';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ContextTotals, contextTotals, type HostPageProps } from '../components/context-totals';
 import { FleetOverview, FleetTotals, OVERVIEW_SORTS, OVERVIEW_STATUSES, type OverviewChoice } from '../components/fleet-overview';
 import { BulkBar, BulkDialog, BulkResults, useBulkRun, type BulkGroup } from '../components/bulk-actions';
 import { capacityRowKey, OperationsContext } from '../components/capacity-table';
 import { OperationsTab, type OperationServer } from '../components/operations';
-import { useOperations, useRunningOperations } from '../lib/operations';
+import { OPERATIONS_QUERY_KEY, useOperations, useRunningOperations } from '../lib/operations';
 import { useSalePermissions } from '../components/sale-dialog';
 import { failedOrUnknownKeys, failedTargets, type BulkAction, type BulkTarget } from '../lib/bulk';
 import { usePowerPermission } from '../lib/device-power';
@@ -370,8 +370,16 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
   // The rows and the tab's count read custody (one record per Device); the four operation histories only while the tab is open.
   const uidOf = useCallback((device: string) => devices.get(device)?.metadata.uid, [devices]);
   const running = useRunningOperations(!!capacities, uidOf);
+  // The custodies useRunningOperations has read, for the rows' power: this watches that read's cache and asks for nothing.
+  const watchCache = useCallback((changed: () => void) => queryClient.getQueryCache().subscribe(changed), [queryClient]);
+  const custodies = useSyncExternalStore(watchCache, () => queryClient.getQueryData<DeviceCustody[]>([...OPERATIONS_QUERY_KEY, 'custodies']));
+  const custodyByDevice = useMemo(() => new Map((custodies ?? []).flatMap((custody) => {
+    const device = custody.spec.deviceRef.name;
+    const uid = uidOf(device);
+    return uid && custody.metadata.labels?.[LABEL_DEVICE_UID] === uid ? [[device, custody] as const] : [];
+  })), [custodies, uidOf]);
   const operations = useOperations(tab === 'operations');
-  const rowOperations = useMemo(() => ({ runningOn: (device: string) => running.byDevice.get(device), now, unknown: running.failed }), [running.byDevice, running.failed, now]);
+  const rowOperations = useMemo(() => ({ runningOn: (device: string) => running.byDevice.get(device), custodyOf: (device: string) => custodyByDevice.get(device), now, unknown: running.failed }), [running.byDevice, custodyByDevice, running.failed, now]);
   const rowsByDevice = useMemo(() => new Map((rows ?? []).flatMap((row) => row.device && row.namespace === INVENTORY_NAMESPACE ? [[row.device, row] as const] : [])), [rows]);
   const serverOf = useCallback((device: string): OperationServer | undefined => {
     const row = rowsByDevice.get(device);
@@ -620,10 +628,11 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         typed={deleting?.typedName}
         resource="server registration"
         warning="The server stops being sellable; its Device stays in inventory."
+        onlyAsSeen
         pending={deletion.isPending}
         error={deletion.error}
         onConfirm={() =>
-          deleting && deletion.mutate(deleting, { onSuccess: () => { show(`Deleted the registration for ${deleting.label}.`); setDeleting(undefined); } })
+          deleting && deletion.mutateAsync(deleting, { onSuccess: () => { show(`Deleted the registration for ${deleting.label}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />
@@ -770,8 +779,8 @@ function withFacets(
   const hardware = rowHardware(row, device, placement, records);
   const customer = row.machineProject ?? row.reservedFor;
   const spec = hardwareSpec(row.hardware, device);
-  const power = powerOf(device);
+  const power = { state: powerOf(device), observedAt: device?.status?.discovery?.inventory?.observedAt };
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search, spec.search].filter(Boolean).join(' ');
   const serial = device?.spec.identity.serial?.trim();
-  return { ...row, ...(serial && { serial }), ...(power && { power }), verdict, placement, hardwareView: hardware, spec, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
+  return { ...row, ...(serial && { serial }), ...(power.state && { power }), verdict, placement, hardwareView: hardware, spec, searchText, facets: facetValues(verdict, { placement, offering: offeringOf(row, offerings), customerProject: customer && projectLabel(customer), reserved: !!(row.reservedFor || row.reservedForRef), ...(row.saleRecord === false && { saleRecord: false as const }), ...(hardware.group && { hardware: hardware.group }) }) };
 }

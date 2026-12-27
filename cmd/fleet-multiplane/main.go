@@ -39,7 +39,6 @@ func run() error {
 	once := fs.Bool("once", false, "one attempt, for fault injection")
 	dispatchFile := fs.String("dispatch-file", "", "watched file: the site starts delivered assignments only while it holds true; unset always starts them (site)")
 	credentialDir := fs.String("bmc-credential-dir", "", "directory of BMC credential files, three per Device (site, hardware provider)")
-	registerRemovedFlags(fs)
 	labStoreProbe := fs.Bool("lab-store-probe", false, "serve the lab's loopback store probe; simulated acceptance only (site, hardware provider)")
 	drainTimeout := fs.Duration("drain-timeout", 30*time.Minute, "how long a site asked to stop lets running operations finish before it cancels them; the Pod's termination grace period must be longer (site)")
 	bootstrapPayloads := fs.Bool("bootstrap-payloads", false, "run assignments whose bootstrap payload federation delivers beside them; the coordinator must run with --bootstrap-payloads too (site)")
@@ -80,9 +79,6 @@ func run() error {
 	sessionRelayToken := fs.String("bmc-session-relay-token-file", "", "file holding the site's relay token, read on each registration; the relay knows the site by its -cell name (site)")
 	sessionRelayEndpoint := fs.String("bmc-session-relay-endpoint", "", "the relay's public https URL, which the site reports for customers' connectors (site)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
-		return err
-	}
-	if err := refuseRemovedFlags(fs); err != nil {
 		return err
 	}
 	switch os.Args[1] {
@@ -189,35 +185,6 @@ func run() error {
 		relay: sessionwork.RelayConfig{Address: *sessionRelay, CAFile: *sessionRelayCA, Site: *cell,
 			TokenFile: *sessionRelayToken, Endpoint: *sessionRelayEndpoint},
 	})
-}
-
-// removedFlags are flags the site no longer takes, and what replaced each.
-// They stay registered so a Deployment that still passes one stops at
-// startup with the flag's name, instead of running without what it expects.
-var removedFlags = map[string]string{
-	"config-file":  "a site takes every server's target from its admitted inventory snapshot; delete the flag and the enrollment ConfigMap",
-	"ssh-key-file": "RunningHostSSH commissioning was removed and a site holds no SSH key; delete the flag and the SSH key Secret",
-}
-
-func registerRemovedFlags(fs *flag.FlagSet) {
-	for name, replacement := range removedFlags {
-		fs.String(name, "", "removed: "+replacement)
-	}
-}
-
-// refuseRemovedFlags fails when a removed flag was passed, whatever its
-// value.
-func refuseRemovedFlags(fs *flag.FlagSet) error {
-	var passed []string
-	fs.Visit(func(f *flag.Flag) {
-		if replacement, removed := removedFlags[f.Name]; removed {
-			passed = append(passed, "--"+f.Name+" was removed: "+replacement)
-		}
-	})
-	if len(passed) != 0 {
-		return errors.New(strings.Join(passed, "; "))
-	}
-	return nil
 }
 
 // phase runs one management phase until it converges, retrying pending

@@ -611,9 +611,11 @@ func (a *Allocator) withdraw(ctx context.Context, allocation *fleetv1.MachineAll
 // capacityUsable reports whether the allocation's capacity still exists,
 // enabled, not deleting and not reserved for another consumer, and its
 // Device is still the incarnation the allocation and the capacity's
-// registration name. An allocation-only or reserved-only allocation also
-// needs the capacity still reserved for its consumer, so a reservation
-// cleared or moved before the claim withdraws it.
+// registration name. A Device that records a running external workload is
+// usable only by an allocation that adopts it; the claim checks that again.
+// An allocation-only or reserved-only allocation also needs the capacity
+// still reserved for its consumer, so a reservation cleared or moved before
+// the claim withdraws it.
 func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
 	reference := allocation.Spec.MachineCapacityRef
 	machine := &fleetv1.MachineCapacity{}
@@ -641,6 +643,9 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 	} else if err != nil {
 		return false, err
 	}
+	if !allocation.Spec.Adopted() && inventory.RunsExternalWorkload(device) {
+		return false, nil
+	}
 	if allocation.Spec.HTTPSInstall != nil {
 		target := machine.Spec.HTTPSInstall
 		if target == nil || target.BootInterface != allocation.Spec.BootInterface || !slices.Equal(allocation.Spec.TargetDisks, []string{httpsboot.TargetDisk(target.TargetDiskSerial)}) || machine.Spec.CleaningPolicyRef.Name != allocation.Spec.CleaningPolicy.Name || machine.Spec.DeviceName() != device.Name {
@@ -662,11 +667,9 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 }
 
 // registeredFor reports whether registered capacity was created for this
-// Device incarnation. Capacity that registration did not create records
-// none.
+// Device incarnation.
 func registeredFor(machine *fleetv1.MachineCapacity, device *inventory.Device) bool {
-	registered, ok := machine.Annotations[capacity.RegisteredDeviceUID]
-	return !ok || registered == string(device.UID)
+	return capacity.RegisteredFor(machine, device)
 }
 
 // reservedFor reports whether the capacity's reservation lets the consumer

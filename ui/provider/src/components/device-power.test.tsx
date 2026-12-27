@@ -393,6 +393,48 @@ describe('header power fact', () => {
     expect(screen.getByRole('definition').querySelector('time')).toHaveAttribute('title', expect.stringMatching(/^Observed \d{4}-/));
   });
 
+  it('marks a reading over two hours old as stale', async () => {
+    stub();
+    const device = named(SERVER);
+    device.status!.discovery!.inventory!.observedAt = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    show(device, 'fact');
+    expect(screen.getByRole('definition')).toHaveTextContent(/^On · Stale\. Check: Power was last read 3 h ago, .* · 3 h ago$/);
+  });
+
+  const SINCE = 'An operation has run since this reading, so the power may have changed';
+  const last = (kind: string, minutesAgo: number, evidence?: object) => {
+    const custody = fixtureCustody(SERVER)!;
+    return { ...custody, spec: { ...custody.spec, lastResult: { kind, name: 'last', fence: 4, phase: 'Succeeded', finishedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(), evidence } } } as DeviceCustody;
+  };
+  const readAgo = (minutes: number) => {
+    const device = named(SERVER);
+    device.status!.discovery!.inventory!.observedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+    return device;
+  };
+
+  it('marks a reading that an operation finished after', async () => {
+    stub({ custody: last('DeviceInstallation', 5) });
+    show(readAgo(20), 'fact');
+    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(`On · Stale. Check: ${SINCE} · 20 min ago`));
+    expect(screen.getByText(/^On/)).toHaveAttribute('data-tone', 'warning');
+  });
+
+  it('shows the state a later power operation proved, unmarked', async () => {
+    stub({ custody: last('DevicePowerOperation', 4, { power: { after: { state: 'Off', observedAt: new Date(Date.now() - 5 * 60_000).toISOString() } } }) });
+    show(readAgo(20), 'fact');
+    await waitFor(() => expect(screen.getByRole('definition')).toHaveTextContent(/^Off · 5 min ago$/));
+    expect(screen.getByText('Off')).not.toHaveAttribute('data-tone');
+    expect(screen.getByText('Off')).toHaveAttribute('title', expect.stringMatching(/^Proven by the last power operation /));
+  });
+
+  it('goes by age alone when custody cannot be read', async () => {
+    const fetch = stub({ custody: 403 });
+    show(readAgo(20), 'fact');
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.includes('/devicecustodies/'))).toBe(true));
+    await act(async () => {});
+    expect(screen.getByRole('definition')).toHaveTextContent(/^On · 20 min ago$/);
+  });
+
   it('drops an operation that ended over an hour ago', async () => {
     stub({ operations: [{ ...fixturePowerOperations[0], status: { phase: 'Succeeded', finishedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } }] });
     show(named(SERVER), 'fact');
