@@ -16,6 +16,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 const ROOT = resolve(import.meta.dirname, '../..');
 // Strings that exist only in src/lib/telemetry-mock.ts.
 const MOCK_ONLY = ['fleet-synthetic-telemetry-preview-only', 'Synthetic preview telemetry', 'synthetic-pdu-collector', 'synthetic-bmc-collector'];
+// Record names that exist only in the fixture modules (src/lib/*fixture*.ts): capacity, inventory and consumer projects.
+const FIXTURE_ONLY = ['synthetic-', 'example-srv-', 'example-project-'];
 const TEXT = /\.(js|mjs|html|json|css|ts)$/;
 const directories: string[] = [];
 
@@ -45,9 +47,11 @@ async function bundle(mode: 'production' | 'fixtures') {
   return Object.assign((needle: string) => texts.filter(item => item.text.includes(needle)).map(item => item.file.slice(outDir.length + 1)), { outDir });
 }
 
-// The production bundle is built once and shared by the checks below.
+// Each bundle is built once and shared by the checks below.
 let production: ReturnType<typeof bundle> | undefined;
 const productionBundle = () => (production ??= bundle('production'));
+let fixture: ReturnType<typeof bundle> | undefined;
+const fixtureBundle = () => (fixture ??= bundle('fixtures'));
 
 afterAll(async () => { await Promise.all(directories.map(dir => rm(dir, { recursive: true, force: true }))); });
 
@@ -58,8 +62,20 @@ describe('mock telemetry production guard', () => {
     // The production bundle still ships the default source's words.
     expect(found('No telemetry source configured').length).toBeGreaterThan(0);
 
-    const fixtures = await bundle('fixtures');
+    const fixtures = await fixtureBundle();
     expect(fixtures(MOCK_ONLY[0]).some(file => file.endsWith('.js'))).toBe(true);
+  }, 240_000);
+});
+
+describe('fixture record production guard', () => {
+  it('leaves every fixture record out of the production bundle, and the fixture bundle proves the check works', async () => {
+    // Scripts only: the federated type declarations keep a few comments and type names that mention fixtures, but no records.
+    const scripts = (found: Awaited<ReturnType<typeof bundle>>, needle: string) => found(needle).filter(file => file.endsWith('.js'));
+    const production = await productionBundle();
+    for (const needle of FIXTURE_ONLY) expect(scripts(production, needle), needle).toEqual([]);
+
+    const fixtures = await fixtureBundle();
+    for (const needle of FIXTURE_ONLY) expect(scripts(fixtures, needle).length, needle).toBeGreaterThan(0);
   }, 240_000);
 });
 
