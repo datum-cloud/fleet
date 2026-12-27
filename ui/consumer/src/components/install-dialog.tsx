@@ -135,9 +135,8 @@ function InstallForm({
     // Closed during the read, so the customer no longer asks for this.
     if (!stillOpen.current) return;
     if (!machine?.uid || !request.machineUID) return setError(ERRORS.unchecked);
-    // Fleet keeps an install asked for during a release, and runs it on the next
-    // machine of the name. One that lost its server or runs an existing system
-    // can't take an install either.
+    // Fleet refuses an install asked for during a release. A machine that lost
+    // its server or runs an existing system can't take one either.
     const refusal =
       machine.uid !== request.machineUID ? ERRORS.replaced : !canInstall(machine) ? ERRORS.unavailable : undefined;
     if (refusal) {

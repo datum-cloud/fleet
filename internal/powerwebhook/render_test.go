@@ -113,9 +113,9 @@ func name(object map[string]any) (string, string) {
 }
 
 // rbacStatusWriter reports whether a Kubernetes Role or ClusterRole can
-// update or patch Machine status. An aggregated ClusterRole takes its rules
+// update or patch the status of a metal.datumapis.com resource. An aggregated ClusterRole takes its rules
 // from other roles at runtime, so it counts as a writer until reviewed.
-func rbacStatusWriter(object map[string]any) bool {
+func rbacStatusWriter(object map[string]any, resource string) bool {
 	if kind, _ := object["kind"].(string); kind != "Role" && kind != "ClusterRole" {
 		return false
 	}
@@ -128,7 +128,7 @@ func rbacStatusWriter(object map[string]any) bool {
 	rules, _ := object["rules"].([]any)
 	for _, item := range rules {
 		rule, _ := item.(map[string]any)
-		if anyOf(strs(rule["apiGroups"]), "*", "metal.datumapis.com") && anyOf(strs(rule["resources"]), "*", "*/status", "machines/*", "machines/status") && anyOf(strs(rule["verbs"]), "*", "update", "patch") {
+		if anyOf(strs(rule["apiGroups"]), "*", "metal.datumapis.com") && anyOf(strs(rule["resources"]), "*", "*/status", resource+"/*", resource+"/status") && anyOf(strs(rule["verbs"]), "*", "update", "patch") {
 			return true
 		}
 	}
@@ -143,7 +143,8 @@ func rbacStatusWriter(object map[string]any) bool {
 // controller role, the manager's. Milo's authorizer checks a status write
 // against update and patch, so the consumer roles can write status too; the
 // Machine power webhook refuses their power changes. A new holder of any of
-// these fails.
+// these fails. The same holds for Installation status, which the opt-in
+// Installation status webhook keeps from the consumer roles.
 func TestOnlyThePowerWriterCanWriteMachineStatus(t *testing.T) {
 	kustomize, err := exec.LookPath("kustomize")
 	if err != nil {
@@ -156,7 +157,7 @@ func TestOnlyThePowerWriterCanWriteMachineStatus(t *testing.T) {
 	if len(roots) < 10 {
 		t.Fatalf("rendered %d roots", len(roots))
 	}
-	var rbac []string
+	var rbac, installationRBAC []string
 	bound := map[string][]string{}
 	milo := map[string]struct {
 		permissions []string
@@ -168,8 +169,11 @@ func TestOnlyThePowerWriterCanWriteMachineStatus(t *testing.T) {
 				namespace, objectName := name(object)
 				kind, _ := object["kind"].(string)
 				apiVersion, _ := object["apiVersion"].(string)
+				if rbacStatusWriter(object, "installations") {
+					installationRBAC = append(installationRBAC, dir+" "+kind+" "+namespace+"/"+objectName)
+				}
 				switch {
-				case rbacStatusWriter(object):
+				case rbacStatusWriter(object, "machines"):
 					rbac = append(rbac, dir+" "+kind+" "+namespace+"/"+objectName)
 				case (kind == "RoleBinding" || kind == "ClusterRoleBinding") && strings.HasPrefix(apiVersion, "rbac.authorization.k8s.io/"):
 					ref, _ := object["roleRef"].(map[string]any)
@@ -255,6 +259,19 @@ func TestOnlyThePowerWriterCanWriteMachineStatus(t *testing.T) {
 	}
 	if got := holders("metal.datumapis.com/machines.update", "metal.datumapis.com/machines.patch"); !slices.Equal(got, []string{"metal.datumapis.com-claimant", "metal.datumapis.com-consumer", "metal.datumapis.com-controller"}) {
 		t.Fatalf("Milo roles that can write Machine status through update or patch: %v", got)
+	}
+
+	sort.Strings(installationRBAC)
+	// Its role in project A alone writes Installations.
+	want = want[:1]
+	if !slices.Equal(installationRBAC, want) {
+		t.Fatalf("Kubernetes roles that write Installation status:\n%s\nwant only the standalone smoke runner's:\n%s", strings.Join(installationRBAC, "\n"), strings.Join(want, "\n"))
+	}
+	if got := holders("metal.datumapis.com/installations.updateStatus", "metal.datumapis.com/installations/status.update", "metal.datumapis.com/installations/status.patch"); !slices.Equal(got, []string{"metal.datumapis.com-controller"}) {
+		t.Fatalf("Milo roles with Installation status permissions: %v, want only the controller role", got)
+	}
+	if got := holders("metal.datumapis.com/installations.update", "metal.datumapis.com/installations.patch"); !slices.Equal(got, []string{"metal.datumapis.com-claimant", "metal.datumapis.com-consumer", "metal.datumapis.com-controller"}) {
+		t.Fatalf("Milo roles that can write Installation status through update or patch: %v", got)
 	}
 
 	// The guards are in the roots that hold Machines.

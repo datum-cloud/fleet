@@ -334,6 +334,34 @@ func (i *installations) waitsWithoutInternalNames(t *testing.T, machine *fleetv1
 	}
 }
 
+// installsOnlyFromTheFirstStep reports an admitted operation before and after
+// its site's first step. Without a step the customer reads neither that the
+// server is installing nor that nothing has started.
+func (i *installations) installsOnlyFromTheFirstStep(t *testing.T, machine *fleetv1.Machine) {
+	installation := i.ask(machine, imageName, "")
+	i.reconcile(installation)
+	operation := i.operationFor(machine, installation)
+	for _, phase := range []ops.Phase{ops.PhaseAdmitted, ops.PhaseDispatched, ops.PhaseVerifying} {
+		for _, tt := range []struct {
+			progress        *ops.OperationProgress
+			reason, message string
+		}{
+			{nil, "InstallationAdmitted", acceptedMessage},
+			{&ops.OperationProgress{Step: "AnyStep"}, "Installing", "The server is installing the image."},
+		} {
+			operation.Status = ops.OperationStatus{Phase: phase, Progress: tt.progress}
+			if out := i.handler.report(i.ctx, i.current(installation), operation); out.RetryError != nil {
+				t.Fatal(out.RetryError)
+			}
+			got := i.current(installation)
+			assertInstallation(t, got, InstallationInstalling, "InstallationAdmitted", tt.reason, metav1.ConditionTrue)
+			if message := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready").Message; message != tt.message {
+				t.Errorf("%s: message = %q, want %q", phase, message, tt.message)
+			}
+		}
+	}
+}
+
 // secretless fails the test when a Secret is read.
 type secretless struct {
 	client.Client

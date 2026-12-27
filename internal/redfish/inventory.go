@@ -528,11 +528,16 @@ func storageDrives(api *gofish.APIClient, owner, collection string) ([]Drive, er
 		if err := readDoc(api, storage, &doc, "Storage"); err != nil {
 			return nil, err
 		}
-		raid, err := raidController(api, storage, doc.StorageControllers, doc.Controllers)
-		if err != nil {
-			return nil, err
+		// The RAID answer decides only how a drive Fleet erases through the
+		// BMC is marked, so a Storage that lists none does not depend on its
+		// controllers being readable. One that lists any fails on that read.
+		raid := false
+		if listsSecureErasable(doc.Drives) {
+			if raid, err = raidController(api, storage, doc.StorageControllers, doc.Controllers); err != nil {
+				return nil, err
+			}
+			raid = raid || createsVolumes(storage, doc.Volumes, doc.Actions)
 		}
-		raid = raid || createsVolumes(storage, doc.Volumes, doc.Actions)
 		var members []string
 		if doc.Volumes.ID != "" {
 			if p, err := cleanPath(doc.Volumes.ID); err != nil || !strings.HasPrefix(p, storage+"/") {

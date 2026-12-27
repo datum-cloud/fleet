@@ -41,7 +41,8 @@ const (
 // Installation for the Machine must name the current one as its predecessor.
 // It waits while another installation of the Machine has not ended. It is for
 // the first Machine found under the name it gives, and never installs on one
-// recreated under that name.
+// recreated under that name. One whose Machine is missing, is being deleted or
+// was created after it is refused, so it cannot wait for a later Machine.
 type InstallationHandler struct {
 	Handler
 	// Images resolves the Installation's image to the provider image its
@@ -92,14 +93,22 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	var machine fleetv1.Machine
 	if err := h.Public.Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &machine); apierrors.IsNotFound(err) {
-		message := "The Machine this Installation names does not exist."
+		// The refusal is final, so a cache that has not seen the Machine yet
+		// must not decide it.
+		if err := h.consumerReader().Get(ctx, client.ObjectKey{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name}, &fleetv1.Machine{}); err == nil {
+			return manager.Outcome{RetryError: manager.InProgressError{Reason: "the cache has not caught up with the Machine"}}
+		} else if !apierrors.IsNotFound(err) {
+			return h.retrying(ctx, &installation, err)
+		}
+		message := "The Machine this Installation names does not exist. This Installation cannot run on one created later. Create the Machine, then create a new Installation."
 		if installation.Status.MachineUID != "" || installation.Status.ResolvedImage != nil {
 			message = "The Machine this Installation was for was deleted. This Installation cannot run on a new Machine of the same name. Create a new Installation for that one."
 		}
-		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.waiting(ctx, &installation, "MachineNotFound", message) })
+		return h.admittedEarlier(ctx, &installation, func() manager.Outcome { return h.cannotStart(ctx, &installation, reasonMachineNotFound, message) })
 	} else if err != nil {
 		return h.retrying(ctx, &installation, err)
 	}
+	deleting := machine.DeletionTimestamp != nil
 	if recorded := installation.Status.MachineUID; recorded != string(machine.UID) {
 		// The cache may still show an earlier Machine of this name.
 		var live fleetv1.Machine
@@ -111,11 +120,7 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		if recorded != "" {
 			return h.machineReplaced(ctx, &installation)
 		}
-		// One created after its Machine's deletion began is for the next
-		// Machine of that name.
-		if deleted := live.DeletionTimestamp; deleted != nil && installation.CreationTimestamp.After(deleted.Time) {
-			return h.waiting(ctx, &installation, "MachineDeleting", "The Machine this Installation names is being deleted. Waiting for a new one with its name.")
-		}
+		deleting = live.DeletionTimestamp != nil
 	}
 	held, err := h.Allocator.Get(ctx, h.machine(&machine))
 	if errors.Is(err, allocation.ErrConflict) {
@@ -148,6 +153,17 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		if operation == nil {
 			return h.takenBack(ctx, &installation, &machine)
 		}
+	}
+	if operation == nil && deleting {
+		// Recording the Machine keeps the refusal off the next one of its name.
+		installation.Status.MachineUID = string(machine.UID)
+		return h.cannotStart(ctx, &installation, reasonMachineDeleting, "The Machine this Installation names is being deleted. This Installation cannot run on a new Machine of the same name. Create the new Machine, then create a new Installation.")
+	}
+	// Both are in the consumer project, so one API server set both times. They
+	// have a resolution of one second. Equal times are accepted, because one
+	// manifest can create the Machine and then its Installation.
+	if operation == nil && installation.CreationTimestamp.Before(&machine.CreationTimestamp) {
+		return h.cannotStart(ctx, &installation, reasonMachineReplaced, "This Installation was created before the Machine that now has the name it gives, so it is not for that Machine. Create a new Installation to install on that Machine.")
 	}
 	var history *allocation.History
 	named := ""
@@ -514,6 +530,23 @@ func (h InstallationHandler) machineReplaced(ctx context.Context, installation *
 	return h.refused(ctx, installation, reasonMachineReplaced, "The Machine this Installation was for was deleted, and another now has its name. Create a new Installation to install on that Machine.")
 }
 
+// cannotStart refuses an Installation that can no longer start on the Machine
+// it is for. The refusal is final, so an operation that the cache has not
+// shown yet is looked for past it, and reported instead.
+func (h InstallationHandler) cannotStart(ctx context.Context, installation *fleetv1.Installation, reason, message string) manager.Outcome {
+	if recorded := installation.Status.MachineUID; recorded != "" {
+		identity := h.machine(&fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: installation.Namespace, Name: installation.Spec.MachineRef.Name, UID: types.UID(recorded)}})
+		operation, err := h.operationFrom(ctx, h.Allocator.Provider, allocation.Name(identity), installation)
+		if err != nil {
+			return h.retrying(ctx, installation, err)
+		}
+		if operation != nil {
+			return h.report(ctx, installation, operation)
+		}
+	}
+	return h.refused(ctx, installation, reason, message)
+}
+
 // recordCurrent names, on the Machine, the Installation its server runs, and
 // returns that name, or "" when none is known. It comes from the operations,
 // in the order custody ran them, so an Installation reported late, or deleted
@@ -555,6 +588,14 @@ func (h InstallationHandler) consumerReader() client.Reader {
 	return h.Public
 }
 
+// reasonInstallationAdmitted is the reason of Accepted once the operation
+// exists, and of Ready while an admitted operation has no reported step.
+const reasonInstallationAdmitted = "InstallationAdmitted"
+
+// acceptedMessage holds from admission to the end of the installation, so it
+// says neither that the site has started nor that it has not.
+const acceptedMessage = "The installation was accepted. Progress is not shown; it may already be running."
+
 // report writes the operation's state on the Installation and, once it
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
@@ -568,7 +609,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	if reference == nil && operation.Status.Phase == ops.PhaseSucceeded {
 		return manager.Outcome{RetryError: fmt.Errorf("installation %s/%s: operation %s succeeded and names no allocation", installation.Namespace, installation.Name, operation.Name)}
 	}
-	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, "InstallationAdmitted", "Fleet created the installation for the Machine's server.")
+	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, reasonInstallationAdmitted, "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
 		ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest},
@@ -615,6 +656,11 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 			message = status.Message
 		}
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "AwaitingAdmission", message)
+	case operation.Status.Progress == nil:
+		// Admission does not show that the site started, and a missing step
+		// does not show that it did not: no install worker reports steps, so
+		// this usually stays until the end.
+		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, reasonInstallationAdmitted, acceptedMessage)
 	default:
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "Installing", "The server is installing the image.")
 	}

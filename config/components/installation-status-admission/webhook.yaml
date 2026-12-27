@@ -1,0 +1,29 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: fleet-installation-status
+webhooks:
+  # The manager is the only writer of an Installation's status. RBAC cannot
+  # hold it to one writer: Milo authorizes a status write with the
+  # Installation's update and patch permissions, which the consumer roles
+  # hold. Milo's root API server calls this webhook, because Milo does not
+  # evaluate admission policies stored in a project. Every status write is
+  # routed, and no write to the Installation itself, whose status the API
+  # server ignores. It is fail-closed, so an unavailable service also stops
+  # the manager's status writes. The fleet-registration server serves it; its
+  # --machine-power-writer flag names the manager's identity, and without it
+  # every status write is refused.
+  - name: status.installations.metal.datumapis.com
+    admissionReviewVersions: [v1]
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    sideEffects: None
+    timeoutSeconds: 10
+    clientConfig:
+      url: https://fleet-registration.fleet-system.svc:9443/validate-installation-status
+    rules:
+      - apiGroups: [metal.datumapis.com]
+        apiVersions: ['*']
+        operations: [UPDATE]
+        resources: [installations/status]
+        scope: Namespaced

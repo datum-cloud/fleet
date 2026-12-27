@@ -188,6 +188,23 @@ func TestHTTPSBurnInAdmitsUnderAModelPlan(t *testing.T) {
 		Creator: ops.Creator{Username: staffUser, UID: "staff"}, DeviceSelector: metav1.LabelSelector{MatchLabels: map[string]string{modelLabel: "burnin-model"}}, Content: planContent(time.Minute)}}
 	plan.Spec.Content.BurnIn.Method = ops.HTTPSBootBurnIn
 	h.create(plan)
+	// Custody refuses the service identities it is configured with, and
+	// treats every other creator as staff. That only staff ask rests on who
+	// the commissioning roles are bound to, which this does not test.
+	t.Run("a configured service identity is refused", func(t *testing.T) {
+		h := h.sub(t)
+		fence := h.custody(device.Name).Spec.Fence
+		for _, username := range []string{providerUser, releaseUser} {
+			refused, err := NewCommissioning(device, plan, ops.Creator{Username: username}, "commission")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.create(refused)
+			h.settle(device.Name)
+			h.requirePhase(refused, ops.PhaseFailed, ReasonCreatorNotPermitted)
+			h.requireUntouched(device.Name, fence)
+		}
+	})
 	operation, err := NewCommissioning(device, plan, plan.Spec.Creator, "commission")
 	if err != nil {
 		t.Fatal(err)

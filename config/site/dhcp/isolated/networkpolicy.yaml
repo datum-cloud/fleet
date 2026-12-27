@@ -1,0 +1,13 @@
+# Denies the DHCP Pod all traffic. The environment adds its own policy that
+# allows the relay, DNS and the feed; without one this instance serves no DHCP.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleet-dhcp-proof
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-dhcp-proof
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []

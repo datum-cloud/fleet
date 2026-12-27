@@ -113,6 +113,12 @@ export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 /** The reason Fleet writes on Ready when it cannot show that nothing ran on an allocation-only server being released. */
 export const RELEASE_UNPROVEN_REASON = 'ReleaseUnproven';
 
+/** The reason Fleet writes on Ready when the release of a deleted Machine cannot go on. */
+export const RELEASE_BLOCKED_REASON = 'ReleaseBlocked';
+
+/** The reasons Fleet writes on Ready while it releases a deleted Machine. They replace what Ready said of the server. */
+export const RELEASE_REASONS: ReadonlySet<string> = new Set(['Releasing', RELEASE_BLOCKED_REASON, RELEASE_UNPROVEN_REASON]);
+
 /** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
 export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
 
@@ -422,14 +428,20 @@ export const INSTALL_WORDS = {
   off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
-  /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
-  releaseUnproven: "This machine is still being released, so nothing can be installed on it.",
+  /** The server is being released (RELEASE_REASONS). It claims nothing about the disk. */
+  releasing: "This machine is still being released, so nothing can be installed on it.",
+  /** The release cannot go on (ReleaseBlocked). */
+  releaseBlocked: "This machine's release is blocked. Contact support.",
   /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
   existing: 'Existing system',
   /** The Machine holds no server, so nothing can be said of a disk. */
   noServer: 'No server assigned',
   waiting: 'Waiting',
   installing: (image: string) => `Installing ${image}`,
+  /** Admitted, with no step reported. The note must hold until the install ends. */
+  admitted: (image: string) => `Install of ${image} accepted`,
+  admittedShort: 'Install accepted',
+  admittedNote: 'Progress is not shown; it may already be running.',
   soFar: (time: string) => `${time} so far`,
   /** A finished install whose record is gone, so its image and date are not known. */
   installed: 'Installed',
@@ -454,8 +466,8 @@ export const INSTALL_WORDS = {
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
   actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
-  powerOff: 'Not available while an operating system is installing',
-  releaseNote: 'An install is running. The release waits until it ends.',
+  powerOff: 'Not available while an install is under way',
+  releaseNote: 'An install is under way. The release waits until it ends.',
   dialog: {
     title: 'Install an operating system',
     image: 'Image',
@@ -512,8 +524,6 @@ export const INSTALL_WORDS = {
 /** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
 export const INSTALL_WAIT_WORDS: Record<string, string> = {
   MachineNotBound: 'For a server to be assigned',
-  MachineNotFound: 'For the machine to be ready',
-  MachineDeleting: 'For the machine to be ready',
   InstallationInProgress: 'For another install to end',
   PredecessorInstalling: 'For another install to end',
   ServerBusy: 'For earlier work on the server to end',
@@ -574,6 +584,8 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   UnsupportedInstallation: FAILED.target,
   AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
   CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
+  MachineNotFound: "The machine this install was for doesn't exist.",
+  MachineDeleting: 'The machine this install was for was being released.',
   MachineReplaced: FAILED.replaced,
   MachineConflict: FAILED.replaced,
   CredentialMissing: FAILED.connection,
@@ -615,6 +627,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
 export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
 
 const OTHER_IMAGE = 'Choose another image.';
+const NEW_MACHINE = 'To install, create a machine, then ask again.';
 
 /** What to do after a failed install, by its reason. It only helps where the page offers installs. */
 export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
@@ -625,6 +638,8 @@ export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
   ImageNotEntitled: OTHER_IMAGE,
   ImageWithdrawn: OTHER_IMAGE,
   SSHKeyInvalid: 'Try again with another key.',
+  MachineNotFound: NEW_MACHINE,
+  MachineDeleting: NEW_MACHINE,
   [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
 };
 
@@ -964,7 +979,7 @@ export const SERVER_LIST_WORDS = {
   status: 'Status',
   available: 'Available',
   notForSale: 'Not for sale',
-  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported' },
+  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported', stale: (state: string, why: string) => `${state} when last read. ${why}` },
 } as const;
 
 // ---- Who holds a server (DeviceCustody.holder, through the summary) ----
@@ -1088,7 +1103,6 @@ export const SERVER_PAGE = {
     health: {
       title: 'Power and health',
       power: 'Power state',
-      observed: (age: string) => `observed ${age} ago`,
       bmc: 'BMC',
       health: 'Health',
       why: 'Why',

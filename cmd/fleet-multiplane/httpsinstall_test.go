@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"flag"
 	"maps"
 	"math/big"
 	"net/netip"
@@ -423,32 +422,19 @@ func TestAHardwareSiteStartsWithNoPerDeviceConfiguration(t *testing.T) {
 	}
 }
 
-// TestRemovedSiteFlagsStopTheSite requires a site started with a flag that
-// was removed to stop with the flag's name, so a Deployment that still
+// TestAnUnknownSiteFlagStopsTheSite requires a site started with a flag it
+// does not take to stop with the flag's name, so a Deployment that still
 // mounts an enrollment or an SSH key does not run without them unnoticed.
-func TestRemovedSiteFlagsStopTheSite(t *testing.T) {
-	parse := func(args ...string) error {
-		fs := flag.NewFlagSet("site", flag.ContinueOnError)
-		fs.String("cell", "", "")
-		registerRemovedFlags(fs)
-		if err := fs.Parse(args); err != nil {
-			t.Fatal(err)
-		}
-		return refuseRemovedFlags(fs)
-	}
-	if err := parse("--cell=cell-example"); err != nil {
-		t.Fatalf("a site with no removed flag: %v", err)
-	}
-	for flag, object := range map[string]string{"--config-file": "enrollment ConfigMap", "--ssh-key-file": "SSH key Secret"} {
+func TestAnUnknownSiteFlagStopsTheSite(t *testing.T) {
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	for _, name := range []string{"config-file", "ssh-key-file"} {
 		for _, value := range []string{"/etc/fleet/site/site.json", ""} {
-			err := parse("--cell=cell-example", flag+"="+value)
-			if err == nil || !strings.Contains(err.Error(), flag+" was removed") || !strings.Contains(err.Error(), object) {
-				t.Fatalf("%s=%q: %v", flag, value, err)
+			os.Args = []string{"fleet-multiplane", "site", "--cell=cell-example", "--" + name + "=" + value}
+			if err := run(); err == nil || !strings.Contains(err.Error(), "not defined: -"+name) {
+				t.Fatalf("--%s=%q: %v", name, value, err)
 			}
 		}
-	}
-	if err := parse("--config-file=a", "--ssh-key-file=b"); err == nil || !strings.Contains(err.Error(), "--config-file") || !strings.Contains(err.Error(), "--ssh-key-file") {
-		t.Fatalf("both removed flags: %v", err)
 	}
 }
 

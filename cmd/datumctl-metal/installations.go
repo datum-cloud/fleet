@@ -453,7 +453,7 @@ func loginLine(installation *fleetv1.Installation, stale bool) string {
 var noRetry = []string{
 	catalog.ReasonImageWithdrawn, catalog.ReasonImageIncompatible, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotFound,
 	sshkeys.ReasonInvalid, "BootstrapUnsupported",
-	"ServerTakenBack", "MachineReplaced", "MachineConflict", "InstallationConflict",
+	"ServerTakenBack", "MachineNotFound", "MachineDeleting", "MachineReplaced", "MachineConflict", "InstallationConflict",
 }
 
 // Reasons for which another installation got there first.
@@ -755,13 +755,18 @@ func waitFor(ctx context.Context, c client.Client, namespace, name string, initi
 	}
 }
 
-// progressLine is the phase and the service's sentence.
+// progressLine is the phase and the service's sentence. The phase Installing
+// begins at admission, so until the service says that the server is installing,
+// the line says only that the install is under way.
 func progressLine(installation *fleetv1.Installation) string {
 	if installation.Status.Phase == "" {
 		return "Not yet seen by the service."
 	}
 	line := installation.Status.Phase
 	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil && ready.Message != "" {
+		if ready.Reason == "InstallationAdmitted" {
+			line = "Under way"
+		}
 		line += ": " + ready.Message
 	}
 	return line
