@@ -131,8 +131,16 @@ describe('how a qualification ended', () => {
     expect(diagnostic('Failed')).toEqual({ label: 'Boot not delivered', tone: 'fault', detail: 'why' });
     expect(diagnostic()).toMatchObject({ label: 'Failed', detail: 'Failed the hardware inspection: why' });
   });
+  it('reads an operation refused at admission as Refused, and one the site refused later as Failed', () => {
+    for (const kind of ['DeviceInstallation', 'DeviceWipe', 'DevicePowerOperation'] as const) {
+      const refused = ended(kind, { phase: 'Failed', reason: 'HolderMismatch', message: 'the server is not free' });
+      expect(operationOutcome(refused)).toEqual({ label: 'Refused', tone: 'attention', detail: 'the server is not free' });
+      expect(operationView(refused, 0).phaseLabel).toBe('Refused');
+      expect(operationOutcome(ended(kind, { phase: 'Failed', admittedAt, reason: 'MediaWindowRefused' }))).toMatchObject({ label: 'Failed', tone: 'fault' });
+    }
+  });
   it('leaves other kinds and running operations as they were', () => {
-    expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
+    expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', admittedAt, reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
     expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Dispatched' }))).toBeUndefined();
   });
 });

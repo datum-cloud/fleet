@@ -407,7 +407,7 @@ ops = [
     ("DeviceWipe", "wipe", {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1},
      f"started wiping server {dev} under cleaning policy nist-clear", "Wipe of server {s} {o}"),
     ("DeviceInstallation", "install run", {"deviceRef": {"name": dev}, "image": {"name": "debian-13"}},
-     f"started an install run on server {dev} with image debian-13", "Install run on server {s} {o}"),
+     f"asked for an install run on server {dev} with image debian-13", "Install run on server {s} {o}"),
     ("DeviceCommissioning", "qualification run", {"deviceRef": {"name": dev}, "plan": {"name": "burnin-v3"}},
      f"started qualifying server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
     ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
@@ -434,6 +434,9 @@ for kind, word, spec, request, result in ops:
     if kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest"):
         t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
           "request-for-allocation", f"Fleet {request} for allocation {alloc}")
+    # The release controller's requests record no admission.
+    admits = kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest")
+    admitted = {"admittedAt": "2026-01-02T03:04:05Z"} if admits else {}
     article = "an" if word[0] in "aeiou" else "a"
     t(f"{kind} metadata-level request with a name", kind, audit(kind, "create", name), "request",
       f"alice@example.com requested {article} {word} {name}")
@@ -445,10 +448,17 @@ for kind, word, spec, request, result in ops:
     for phase, rule_name, outcome in (("Succeeded", "succeeded", "succeeded"), ("Failed", "failed", "failed: synthetic failure"),
                                       ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
         t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure"})),
+          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure", **admitted})),
           rule_name, result.format(s=dev, o=outcome))
+    if admits:
+        t(f"{kind} refused at admission", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"})),
+          "refused", result.format(s=dev, o="was refused: synthetic refusal"))
+        t(f"{kind} failed after admission without the device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, staff_spec, status={"phase": "Failed", "message": "synthetic failure", **admitted})),
+          "ended-without-device-uid", result.format(s=dev, o="failed: synthetic failure"))
     t(f"{kind} failure without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded"})),
+      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **admitted})),
       "failed", result.format(s=dev, o="failed: DeadlineExceeded"))
     t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
       resp=obj(kind, name, fleet_spec, labels=dev_uid, status={"phase": "Cancelled"})),
@@ -456,7 +466,7 @@ for kind, word, spec, request, result in ops:
     t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
       resp=obj(kind, name, staff_spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
                                                "message": "the device-uid label does not match the Device"})),
-      "ended-without-device-uid", result.format(s=dev, o="failed: the device-uid label does not match the Device"))
+      "ended-without-device-uid", result.format(s=dev, o=("was refused" if admits else "failed") + ": the device-uid label does not match the Device"))
     for phase in ("Admitted", "Dispatched", "Verifying"):
         t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
           resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase})), no_match=True)

@@ -185,10 +185,11 @@ const UNPROVEN = new Set(['StepFailed', 'DeadlineExceeded', 'InvalidEvidence', '
 const OUTCOME_TONE: Partial<Record<RecordPhase, OutcomeTone>> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 
 /**
- * How an operation ended. Every kind reads its phase, except a
- * qualification: its phase Succeeded means the run finished, and the
- * evidence says whether the server passed. Its phase Failed is a refusal or
- * a run whose result Fleet never got, so it never reads as a failed burn-in.
+ * How an operation ended. A refusal at admission reads Refused. After that,
+ * every kind reads its phase, except a qualification: its phase Succeeded
+ * means the run finished, and the evidence says whether the server passed.
+ * Its phase Failed is a refusal or a run whose result Fleet never got, so it
+ * never reads as a failed burn-in.
  * A diagnostic that booted reads as its boot, not as a qualification.
  */
 export function operationOutcome(record: OperationRecord): OperationOutcome | undefined {
@@ -196,10 +197,12 @@ export function operationOutcome(record: OperationRecord): OperationOutcome | un
   if (!phase || !ENDED.has(phase)) return undefined;
   const detail = record.message ?? record.reason;
   // A wipe request refused before it recorded an acceptance never ran a wipe.
-  if (record.kind === 'DeviceWipeRequest' && phase === 'Failed' && !record.accepted) return { label: W.qualification.refused, tone: 'attention', ...(detail && { detail }) };
+  // Any other kind that failed without an admission was refused, and nothing ran.
+  const taken = record.kind === 'DeviceWipeRequest' ? record.accepted : record.admittedAt;
+  if (phase === 'Failed' && !taken) return { label: W.qualification.refused, tone: 'attention', ...(detail && { detail }) };
   if (record.kind !== 'DeviceCommissioning' || phase === 'Cancelled') return { label: W.phases[phase], tone: OUTCOME_TONE[phase]!, ...(detail && { detail }) };
   const words = W.qualification;
-  if (phase === 'Failed') return { label: record.admittedAt && (!record.reason || UNPROVEN.has(record.reason)) ? words.noResult : words.refused, tone: 'attention', ...(detail && { detail }) };
+  if (phase === 'Failed') return { label: !record.reason || UNPROVEN.has(record.reason) ? words.noResult : words.refused, tone: 'attention', ...(detail && { detail }) };
   const found = record.qualification;
   if (found?.result === 'Passed') return { label: words.passed, tone: 'ok' };
   if (found?.result !== 'Failed') return { label: words.noResult, tone: 'attention', ...(detail && { detail }) };

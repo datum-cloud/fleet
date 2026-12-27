@@ -42,7 +42,7 @@ spec:
         && has(audit.responseObject.spec.authority.serviceRequest)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} started
+        ? 'Fleet' : link(actor, actorRef) }} asked for
         {{ link('an install run', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
@@ -60,7 +60,7 @@ spec:
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} started
+        ? 'Fleet' : link(actor, actorRef) }} asked for
         {{ link('an install run', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
@@ -114,6 +114,33 @@ spec:
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
         audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
         succeeded
+
+    # The coordinator records admittedAt when it admits an operation. One that
+    # failed without it was refused, and nothing ran.
+    - name: refused
+      match: >-
+        has(audit.objectRef.subresource)
+        && audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status)
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Failed'
+        && !has(audit.responseObject.status.admittedAt)
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ link('Install run', audit.responseObject) }} on server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
+        refused{{ has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}
 
     - name: failed
       match: >-
@@ -177,9 +204,9 @@ spec:
       summary: >-
         {{ link('Install run', audit.responseObject) }} on server
         {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'succeeded',
-        'Failed': 'failed', 'Cancelled':
-        'was cancelled'}[audit.responseObject.status.phase] }}{{
-        has(audit.responseObject.status.message)
+        'Failed': has(audit.responseObject.status.admittedAt) ? 'failed' :
+        'was refused', 'Cancelled': 'was cancelled'}[audit.responseObject.status.phase]
+        }}{{ has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}

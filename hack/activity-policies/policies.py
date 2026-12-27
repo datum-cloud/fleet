@@ -293,7 +293,7 @@ ops = [
      f"started {{{{ link('wiping', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
      f"{{{{ link('Wipe', {R}) }}}} of server {OP_SERVER}"),
     ("DeviceInstallation", "install run", "A DeviceInstallation is the install run behind a customer's OS install.",
-     f"started {{{{ link('an install run', {R}) }}}} on server {OP_SERVER} with image {{{{ {R}.spec.image.name }}}}",
+     f"asked for {{{{ link('an install run', {R}) }}}} on server {OP_SERVER} with image {{{{ {R}.spec.image.name }}}}",
      f"{{{{ link('Install run', {R}) }}}} on server {OP_SERVER}"),
     ("DeviceCommissioning", "qualification run",
      "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
@@ -324,6 +324,8 @@ for kind, word, comment, request, result in ops:
     # status.
     staff_only = kind in ("DeviceReleaseRecovery", "DeviceWipeRequest")
     writer = "release controller" if staff_only else "custody coordinator"
+    # The release controller's requests record no admission.
+    failed_word = "'failed'" if staff_only else f"has({R}.status.admittedAt) ? 'failed' : 'was refused'"
     rules = [
         rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",
              "The Device link carries the UID from the device-uid label. The coordinator\n"
@@ -336,13 +338,19 @@ for kind, word, comment, request, result in ops:
         rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
              f"{result} succeeded",
              f"The {writer} writes status once per phase; only the final phase\nis described."),
+        *([] if staff_only else [
+            rule("refused", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'",
+                             f"!has({R}.status.admittedAt)"],
+                 f"{result} was refused{FAILURE}",
+                 "The coordinator records admittedAt when it admits an operation. One that\n"
+                 "failed without it was refused, and nothing ran.")]),
         rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
              f"{result} failed{FAILURE}"),
         rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
              f"{result} was cancelled{FAILURE}"),
         rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
                                           f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
-             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': {failed_word}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
     policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
 

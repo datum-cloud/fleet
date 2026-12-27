@@ -38613,7 +38613,11 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "succeeded"
     exp_summary: "Wipe of server node7-rack9-ex1 succeeded"
@@ -38643,7 +38647,11 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceWipe ended Succeeded, refused"
     policy: "fleet.datumapis.com-devicewipe"
@@ -38687,7 +38695,11 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "failed"
     exp_summary: "Wipe of server node7-rack9-ex1 failed: synthetic failure"
@@ -38717,7 +38729,11 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceWipe ended Failed, refused"
     policy: "fleet.datumapis.com-devicewipe"
@@ -38761,7 +38777,11 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "cancelled"
     exp_summary: "Wipe of server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -38791,9 +38811,155 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceWipe ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipe refused at admission"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipe"
+        metadata:
+          name: "node7-rack9-ex1-devicewipe-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          policy: {"name": "nist-clear"}
+          step: 1
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-devicewipe"
+    exp_rule: "refused"
+    exp_summary: "Wipe of server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DeviceWipe refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipe"
+        metadata:
+          name: "node7-rack9-ex1-devicewipe-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          policy: {"name": "nist-clear"}
+          step: 1
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DeviceWipe refused at admission, refused"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceWipe failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipe"
+        metadata: {"name": "node7-rack9-ex1-devicewipe-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          policy: {"name": "nist-clear"}
+          step: 1
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-devicewipe"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Wipe of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceWipe failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicewipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicewipes/node7-rack9-ex1-devicewipe-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicewipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicewipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceWipe"
+        metadata: {"name": "node7-rack9-ex1-devicewipe-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          policy: {"name": "nist-clear"}
+          step: 1
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DeviceWipe failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
       verb: "update"
@@ -38835,7 +39001,7 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "failed"
     exp_summary: "Wipe of server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -38865,7 +39031,7 @@ tests:
           policy: {"name": "nist-clear"}
           step: 1
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DeviceWipe failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-devicewipe"
@@ -38986,7 +39152,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Wipe of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "Wipe of server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DeviceWipe failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39431,7 +39597,7 @@ tests:
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "request-by-staff"
-    exp_summary: "alice@example.com started an install run on server node7-rack9-ex1 with image debian-13: Synthetic change for the test"
+    exp_summary: "alice@example.com asked for an install run on server node7-rack9-ex1 with image debian-13: Synthetic change for the test"
   - name: "DeviceInstallation requested by staff, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -39495,7 +39661,7 @@ tests:
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "request-by-staff"
-    exp_summary: "eve@fleet.datumapis.com started an install run on server node7-rack9-ex1 with image debian-13: Synthetic change for the test"
+    exp_summary: "eve@fleet.datumapis.com asked for an install run on server node7-rack9-ex1 with image debian-13: Synthetic change for the test"
   - name: "DeviceInstallation requested for an allocation"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -39521,7 +39687,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet started an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
+    exp_summary: "Fleet asked for an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
   - name: "DeviceInstallation requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -39585,7 +39751,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "request-for-allocation"
-    exp_summary: "eve@fleet.datumapis.com started an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
+    exp_summary: "eve@fleet.datumapis.com asked for an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
   - name: "DeviceInstallation metadata-level request with a name"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -39875,7 +40041,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
     exp_summary: "Install run on server node7-rack9-ex1 succeeded"
@@ -39904,7 +40074,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceInstallation ended Succeeded, refused"
     policy: "fleet.datumapis.com-deviceinstallation"
@@ -39947,7 +40121,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "failed"
     exp_summary: "Install run on server node7-rack9-ex1 failed: synthetic failure"
@@ -39976,7 +40154,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceInstallation ended Failed, refused"
     policy: "fleet.datumapis.com-deviceinstallation"
@@ -40019,7 +40201,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "cancelled"
     exp_summary: "Install run on server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -40048,9 +40234,151 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceInstallation ended Cancelled, refused"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceInstallation refused at admission"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceInstallation"
+        metadata:
+          name: "node7-rack9-ex1-deviceinstallation-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          image: {"name": "debian-13"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-deviceinstallation"
+    exp_rule: "refused"
+    exp_summary: "Install run on server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DeviceInstallation refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceInstallation"
+        metadata:
+          name: "node7-rack9-ex1-deviceinstallation-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          image: {"name": "debian-13"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DeviceInstallation refused at admission, refused"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceInstallation failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceInstallation"
+        metadata: {"name": "node7-rack9-ex1-deviceinstallation-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          image: {"name": "debian-13"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-deviceinstallation"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Install run on server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceInstallation failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-deviceinstallation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/deviceinstallations/node7-rack9-ex1-deviceinstallation-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "deviceinstallations"
+        namespace: "default"
+        name: "node7-rack9-ex1-deviceinstallation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceInstallation"
+        metadata: {"name": "node7-rack9-ex1-deviceinstallation-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          image: {"name": "debian-13"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DeviceInstallation failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
       verb: "update"
@@ -40091,7 +40419,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "failed"
     exp_summary: "Install run on server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -40120,7 +40448,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           image: {"name": "debian-13"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DeviceInstallation failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-deviceinstallation"
@@ -40238,7 +40566,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Install run on server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "Install run on server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DeviceInstallation failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -41119,7 +41447,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "succeeded"
     exp_summary: "Qualification of server node7-rack9-ex1 succeeded"
@@ -41148,7 +41480,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceCommissioning ended Succeeded, refused"
     policy: "fleet.datumapis.com-devicecommissioning"
@@ -41191,7 +41527,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "failed"
     exp_summary: "Qualification of server node7-rack9-ex1 failed: synthetic failure"
@@ -41220,7 +41560,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceCommissioning ended Failed, refused"
     policy: "fleet.datumapis.com-devicecommissioning"
@@ -41263,7 +41607,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "cancelled"
     exp_summary: "Qualification of server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -41292,9 +41640,151 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceCommissioning ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceCommissioning refused at admission"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceCommissioning"
+        metadata:
+          name: "node7-rack9-ex1-devicecommissioning-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          plan: {"name": "burnin-v3"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-devicecommissioning"
+    exp_rule: "refused"
+    exp_summary: "Qualification of server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DeviceCommissioning refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceCommissioning"
+        metadata:
+          name: "node7-rack9-ex1-devicecommissioning-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          plan: {"name": "burnin-v3"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DeviceCommissioning refused at admission, refused"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceCommissioning failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceCommissioning"
+        metadata: {"name": "node7-rack9-ex1-devicecommissioning-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          plan: {"name": "burnin-v3"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-devicecommissioning"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Qualification of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceCommissioning failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicecommissioning"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicecommissionings/node7-rack9-ex1-devicecommissioning-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicecommissionings"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicecommissioning-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceCommissioning"
+        metadata: {"name": "node7-rack9-ex1-devicecommissioning-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          plan: {"name": "burnin-v3"}
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DeviceCommissioning failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
       verb: "update"
@@ -41335,7 +41825,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "failed"
     exp_summary: "Qualification of server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -41364,7 +41854,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           plan: {"name": "burnin-v3"}
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DeviceCommissioning failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-devicecommissioning"
@@ -41482,7 +41972,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Qualification of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "Qualification of server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DeviceCommissioning failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -42363,7 +42853,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "succeeded"
     exp_summary: "Force off of server node7-rack9-ex1 succeeded"
@@ -42392,7 +42886,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DevicePowerOperation ended Succeeded, refused"
     policy: "fleet.datumapis.com-devicepoweroperation"
@@ -42435,7 +42933,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "failed"
     exp_summary: "Force off of server node7-rack9-ex1 failed: synthetic failure"
@@ -42464,7 +42966,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DevicePowerOperation ended Failed, refused"
     policy: "fleet.datumapis.com-devicepoweroperation"
@@ -42507,7 +43013,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "cancelled"
     exp_summary: "Force off of server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -42536,9 +43046,151 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DevicePowerOperation ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DevicePowerOperation refused at admission"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "ForceOff"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-devicepoweroperation"
+    exp_rule: "refused"
+    exp_summary: "Force off of server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DevicePowerOperation refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata:
+          name: "node7-rack9-ex1-devicepoweroperation-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "ForceOff"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DevicePowerOperation refused at admission, refused"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DevicePowerOperation failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata: {"name": "node7-rack9-ex1-devicepoweroperation-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "ForceOff"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-devicepoweroperation"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Force off of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DevicePowerOperation failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicepoweroperation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicepoweroperations/node7-rack9-ex1-devicepoweroperation-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicepoweroperations"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicepoweroperation-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DevicePowerOperation"
+        metadata: {"name": "node7-rack9-ex1-devicepoweroperation-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          action: "ForceOff"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DevicePowerOperation failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
       verb: "update"
@@ -42579,7 +43231,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "failed"
     exp_summary: "Force off of server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -42608,7 +43260,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           action: "ForceOff"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DevicePowerOperation failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-devicepoweroperation"
@@ -42726,7 +43378,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Force off of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "Force off of server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DevicePowerOperation failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -43607,7 +44259,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "succeeded"
     exp_summary: "Disk wipe of server node7-rack9-ex1 succeeded"
@@ -43636,7 +44292,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceDiskWipe ended Succeeded, refused"
     policy: "fleet.datumapis.com-devicediskwipe"
@@ -43679,7 +44339,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "failed"
     exp_summary: "Disk wipe of server node7-rack9-ex1 failed: synthetic failure"
@@ -43708,7 +44372,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceDiskWipe ended Failed, refused"
     policy: "fleet.datumapis.com-devicediskwipe"
@@ -43751,7 +44419,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "cancelled"
     exp_summary: "Disk wipe of server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -43780,9 +44452,151 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceDiskWipe ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceDiskWipe refused at admission"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceDiskWipe"
+        metadata:
+          name: "node7-rack9-ex1-devicediskwipe-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          disks: ["SERIAL-EXAMPLE-2"]
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-devicediskwipe"
+    exp_rule: "refused"
+    exp_summary: "Disk wipe of server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DeviceDiskWipe refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceDiskWipe"
+        metadata:
+          name: "node7-rack9-ex1-devicediskwipe-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          disks: ["SERIAL-EXAMPLE-2"]
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DeviceDiskWipe refused at admission, refused"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceDiskWipe failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceDiskWipe"
+        metadata: {"name": "node7-rack9-ex1-devicediskwipe-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          disks: ["SERIAL-EXAMPLE-2"]
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-devicediskwipe"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "Disk wipe of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceDiskWipe failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicediskwipe"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicediskwipes/node7-rack9-ex1-devicediskwipe-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicediskwipes"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicediskwipe-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceDiskWipe"
+        metadata: {"name": "node7-rack9-ex1-devicediskwipe-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          disks: ["SERIAL-EXAMPLE-2"]
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DeviceDiskWipe failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
       verb: "update"
@@ -43823,7 +44637,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "failed"
     exp_summary: "Disk wipe of server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -43852,7 +44666,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           disks: ["SERIAL-EXAMPLE-2"]
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DeviceDiskWipe failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-devicediskwipe"
@@ -43970,7 +44784,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Disk wipe of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "Disk wipe of server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DeviceDiskWipe failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -44851,7 +45665,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "succeeded"
     exp_summary: "BMC reset of server node7-rack9-ex1 succeeded"
@@ -44880,7 +45698,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Succeeded", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Succeeded"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceBMCReset ended Succeeded, refused"
     policy: "fleet.datumapis.com-devicebmcreset"
@@ -44923,7 +45745,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "failed"
     exp_summary: "BMC reset of server node7-rack9-ex1 failed: synthetic failure"
@@ -44952,7 +45778,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Failed"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceBMCReset ended Failed, refused"
     policy: "fleet.datumapis.com-devicebmcreset"
@@ -44995,7 +45825,11 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "cancelled"
     exp_summary: "BMC reset of server node7-rack9-ex1 was cancelled: synthetic failure"
@@ -45024,9 +45858,151 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure"}
+        status:
+          phase: "Cancelled"
+          reason: "Synthetic"
+          message: "synthetic failure"
+          admittedAt: "2026-01-02T03:04:05Z"
     exp_no_match: true
   - name: "DeviceBMCReset ended Cancelled, refused"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceBMCReset refused at admission"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceBMCReset"
+        metadata:
+          name: "node7-rack9-ex1-devicebmcreset-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_policy: "fleet.datumapis.com-devicebmcreset"
+    exp_rule: "refused"
+    exp_summary: "BMC reset of server node7-rack9-ex1 was refused: synthetic refusal"
+  - name: "DeviceBMCReset refused at admission, as a dry run"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceBMCReset"
+        metadata:
+          name: "node7-rack9-ex1-devicebmcreset-abcde"
+          namespace: "default"
+          labels: {"fleet.datumapis.com/device-uid": "9a3f7d10-0000-4000-8000-000000000002"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
+    exp_no_match: true
+  - name: "DeviceBMCReset refused at admission, refused"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "DeviceBMCReset failed after admission without the device-uid label"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceBMCReset"
+        metadata: {"name": "node7-rack9-ex1-devicebmcreset-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_policy: "fleet.datumapis.com-devicebmcreset"
+    exp_rule: "ended-without-device-uid"
+    exp_summary: "BMC reset of server node7-rack9-ex1 failed: synthetic failure"
+  - name: "DeviceBMCReset failed after admission without the device-uid label, as a dry run"
+    policy: "fleet.datumapis.com-devicebmcreset"
+    audit:
+      verb: "update"
+      requestURI: "/apis/fleet.datumapis.com/v1alpha1/namespaces/default/devicebmcresets/node7-rack9-ex1-devicebmcreset-abcde/status?dryRun=All"
+      user: {"username": "system:fleet-custody-coordinator@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "fleet.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "devicebmcresets"
+        namespace: "default"
+        name: "node7-rack9-ex1-devicebmcreset-abcde"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "fleet.datumapis.com/v1alpha1"
+        kind: "DeviceBMCReset"
+        metadata: {"name": "node7-rack9-ex1-devicebmcreset-abcde", "namespace": "default"}
+        spec:
+          deviceRef: {"name": "node7-rack9-ex1"}
+          expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
+          authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
+        status: {"phase": "Failed", "message": "synthetic failure", "admittedAt": "2026-01-02T03:04:05Z"}
+    exp_no_match: true
+  - name: "DeviceBMCReset failed after admission without the device-uid label, refused"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
       verb: "update"
@@ -45067,7 +46043,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "failed"
     exp_summary: "BMC reset of server node7-rack9-ex1 failed: DeadlineExceeded"
@@ -45096,7 +46072,7 @@ tests:
           deviceRef: {"name": "node7-rack9-ex1"}
           expectedSystemUUID: "00000000-0000-4000-8000-0000000000a1"
           authority: {"serviceRequest": {"reason": "Synthetic change for the test"}}
-        status: {"phase": "Failed", "reason": "DeadlineExceeded"}
+        status: {"phase": "Failed", "reason": "DeadlineExceeded", "admittedAt": "2026-01-02T03:04:05Z"}
     exp_no_match: true
   - name: "DeviceBMCReset failure without a message gives its reason, refused"
     policy: "fleet.datumapis.com-devicebmcreset"
@@ -45214,7 +46190,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "BMC reset of server node7-rack9-ex1 failed: the device-uid label does not match the Device"
+    exp_summary: "BMC reset of server node7-rack9-ex1 was refused: the device-uid label does not match the Device"
   - name: "DeviceBMCReset failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
