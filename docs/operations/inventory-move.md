@@ -641,8 +641,9 @@ Device changes.
 
 3. Rename the Device's keys in each cell's `fleet-site-bmc` Secret, where the
    environment keeps its source: `default_<old>.username`, `.password` and
-   `.tlsPublicKeySHA256` become `default_<new>.*`, and the older
-   `<old>.*` form becomes `<new>.*`. The site reads the keys on every use and
+   `.tlsPublicKeySHA256` become `default_<new>.*`. The older
+   `<old>.*` form, with no prefix, is deprecated: rename it to
+   `default_<new>.*` too. The site reads the keys on every use and
    needs no restart. See [credential names](site-execution.md#credential-names).
    A Redfish-mode site instead reads a Secret named `bmc-` and the first 20 hex
    digits of the SHA-256 of `default/<name>`. Create it under the new Device's
