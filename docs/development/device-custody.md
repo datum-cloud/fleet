@@ -1366,6 +1366,10 @@ digits), and keeps the reference immutable with the rest of the spec.
   included.
 - **Fail closed.** A review that cannot be made, a project that does not
   resolve, or a handler with no reviewer refuses the create.
+- **Not checked again.** The coordinator reads the Secret at admission, up to
+  the staff expiry of five minutes after the create, and does not review the
+  creator a second time. A creator who loses Secret read in between still gets
+  that installation.
 - **Standalone.** The standalone creator policy makes the same check with the
   CEL authorizer.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo
@@ -1433,7 +1437,10 @@ unless it sets [public user-data](#public-user-data).
   is no key: the manager starts, logs the file and, for a usable key, its ID,
   and never the key. Replacing the key takes a restart.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
-  and `sealedpayloads.create`, and no other verb on Secrets.
+  and `sealedpayloads.create`, and no other verb on Secrets. Milo cannot limit
+  the grant to the Secrets that installations name, so it reaches [every Secret
+  in the provider
+  project](../../config/README.md#the-coordinator-can-read-every-secret-in-the-provider-project).
 
 ### Public user-data
 

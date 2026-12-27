@@ -82,7 +82,9 @@ spec:
     - fleet.datumapis.com/sealedpayloads.delete
     # For a staff installation that names a bootstrap Secret, the
     # coordinator reads that one Secret by name at admission and seals its
-    # copy. It gets no list, watch or write on Secrets.
+    # copy. It gets no list, watch or write on Secrets. Milo cannot limit
+    # the grant to that Secret, so it reaches every Secret in the provider
+    # project: an accepted exposure, recorded in config/README.md.
     - fleet.datumapis.com/sealedpayloads.create
     - core.miloapis.com/secrets.get
     # The coordinator records an Event on a wipe and its Device at each

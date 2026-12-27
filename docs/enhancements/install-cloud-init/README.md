@@ -863,6 +863,10 @@ What was checked about narrower grants:
   allowing a project-wide reader and denying the holder of a grant on one
   Secret. None was run. The last is what the create check rests on, and
   the plan tests it against a running Milo before the check is relied on.
+- **Read in the source of Milo's authorizer, not run.** The public
+  `milo-os/openfga-provider` repository agrees with the last two. It also
+  ignores the request's namespace inside a project, so a namespace kept for
+  install Secrets would not narrow the coordinator's grant.
 - **Not on disk.** This repository holds no `PolicyBinding`, so how the
   coordinator's role is bound in any environment, and the provider
   project's real name, are not shown here. The synthetic staging overlay
