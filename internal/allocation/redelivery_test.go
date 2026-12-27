@@ -3,6 +3,7 @@ package allocation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -73,12 +74,24 @@ func staffMeta(device *inventory.Device, kind string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{GenerateName: device.Name + "-" + kind + "-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}}
 }
 
-// held allocates the environment's server.
-func (e *env) held() *fleetv1.MachineAllocation {
+// customerOf is the number of the customer that held gives the server to.
+func customerOf(device *inventory.Device) int {
+	var n int
+	if _, err := fmt.Sscanf(device.Name, "server-example-%d", &n); err != nil {
+		panic(err)
+	}
+	return n + 1
+}
+
+// held allocates the server, the only one offered.
+func (e *env) held(device *inventory.Device) *fleetv1.MachineAllocation {
 	e.t.Helper()
-	held, err := e.allocator.Allocate(e.ctx, e.request(2))
+	held, err := e.allocator.Allocate(e.ctx, e.request(customerOf(device)))
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if held.Spec.DeviceRef.Name != device.Name {
+		e.t.Fatalf("allocated %s, want %s", held.Spec.DeviceRef.Name, device.Name)
 	}
 	return held
 }
@@ -96,21 +109,21 @@ var deliveredKinds = map[string]struct {
 		e.create(request)
 		e.wipeFree(request.Name, 2)
 	}},
-	"release wipe": {kind: "DeviceWipe", start: func(e *env, _ *inventory.Device) {
-		held := e.held()
+	"release wipe": {kind: "DeviceWipe", start: func(e *env, device *inventory.Device) {
+		held := e.held(device)
 		e.until("the release's wipe is active", func() bool {
 			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(held), held); err != nil {
 				e.t.Fatal(err)
 			}
-			if _, err := e.allocator.Release(e.ctx, held, machine(2)); err != nil {
+			if _, err := e.allocator.Release(e.ctx, held, machine(customerOf(device))); err != nil {
 				e.t.Logf("release: %v", err)
 			}
 			return e.custody(held.Spec.DeviceRef.Name).Spec.ActiveOperation != nil
 		})
 	}},
-	"disk wipe": {kind: "DeviceDiskWipe", start: func(e *env, _ *inventory.Device) {
-		e.addDrive("server-example-001", "disk-1")
-		device := e.device("server-example-001")
+	"disk wipe": {kind: "DeviceDiskWipe", start: func(e *env, device *inventory.Device) {
+		e.addDrive(device.Name, "disk-1")
+		device = e.device(device.Name)
 		drives := cleaning.StorageOf(device).Drives
 		e.create(&ops.DeviceDiskWipe{ObjectMeta: staffMeta(device, "diskwipe"), Spec: ops.DeviceDiskWipeSpec{OperationEnvelope: staffEnvelope(device),
 			ExpectedSystemUUID: device.Spec.Identity.SystemUUID, InstallTarget: drives[0].SerialNumber, Disks: []string{drives[1].SerialNumber}}})
@@ -121,15 +134,15 @@ var deliveredKinds = map[string]struct {
 				Downloads: []ops.DownloadInput{{Name: "os", Reference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}}},
 			BootInterface: "primary", TargetDisks: []string{"serial:" + cleaning.StorageOf(device).Drives[0].SerialNumber}, Delivery: ops.DeliveryInput{Method: ops.DeliveryNetworkBoot}}})
 	}},
-	"customer installation": {kind: "DeviceInstallation", start: func(e *env, _ *inventory.Device) {
-		if _, err := e.allocator.Install(e.ctx, e.held(), Installation{Installation: e.installation(2, "install-example", ""), Image: image()}); err != nil {
+	"customer installation": {kind: "DeviceInstallation", start: func(e *env, device *inventory.Device) {
+		if _, err := e.allocator.Install(e.ctx, e.held(device), Installation{Installation: e.installation(customerOf(device), "install-example", ""), Image: image()}); err != nil {
 			e.t.Fatal(err)
 		}
 	}},
-	"customer HTTPS installation": {kind: "DeviceInstallation", used: true, start: func(e *env, _ *inventory.Device) {
-		request := Installation{Installation: e.installation(2, "install-example", ""), Image: image()}
+	"customer HTTPS installation": {kind: "DeviceInstallation", used: true, start: func(e *env, device *inventory.Device) {
+		request := Installation{Installation: e.installation(customerOf(device), "install-example", ""), Image: image()}
 		request.Image.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
-		if _, err := e.allocator.Install(e.ctx, e.held(), request); err != nil {
+		if _, err := e.allocator.Install(e.ctx, e.held(device), request); err != nil {
 			e.t.Fatal(err)
 		}
 	}},

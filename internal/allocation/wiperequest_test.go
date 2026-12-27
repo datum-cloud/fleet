@@ -125,7 +125,14 @@ func (e *env) requireUnavailable(device, reason string) {
 // proves it clean by drive serial.
 func usedServer(t *testing.T) (*env, *inventory.Device) {
 	e := startEnv(t)
-	device := e.server(1)
+	return e, e.useServer(e.server(1), 1)
+}
+
+// useServer gives the server to customer n and releases it with a wipe, and
+// then serves physical customers.
+func (e *env) useServer(device *inventory.Device, n int) *inventory.Device {
+	t := e.t
+	t.Helper()
 	cleaning.StorageOf(device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
 	if err := e.admin.Status().Update(e.ctx, device); err != nil {
 		t.Fatal(err)
@@ -136,14 +143,14 @@ func usedServer(t *testing.T) (*env, *inventory.Device) {
 		t.Fatal(err)
 	}
 	e.runner.Kinds["DeviceWipe"] = provenWipe{}
-	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	held, err := e.allocator.Allocate(e.ctx, e.request(n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.release(held, machine(1))
+	e.release(held, machine(n))
 	e.until("the server is free", func() bool { return Free(e.custody(device.Name), e.device(device.Name)) })
 	e.allocator.PhysicalHTTPS, e.projector.PhysicalHTTPS = true, true
-	return e, e.device(device.Name)
+	return e.device(device.Name)
 }
 
 // unwipe moves the fence past the release wipe's result, as a staff
@@ -870,12 +877,6 @@ func TestAnAdmittedWipeKeepsItsRequestUntilItEnds(t *testing.T) {
 				t.Fatalf("the request ended before the wipe's status was copied: %+v", got.Status)
 			}
 			if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
-				t.Fatal(err)
-			}
-			// The site took the wipe, so custody no longer withdraws it.
-			state := e.custody(device.Name)
-			state.Spec.ActiveOperation.Phase = ops.PhaseDispatched
-			if err := e.admin.Update(e.ctx, state); err != nil {
 				t.Fatal(err)
 			}
 			if deleted {

@@ -8,7 +8,6 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/site"
@@ -16,18 +15,33 @@ import (
 
 // TestEachKindStaysActiveUntilItsDeadlineWithoutItsObject removes the object of
 // each kind's operation after its delivery. Custody keeps the operation active
-// for the same holder, and ends it at its deadline.
+// for the same holder, and ends it at its deadline. The kinds share one
+// environment.
 func TestEachKindStaysActiveUntilItsDeadlineWithoutItsObject(t *testing.T) {
+	shared := startEnv(t)
+	gated := shared.gate()
+	n := 0
 	for name, test := range deliveredKinds {
+		n++
 		t.Run(name, func(t *testing.T) {
-			e, device := (*env)(nil), (*inventory.Device)(nil)
+			copied := *shared
+			e := &copied
+			e.t = t
+			// Each kind gets a server of its own, the only one offered.
+			gated.set(false, true)
+			e.allocator.PhysicalHTTPS, e.projector.PhysicalHTTPS = false, false
+			device := e.server(n)
+			defer func() {
+				e.loop.Coordinator.Now = nil
+				capacity := e.capacity(device.Name)
+				capacity.Spec.AllocationPolicy = "Disabled"
+				if err := e.admin.Update(e.ctx, capacity); err != nil {
+					t.Fatal(err)
+				}
+			}()
 			if test.used {
-				e, device = usedServer(t)
-			} else {
-				e = startEnv(t)
-				device = e.server(1)
+				device = e.useServer(device, 50+n)
 			}
-			gated := e.gate()
 			gated.set(false, false)
 			test.start(e, device)
 			if err := e.loop.Pass(e.ctx); err != nil {
