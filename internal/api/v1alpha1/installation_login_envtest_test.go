@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // TestAnAPIServerStoresTheKeysAndTheLogin installs the packaged CRDs. The
@@ -24,7 +26,7 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // The shipped credential Role is enough for discovery's Secret cache and for
@@ -30,7 +32,7 @@ func TestShippedRoleServesTheCredentialCacheAndRefusesGet(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{}
-	admin, err := environment.Start()
+	admin, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

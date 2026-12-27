@@ -15,6 +15,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 func TestCatalogAPIConcurrencyAndStrictFields(t *testing.T) {
@@ -22,7 +24,7 @@ func TestCatalogAPIConcurrencyAndStrictFields(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required for disposable catalog API validation")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(inventoryRoot, "crds")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

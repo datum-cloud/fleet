@@ -32,6 +32,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/site"
 )
 
@@ -72,7 +73,7 @@ func cellAPI(t *testing.T) (*rest.Config, ctrlclient.Client) {
 	}
 	apiOnce.Do(func() {
 		api = &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "multiplane", "coordination", "crd.yaml")}, ErrorIfCRDPathMissing: true}
-		if apiAdmin, apiErr = api.Start(); apiErr != nil {
+		if apiAdmin, apiErr = envteststart.Start(api); apiErr != nil {
 			return
 		}
 		var admin ctrlclient.Client

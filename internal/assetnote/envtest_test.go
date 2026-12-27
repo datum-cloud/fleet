@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 var root = filepath.Join("..", "..")
@@ -47,7 +48,7 @@ func start(t *testing.T, flags ...[2]string) (*rest.Config, *runtime.Scheme, cli
 	for _, flag := range flags {
 		environment.ControlPlane.GetAPIServer().Configure().Set(flag[0], flag[1])
 	}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

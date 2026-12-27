@@ -51,6 +51,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/httpsboot"
 )
 
@@ -153,7 +154,7 @@ func windowStore(crd, work string) (kubeconfig string, stop func(), err error) {
 		return "", nil, errors.New("KUBEBUILDER_ASSETS is required: the endpoint keeps its windows in a Kubernetes API, and this run starts one")
 	}
 	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		return "", nil, err
 	}
