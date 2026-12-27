@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,9 +162,21 @@ func (f *fakeIndexer) IndexField(_ context.Context, object client.Object, field 
 	return nil
 }
 
+// timeComparisons are the calls that compare two times with Time.After, which
+// is no timer. Any other After is taken for one.
+var timeComparisons = map[string]bool{
+	"../staging/installation.go: installation.CreationTimestamp.After(deleted.Time)":                 true,
+	"../staging/installation.go: found.CreationTimestamp.After(installation.CreationTimestamp.Time)": true,
+	"../staging/login.go: grace.After(until)":                                                        true,
+}
+
+// passedOnRetry is the one assignment to Requeue: the orphan check passes on,
+// for a project's batch, the retry that settle asked for.
+const passedOnRetry = "../staging/orphans.go: result.Requeue = result.Requeue || checked.Requeue"
+
 func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, root := range []string{".", "../../cmd/fleet-manager"} {
+	for _, root := range guardedSources {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			t.Fatal(err)
@@ -187,7 +200,8 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 					case *ast.CallExpr:
 						if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
 							name := selector.Sel.Name
-							if name == "Tick" || name == "After" || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
+							after := name == "After" && !timeComparisons[path+": "+types.ExprString(value)]
+							if name == "Tick" || after || name == "NewTimer" || name == "NewTicker" || strings.Contains(name, "Poll") || strings.Contains(name, "Until") {
 								t.Errorf("%s contains forbidden timer/poll call %s", path, name)
 							}
 							if name == "NewManager" && !callHasCacheOption(value) {
@@ -197,6 +211,20 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 								if pkg, ok := selector.X.(*ast.Ident); ok && (pkg.Name == "cache" || pkg.Name == "manager") {
 									t.Errorf("%s bypasses the reviewed manager/cache constructor through %s.New", path, pkg.Name)
 								}
+							}
+						}
+					case *ast.AssignStmt:
+						for index, target := range value.Lhs {
+							selector, ok := target.(*ast.SelectorExpr)
+							if !ok {
+								continue
+							}
+							if selector.Sel.Name == "RequeueAfter" && !timedRetries[path] {
+								t.Errorf("%s assigns RequeueAfter", fset.Position(target.Pos()))
+							}
+							if selector.Sel.Name == "Requeue" && (value.Tok != token.ASSIGN || len(value.Lhs) != len(value.Rhs) ||
+								path+": "+types.ExprString(target)+" = "+types.ExprString(value.Rhs[index]) != passedOnRetry) {
+								t.Errorf("%s assigns Requeue", fset.Position(target.Pos()))
 							}
 						}
 					case *ast.CompositeLit:
@@ -209,7 +237,7 @@ func TestNoPollingASTAndManagerCacheConfiguration(t *testing.T) {
 							if !ok {
 								continue
 							}
-							if key.Name == "RequeueAfter" && filepath.Base(path) != "hardware_telemetry.go" {
+							if key.Name == "RequeueAfter" && !timedRetries[path] {
 								t.Errorf("%s sets RequeueAfter", path)
 							}
 							if key.Name == "Requeue" && !retriesInProgress {
