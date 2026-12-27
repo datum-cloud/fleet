@@ -843,6 +843,9 @@ spec:
     - name: Fence
       type: integer
       jsonPath: .status.fence
+    - name: Step
+      type: string
+      jsonPath: .status.progress.step
     schema:
       openAPIV3Schema:
         type: object
@@ -1122,6 +1125,45 @@ spec:
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              # The site's latest report of the running wipe's step. It is
+              # status, never evidence, and is cleared when the wipe ends.
+              progress:
+                type: object
+                required: [step, stepStartedAt, reportedAt, series, sequence]
+                properties:
+                  step:
+                    type: string
+                    enum:
+                    - Resuming
+                    - BMCErasing
+                    - PoweringOff
+                    - ArmingBoot
+                    - PoweringOn
+                    - AwaitingInstaller
+                    - InstallerRunning
+                    - Erasing
+                    - Verifying
+                    - CheckingEvidence
+                    - Undoing
+                  stepStartedAt:
+                    type: string
+                    format: date-time
+                  stepDeadline:
+                    type: string
+                    format: date-time
+                  lastReportAt:
+                    type: string
+                    format: date-time
+                  reportedAt:
+                    type: string
+                    format: date-time
+                  series:
+                    type: string
+                    format: date-time
+                  sequence:
+                    type: integer
+                    format: int64
+                    minimum: 1
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final

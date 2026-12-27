@@ -49,12 +49,12 @@ export function InventoryFormSurface({ open, task = false, title, description, t
 }) {
   if (task) return <>{status}{open && children}</>;
   return <Dialog open={open} onOpenChange={next => { if (!next) onDismiss(); }}>
-    {/* The tooltip sits on the wrapper: a disabled button does not receive the pointer. */}
-    <div className="inventory-management-controls" title={hintPopover ? undefined : hint?.text}>
+    {/* The tooltip sits on the wrapper: a disabled button does not receive the pointer. A dialog opened from elsewhere, such as a row's menu, has no trigger. */}
+    {trigger && <div className="inventory-management-controls" title={hintPopover ? undefined : hint?.text}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
       {hint && <span id={hint.id} className="inventory-visually-hidden">{hint.text}</span>}
       {hint && hintPopover && <StatePopover label={<Info size={14} aria-hidden="true" />} labelText="Why unavailable" reason={hint.text} testId="fleet-plugin-unavailable-reason" />}
-    </div>
+    </div>}
     {!open && status}
     <Dialog.Content className="inventory-dialog">
       <Dialog.Header title={title} description={description} />

@@ -11,7 +11,11 @@ import (
 
 // Results is the site's copy of each result until the coordinator accepts or
 // rejects it. Results live in the store, beside the Device's journal.
-type Results struct{ store *Store }
+type Results struct {
+	store *Store
+	// activity is each running assignment's step report, in memory only.
+	activity activities
+}
 
 func NewResults(store *Store) *Results { return &Results{store: store} }
 
@@ -118,6 +122,7 @@ func (r *Results) Forget(device string, result custody.SiteResult) error {
 		return nil
 	}
 	r.store.backing.forgetResult(device, resultName(result))
+	r.forgetActivity(device, result.Operation, result.Fence)
 	return nil
 }
 

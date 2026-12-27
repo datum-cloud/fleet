@@ -73,6 +73,18 @@ func (in *Observation) deepCopy() *Observation {
 		progress.Evidence = slices.Clone(in.Progress.Evidence)
 		out.Progress = &progress
 	}
+	if in.StepReport != nil {
+		report := *in.StepReport
+		if report.StepDeadline != nil {
+			deadline := *report.StepDeadline
+			report.StepDeadline = &deadline
+		}
+		if report.LastReportAt != nil {
+			last := *report.LastReportAt
+			report.LastReportAt = &last
+		}
+		out.StepReport = &report
+	}
 	if in.Began != nil {
 		began := *in.Began
 		out.Began = &began

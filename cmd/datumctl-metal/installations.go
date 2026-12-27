@@ -577,9 +577,14 @@ func readyLine(installation *fleetv1.Installation) string {
 	return line + "."
 }
 
+// loginResult says how to log in to a ready Installation. Every install,
+// the first one included, boots an OS that makes a new SSH host key, and the
+// address may have belonged to an earlier OS or server, so the hint always
+// says how to drop a host key that ssh remembers for the address.
 func loginResult(installation *fleetv1.Installation) string {
 	if login := installation.Status.Login; login != nil && login.Address != "" {
-		return "Log in with: ssh " + login.User + "@" + login.Address
+		return "Log in with: ssh " + login.User + "@" + login.Address + "\n" +
+			"The install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R " + login.Address
 	}
 	if len(installation.Spec.SSHAuthorizedKeys) == 0 {
 		return "No login: this Installation set no SSH keys."

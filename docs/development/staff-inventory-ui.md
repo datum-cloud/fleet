@@ -1402,6 +1402,14 @@ that succeeds makes the server available again.
   is recorded, custody cannot be read or does not exist, a customer holds it,
   it is retired, an operation runs on it, staff hold it, or an earlier wipe
   request is still in progress.
+- **From the Servers list.** Each row's ⋯ menu offers **Wipe…** to the same
+  staff and opens the same dialog. The entry is disabled, with the reason,
+  from what the row already shows: a customer holds the server or a Machine is
+  bound to it, it is retired, an operation runs on it, or staff hold it. The
+  dialog then runs every check above before it can send, so a reason the row
+  cannot see, such as a wipe request still in progress, keeps it from sending.
+  A request whose answer was lost keeps Wipe off on both pages until the page
+  is loaded again.
 - **Left to Fleet.** Whether an allocation names the server, whether it is
   adopted, whether a current wipe already proves it clean, and whether the
   drives can be wiped. A request Fleet refuses ends Refused with Fleet's
@@ -1410,7 +1418,7 @@ that succeeds makes the server available again.
   every drive, so the dialog asks again, naming the server. The request names
   the caller as its creator, the server by name and by its Device UID label,
   and the system UUID on record. Its name is generated, so the page sends it
-  once; when the answer is lost it stays off until the page is opened again.
+  once; when the answer is lost it stays off until the page is loaded again.
 - **The outcome.** The latest request shows beside the button while it runs
   and for an hour after: Pending, Wiping, Wiped, Refused, Failed or Expired,
   with Fleet's reason and each wipe's result as the tooltip. Wipe requests and

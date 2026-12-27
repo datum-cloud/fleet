@@ -108,6 +108,10 @@ type Kind struct {
 	// success it cannot prove never counts as one. It needs
 	// EvidenceRequired.
 	ProvesSuccess func(ops.Operation, []byte) error
+	// Steps are the progress steps a site may report for a running
+	// operation of this kind. A kind with none takes no progress reports,
+	// and records no Events.
+	Steps []string
 }
 
 // ReasonSource is where a refusal reason is raised.

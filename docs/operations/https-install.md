@@ -553,8 +553,9 @@ answers as `AMI MegaRAC Redfish Service`:
   own `Oem.Ami.OwnerGuid`. The collection has `Members` and
   `Members@odata.count`, and no `Actions`.
 
-Nothing else here has been observed on real hardware: not the power off, the
-arm, the boot, the delayed listing the read back allows for, or an install.
+Apart from the override write-back below, nothing else here has been observed
+on real hardware: not the power off, the arm, the delayed listing the read back
+allows for, or an install.
 
 Before the arm and before each power on, the worker reads the window again.
 It sends nothing if the window is gone, closed, another window than the one
@@ -562,6 +563,24 @@ the arm journaled, or already holds a first-boot report. A window is told
 apart by the digest of its boot secret, which is new for every open. When
 the endpoint answers 503 or cannot be reached, the worker asks again for up
 to 45 seconds; it never takes that for a missing window.
+
+### Override write-back on AMI MegaRAC
+
+On the MSI CX171-S4056, whose BMC answers as `AMI MegaRAC Redfish Service`,
+the BIOS writes a taken one-time override back from `Once` to `Disabled` only
+sometimes. A network boot that fetched the loader can still read `Once`. So on
+this board, `Once` after the fetch window is inconclusive: it does not tell
+firmware that skipped the override from firmware that tried a network boot and
+never reached the endpoint.
+
+The firmware's DHCP vendor class tells them apart by hand. When firmware
+takes the override, it sends one DHCPDISCOVER from the boot NIC with vendor
+class `HTTPClient:Arch:00016` and takes the first offer. When it falls back to
+its boot order, its PXE client sends DHCPDISCOVERs with `PXEClient:Arch:00007`,
+ignores offers that name no PXE boot file, and moves on to the next NIC. An
+`HTTPClient` DISCOVER that got an offer means firmware took the override and
+something after DHCP failed. The DHCP server must log the vendor class for
+this; Kea does not by default. The worker does not read it.
 
 ### Refused before anything is sent
 
@@ -793,11 +812,20 @@ The worker fails when:
 - the fetch window, 20 minutes, ends before an installer reported. The message
   says whether the config was consumed or handed out, and
   otherwise how far the boot got: firmware fetched the loader and the endpoint
-  had recorded no fetch of the config; the BMC still holds the one-time override, so firmware
-  never took it, as when HTTP boot is off in its BIOS settings; or firmware
-  took the override and no request for the loader reached the endpoint, as
-  when it refuses the endpoint's certificate or cannot reach it. The endpoint
+  had recorded no fetch of the config; no request for the loader reached the
+  endpoint and the BMC still shows the one-time override; or firmware took
+  the override and no request for the loader reached the endpoint, as when
+  it refuses the endpoint's certificate or cannot reach it. The endpoint
   records requests, not TLS handshakes, so it cannot tell those two apart.
+  An override that still reads `Once` does not show that firmware skipped it,
+  because some BMCs keep showing it after firmware takes it (see
+  [the AMI MegaRAC notes](#override-write-back-on-ami-megarac)). Firmware
+  either skipped the override and booted from its boot order, as when HTTP
+  boot is off in its BIOS settings, or tried a network boot that never
+  reached the endpoint: no DHCP address on the boot NIC, no route, or a
+  refused TLS handshake. The message asks for all three to be checked.
+  When the BMC cannot show its boot settings, the message says whether
+  firmware took the override is unknown.
   When no loader was requested and the firmware's HTTP boot option for the
   arm is bound to another NIC than the boot interface, the message names
   both MACs. Some BMCs, such as the Supermicro AS-1126HS-TN's, bind an
@@ -1316,6 +1344,26 @@ personal accounts, one per person, and grant impersonation only to those who
 may order wipes. The audit log keeps the real caller beside an impersonated
 one; see the wipe's
 [identity limits](../development/device-custody.md#identity-limits).
+
+### The boot entry the installer writes
+
+The installer creates one UEFI boot entry, labelled `Fleet Debian 12` or
+`Fleet Talos`, puts it first in `BootOrder` and sets `BootNext` to it. Before
+it creates the entry it deletes every entry whose label starts with either
+label, so a server keeps at most one Fleet entry however often it is
+installed. It also clears a `BootNext` that names a deleted entry. It reads
+the entries back and fails with `boot-entry-failed` if one is still there.
+Entries with any other label, such as one the server's earlier OS created,
+are left alone. A Fleet entry that starts an earlier install on another
+disk is deleted too. The console log names each entry it deleted.
+
+When the install then fails, the disarm deletes only the entry this install
+created, even when that entry took the number of a deleted one. It does not
+restore the deleted entries.
+
+**Known limit.** A release wipe does not remove the Fleet entry, so after
+one the entry stays first in `BootOrder` and points at an erased disk. The
+next install deletes it.
 
 ### Which boot entry a disk wipe records
 

@@ -705,8 +705,21 @@ func TestWaitExitCodes(t *testing.T) {
 			}
 		}
 		code, stdout, stderr := execute("installations", "wait", "i")
-		if code != 0 || !strings.Contains(stderr, "Pending: The installation is waiting for the server.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") {
+		if code != 0 || !strings.Contains(stderr, "Pending: The installation is waiting for the server.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") || strings.Contains(stdout, "ssh-keygen") {
 			t.Fatalf("wait = %d %q %q", code, stdout, stderr)
+		}
+	})
+	t.Run("ready with login", func(t *testing.T) {
+		done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+		done.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}
+		newAPIWorld(t, machine("worker-01", "i"), done)
+		code, stdout, stderr := execute("installations", "wait", "i")
+		want := "Log in with: ssh debian@192.0.2.10\nThe install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R 192.0.2.10\n"
+		if code != 0 || !strings.HasSuffix(stdout, want) {
+			t.Fatalf("wait = %d %q %q", code, stdout, stderr)
+		}
+		if strings.Contains(stdout, "StrictHostKeyChecking") || strings.Contains(stdout, "UserKnownHostsFile") {
+			t.Fatalf("wait suggests turning off host key checks: %q", stdout)
 		}
 	})
 	t.Run("failed", func(t *testing.T) {
@@ -1069,6 +1082,57 @@ func TestInstallRerunBeforeChecks(t *testing.T) {
 	}
 }
 
+// A rerun of a request that is ready and current repeats its login hint.
+func TestInstallRerunReadyShowsLogin(t *testing.T) {
+	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	key := keyFile(t)
+	install := []string{"install", "worker-01", "--image", "debian-12", "--ssh-key", key, "--yes"}
+	for _, current := range []string{name, ""} {
+		w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true))
+		w.keysAccepted = true
+		if code, _, stderr := execute(install...); code != 0 || w.creates != 1 {
+			t.Fatalf("install = %d %q", code, stderr)
+		}
+		if current != "" {
+			m := &fleetv1.Machine{}
+			if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "worker-01"}, m); err != nil {
+				t.Fatal(err)
+			}
+			m.Status.CurrentInstallationRef = &fleetv1.LocalReference{Name: current}
+			if err := w.client.Update(context.Background(), m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		created := &fleetv1.Installation{}
+		if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: name}, created); err != nil {
+			t.Fatal(err)
+		}
+		created.Status = installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+		created.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.11"}
+		if err := w.client.Update(context.Background(), created); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := execute(install...)
+		if code != 0 || !strings.Contains(stdout, "already exists and is ready") || w.creates != 1 {
+			t.Fatalf("rerun = %d %q %q", code, stdout, stderr)
+		}
+		if current == "" {
+			// A Machine that names no current installation gets no login.
+			if strings.Contains(stdout, "Log in") || strings.Contains(stdout, "ssh-keygen") {
+				t.Fatalf("rerun, no current installation, shows a login: %q", stdout)
+			}
+			continue
+		}
+		if !strings.HasSuffix(stdout, "Log in with: ssh debian@192.0.2.11\nThe install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R 192.0.2.11\n") {
+			t.Fatalf("rerun = %q", stdout)
+		}
+		code, stdout, stderr = execute(append(install, "-o", "json")...)
+		if code != 0 || strings.Contains(stdout, "ssh-keygen") || strings.Contains(stdout, "Log in") {
+			t.Fatalf("rerun -o json = %d %q %q", code, stdout, stderr)
+		}
+	}
+}
+
 func TestInstallWaitFindsTheRequest(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), installation(name, "worker-01", noPredecessor, "debian-12", "Installing", "", t0))
@@ -1181,7 +1245,7 @@ func TestInstallRerunAfterAReinstall(t *testing.T) {
 		installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
 		installation("worker-01-b", "worker-01", first, "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
-	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || !strings.Contains(stderr, "Machine worker-01 now runs worker-01-b, not "+first) {
+	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || !strings.Contains(stderr, "Machine worker-01 now runs worker-01-b, not "+first) || strings.Contains(stdout, "Log in") || strings.Contains(stdout, "ssh-keygen") || strings.Contains(stdout, "No login") {
 		t.Fatalf("install = %d %q %q", code, stdout, stderr)
 	}
 }

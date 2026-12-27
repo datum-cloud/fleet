@@ -123,6 +123,25 @@ The CLI handles logging in as follows:
   image that takes no keys it is accepted and changes nothing, so one script
   works for every image.
 
+Every install, the first one and each reinstall, boots an OS that makes a new
+SSH host key. When the result has a login address, the CLI prints the login
+command and one more line after it:
+
+```text
+Log in with: ssh debian@192.0.2.10
+The install made a new SSH host key. If ssh says it changed, run: ssh-keygen -R 192.0.2.10
+```
+
+Whoever logged in to an earlier OS on the Machine, or to another server that
+had the address before, still has the old key in `~/.ssh/known_hosts`. OpenSSH
+then reports that the remote host identification has changed and refuses the
+login. That is expected after an install. `ssh-keygen -R` drops the old key,
+and the next login asks to accept the new one. The CLI prints the line after a
+first install too, because a reused address makes the same warning likely and
+the CLI cannot see what the user's `known_hosts` holds. The service does not
+report the new key's fingerprint yet, so the CLI cannot print it for checking.
+Turning off host key checking is never the fix.
+
 Why this choice: sending keys unchecked risks the very failure the marker
 protects against. The dry run asks the API itself, right before the write, so
 the answer cannot go stale, and an older API is caught before the prompt. If
@@ -271,9 +290,11 @@ one:
 | One with a different request | Refuses with exit 1. Nothing is changed. |
 
 So a script that lost the answer to `install` and reruns it after the install
-succeeded gets exit 0 and the Installation, not a refusal. When the Machine
-has since been reinstalled, the CLI adds that the Machine now runs another
-installation.
+succeeded gets exit 0 and the Installation, not a refusal. While the Machine
+names that Installation as its current one, the CLI repeats its login lines.
+When the Machine has since been reinstalled, the CLI adds that the Machine now
+runs another installation instead. When it names another installation or none,
+the CLI shows no login.
 
 `reinstall` without `--replaces` derives its name from the Machine's current
 installation at the moment it runs. A rerun after the first reinstall finished
@@ -401,6 +422,9 @@ ready, 1 when it failed or does not exist, 3 when the time runs out or the
 Installation is deleted while waiting, and 130 when interrupted. Deleting an
 Installation does not stop its install, so its outcome is then unknown.
 Neither a timeout nor Ctrl-C stops the install, and the message says so.
+With a login address, the login line is followed by the
+[host key line](#logging-in). `installations describe` shows the login
+command only.
 `install --wait` and `reinstall --wait` behave the same once the request is
 created.
 

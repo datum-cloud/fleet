@@ -1808,6 +1808,11 @@ export const PLAN_WORDS = {
  * free server. Reasons are tooltips; the dialog names the server and asks for a reason.
  */
 export const WIPE_WORDS = {
+  action: 'Wipe',
+  /** The Servers row menu's entry. */
+  menu: 'Wipe…',
+  /** The row's Device was read again as another incarnation. */
+  changed: 'Server changed · refresh the list',
   title: (server: string) => `Wipe · ${server}`,
   reason: 'Reason',
   confirm: (server: string) => `Erase every drive of ${server}?`,
@@ -1828,14 +1833,16 @@ export const WIPE_WORDS = {
     checkingCustody: 'Checking custody…',
     noCustody: 'No custody record',
     allocated: 'Allocated to a customer',
+    releasing: 'Releasing',
     retired: 'Retired',
-    running: (kind: string, name: string) => `${kind} ${name} is running`,
+    /** The operation as "Kind name". */
+    running: (operation: string) => `${operation} is running`,
     held: 'Held for a staff operation',
     requested: (name: string) => `Wipe ${name} is in progress`,
     caller: 'Your username could not be read',
     requestsUnreadable: 'Wipe requests unreadable',
     checkingRequests: 'Checking wipe requests…',
-    uncertain: 'Outcome unknown · check Operations, then reopen this server',
+    uncertain: 'Outcome unknown · check Operations, then reload the page',
   },
   outcome: {
     denied: 'Wipe access is no longer valid. Nothing was created.',
@@ -1893,7 +1900,27 @@ export const OPERATIONS_WORDS = {
     /** A diagnostic tests network boot only: Fleet records it as Failed even when the boot was delivered, as it never qualifies a server. */
     diagnostic: { delivered: 'Boot delivered', notDelivered: 'Boot not delivered' },
   },
+  /** A running wipe's step, as the site reports it, in place of its phase. */
+  steps: {
+    Resuming: 'Resuming',
+    BMCErasing: 'BMC erasing',
+    PoweringOff: 'Powering off',
+    ArmingBoot: 'Arming boot',
+    PoweringOn: 'Powering on',
+    AwaitingInstaller: 'Awaiting installer',
+    InstallerRunning: 'Installer running',
+    Erasing: 'Erasing',
+    Verifying: 'Verifying',
+    CheckingEvidence: 'Checking evidence',
+    Undoing: 'Undoing',
+  } as Record<string, string>,
+  /** Since the server's last report: "report 2 min ago". */
+  reported: (age: string) => `report ${age} ago`,
+  /** The step line's tooltip. */
+  stepHint: (since: string, due?: string, last?: string) => [`Step since ${since}`, due && `due ${due}`, last ? `last report ${last}` : 'no report yet'].filter(Boolean).join(' · '),
   timing: {
+    stalled: (age: string) => `No report for ${age}`,
+    stalledHint: 'The installer posts at least every 5 minutes while it runs. Check the server\'s console and the site.',
     slow: 'Taking longer than expected',
     slowHint: (expected: string) => `Past its expected ${expected}.`,
     overdue: 'Needs action',

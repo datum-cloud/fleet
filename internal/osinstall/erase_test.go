@@ -498,11 +498,17 @@ func TestEraseRunsEveryDiskAtOnce(t *testing.T) {
 // stops and the refusal is the failed disk's.
 func TestTheFirstFailedDiskStopsTheOthers(t *testing.T) {
 	l := newEraseLab(t)
-	failed := make(chan struct{})
+	began, failed := make(chan struct{}), make(chan struct{})
 	l.second.writeErr = io.ErrShortWrite
-	l.second.onWrite = func(int64) { close(failed) }
+	l.second.onWrite = func(int64) {
+		// Fail only once the first disk's erase has begun, so the failure
+		// stops a running erase rather than one that has not started.
+		<-began
+		close(failed)
+	}
 	l.first.onWrite = func(offset int64) {
 		if offset == 0 {
+			close(began)
 			<-failed
 			// The failure reaches the other erases through the
 			// context; give it time to.

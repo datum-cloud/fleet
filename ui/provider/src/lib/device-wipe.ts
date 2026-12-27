@@ -17,6 +17,7 @@ import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import type { InventoryOperation } from './inventory-operation';
 import { useInventoryRead } from './inventory-read';
+import type { ServerStateView } from './server-status';
 
 const fixtures = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 export const WIPE_REQUESTS = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicewiperequests`;
@@ -47,13 +48,38 @@ export function wipeBlock(device: Device, { custody, custodyError, requests = []
   if (custody === undefined) return W.blocked.checkingCustody;
   if (custody === null) return W.blocked.noCustody;
   const { holder, activeOperation } = custody.spec;
-  if (holder.type === 'Allocation' || holder.type === 'Release') return W.blocked.allocated;
-  if (holder.type === 'Retired') return W.blocked.retired;
-  if (activeOperation) return W.blocked.running(activeOperation.kind, activeOperation.name);
-  if (holder.type !== 'None') return W.blocked.held;
+  const held = holderBlock(holder.type === 'Release' ? 'releasing' : holder.type === 'Allocation' ? 'allocated' : holder.type === 'Retired' ? 'retired' : holder.type === 'None' ? 'free' : 'held', activeOperation && `${activeOperation.kind} ${activeOperation.name}`);
+  if (held) return held;
   const pending = requests.find(wipeRunning);
   if (pending) return W.blocked.requested(pending.metadata.name);
   return undefined;
+}
+
+type Holder = 'free' | 'allocated' | 'releasing' | 'retired' | 'held';
+
+/** Who holds the server and what runs on it, as both the Server page (custody) and the Servers row (its summary) know it. */
+function holderBlock(holder: Holder, operation?: string): string | undefined {
+  if (holder === 'releasing') return W.blocked.releasing;
+  if (holder === 'allocated') return W.blocked.allocated;
+  if (holder === 'retired') return W.blocked.retired;
+  if (operation) return W.blocked.running(operation);
+  if (holder === 'held') return W.blocked.held;
+  return undefined;
+}
+
+/**
+ * Why a Servers row's Wipe is disabled, from what the row already read: the
+ * server's summary and whether a Machine is bound. The dialog then checks
+ * the Device, custody and wipe requests as the Server page does
+ * (wipeBlock), so a reason the row cannot see still blocks the send.
+ */
+export function wipeRowBlock(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation'>, { machine }: { machine?: boolean } = {}): string | undefined {
+  const { heldBy, operation } = state;
+  const holder: Holder = heldBy === 'Release' || state.stage === 'Releasing' ? 'releasing'
+    : heldBy === 'Customer' || state.stage === 'InUse' || machine ? 'allocated'
+    : heldBy === 'Retired' || state.stage === 'Retired' ? 'retired'
+    : heldBy === 'Service' ? 'held' : 'free';
+  return holderBlock(holder, operation);
 }
 
 /**

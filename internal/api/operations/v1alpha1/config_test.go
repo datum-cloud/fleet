@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"os"
@@ -193,10 +194,28 @@ func TestCRDContract(t *testing.T) {
 		}
 		for field, want := range reference.Properties["status"].Properties {
 			got, ok := schema.Properties["status"].Properties[field]
-			if field != "evidence" && (!ok || !reflect.DeepEqual(got, want)) {
+			// Evidence is typed per kind, and only a kind that reports steps
+			// carries progress, with its own steps.
+			if field != "evidence" && field != "progress" && (!ok || !reflect.DeepEqual(got, want)) {
 				t.Fatalf("%s status.%s differs from the shared status", kind, field)
 			}
 		}
+		if _, progress := schema.Properties["status"].Properties["progress"]; progress != (kind == "DeviceWipe") {
+			t.Fatalf("%s status.progress present = %t; only DeviceWipe reports steps", kind, progress)
+		}
+	}
+	// The wipe's progress steps are the ones the site and coordinator use.
+	steps := reference.Properties["status"].Properties["progress"].Properties["step"]
+	var enum []string
+	for _, value := range steps.Enum {
+		var step string
+		if err := json.Unmarshal(value.Raw, &step); err != nil {
+			t.Fatal(err)
+		}
+		enum = append(enum, step)
+	}
+	if !slices.Equal(enum, WipeSteps) {
+		t.Fatalf("progress steps = %v, want %v", enum, WipeSteps)
 	}
 	// Power evidence is typed, so the API server prunes anything else.
 	power := crds["DevicePowerOperation"].Spec.Versions[0].Schema.OpenAPIV3Schema
@@ -274,6 +293,9 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	// the contents of a namespace that is being deleted go.
 	const namespaceRead = "core.miloapis.com/namespaces.get"
 	permissions[namespaceRead] = true
+	// Milo declares Events. The coordinator records one at each step of a
+	// wipe and when it ends.
+	permissions["core.miloapis.com/events.create"] = true
 	roles := map[string]role{}
 	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
 		roles[r.Metadata.Name] = r
@@ -326,7 +348,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-discovery-refresh-reader":         p(group+"deviceinstallations", read...),
 		"fleet.datumapis.com-discovery-power-refresh-reader":   p(group+"devicecustodies", read...),
 	}
-	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
+	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead, "core.miloapis.com/events.create"}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}

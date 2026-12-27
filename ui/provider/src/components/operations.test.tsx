@@ -85,12 +85,15 @@ describe('what runs on each Device, from custody', () => {
   const custody = (name: string, uid: string) => ({ metadata: { name, labels: { 'fleet.datumapis.com/device-uid': uid } }, spec: { deviceRef: { name }, holder: { type: 'Service' }, fence: 1, activeOperation: { kind: 'DeviceWipe', name: `${name}-wipe`, fence: 1, phase: 'Dispatched', admittedAt: '2026-12-10T11:00:00Z', deadline: '2026-12-10T11:40:00Z', creator: { username: 'x' } } } });
 
   it('reads one custody list, keeps the running operation of each listed Device incarnation, and drops one for another incarnation', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { items: [custody('srv-a', 'uid-a'), custody('srv-b', 'uid-old')] } }) })));
+    const wipe = { metadata: { name: 'srv-a-wipe' }, spec: { deviceRef: { name: 'srv-a' } }, status: { phase: 'Dispatched', progress: { step: 'Erasing', stepStartedAt: '2026-12-10T11:10:00Z', lastReportAt: '2026-12-10T11:20:00Z', reportedAt: '2026-12-10T11:20:00Z' } } };
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => ({ ok: true, status: 200, json: async () => ({ data: String(url).includes('/devicewipes/') ? wipe : { items: [custody('srv-a', 'uid-a'), custody('srv-b', 'uid-old')] } }) })));
     const uids: Record<string, string> = { 'srv-a': 'uid-a', 'srv-b': 'uid-b' };
     const { result } = renderHook(() => useRunningOperations(true, (name) => uids[name]), { wrapper: ({ children }) => wrap(children) });
-    await waitFor(() => expect(result.current.byDevice.size).toBe(1));
-    expect(result.current.byDevice.get('srv-a')).toMatchObject({ kind: 'DeviceWipe', phase: 'Dispatched', deadline: '2026-12-10T11:40:00Z' });
-    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringMatching(/\/devicecustodies\?limit=500$/)]);
+    await waitFor(() => expect(result.current.byDevice.get('srv-a')?.progress).toBeDefined());
+    expect(result.current.byDevice.size).toBe(1);
+    expect(result.current.byDevice.get('srv-a')).toMatchObject({ kind: 'DeviceWipe', phase: 'Dispatched', deadline: '2026-12-10T11:40:00Z', progress: { step: 'Erasing', lastReportAt: '2026-12-10T11:20:00Z' } });
+    // One custody list, then each running wipe by name: never the whole wipe collection.
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringMatching(/\/devicecustodies\?limit=500$/), expect.stringMatching(/\/devicewipes\/srv-a-wipe$/)]);
   });
 
   it('says what runs is not known when custody cannot be read, never that nothing runs', async () => {

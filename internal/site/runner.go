@@ -125,6 +125,11 @@ type Work struct {
 	// progress stores a progress result for the assignment. Only a run of
 	// an assignment has one, never a stop.
 	progress func(phase ops.Phase, evidence any) error
+	// activity is the run's step report, and reporter the kind that names
+	// the step each journaled step begins. A stop has neither.
+	activity *activity
+	reporter StepReporter
+	clock    func() time.Time
 }
 
 // Leaving is closed once the site process is asked to stop. A Resumer whose
@@ -428,6 +433,7 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 		return errSuperseded
 	case errors.Is(err, ErrStepReplayed) && step.Idempotent:
 		w.sent = true
+		w.stepped(name)
 		if err := step.Send(ctx); err != nil {
 			return err
 		}
@@ -449,6 +455,7 @@ func (w *Work) Step(ctx context.Context, step Step) error {
 		return nil
 	default:
 		w.sent = true
+		w.stepped(name)
 		// The fence is checked again just before the send, so a newer
 		// admission stored after the step was journaled stops it.
 		if beforeSend != nil {
@@ -731,7 +738,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if assignment.Stop != nil {
 		return r.settle(ctx, assignment, finish, failWith)
 	}
-	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving()}
+	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving(), clock: r.Now}
+	work.activity = &activity{report: func(report Activity) { r.reportActivity(ctx, assignment, report) }}
+	work.reporter, _ = r.Kinds[assignment.Operation.Kind].(StepReporter)
 	work.progress = func(phase ops.Phase, evidence any) error {
 		if fence, err := r.Store.Current(assignment.Device); err != nil {
 			return err

@@ -358,6 +358,7 @@ func DeviceWipeKind() Kind {
 			return SpecDigest(operation.(*ops.DeviceWipe).Spec)
 		},
 		Naming: DeterministicName,
+		Steps:  ops.WipeSteps,
 		Name: func(operation ops.Operation) string {
 			wipe := operation.(*ops.DeviceWipe)
 			if recovery := wipe.Spec.Recovery; recovery != nil {

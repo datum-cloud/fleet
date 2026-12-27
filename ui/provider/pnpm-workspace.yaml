@@ -31,3 +31,4 @@ overrides:
   # earlier semver releases had it, so trustPolicy rejects it. 6.3.2 has it.
   semver@6: ^6.3.2
   dompurify: '>=3.5.0'
+  'jsdom@25>parse5': ^8.1.1
