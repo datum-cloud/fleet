@@ -751,6 +751,15 @@ refused, and the refusal names the three settings to clear by hand. When the
 BMC refuses the clear, the run fails with nothing else sent: no window, no
 enrollment and no power action.
 
+**A one-time boot you set by hand on a Fleet loader URL is cleared too.** Fleet
+cannot tell a deliberate `Once` with the target `UefiHttp` on a loader URL of
+this site's boot endpoint from one an earlier run left. The next install, wipe
+or burn-in on that server clears it before it boots. To boot from such an
+override, use it before you start one of those. If the server is off and its
+BMC hides `HttpBootUri` while off, Fleet cannot see the URL: the run refuses
+the pending override and leaves it in place. An override you set on any other
+URL is never cleared either: the run refuses it and leaves it in place.
+
 On any failure after the window opens, the site closes the window. If it
 armed the override and the restore is not done, it sends the restore again,
 which clears the override only if the settings are still the ones it set. A URI the BMC stored with a different
