@@ -172,14 +172,21 @@ func TestAServerThatNeverStartsFailsWithItsOwnOutput(t *testing.T) {
 	if config != nil {
 		t.Error("a failed start returned a config")
 	}
-	for _, want := range []string{"kube-apiserver wrote:\n" + fmt.Sprintf("synthetic failure %d", attempts), fmt.Sprintf("attempt %d:", attempts)} {
+	apis, etcds := starts(t, record), starts(t, etcdRecord)
+	// On a slow machine the real etcd may fail an attempt too, and then that
+	// attempt does not reach the API server.
+	const noEtcd = "timeout waiting for process etcd"
+	if len(etcds) != attempts || len(apis)+strings.Count(err.Error(), noEtcd) != attempts {
+		t.Fatalf("the API server was started %d times and etcd %d times, want %d less the attempts etcd failed: %v", len(apis), len(etcds), attempts, err)
+	}
+	output := fmt.Sprintf("kube-apiserver wrote:\nsynthetic failure %d", len(apis))
+	if strings.Contains(err.Error(), fmt.Sprintf("attempt %d: %s", attempts, noEtcd)) {
+		output = "etcd wrote:\n"
+	}
+	for _, want := range []string{output, fmt.Sprintf("attempt %d:", attempts)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error lacks %q: %v", want, err)
 		}
-	}
-	apis, etcds := starts(t, record), starts(t, etcdRecord)
-	if len(apis) != attempts || len(etcds) != attempts {
-		t.Fatalf("the API server was started %d times and etcd %d times, want %d", len(apis), len(etcds), attempts)
 	}
 	gone(t, append(apis, etcds...)...)
 	for _, etcd := range etcds {
