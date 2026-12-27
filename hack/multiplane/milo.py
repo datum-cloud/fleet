@@ -200,6 +200,8 @@ for role in roles:
   # The coordinator rules mirror config/components/device-operations/roles/
   # coordinator.yaml: it lists and ends every registered operation kind.
   components={
+   # The coordinator carries no bootstrap payloads here, so it has no grant on
+   # Secrets.
    'coordinator':[{'apiGroups':['fleet.datumapis.com'],'resources':['sealedpayloads'],'verbs':['get','list','watch','delete']},{'apiGroups':['fleet.datumapis.com'],'resources':['devices'],'verbs':['get','list','watch']},{'apiGroups':['fleet.datumapis.com'],'resources':['devicecustodies'],'verbs':['get','list','watch','create','update','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations','devicewipes','devicepoweroperations','devicecommissionings','devicediskwipes','devicebmcresets','devicemanagementsessions'],'verbs':['get','list','watch','delete']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicecommissionings/status','devicediskwipes/status','devicebmcresets/status','devicemanagementsessions/status'],'verbs':['get','update']},

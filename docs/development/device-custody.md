@@ -1393,12 +1393,16 @@ enhancement](../enhancements/install-cloud-init/README.md#implementation-plan).
 At admission of a staff installation that names a Secret, after the staff
 shape checks and before the delivery and network checks, the coordinator:
 
-1. Refuses `BootstrapUnsupported` if it holds no digest key, without reading
-   the Secret.
+1. Refuses `BootstrapUnsupported` if its `AdmitBootstrapSecrets` setting is
+   off or it holds no digest key, without reading the Secret.
+   `fleet-manager --bootstrap-payloads` turns on both the setting and the hub's
+   payload carriage; it is off by default.
 2. Reads the Secret once, by name, through to the API server, with its own
-   identity. Not found is `BootstrapNotFound`. Forbidden is
-   `BootstrapUnavailable`. Any other error leaves the installation `Pending`
-   with `BootstrapUnavailable` and a `waiting:` message until the staff expiry.
+   identity. Not found is `BootstrapNotFound`. Any other error leaves the
+   installation `Pending` with `BootstrapUnavailable` and a `waiting:` message
+   until the staff expiry. Forbidden waits too, because the role can be bound
+   after the installation is created, and its message names the role that is
+   missing. The expiry's message repeats what the installation waited for.
 3. Checks the type `fleet.datumapis.com/cloud-init`, the one key `user-data`,
    that it is not empty, UTF-8, at most 64 KiB, and at most 96 KiB encoded.
    Each failure is `BootstrapInvalid`, with the design's message.
@@ -1406,10 +1410,8 @@ shape checks and before the delivery and network checks, the coordinator:
    key, and the digest is `sha256(salt || {"userData": ...})`, the sealed
    store's encoding. A pinned `digest` that differs is
    `BootstrapDigestMismatch`, and the message names the current digest.
-5. Refuses `BootstrapUnsupported` unless the coordinator's
-   `AdmitBootstrapSecrets` setting is on and every site serving the Device
-   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
-   setting and the hub's payload carriage; it is off by default.
+5. Refuses `BootstrapUnsupported` unless every site serving the Device
+   carries payloads.
 6. On admission, deletes any other copy for the operation, writes the
    `SealedPayload` named `sealed.Name(operation, digest)` with no
    `allocationName`, then writes the operation's admission record and custody.
@@ -1437,7 +1439,10 @@ unless it sets [public user-data](#public-user-data).
   is no key: the manager starts, logs the file and, for a usable key, its ID,
   and never the key. Replacing the key takes a restart.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
-  and `sealedpayloads.create`, and no other verb on Secrets. Milo cannot limit
+  and `sealedpayloads.create`, and no other verb on Secrets.
+  `fleet.datumapis.com-device-bootstrap-reader` holds `secrets.get` alone, for
+  deployments that run with `--bootstrap-payloads`. A later release leaves it
+  as the only role with that permission. Milo cannot limit
   the grant to the Secrets that installations name, so it reaches [every Secret
   in the provider
   project](../../config/README.md#the-coordinator-can-read-every-secret-in-the-provider-project).
@@ -1680,8 +1685,9 @@ remains.
   installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
-  a staff installation's bootstrap Secret. A test walks every role the
-  repository ships to check this.
+  a staff installation's bootstrap Secret. Only its role and the bootstrap
+  reader role, which is for the same identity, hold that permission. A test
+  walks every role the repository ships to check this.
 
 ### Other decisions
 
@@ -2360,7 +2366,9 @@ These need a decision before the increment that depends on them.
      bound to the `fleet.datumapis.com-device-coordinator`,
      `fleet.datumapis.com-device-wipe-requester` and
      `fleet.datumapis.com-capacity-projector` roles, and issue each a
-     cert-manager client certificate.
+     cert-manager client certificate. Where the manager runs with
+     `--bootstrap-payloads`, also bind the first to
+     `fleet.datumapis.com-device-bootstrap-reader`.
   4. Grant the manager's own identity, the Metal provider, the
      `metal.datumapis.com-controller`,
      `fleet.datumapis.com-device-installation-requester` and

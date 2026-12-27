@@ -1065,6 +1065,8 @@ on, so staff test with an install of their own:
 3. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
    site run with `--bootstrap-payloads`, and the manager has a
    [digest key](../development/device-custody.md#resolving-a-bootstrap-secret).
+   The coordinator's identity must also hold
+   `fleet.datumapis.com-device-bootstrap-reader`.
 4. In the provider project, create a Secret of type
    `fleet.datumapis.com/cloud-init` with the one key `user-data`: a
    `#cloud-config` file whose `ssh_authorized_keys` lists your public key.

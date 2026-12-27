@@ -245,6 +245,8 @@ source, is planned and is needed before customers outside the provider use this.
    bootstrap Secret, so this needs `--bootstrap-payloads` on both the manager and
    the site, and a
    [digest key](device-custody.md#resolving-a-bootstrap-secret) on the manager.
+   Bind `fleet.datumapis.com-device-bootstrap-reader` to the coordinator's
+   identity too.
    Follow [the steps](../operations/site-execution.md#ssh-from-the-internet), then
    set the site to `Tested`. Until then an Installation with keys fails there and
    nothing is installed.
