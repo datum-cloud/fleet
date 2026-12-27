@@ -980,6 +980,7 @@ const maxSteps = 32
 
 // Pass reconciles each Device until it settles, delivers, and collects.
 func (l *Loop) Pass(ctx context.Context) error {
+	ctx = custody.WithEventBudget(ctx)
 	if l.VerifyProvider != nil {
 		if err := l.VerifyProvider(ctx); err != nil {
 			return err
