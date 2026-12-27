@@ -194,7 +194,8 @@ const ChangeReasonAnnotation = "fleet.datumapis.com/change-reason"
 // adoption; adopted capacity follows evaluateAdoption. While the capacity is
 // Enabled, the only change is to Disabled or to its reservation and its
 // release policy, which change who may hold the server and nothing about
-// the server. Enabling
+// the server. A change of the reservation, its release policy or the adoption
+// also needs the reserve permission; see reservationChanged. Enabling
 // requires, at the time of the update, the caller's update permission, the
 // annotated Device incarnation Active, no duplicate identity in the provider
 // scope, a resolving cleaning policy and a pool label.
@@ -208,6 +209,17 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 	}
 	if err := slotNamed(&previous); err != nil {
 		return err
+	}
+	if reservationChanged(previous.Spec, next.Spec) {
+		// Review before any allocation, Device or policy is read, so an
+		// unauthorized caller learns nothing from the rules below.
+		project, err := handler.Resolve(ctx, name)
+		if err != nil || !project.Identity.Valid() || project.Identity.RouteName != name {
+			return errors.New("provider project lifetime is unavailable")
+		}
+		if err := handler.mayReserve(ctx, project, request.UserInfo, next.Name); err != nil {
+			return err
+		}
 	}
 	switch {
 	case !previous.Spec.HasDevice() && next.Spec.HasDevice():
@@ -280,6 +292,27 @@ func (handler *Handler) evaluateUpdate(ctx context.Context, name string, request
 		return errors.New("capacity cannot leave Disabled: the cleaning policy owner is unavailable")
 	}
 	return handler.duplicates(ctx, name, device)
+}
+
+// reservationChanged reports whether a write changes who a server is for: the
+// consumer it is reserved for, whether ending the reservation takes the server
+// back, or the adoption, which hands the server to the reserved project with
+// the workload it runs. An empty release policy means Retain, so the CRD's
+// default is no change from a record without one.
+func reservationChanged(previous, next metal.MachineCapacitySpec) bool {
+	return !reflect.DeepEqual(previous.ReservedFor, next.ReservedFor) ||
+		previous.ReclaimsOnReservationRelease() != next.ReclaimsOnReservationRelease() ||
+		!reflect.DeepEqual(previous.Adoption, next.Adoption)
+}
+
+// mayReserve checks the caller's own reserve permission on the capacity. Name
+// is empty for a create, when there is no capacity to name yet. A review that
+// cannot be made refuses.
+func (handler *Handler) mayReserve(ctx context.Context, project Project, actor authenticationv1.UserInfo, name string) error {
+	if err := handler.Authorize(ctx, project, actor, inventoryAccess("reserve", metal.GroupVersion, "machinecapacities", name)); err != nil {
+		return fmt.Errorf("a change of the reservation, its release policy or the adoption was refused: %w", err)
+	}
+	return nil
 }
 
 // onlyChangeableFields reports whether an update that attaches no Device
@@ -488,6 +521,11 @@ func (handler *Handler) evaluate(ctx context.Context, name string, request admis
 	// learn whether it exists.
 	if err := handler.Authorize(ctx, project, request.UserInfo, inventoryAccess("create", metal.GroupVersion, "machinecapacities", "")); err != nil {
 		return err
+	}
+	if reservationChanged(metal.MachineCapacitySpec{}, capacity.Spec) {
+		if err := handler.mayReserve(ctx, project, request.UserInfo, ""); err != nil {
+			return err
+		}
 	}
 	if !capacity.Spec.HasDevice() {
 		if _, err := handler.claim(ctx, project, request.UserInfo, capacity.Spec.DeviceClaimRef.Name); err != nil {

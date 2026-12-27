@@ -231,6 +231,8 @@ create, then SubjectAccessReviews for `machinecapacities.create`, named
 `deviceclaims.get` and named `machineprofiles.get`, and then that the
 DeviceClaim exists and is not being deleted and the expected MachineProfile
 exists. A read that fails refuses the create.
+A create that reserves the capacity also needs the
+[reserve permission](#reservation-permission).
 
 ### Attaching a Device
 
@@ -268,9 +270,10 @@ conflict, and a retry is refused because the Device is already attached.
 | Operation annotation | never | never | never |
 | `allocationPolicy` | `Disabled` only | unchanged | [stage 2 rules](#enabling-registered-capacity) |
 | `cleaningPolicyRef`, pool label | freely | unchanged | stage 2 rules |
-| `locationRef`, `reservedFor`, `reservationReleasePolicy` | freely | unchanged | freely |
+| `locationRef` | freely | unchanged | freely |
+| `reservedFor`, `reservationReleasePolicy` | with the [reserve permission](#reservation-permission) | unchanged | with the reserve permission |
 | `httpsInstall` | must be unset | unchanged | freely |
-| `adoption` | must be unset | unchanged | [adoption rules](#adoption); never while an allocation holds the capacity |
+| `adoption` | must be unset | unchanged | [adoption rules](#adoption), with the reserve permission; never while an allocation holds the capacity |
 | `expectedMachineProfileRef` | changes to an existing profile; never cleared | unchanged | never |
 | `expectedDelivery` | freely | unchanged | never |
 
@@ -291,7 +294,8 @@ never set at registration or by the attach update. On attached capacity:
 - Setting or changing it, or moving the reservation of capacity that has
   it, needs `reservedFor` to name a Project, declared CPU architecture,
   cores and memory, a cleaning policy that resolves, the caller's update
-  permission on the capacity and read permission on its Device, the
+  and [reserve](#reservation-permission) permissions on the capacity and read
+  permission on its Device, the
   registered Device incarnation `Active` with complete identity, and no
   allocation that ever adopted that Device incarnation.
 - Setting, changing or clearing it is refused while an allocation that is
@@ -306,20 +310,44 @@ which consumer a server is reserved for. The role
 other Metal roles, grants it and nothing else. `metal.datumapis.com-provider`
 does not include it.
 
-**Nothing asks for this permission yet.** Today a caller who may update
-capacity may also change its reservation. A later release makes the
-registration webhook ask for it. Before you install that release, in this
-order:
+The registration webhook asks for it, for the caller and in the capacity's
+project, when a write:
+
+- sets, changes or clears `spec.reservedFor`;
+- changes `spec.reservationReleasePolicy` between `Retain` and `Reclaim`. A
+  missing value means `Retain`, so the default the CRD writes is no change;
+- sets, changes or clears `spec.adoption`. An adoption hands the server, with
+  the workload on it, to the project in `reservedFor`, so it is the same
+  decision.
+
+A create that sets `reservedFor` or `Reclaim` needs it too, beside
+`machinecapacities.create`; it is reviewed without a name. The review comes
+before the webhook reads a Device, a DeviceClaim, a policy or an allocation. A
+review that is denied, fails or cannot be completed refuses the write.
+
+No other write asks for it: enabling, disabling, the pool, the Location, the
+cleaning policy, the install target, attaching a Device to reserved planned
+capacity, or an update that repeats the stored reservation. Capacity that is
+already reserved stays as it is. No Fleet service needs the permission. The
+capacity projector writes only status, and the webhook refuses every other
+capacity write by it or by the manager.
+
+**Before you install a release that enforces this**, in this order:
 
 1. Install a release that ships the permission and the role on the Milo root.
 2. Bind the role to the group of staff who decide reservations, on every
    provider project. They also need `metal.datumapis.com-provider` there,
-   because the role grants no read or write of its own.
+   because the role grants no read or write of its own. Give it as well to any
+   automation of your own that writes reservations.
 3. Confirm that a member holds it, as that member, in the provider project:
 
    ```sh
    kubectl auth can-i reserve machinecapacities.metal.datumapis.com -n default
    ```
+
+Without the binding, every reservation change is refused, and nothing else
+changes: reserved servers stay reserved, and Machines keep running. Bind the
+role to recover; no restart is needed.
 
 ### DeviceClaim deletion
 
