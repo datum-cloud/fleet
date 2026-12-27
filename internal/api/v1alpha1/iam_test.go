@@ -197,6 +197,43 @@ func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
 	}
 }
 
+// TestReservingCapacityIsItsOwnPermission: Milo can answer a review of
+// machinecapacities.reserve only if the ProtectedResource declares it. The
+// capacity reserver role grants it and nothing else, and no other Metal role
+// holds it, the provider role included, so editing capacity does not carry it.
+func TestReservingCapacityIsItsOwnPermission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machinecapacity.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct{ Permissions []string }
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(resource.Spec.Permissions, "reserve") {
+		t.Errorf("the MachineCapacity protected resource does not declare reserve: %v", resource.Spec.Permissions)
+	}
+	const reserver, reserve = "metal.datumapis.com-capacity-reserver", "metal.datumapis.com/machinecapacities.reserve"
+	all := roles(t)
+	if !slices.Equal(all[reserver], []string{reserve}) {
+		t.Errorf("%s holds %v, want only %s", reserver, all[reserver], reserve)
+	}
+	for name, permissions := range all {
+		if name != reserver && slices.Contains(permissions, reserve) {
+			t.Errorf("%s unexpectedly holds %s", name, reserve)
+		}
+	}
+	kustomization, err := os.ReadFile("../../../config/components/iam/roles/kustomization.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kustomization), "- capacity-reserver.yaml\n") {
+		t.Error("the capacity reserver role is not packaged")
+	}
+}
+
 // TestOpeningABMCSessionNeedsMoreThanReadAccess: a viewer sees sessions but
 // cannot open or close one; the session operator, the claimant and the
 // consumer can; no customer role can update a session, which would let it

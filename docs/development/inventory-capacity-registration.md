@@ -298,6 +298,29 @@ never set at registration or by the attach update. On attached capacity:
   not `Released` names the capacity. Clearing or moving the reservation is
   still admitted then: the bound Machine keeps its server.
 
+### Reservation permission
+
+`metal.datumapis.com/machinecapacities.reserve` is the permission to decide
+which consumer a server is reserved for. The role
+`metal.datumapis.com-capacity-reserver`, installed by `config/milo` with the
+other Metal roles, grants it and nothing else. `metal.datumapis.com-provider`
+does not include it.
+
+**Nothing asks for this permission yet.** Today a caller who may update
+capacity may also change its reservation. A later release makes the
+registration webhook ask for it. Before you install that release, in this
+order:
+
+1. Install a release that ships the permission and the role on the Milo root.
+2. Bind the role to the group of staff who decide reservations, on every
+   provider project. They also need `metal.datumapis.com-provider` there,
+   because the role grants no read or write of its own.
+3. Confirm that a member holds it, as that member, in the provider project:
+
+   ```sh
+   kubectl auth can-i reserve machinecapacities.metal.datumapis.com -n default
+   ```
+
 ### DeviceClaim deletion
 
 A second webhook in the same configuration matches every DeviceClaim `DELETE`
