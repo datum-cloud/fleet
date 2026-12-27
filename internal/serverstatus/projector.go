@@ -40,6 +40,7 @@ var strandedStates = map[string]string{
 	custody.ReasonNoDriveToWipe:     "no_drive_to_wipe",
 	custody.ReasonCustodyLost:       "custody_lost",
 	custody.ReasonDeviceRecreated:   "device_recreated",
+	custody.ReasonReleaseUnproven:   "release_unproven",
 	reasonHolderEnded:               "holder_ended",
 	reasonNotACustomer:              "not_a_customer",
 	reasonRecovering:                "recovering",

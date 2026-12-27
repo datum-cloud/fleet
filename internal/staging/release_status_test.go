@@ -74,7 +74,8 @@ func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 	}
 
 	s.until("the release stops", func() bool {
-		return errors.Is(handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)).RetryError, allocation.ErrWipeFailed)
+		out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+		return out.RetryError == nil && out.WakeAfter == releaseRecheck
 	})
 	handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
 	got = s.get(claim)
@@ -186,8 +187,8 @@ func TestADeletedMachineWhoseCustodyWasLostSaysItsReleaseIsBlocked(t *testing.T)
 	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
 		t.Fatal(err)
 	}
-	if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); !errors.Is(out.RetryError, allocation.ErrCustodyLost) {
-		t.Fatalf("release = %v, want %v", out.RetryError, allocation.ErrCustodyLost)
+	if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); out.RetryError != nil || out.WakeAfter != releaseRecheck {
+		t.Fatalf("release = %+v, want a stop that is tried again after %s", out, releaseRecheck)
 	}
 	got := s.get(claim)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, ReasonReleaseBlocked)

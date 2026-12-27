@@ -289,7 +289,7 @@ export const BMC_WAIT_STEP = /^(Wait until .+ has ended|Check that no wipe or er
  * that failed or was deleted. The Go test
  * TestThePortalKnowsEveryStoppedRelease fails when they differ.
  */
-export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'NotACustomer', 'RecoveryFailed']);
+export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'ReleaseUnproven', 'NotACustomer', 'RecoveryFailed']);
 
 /** Whether a current summary says that the release of the server has stopped. */
 export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reasonCode'>): boolean => !!state?.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '');

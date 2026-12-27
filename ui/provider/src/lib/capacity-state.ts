@@ -30,7 +30,8 @@ export type BindingPhase = 'Pending' | 'Active' | 'Releasing';
 /**
  * The allocation's Reclaimed condition, written when its reservation was
  * removed under the Reclaim policy: True while Fleet takes the server back,
- * False with ReleaseUnproven when that release was refused.
+ * False with ReleaseUnproven when that release was refused. The refused
+ * release of a deleted Machine reads the same, from the Cleaning condition.
  */
 export type MachineReclaim = 'releasing' | 'refused';
 

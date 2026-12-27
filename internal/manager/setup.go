@@ -101,7 +101,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			return err
 		}
 	}
-	wakes := &wakes{}
+	machineWakes, installationWakes := &wakes{}, &wakes{}
 	projects.mu.Lock()
 	projects.build = func(binding ProjectBinding, reader client.Reader, verifier ProjectVerifier) (*ProjectRuntime, error) {
 		if reader == nil || verifier == nil || binding.Client == nil {
@@ -125,13 +125,15 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			session = BlockedHandler
 		}
 		installation := NewLifecycleOwner(handlers.Installation, handlers.InstallationProjector)
-		installation.wake = wakes.after
+		installation.wake = installationWakes.after
+		machine := NewLifecycleOwner(handlers.Machine, handlers.MachineProjector)
+		machine.wake = machineWakes.after
 		return &ProjectRuntime{
 			Binding:      binding,
 			Reader:       reader,
 			Verifier:     verifier,
 			Mappers:      Mappers{Reader: reader, Project: binding.Project, ClusterName: binding.ClusterName},
-			Machine:      NewLifecycleOwner(handlers.Machine, handlers.MachineProjector),
+			Machine:      machine,
 			Installation: installation,
 			Session:      NewLifecycleOwner(session, BlockedHandler),
 		}, nil
@@ -146,8 +148,12 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	route := func(object client.Object, kind RouteKind, when predicate.Predicate) mcsource.TypedSource[client.Object, RouteRequest] {
 		return watchProjects(object, routeHandler(projects, kind), when)
 	}
-	if _, err := addController(mgr, "fleet-machine-events", ClusterProjectReconciler{Projects: projects, Owner: machineOwner},
-		watchProjects(&fleetv1.Machine{}, requestFor, PrimaryPredicate())); err != nil {
+	machines, err := addController(mgr, "fleet-machine-events", ClusterProjectReconciler{Projects: projects, Owner: machineOwner},
+		watchProjects(&fleetv1.Machine{}, requestFor, PrimaryPredicate()))
+	if err != nil {
+		return err
+	}
+	if err := machines.Watch(source.TypedFunc[ProjectRequest](machineWakes.start)); err != nil {
 		return err
 	}
 	if _, err := addController(mgr, "fleet-machine-routes", ClusterRouteReconciler{Projects: projects, Owner: machineOwner},
@@ -200,7 +206,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	if err != nil {
 		return err
 	}
-	if err := installations.Watch(source.TypedFunc[ProjectRequest](wakes.start)); err != nil {
+	if err := installations.Watch(source.TypedFunc[ProjectRequest](installationWakes.start)); err != nil {
 		return err
 	}
 	if _, err := addController(mgr, "fleet-session-events", ClusterProjectReconciler{Projects: projects, Owner: sessionOwner},

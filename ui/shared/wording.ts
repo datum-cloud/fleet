@@ -721,6 +721,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   CleaningStopped: 'Release stopped',
   CustodyLost: 'Custody lost',
   DeviceRecreated: 'Device recorded again',
+  ReleaseUnproven: 'Release not confirmed',
   HolderEnded: 'Held for an ended allocation',
   NotACustomer: 'Project is no customer',
   Recovering: 'Being recovered',

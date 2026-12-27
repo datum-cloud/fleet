@@ -30,4 +30,7 @@ const (
 	// ReasonDeviceRecreated: the Device was deleted and recorded again, so it
 	// is not shown to be the server the allocation held.
 	ReasonDeviceRecreated = "DeviceRecreated"
+	// ReasonReleaseUnproven: the release of an allocation-only server was
+	// refused, because an operation may have run on it and no wipe cleans it.
+	ReasonReleaseUnproven = "ReleaseUnproven"
 )

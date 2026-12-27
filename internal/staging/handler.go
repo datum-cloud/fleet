@@ -30,6 +30,7 @@ import (
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/offering"
 	"go.datum.net/fleet/internal/tenancy"
@@ -696,6 +697,14 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 	return manager.Outcome{}
 }
 
+// releaseRecheck is how often a stopped release is tried again without an
+// event. Changes of custody, the allocation, its capacity and the Device wake
+// a Machine's release at once, and a recovery changes custody. This covers what
+// is not watched: which boot methods a site offers, a boot address claim that
+// its owner releases, a DeviceWipe that is deleted, and, for a reclaim, the
+// Device.
+const releaseRecheck = 10 * time.Minute
+
 // errReleasing means the release has not finished; the event is retried.
 var errReleasing = manager.InProgressError{Reason: "synthetic release is in progress"}
 
@@ -717,6 +726,12 @@ func (h Handler) releaseGone(ctx context.Context, request manager.ProjectRequest
 		return manager.Outcome{RetryError: err}
 	}
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
+	if allocation.ReleaseStopped(err) {
+		// The allocation says why. No provider event reaches a Machine that is
+		// gone, except through its allocation and custody, so this keeps the
+		// quiet retry, which waits longer each time.
+		return manager.Outcome{RetryError: manager.InProgressError{Reason: "the release is stopped: " + err.Error()}}
+	}
 	if err != nil {
 		return manager.Outcome{RetryError: err}
 	}
@@ -744,6 +759,10 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		if reportErr := h.reportRelease(ctx, claim, machine, err); reportErr != nil {
 			return manager.Outcome{RetryError: errors.Join(err, reportErr)}
 		}
+	}
+	if allocation.ReleaseStopped(err) {
+		// The allocation says why.
+		return manager.Outcome{WakeAfter: releaseRecheck}
 	}
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -776,9 +795,10 @@ const ReasonReleaseUnproven = "ReleaseUnproven"
 // cause is what the release returned.
 func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine, cause error) error {
 	reason, message := ReasonReleasing, "Fleet is releasing this Machine's server."
+	// The server, its quota and the finalizer stay; the Machine says why.
+	const unproven = "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it."
 	if errors.Is(cause, allocation.ErrEffectsUnproven) {
-		// The server, its quota and the finalizer stay; the Machine says why.
-		reason, message = ReasonReleaseUnproven, "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it."
+		reason, message = ReasonReleaseUnproven, unproven
 	} else {
 		// Read again: the release records on the allocation why it stopped.
 		record, err := h.Allocator.Get(ctx, machine)
@@ -790,7 +810,11 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 			return err
 		}
 		ready := apiMeta.FindStatusCondition(claim.Status.Conditions, "Ready")
+		cleaning := apiMeta.FindStatusCondition(record.Status.Conditions, allocation.ConditionCleaning)
 		switch {
+		case stopped && cleaning != nil && cleaning.Reason == custody.ReasonReleaseUnproven:
+			// Another error does not show that the refusal is resolved.
+			reason, message = ReasonReleaseUnproven, unproven
 		case stopped:
 			reason, message = ReasonReleaseBlocked, "The release of this Machine's server is blocked. Contact the provider."
 		case cause != nil && ready != nil && ready.Reason == ReasonReleaseUnproven:
