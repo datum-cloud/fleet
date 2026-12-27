@@ -1313,16 +1313,16 @@ installer:
 The installer waits at most 30 minutes for its authorization, so steps 3 and 4
 must end within 25 minutes of its ready report, for all hidden drives together.
 The site sends no erase after that and stops following one that still runs, and
-the wipe fails. The cleaning policy's `timePerTiB` does not extend this time. A
-site process that takes over while the installer erases has 25 minutes of its
-own.
+the wipe fails. The cleaning policy's `timePerTiB` does not extend this time.
+Once the installer is authorized, the site sends no BMC erase, because the
+installer powers the server off when its own drives are erased.
 
 Before the first erase, the site runs the checks in steps 1 and 2 below on
 every hidden drive it has yet to erase, so on a wipe's first run a drive
 refused there leaves every drive untouched. Just before each drive's own erase
 it checks that drive again. It also checks that the server is on, that the
 BMC's `LastResetTime`, where it reports one, has not changed, and that the
-installer still waits or erases in the open window. It checks the
+installer still waits in the open window and is not authorized. It checks the
 hold again after the last erase. A later check, the erase request or its task
 can still fail after earlier drives were erased, and the result then names
 those drives.
@@ -1367,7 +1367,8 @@ task for a drive listed with that drive's planned serial number and size.
 
 A wipe that fails while the BMC may still be erasing a drive closes its window
 and leaves the server on, because a power off could cut the erase off. The
-installer then stops, and the result says that the power was left as it is.
+installer then stops. The result says that the undo sent no power off, and how
+the power read, because the server may be off for another reason.
 An erase counts as running until the BMC shows that it ended, also when its
 request failed, the BMC named no task for it, or the wipe's deadline passed.
 
@@ -1383,13 +1384,16 @@ follows the task it recorded, reads it again if it recorded the task as
 followed but not its outcome, and sends no second erase. A site that
 restarts loses its record:
 
-- **While the installer waits or erases,** the next process no longer holds
-  the evidence of the hidden drives, so it erases them again while the
-  installer holds the server. It first waits up to 5 minutes for a task the
-  earlier process left running. A task that does not end in that time fails
-  the wipe. Recover the server once the BMC shows no running task.
-- **Once the installer has finished,** the next process erases nothing, and
-  the wipe fails.
+- **While the installer waits,** the next process no longer holds the evidence
+  of the hidden drives, so it erases them again while the installer holds the
+  server. It first waits up to 5 minutes for a task the earlier process left
+  running. A task that does not end in that time fails the wipe. Recover the
+  server once the BMC shows no running task.
+- **Once the installer is authorized,** whether it still erases or has
+  finished, the next process has the BMC erase nothing. The proof of the
+  hidden drives is lost, so the wipe stops and fails, and its evidence names
+  none of them. A later wipe has to erase every drive again. To avoid this,
+  let such a wipe finish before you restart or update the site.
 
 ### Who can order a disk wipe
 

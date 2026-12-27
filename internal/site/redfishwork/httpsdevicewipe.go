@@ -444,8 +444,16 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	return k.erase(ctx, work, core, plan, secret)
 }
 
+// lostBMCProof says why a wipe is not recorded once its installer is
+// authorized and this process's journal does not show the BMC's erases.
+const lostBMCProof = "the site process that had the BMC erase the others is gone, and with it the proof of those erases, so the wipe is not recorded"
+
 func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, status httpsboot.WindowStatus) (any, error) {
 	erase := status.Erase
+	// The BMC erases its drives before the installer is authorized. Once it
+	// is, it powers the server off when its own drives are erased, so nothing
+	// may have the BMC erase again, and only the journal holds the proof.
+	lost := len(plan.bmc) > 0 && !work.Journaled(stepReleaseBMCErased)
 	switch {
 	case status.Kind != httpsboot.WindowKindErase || erase == nil:
 		return nil, &site.Cause{Message: "the boot endpoint's window is not an erase window; which drives were erased is unknown"}
@@ -468,12 +476,14 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		return k.erase(ctx, work, core, plan, status.BootSecretSHA256)
 	case erase.State == httpsboot.EraseDone && status.Closed:
 		k.power.wiped, k.power.lost = true, true
-		return nil, &site.Cause{Message: "every drive was erased, but an earlier site process closed the erase window and left no result, so what the server did since is unknown and the wipe is not recorded"}
-	case erase.State == httpsboot.EraseDone && len(plan.bmc) > 0:
-		// Only the lost journal held the proof of the BMC's erases, and the
-		// installer no longer holds the server for another.
+		erased := "every drive was erased"
+		if lost {
+			erased = "the installer erased its drives"
+		}
+		return nil, &site.Cause{Message: erased + ", but an earlier site process closed the erase window and left no result, so what the server did since is unknown and the wipe is not recorded"}
+	case erase.State == httpsboot.EraseDone && lost:
 		k.power.wiped, k.power.lost = true, true
-		return nil, &site.Cause{Message: "every drive was erased, but the site process that had the BMC erase its drives is gone, and with it the proof of those erases, so the wipe is not recorded"}
+		return nil, &site.Cause{Message: "the installer erased its drives, but " + lostBMCProof}
 	case erase.State == httpsboot.EraseDone:
 		// Whether a server that is on still runs the installer is unknown.
 		k.power.untouched = true
@@ -482,18 +492,13 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		if power, err := conn(work).Observe(ctx); err == nil {
 			k.power.before(power, nil)
 		}
-		if len(plan.bmc) == 0 || status.Closed || erase.State == httpsboot.InstallerFailed {
+		if !lost || status.Closed || erase.State == httpsboot.InstallerFailed {
 			break
 		}
-		// The installer holds the server while it erases. A process that
-		// resumed a wipe whose journal is lost has no record of the BMC
-		// erases an earlier one sent, and erases those drives again now.
 		if err := plannedOnly(plan, erase.Disks); err != nil {
 			return nil, err
 		}
-		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256, k.bmcEraseUntil(core, nil)); err != nil {
-			return nil, withInstallerEvidence(err, k.evidence(work, plan, status))
-		}
+		return nil, &site.FailedWith{Err: &site.Cause{Message: "the installer is erasing its drives, but " + lostBMCProof}, Evidence: k.evidence(work, plan, status)}
 	}
 	return k.finish(ctx, work, core, plan, status.BootSecretSHA256)
 }
@@ -905,7 +910,11 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 	case k.power.leave(undo):
 		notes = append(notes, k.power.left())
 	case bmcMayErase(undo, work, plan, run.adopted, cause):
-		notes = append(notes, "the BMC may still be erasing a drive, so the server's power was left as it is")
+		note := "the BMC may still be erasing a drive, so the undo sent the server no power off"
+		if power, err := conn(work).Observe(undo); err == nil && power.State != "" {
+			note += ", and it reads " + power.State
+		}
+		notes = append(notes, note)
 	case core.forceOff(undo, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

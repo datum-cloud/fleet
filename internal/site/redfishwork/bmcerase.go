@@ -35,10 +35,10 @@ import (
 //
 // The site store does not outlive the process. A process that resumes a wipe
 // whose journal is lost finds no done step for these drives, and erases them
-// again while the installer waits or erases the others, but only once the BMC
+// again while the installer waits to be authorized, but only once the BMC
 // lists no task that has not ended: a task an earlier process left running
 // stops the wipe when it does not end within BMCListWait. A process that finds
-// the installer already done erases nothing, and the wipe fails.
+// the installer authorized or done sends no erase, and the wipe fails.
 
 const (
 	stepBMCErasePrefix = "devicewipe-bmc-erase-"
@@ -173,6 +173,17 @@ func (k HTTPSDeviceWipe) bmcEraseUntil(core HTTPSInstall, ready *time.Time) time
 	return from.Add(k.bmcEraseWait())
 }
 
+// waiting shows that the installer holds the server and is not authorized. An
+// authorized one powers the server off when its own drives are erased,
+// whatever the BMC still erases.
+func (k HTTPSDeviceWipe) waiting(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) error {
+	erase, err := k.held(ctx, work, core, plan, secret)
+	if err == nil && erase.AuthorizedAt != nil {
+		return &site.Cause{Message: "the installer is already authorized to erase its drives, and may power the server off"}
+	}
+	return err
+}
+
 // eraseBMC erases every planned drive behind a RAID controller that this
 // process's journal does not show erased, while the installer holds the
 // server. Before it sends anything it
@@ -184,7 +195,8 @@ func (k HTTPSDeviceWipe) bmcEraseUntil(core HTTPSInstall, ready *time.Time) time
 // before the first erase it sends, so a refusal known up front leaves them
 // all as they were, and each drive again just before its own erase. It waits
 // up to BMCListWait for the BMC to list them all and to run no task. Just
-// before each erase it also shows that the installer still holds the server.
+// before each erase it also shows that the installer still holds the server
+// and is not authorized.
 // It sends no erase after until, and follows none past it.
 func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string, until time.Time) error {
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
@@ -241,7 +253,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 				// here on has a journaled step. A task an earlier run left on
 				// a drive before this one has ended by now, so it does not
 				// refuse these.
-				if _, err := k.held(ctx, work, core, plan, secret); err != nil {
+				if err := k.waiting(ctx, work, core, plan, secret); err != nil {
 					return k.bmcFailed(work, plan, err)
 				}
 				if err := k.awaitBMCDrives(ctx, work, core, plan.bmc[index:], ready); err != nil {
@@ -252,7 +264,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
-			if _, err := k.held(ctx, work, core, plan, secret); err != nil {
+			if err := k.waiting(ctx, work, core, plan, secret); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
 			if !core.now().Before(until) {
@@ -292,7 +304,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err)), Err: err})
 		}
 		// Check the hold again before the erase counts.
-		if _, err := k.held(ctx, work, core, plan, secret); err != nil {
+		if err := k.waiting(ctx, work, core, plan, secret); err != nil {
 			return k.bmcFailed(work, plan, &site.Cause{Message: "the installer is not shown to hold the server after the BMC erase of drive " + drive.Name + ": " + causeMessage(err), Err: errors.Join(errBMCEraseEnded, err)})
 		}
 		evidence := ops.BMCTaskEvidence{Drive: path, SerialNumber: at.SerialNumber, CapacityBytes: at.CapacityBytes, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
@@ -506,17 +518,4 @@ func (k HTTPSDeviceWipe) bmcEvidence(work *site.Work, plan releasePlan) []ops.Dr
 			Method: method, Verify: ops.VerifyBMCTask, BMCTask: &task})
 	}
 	return out
-}
-
-// withInstallerEvidence fails the wipe with the evidence the installer and
-// the BMC recorded, in place of the BMC's alone.
-func withInstallerEvidence(err error, evidence ops.WipeEvidence) error {
-	var failed *site.FailedWith
-	if errors.As(err, &failed) {
-		return &site.FailedWith{Err: failed.Err, Evidence: evidence}
-	}
-	if errors.Is(err, site.ErrLeft) {
-		return err
-	}
-	return &site.FailedWith{Err: err, Evidence: evidence}
 }

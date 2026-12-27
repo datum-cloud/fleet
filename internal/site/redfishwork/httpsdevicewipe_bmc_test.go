@@ -15,6 +15,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -487,50 +488,37 @@ func (r *releaseTest) stopInTask(t *testing.T, raid *raidLab) {
 }
 
 func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
-	// A process that lost its journal while the installer erased finds no
-	// record of the BMC erases, and erases those drives again while the
-	// installer still erases, with the BMC running no task.
+	// Once authorized, the installer powers the server off when its own drives
+	// are erased. A process that lost its journal then has no record of the BMC
+	// erases, sends none again, and the wipe fails. Here the installer would
+	// finish while such an erase still runs.
 	t.Run("lost while the installer erases", func(t *testing.T) {
 		r, raid := newBMCReleaseTest(t)
-		goOn, ended := r.stopDuring(t, 2), make(chan struct{})
-		go func() {
-			defer close(ended)
-			for deadline := time.Now().Add(runBound); !r.journaled(stepReleaseBMCErased) && time.Now().Before(deadline); {
+		goOn := r.stopDuring(t, 2)
+		finish := sync.OnceFunc(goOn)
+		defer finish()
+		raid.mu.Lock()
+		raid.task = func(string, int) (int, string) {
+			raid.mu.Lock()
+			defer raid.mu.Unlock()
+			raid.running = true
+			return http.StatusOK, `{"TaskState":"Running"}`
+		}
+		raid.onRead = func(string, int) {
+			finish()
+			for deadline := time.Now().Add(runBound); r.bmc.power() != "Off" && time.Now().Before(deadline); {
 				time.Sleep(time.Millisecond)
 			}
-			goOn()
-		}()
+		}
+		raid.mu.Unlock()
+		r.worker.BMCEraseWait = 2 * time.Second
 		result := r.finish(t)
-		<-ended
-		r.requireProven(t, result)
-		posts, held := raid.sent()
-		if len(posts) != 4 || slices.Contains(held, false) || len(r.authorizations()) != 1 {
-			t.Fatalf("posts %v (held %v), authorized %d times", posts, held, len(r.authorizations()))
+		if posts, _ := raid.sent(); len(posts) != 2 {
+			t.Fatalf("%d erases sent again to an authorized installer's server, which is now %s: %+v", len(posts)-2, r.bmc.power(), result)
 		}
-		if drives := bmcEvidence(t, result.Evidence); len(drives) != 2 || drives[0].BMCTask.Task != "/redfish/v1/TaskService/Tasks/3" {
-			t.Fatalf("evidence %+v", drives)
-		}
-	})
-	t.Run("the hold is checked again after the last erase", func(t *testing.T) {
-		r, raid := newBMCReleaseTest(t)
-		goOn := r.stopDuring(t, 2)
-		var once sync.Once
-		raid.onRead = func(path string, _ int) {
-			if strings.HasSuffix(path, "/4") {
-				once.Do(func() {
-					goOn()
-					for deadline := time.Now().Add(runBound); r.bmc.power() != "Off" && time.Now().Before(deadline); {
-						time.Sleep(time.Millisecond)
-					}
-				})
-			}
-		}
-		result := r.finish(t)
-		r.requireHeld(t, result, "is not shown to hold the server after the BMC erase of drive disk-5")
-		var evidence ops.WipeEvidence
-		_ = json.Unmarshal(result.Evidence, &evidence)
-		if drives := bmcEvidence(t, result.Evidence); len(evidence.Drives) != 5 || len(drives) != 1 || drives[0].Name != "disk-4" {
-			t.Fatalf("evidence %+v, want the installer's drives and disk-4", evidence)
+		r.requireHeld(t, result, "the proof of those erases")
+		if drives := bmcEvidence(t, result.Evidence); len(drives) != 0 || r.bmc.power() != "Off" {
+			t.Fatalf("BMC evidence %+v, power %s", drives, r.bmc.power())
 		}
 	})
 	// A task an earlier process left running stops the wipe: no erase is
@@ -543,7 +531,7 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		raid.mu.Unlock()
 		defer goOn()
 		result := r.finish(t)
-		if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "runs task") || r.proven(result) == nil {
+		if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "the proof of those erases") || r.proven(result) == nil {
 			t.Fatalf("result %+v", result)
 		}
 		if posts, _ := raid.sent(); len(posts) != 2 {
@@ -554,10 +542,40 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		if len(evidence.Drives) != 4 || len(evidence.WipedDisks) != 2 {
 			t.Fatalf("the evidence keeps what the installer erased: %+v", evidence)
 		}
-		if r.bmc.power() != "On" || !strings.Contains(result.Message, "may still be erasing") {
+		if r.bmc.power() != "On" || !strings.Contains(result.Message, "may still be erasing a drive, so the undo sent the server no power off, and it reads On") {
 			t.Fatalf("power %s, result %+v, want the server left on while the BMC runs a task", r.bmc.power(), result)
 		}
 	})
+	// The server may be off by the time the undo leaves its power alone.
+	t.Run("lost with a BMC task still running, and the server went off", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		defer r.stopDuring(t, 2)()
+		raid.mu.Lock()
+		raid.running = true
+		raid.mu.Unlock()
+		r.bmc.powerOff()
+		r.requireHeld(t, r.finish(t), "the undo sent the server no power off, and it reads Off")
+	})
+	// A process stopped and run again keeps its journal, and with it the proof.
+	// It follows the installer, or records what it finished.
+	for name, stop := range map[string]func(*releaseTest){
+		"stopped while the installer erases": func(r *releaseTest) { r.stopDuring(t, 2)() },
+		"stopped once the installer finished": func(r *releaseTest) {
+			r.stopAt(t, func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseDone })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, raid := newBMCReleaseTest(t)
+			first := r.runner
+			stop(r)
+			r.runner = first
+			result := r.finish(t)
+			r.requireProven(t, result)
+			if posts, _ := raid.sent(); !slices.Equal(posts, raid.paths) || len(bmcEvidence(t, result.Evidence)) != 2 {
+				t.Fatalf("posts %v, evidence %s", posts, result.Evidence)
+			}
+		})
+	}
 	// A process lost while it follows a BMC erase task leaves the installer
 	// holding the server. The next process waits for that task to end, has no
 	// proof of it, and erases the drives again.
@@ -919,9 +937,15 @@ func TestAReleaseWipeSendsNoBMCEraseOnceTheInstallerNoLongerHoldsTheServer(t *te
 		"the window closed": {func(r *releaseTest, _ *resetClock) {
 			r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Closed = true })
 		}, "the installer is not waiting"},
+		"another process authorized the installer": {func(r *releaseTest, _ *resetClock) {
+			r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Erase.AuthorizedAt = ptr.To(time.Now()) })
+		}, "the installer is already authorized"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
+			ended := make(chan struct{})
+			defer close(ended)
+			r.eraser.between = func(int) { <-ended }
 			clock, answer := withResetClock(r.bmc), raid.answer
 			raid.answer = func(n int, drive string) (int, http.Header, string) {
 				test.lose(r, clock)
@@ -936,6 +960,24 @@ func TestAReleaseWipeSendsNoBMCEraseOnceTheInstallerNoLongerHoldsTheServer(t *te
 				t.Fatalf("the evidence names an erase: %s", result.Evidence)
 			}
 		})
+	}
+}
+
+// The hold is checked again after the last erase, and an erase that ended
+// without it is not in the evidence.
+func TestAReleaseWipeChecksTheHoldAgainAfterTheLastBMCErase(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	answer := raid.answer
+	raid.answer = func(n int, drive string) (int, http.Header, string) {
+		if n == 1 {
+			r.bmc.powerOff()
+		}
+		return answer(n, drive)
+	}
+	result := r.finish(t)
+	r.requireHeld(t, result, "is not shown to hold the server after the BMC erase of drive disk-5")
+	if drives := bmcEvidence(t, result.Evidence); len(drives) != 1 || drives[0].Name != "disk-4" {
+		t.Fatalf("BMC evidence %+v, want disk-4", drives)
 	}
 }
 
