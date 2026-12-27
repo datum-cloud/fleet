@@ -360,3 +360,5 @@ and show a dev badge.
   `vite.config.ts` `shared`.
 - The federation `name`, the manifest `name`, and the `exposes` /
   `exposedModules` keys must stay in sync.
+
+<!-- Temporary change to test CI. Never merge. -->
