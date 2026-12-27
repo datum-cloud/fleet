@@ -207,12 +207,32 @@ reset the BMC", also in place of "Watch recovery …". While the read is current
 wipe can be admitted at any moment, so the step stays to wait. Where Fleet would
 refuse the reset, the step is what clears the refusal.
 
+A server that is being released cannot be qualified, so in that state the step
+also replaces one that asks to qualify the server or to give it a plan. Every
+other problem, such as an identity in doubt or a project that is gone, keeps its
+own step.
+
 A release that has stopped keeps its own step, or gets the reset if it has none.
 That does not show the BMC idle: an erase that the BMC runs itself can go on after
 its wipe ended as failed or timed out, and the summary cannot see it. Before any
 reset of a BMC, read the summary again and check the BMC's own tasks, under
-`/redfish/v1/TaskService/Tasks/`. If the BMC does not answer there, wait for as
-long as an erase of its drives can take.
+`/redfish/v1/TaskService/Tasks/`.
+
+Do not count on Fleet for that check:
+
+- A `DeviceBMCReset`, over Redfish or IPMI, is refused with `BMCBusy` when the
+  site reads the BMC's manager and then finds a running task or cannot read the
+  tasks. If the BMC stays like that, staff have to reset it out of band.
+- The site sends an IPMI reset without a look at the tasks when it cannot read the
+  manager at all, as with a stuck Redfish service, or when the manager offers no
+  restart that the site can send.
+- Nothing checks the tasks before a reset out of band.
+
+When the tasks cannot be read, wait for as long as an erase can take: the cleaning
+policy's `timePerTiB` times the size of the largest drive in TiB, counted from when
+the erase started. The site has the BMC erase one drive at a time. With `1h` and a
+largest drive of 8 TiB, that is 8 hours. If you do not know when the erase started,
+count from when its wipe ended. This wait is advice: nothing enforces it.
 
 Fleet refuses to qualify an adopted server while an allocation holds it. Until
 its release the summary therefore leaves `Prepared=False` with reason `Adopted`

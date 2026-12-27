@@ -505,13 +505,33 @@ func checkStep(f finding) string {
 	return "Check that no wipe or erase still runs on the BMC, then " + lowerFirst(f.next)
 }
 
+// asksToQualify are the reasons whose step is to qualify the server or to give
+// it a plan. Neither can be done while it is released.
+var asksToQualify = map[string]bool{"NotCommissioned": true, "CommissioningFailed": true, "NoCurrentPlan": true, "PlanAmbiguous": true, "PlanChanged": true, custody.ReasonAdopted: true}
+
+// withoutQualifying drops the steps of those reasons, also where a held
+// server's state repeats one (withProblem). Any other step stays.
+func withoutQualifying(findings []finding) {
+	for _, problem := range slices.Clone(findings) {
+		if !asksToQualify[problem.reason] {
+			continue
+		}
+		for index := range findings {
+			if findings[index].next == problem.next {
+				findings[index].next = ""
+			}
+		}
+	}
+}
+
 // withBMCFault adds the BMC's fault to a verdict as its last reason, so it
 // never hides another problem or that problem's next step. When nothing else is
 // wrong, the summary says it too, and its step replaces one that only moves the
 // server forward. While Fleet works on the server its step is to wait, and when
 // the reset would be refused it is what clears the refusal; neither replaces
 // another step. A wipe queued until discovery reads the server again never ends
-// by itself, so there the step is the reset, after a check.
+// by itself, so there the step is the reset, after a check, and it also replaces
+// a step to qualify the server.
 func withBMCFault(v verdict, bound binding, in Inputs) verdict {
 	f, ok := bmcFault(in)
 	if !ok {
@@ -538,6 +558,9 @@ func withBMCFault(v verdict, bound binding, in Inputs) verdict {
 				v.findings[index].next = ""
 			}
 		}
+	}
+	if works && doing == queued {
+		withoutQualifying(v.findings)
 	}
 	v.findings, v.warning = append(v.findings, f), true
 	return v

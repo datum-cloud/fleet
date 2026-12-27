@@ -471,6 +471,24 @@ func TestEveryHealthReason(t *testing.T) {
 	run(t, "Redfish stuck, wipe queued", onStuck, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: checked + " out of band, for example with an IPMI cold reset"})
 	// Fleet refuses the reset here, so the step is what lets it read the server.
 	onHung("wipe queued, the server never read", heldBy(stale(hung, neverRead), holding(ops.HolderRelease), betweenWipes), want{stage: ops.StageReleasing, next: "Retry discovery"}, "Releasing", "IdentityNotChecked", fault)
+	// Nobody can qualify a server that is being released, so a queued wipe's reset
+	// comes before those steps, and before no other.
+	releasingWith := func(status inventory.Device, conditions ...metav1.Condition) Inputs {
+		return heldBy(inputs(&status, newCapacity(conditions...)), holding(ops.HolderRelease), betweenWipes)
+	}
+	for reason, next := range map[string]string{"NotCommissioned": "Qualify the server", "CommissioningFailed": "Check the qualification result, then qualify again", "NoCurrentPlan": "Approve a qualification plan for it", "PlanAmbiguous": "Leave one plan that applies", "PlanChanged": "Qualify the server again"} {
+		onHung("wipe queued, "+reason, releasingWith(*newDevice(hung, threeHours), prep(reason), notPrepared, notHealthy), want{stage: ops.StageReleasing, next: checked}, "Releasing", reason, fault)
+		onHung("wipe not queued, "+reason, releasingWith(*newDevice(hung), prep(reason), notPrepared, notHealthy), want{stage: ops.StageReleasing, next: next}, "Releasing", reason, fault)
+	}
+	onHung("wipe queued, DeviceReplaced", releasingWith(*newDevice(hung, threeHours), prep("DeviceReplaced"), notPrepared, notHealthy), want{stage: ops.StageReleasing, next: "Register the new Device"}, "Releasing", "DeviceReplaced", fault)
+	onHung("wipe queued, IdentityMismatch", releasingWith(*newDevice(hung, threeHours, failing(inventory.ConditionIdentityMatched, "SerialDiffers")), preparedTrue, health("DiscoveryNotCurrent"), notHealthy), want{stage: ops.StageReleasing, next: "Correct the record or check the hardware"}, "Releasing", "IdentityMismatch", fault)
+	onHung("wipe queued, BMCKeyShared", releasingWith(*newDevice(hung, threeHours, sharedKey), preparedTrue, health("DiscoveryNotCurrent"), notHealthy), want{stage: ops.StageReleasing, next: "Resolve the duplicate BMC key"}, "Releasing", "BMCKeyShared", fault)
+	left := releasingWith(*newDevice(hung, threeHours), prep("PlanChanged"), notPrepared, notHealthy)
+	left.Gone = map[string]bool{"example-project": true}
+	onHung("wipe queued, plan changed, project gone", left, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "Releasing", "PlanChanged", "NotACustomer", fault)
+	// A stuck BMC is reset from outside Fleet, so there only the reasons decide.
+	stuckRelease := releasingWith(*newDevice(stuckRedfish, threeHours, failing(inventory.ConditionIdentityMatched, "SerialDiffers")), preparedTrue, health("DiscoveryNotCurrent"), notHealthy)
+	run(t, "Redfish stuck, wipe queued, IdentityMismatch", stuckRelease, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: "Correct the record or check the hardware"})
 	// A failed connection is no such fault, a good read ends it, and a fault
 	// read for an older version of the record does not count.
 	for name, mod := range map[string]func(*inventory.Device){
