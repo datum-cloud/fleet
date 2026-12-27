@@ -164,11 +164,17 @@ func newReleaseTest(t *testing.T) *releaseTest {
 	t.Helper()
 	diag := newDiagBMC(t)
 	diag.lab.power = "Off"
-	diag.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
-	endpoint := newFakeEndpoint()
-	bmc := &installLab{diagBMC: diag, endpoint: endpoint}
+	bmc := &installLab{diagBMC: diag, endpoint: newFakeEndpoint()}
 	diag.lab.server.Config.Handler = bmc
-	r := &releaseTest{bmc: bmc, endpoint: endpoint, runner: runner(t, diag.lab), eraser: &eraser{}}
+	return releaseOn(t, bmc, runner(t, diag.lab))
+}
+
+// releaseOn is a release wipe of the lab's server.
+func releaseOn(t *testing.T, bmc *installLab, runner *site.Runner) *releaseTest {
+	t.Helper()
+	diag, endpoint := bmc.diagBMC, bmc.endpoint
+	diag.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
+	r := &releaseTest{bmc: bmc, endpoint: endpoint, runner: runner, eraser: &eraser{}}
 	bmc.installer = r.eraser.boot
 	bmc.restoring = func() bool { return false }
 	r.worker = HTTPSDeviceWipe{Boot: &HTTPSInstall{BootURL: installBootURL, LoaderDigest: diagLoader, InstallerDigest: installInstaller, RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM),

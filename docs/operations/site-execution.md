@@ -1461,7 +1461,7 @@ sent a termination signal and drains:
 - An assignment delivered during the drain is not started and gets no
   begun record. The next site process finds it with no record, so it knows
   that nothing ran, and runs it, however long the drain took, as long as
-  the operation's deadline has not passed. An install, a burn-in or a power
+  the clocks agree and the operation's deadline has not passed. An install, a burn-in or a power
   operation created during a rollout therefore runs once the rollout is
   done. Its deadline still counts from its admission, so it has only the
   time that is left to finish in. A staff install has 60 minutes and needs
@@ -1486,6 +1486,12 @@ sent a termination signal and drains:
   run before it returns. A cancelled install does not: the next site
   process finds its begun record and no journal, recovers it as a restart
   does below, and it ends with its outcome unknown.
+
+Check the clocks before you roll the site. Compare the UTC time of the
+manager's host, the cell's API server and the site's node. They must agree
+within a minute. If they do not, correct them first: operations that wait
+during the rollout run only while the clocks agree. See
+[An operation whose record may be lost](#an-operation-whose-record-may-be-lost).
 
 The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
@@ -1547,6 +1553,7 @@ reads the begun record:
 | What the new process finds | Before the deadline | After the deadline |
 | --- | --- | --- |
 | No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
+| No begun record, but [one may have been lost](#an-operation-whose-record-may-be-lost) | It sends the server nothing. `StepFailed`, outcome unknown | It sends the server nothing. `DeadlineExceeded`, outcome unknown |
 | A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
 | A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
 
@@ -1594,12 +1601,47 @@ Limits that remain:
   operation's message says what the server shows.
 - The record lives on the cell's copy of the handoff. If that copy is
   deleted and created again while its operation is in flight, the record is
-  lost with it and the next site process runs the operation again. The same
-  holds for a result that was not yet answered.
+  lost with it. The same holds for a result that was not yet answered. The
+  site refuses an operation whose copy looks created again, as
+  [below](#an-operation-whose-record-may-be-lost). The check does not catch
+  every case, so let a cell's operations end before you work on its API or its
+  handoffs.
 - The coordinator fails an operation `DeadlineExceeded` on its own once the
   deadline and its skew margin pass with no result. An operation no site
   process began can therefore end `DeadlineExceeded` and not `Stale` when
   no site process was running to report it in that time.
+
+### An operation whose record may be lost
+
+The site refuses an operation that has no begun record when it was admitted
+before the site process took the Lease and its handoff was created at the
+cell long after the admission. An earlier process may have run it, so the
+site sends the server nothing and reports the outcome unknown. For an
+install, a burn-in, a disk wipe or a release wipe it also closes the
+operation's own window at the boot endpoint. An erase that still runs then
+stops at its next report. The server keeps its power state and any boot
+override.
+
+**These refusals come together, not one by one.** The site cannot tell a
+lost record from a handoff that arrived late:
+
+- After a cell outage in which the site also restarted, every operation
+  admitted for the cell meanwhile is refused, although none of them ran.
+- With a cell clock a few minutes ahead of the coordinator's, every
+  operation that waits during a rollout of the site is refused, at every
+  rollout.
+
+| Refused | What happens next |
+| --- | --- |
+| A release wipe, a release recovery's wipe, a wipe request's wipe | The next wipe is made automatically. The refused one counts as one of the tries. After the last try the server stays held until a person acts |
+| An automatic BMC reset | BMC recovery orders another within its limits |
+| An install, a power operation, a commissioning, a staff disk wipe, a management session or any other staff operation | **A person must create it again** |
+
+Before a person creates one again, read the operation's message, and check
+what the server runs and that its boot override is clear. If the message
+says that a window could not be shown closed, check the boot endpoint first:
+until that window closes or expires, the endpoint may refuse the server
+another one, and an earlier installer may still run.
 
 ### Rolling out the begun record
 

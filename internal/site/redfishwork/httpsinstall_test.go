@@ -308,6 +308,13 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 		}
 		return answer(), true, nil
 	}
+	// As the real store does, an open window keeps every other one for its
+	// Device or one of its MACs out.
+	for held, other := range e.requests {
+		if !e.windows[held].Closed && (other.Device == request.Device || slices.ContainsFunc(request.MACs, func(mac string) bool { return slices.Contains(other.MACs, mac) })) {
+			return httpsboot.OpenedWindow{}, false, httpsboot.ErrWindowConflict
+		}
+	}
 	mint := httpsboot.NewBootSecret
 	if e.longSecrets {
 		mint = httpsboot.NewSecret
