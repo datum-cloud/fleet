@@ -98,3 +98,5 @@ and enhancements retain their examples and review history.
 - **Design context and migration history** explain source revisions and open
   questions. Start with the [design context](architecture/design.md) and
   [proposal migration record](proposals/fleet-management/MIGRATION.md) for provenance.
+
+<!-- Temporary change to test CI. Never merge. -->
