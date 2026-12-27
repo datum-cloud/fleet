@@ -237,6 +237,75 @@ func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f f
 	return f, true, true
 }
 
+// failedRecovery is the finding for a staff recovery that failed. what says what
+// that means for the server.
+func failedRecovery(recovery *ops.DeviceReleaseRecovery, what string) finding {
+	why := strings.TrimSuffix(orDefault(recovery.Status.Message, recovery.Status.Reason), ".")
+	return finding{state: stateReleasing, reason: reasonRecoveryFailed, message: what + recovery.Name + " failed: " + orDefault(why, "no reason given") + ".",
+		next: "Read why recovery " + recovery.Name + " failed, then create a new one"}
+}
+
+// holdingRecovery is the staff recovery that custody says holds the server, nil
+// when it is gone, and whether it blocks the release. One that failed or is gone
+// blocks, as it holds the server for nobody (custody's recoveryLive). One that
+// runs does not, and none blocks once the Cleaning gate is closed.
+func holdingRecovery(in Inputs) (recovery *ops.DeviceReleaseRecovery, blocks bool) {
+	if in.Custody == nil || in.Custody.Holder.Recovery == nil {
+		return nil, false
+	}
+	holder := in.Custody.Holder
+	index := slices.IndexFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return r.Name == holder.Recovery.Name })
+	open := slices.Contains(holder.OpenGates, ops.GateCleaning)
+	if index < 0 {
+		return nil, open
+	}
+	return &in.Recoveries[index], open && in.Recoveries[index].Status.Phase == ops.RecoveryFailed
+}
+
+// blockedByRecovery is why the recovery that holds the server blocks its
+// release, if it does. what comes before the recovery's name, and allocation is
+// the one the server is held for, nil when it no longer exists.
+func blockedByRecovery(in Inputs, allocation *metal.MachineAllocation, what string) (finding, bool) {
+	recovery, blocks := holdingRecovery(in)
+	if !blocks {
+		return finding{}, false
+	}
+	if recovery != nil {
+		// A later one that failed too did not take over, and says why.
+		if latest := latestRecovery(in); latest.Status.Phase == ops.RecoveryFailed {
+			recovery = latest
+		}
+		return failedRecovery(recovery, what), true
+	}
+	var capacity *metal.MachineCapacity
+	if len(in.Capacities) == 1 {
+		capacity = &in.Capacities[0]
+	}
+	return finding{state: stateReleasing, reason: reasonRecoveryFailed, message: what + in.Custody.Holder.Recovery.Name + " was deleted before the server was clean.", next: recoveryNext(allocation, capacity)}, true
+}
+
+// releaseStop is why the allocation's release cannot go on, as stopOf says it.
+// Custody decides first, because the allocation can keep a stop that no longer
+// holds: a recovery makes its own wipes and removes only some stops. While a recovery holds the server only
+// its outcome counts. No stop counts once the server is clean, or once custody
+// has returned it.
+func releaseStop(allocation *metal.MachineAllocation, who string, in Inputs) (f finding, stopped, ok bool) {
+	if in.Custody != nil {
+		holder := in.Custody.Holder
+		ours := holds(holder, allocation.Name)
+		switch {
+		case !ours && allocation.Status.Phase == metal.AllocationReleasing:
+			return finding{}, false, false
+		case ours && holder.Type == ops.HolderRelease && !slices.Contains(holder.OpenGates, ops.GateCleaning):
+			return finding{}, false, false
+		case ours && holder.Recovery != nil:
+			f, blocked := blockedByRecovery(in, allocation, "Taking the server back from "+who+" has stopped: staff recovery ")
+			return f, blocked, blocked
+		}
+	}
+	return stopOf(allocation, who, in.Now)
+}
+
 func holds(holder ops.Holder, allocation string) bool {
 	if holder.AllocationRef == nil {
 		return holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease
@@ -472,9 +541,7 @@ func workOn(bound binding, in Inputs) (string, activity) {
 	if _, _, ended := holderEnded(in); ended {
 		return "", idle
 	}
-	if holder.Recovery != nil && slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool {
-		return r.Name == holder.Recovery.Name && r.Status.Phase == ops.RecoveryFailed
-	}) {
+	if _, blocks := holdingRecovery(in); blocks {
 		return "", idle
 	}
 	if releasing == nil && holder.AllocationRef != nil {
@@ -485,7 +552,7 @@ func workOn(bound binding, in Inputs) (string, activity) {
 		}
 	}
 	if releasing != nil {
-		if _, stopped, _ := stopOf(releasing, "", in.Now); stopped {
+		if _, stopped, _ := releaseStop(releasing, "", in); stopped {
 			return "", idle
 		}
 	}
@@ -794,7 +861,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			}
 			return refused(v)
 		}
-		stop, stopped, said := stopOf(bound.allocation, machine, in.Now)
+		stop, stopped, said := releaseStop(bound.allocation, machine, in)
 		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
 		case stopped && (lost || bound.phase == metal.AllocationReleasing):
@@ -821,7 +888,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			return verdict{findings: []finding{ended}, warning: true}
 		}
 		if allocation != nil && holder == ops.HolderRelease {
-			if stop, stopped, ok := stopOf(allocation, "its Machine", in.Now); ok {
+			if stop, stopped, ok := releaseStop(allocation, "its Machine", in); ok {
 				return verdict{findings: []finding{stop}, warning: stopped}
 			}
 		}
@@ -1135,10 +1202,8 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	return out
 }
 
-// withRecovery says what the latest staff recovery of the server does. One
-// that has not ended comes first, and its own step replaces the step to create
-// one. One that failed is added while the server is still out of use.
-func withRecovery(v verdict, in Inputs) verdict {
+// latestRecovery is the server's newest recovery, or nil.
+func latestRecovery(in Inputs) *ops.DeviceReleaseRecovery {
 	var latest *ops.DeviceReleaseRecovery
 	for index := range in.Recoveries {
 		recovery := &in.Recoveries[index]
@@ -1146,12 +1211,22 @@ func withRecovery(v verdict, in Inputs) verdict {
 			latest = recovery
 		}
 	}
-	if latest == nil {
-		return v
+	return latest
+}
+
+// withRecovery says what the staff recovery of the server does: the one that
+// holds the server while it runs, else the latest. One that has not ended comes
+// first, and its own step replaces the step to create one. One that failed, or
+// that is gone and still holds the server, is added while the server is still
+// out of use, unless the release's own stop already says it.
+func withRecovery(v verdict, in Inputs) verdict {
+	latest := latestRecovery(in)
+	if holding, _ := holdingRecovery(in); holding != nil && !holding.Status.Phase.Ended() {
+		latest = holding
 	}
-	status := latest.Status
-	why := strings.TrimSuffix(orDefault(status.Message, status.Reason), ".")
-	if !status.Phase.Ended() {
+	if latest != nil && !latest.Status.Phase.Ended() {
+		status := latest.Status
+		why := strings.TrimSuffix(orDefault(status.Message, status.Reason), ".")
 		message := "Staff recovery " + latest.Name + " is wiping and releasing the server."
 		if status.Phase == "" || status.Phase == ops.RecoveryPending {
 			message = "Staff recovery " + latest.Name + " is deciding whether the server is stranded."
@@ -1164,14 +1239,26 @@ func withRecovery(v verdict, in Inputs) verdict {
 		v.warning = false
 		return v
 	}
-	// A failed recovery that still holds the server keeps it out of use
-	// whatever the release says.
-	holds := in.Custody != nil && in.Custody.Holder.Recovery != nil && in.Custody.Holder.Recovery.Name == latest.Name
-	if status.Phase != ops.RecoveryFailed || !holds && !slices.ContainsFunc(v.findings, func(f finding) bool { return strandedStates[f.reason] != "" }) {
+	if slices.ContainsFunc(v.findings, func(f finding) bool { return f.reason == reasonRecoveryFailed }) {
 		return v
 	}
-	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonRecoveryFailed, message: "Staff recovery " + latest.Name + " failed: " + orDefault(why, "no reason given") + ".",
-		next: "Read why recovery " + latest.Name + " failed, then create a new one"})
+	// A recovery that blocks the release keeps the server out of use whatever
+	// the release says.
+	var held *metal.MachineAllocation
+	if in.Custody != nil && in.Custody.Holder.AllocationRef != nil {
+		if index := slices.IndexFunc(in.Allocations, func(a metal.MachineAllocation) bool { return a.Name == in.Custody.Holder.AllocationRef.Name }); index >= 0 {
+			held = &in.Allocations[index]
+		}
+	}
+	f, failed := blockedByRecovery(in, held, "Staff recovery ")
+	if !failed && latest != nil && latest.Status.Phase == ops.RecoveryFailed && slices.ContainsFunc(v.findings, func(f finding) bool { return strandedStates[f.reason] != "" }) {
+		f, failed = failedRecovery(latest, "Staff recovery "), true
+	}
+	if !failed {
+		return v
+	}
+	f.state = v.findings[0].state
+	v.findings = append(v.findings, f)
 	v.warning = true
 	return v
 }

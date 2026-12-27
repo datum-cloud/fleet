@@ -303,7 +303,7 @@ two states counts in both.
 | `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
 | `DrivesNotErasable` | `drives_not_erasable` | Its release would wipe it, and a site serving it would refuse one of its drives, so nobody is given it. The message names the drive and why |
 | `Recovering` | `recovering` | A staff `DeviceReleaseRecovery` of the server has not ended. It comes first, with the step to watch it, and health is OK while it runs |
-| `RecoveryFailed` | `recovery_failed` | The latest staff recovery failed, and the server is still out of use or the recovery still holds it. It comes after the other reasons |
+| `RecoveryFailed` | `recovery_failed` | The staff recovery that holds the server failed or was deleted before the server was clean, which stops the release. Or the latest one failed and the server is still out of use; it then comes after the other reasons |
 
 The next step of `WipeFailed`, `WipeUnproven`, a `CustodyLost` whose release
 was asked for, `HolderEnded` and `NotACustomer` is to create a
@@ -316,6 +316,12 @@ allocation-only is the site's configuration, which the projector does not
 read, so for an allocation that is gone the step says the recovery does not
 cover such a server. An allocation that a recovery took is not reported
 `NotACustomer`: the recovery releases it without the project.
+
+While a recovery holds the server, only its outcome says whether the release has
+stopped: one that failed or was deleted stops it, and one that runs does not.
+The allocation's `Cleaning` condition can be from before that recovery, so it
+does not count then. It does not count either once the `Cleaning` gate is
+closed, or once custody has returned the server.
 
 For what staff can do, see [a server that stays out of
 use](../operations/site-execution.md#a-server-that-stays-out-of-use). The

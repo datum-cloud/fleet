@@ -38,6 +38,8 @@ describe('serverState', () => {
     expect(read('OK', say('AllocationDisabled')).reasonCode).toBe('AllocationDisabled');
     // The fault comes last, so a release that stopped still reads as stopped.
     expect(releaseStopped(read('NeedsAction', say('Releasing'), say('NotACustomer'), fault))).toBe(true);
+    // So does one whose staff recovery failed or was deleted.
+    expect(releaseStopped(read('NeedsAction', say('RecoveryFailed'), say('IdentityChanged')))).toBe(true);
     // While Fleet may be working on the server its BMC is not to be reset yet.
     const next = (step: string) => serverState(summary({ name: 'a' }, { stage: 'Offered', health: 'NeedsAction', next: step, reasons: [say('Available'), fault] }, NOW), { now: NOW });
     expect(next('Reset the BMC')).toMatchObject({ resetBMC: 'BMCSystemUnanswered' });

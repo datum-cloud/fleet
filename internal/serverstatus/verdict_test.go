@@ -105,7 +105,12 @@ func newAllocation(phase string, conditions ...metav1.Condition) metal.MachineAl
 }
 
 func holding(holder ops.HolderType) *ops.DeviceCustodySpec {
-	return &ops.DeviceCustodySpec{Holder: ops.Holder{Type: holder}}
+	spec := &ops.DeviceCustodySpec{Holder: ops.Holder{Type: holder}}
+	if holder == ops.HolderRelease {
+		// A release that is not clean yet, as custody starts one.
+		spec.Holder.OpenGates = []ops.ReleaseGate{ops.GateCleaning}
+	}
+	return spec
 }
 
 func inputs(device *inventory.Device, capacities ...metal.MachineCapacity) Inputs {
@@ -851,14 +856,32 @@ func TestEveryHealthReason(t *testing.T) {
 	if last := got.Reasons[len(got.Reasons)-1]; last.Reason != "RecoveryFailed" || last.Message != "Staff recovery example-recovery-1 failed: synthetic failure." {
 		t.Errorf("failed recovery = %+v", got.Reasons)
 	}
-	// One that still holds the server says so even when the release does not.
+	// One that still holds the server stops its release, even when the
+	// allocation does not say so.
 	kept := bound(newAllocation(metal.AllocationReleasing))
 	kept.Custody = holding(ops.HolderRelease)
 	kept.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery-1"}
 	kept.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Minute)}
-	if got = run(t, "A failed staff recovery holds the server", kept, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: "Read why recovery example-recovery-1 failed, then create a new one"}); got.Reasons[len(got.Reasons)-1].Reason != "RecoveryFailed" {
+	if got = run(t, "A failed staff recovery holds the server", kept, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "RecoveryFailed", next: "Read why recovery example-recovery-1 failed, then create a new one"}); len(got.Reasons) != 1 || got.Summary != "Taking the server back from example-machine in example-project has stopped: staff recovery example-recovery-1 failed: synthetic failure." {
 		t.Errorf("held by a failed recovery = %+v", got.Reasons)
 	}
+	// One that was deleted holds it for nobody either, whatever other recoveries
+	// say and whatever else is wrong with the server.
+	kept.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-0", ops.RecoveryCancelled, time.Hour)}
+	kept.Capacities[0].Status.Conditions[1] = health("IdentityChanged")
+	if got = run(t, "A deleted staff recovery holds the server", kept, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "RecoveryFailed", next: recoverNext}); got.Summary != "Taking the server back from example-machine in example-project has stopped: staff recovery example-recovery-1 was deleted before the server was clean." {
+		t.Errorf("held by a deleted recovery = %+v", got)
+	}
+	// So does one that holds the server for an allocation that is over.
+	over := bound()
+	over.Custody = holder(ops.HolderRelease, "example-allocation")
+	over.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery-1"}
+	if got = run(t, "A deleted staff recovery of an allocation that is over", over, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverMaybeNext}); got.Reasons[len(got.Reasons)-1].Reason != "RecoveryFailed" {
+		t.Errorf("held by a deleted recovery = %+v", got.Reasons)
+	}
+	// One that runs is watched, also when a later one was refused.
+	kept.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryWiping, time.Hour), recovery("example-recovery-2", ops.RecoveryFailed, time.Minute)}
+	run(t, "A later recovery was refused", kept, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Recovering", next: "Watch recovery example-recovery-1"})
 	// A failed recovery of a server in use says nothing.
 	inUse := bound(newAllocation(metal.AllocationActive))
 	inUse.Custody = holder(ops.HolderAllocation, "example-allocation")
@@ -1022,6 +1045,58 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			if !slices.Contains(known[kind], reason) {
 				t.Errorf("%s reason %s has no wording", kind, reason)
 			}
+		}
+	}
+}
+
+// TestARecoveryDecidesWhetherItsReleaseIsBlocked reads a release that a staff
+// recovery holds, while the allocation keeps each stop that a recovery does not
+// remove. Only the recovery's outcome counts. With no recovery the stop counts,
+// until the server is clean.
+func TestARecoveryDecidesWhetherItsReleaseIsBlocked(t *testing.T) {
+	release := func(recovery string, gates ...ops.ReleaseGate) ops.Holder {
+		out := ops.Holder{Type: ops.HolderRelease, AllocationRef: &ops.LocalReference{Name: "example-allocation"}, OpenGates: gates}
+		if recovery != "" {
+			out.Recovery = &ops.LocalReference{Name: recovery}
+		}
+		return out
+	}
+	const name = "example-recovery"
+	for _, stop := range []string{"", custody.ReasonNoWipeMethod, custody.ReasonNoDriveToWipe, custody.ReasonDriveMissing, custody.ReasonDriveUncovered} {
+		for state, test := range map[string]struct {
+			holder ops.Holder
+			phase  ops.RecoveryPhase
+			want   string // the first reason
+		}{
+			"running":         {release(name, ops.GateCleaning, ops.GateQuota), ops.RecoveryWiping, reasonRecovering},
+			"finished":        {release(name, ops.GateQuota), ops.RecoveryReleasing, reasonRecovering},
+			"succeeded":       {release(name, ops.GateQuota), ops.RecoverySucceeded, "Releasing"},
+			"failed":          {release(name, ops.GateCleaning, ops.GateQuota), ops.RecoveryFailed, reasonRecoveryFailed},
+			"deleted":         {release(name, ops.GateCleaning, ops.GateQuota), "", reasonRecoveryFailed},
+			"deleted, clean":  {release(name, ops.GateQuota), "", "Releasing"},
+			"none, clean":     {release("", ops.GateQuota), "", "Releasing"},
+			"none, not clean": {release("", ops.GateCleaning, ops.GateQuota), "", orDefault(stop, "Releasing")},
+			"freed":           {ops.Holder{Type: ops.HolderNone}, "", "Releasing"},
+		} {
+			t.Run(stop+"/"+state, func(t *testing.T) {
+				allocation := newAllocation(metal.AllocationReleasing)
+				if stop != "" {
+					allocation = newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, stop, ""))
+				}
+				in := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+				in.Custody, in.Allocations = &ops.DeviceCustodySpec{Holder: test.holder}, []metal.MachineAllocation{allocation}
+				if test.phase != "" {
+					in.Recoveries = []ops.DeviceReleaseRecovery{{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: ops.DeviceReleaseRecoveryStatus{Phase: test.phase}}}
+				}
+				got := Derive(in)
+				blocked := test.want == reasonRecoveryFailed || test.want == stop && stop != ""
+				if got.Reasons[0].Reason != test.want || (got.Health == ops.HealthNeedsAction) != blocked || blocked && got.Next == "" {
+					t.Errorf("got %+v, want %s first and blocked %v", got, test.want, blocked)
+				}
+				if _, doing := workOn(binding{allocation: &allocation, phase: metal.AllocationReleasing}, in); (doing == idle) != blocked {
+					t.Errorf("activity = %v, want idle %v", doing, blocked)
+				}
+			})
 		}
 	}
 }
