@@ -31,7 +31,7 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[] } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
@@ -44,7 +44,7 @@ function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), saleP
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-bravo'], 'Example Org / Bravo');
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Not found' }, { status: 404 })));
   const query = `?kind=Device&record=${name}&namespace=default${tab ? `&tab=${tab}` : ''}`;
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`${BASE}${query}`]}><PhysicalInventory inventory={fixtureInventory()} /></MemoryRouter></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`${BASE}${query}`]}><PhysicalInventory inventory={inventory} /></MemoryRouter></QueryClientProvider>);
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -98,7 +98,7 @@ describe('Server page: header and cards', () => {
     expect(fact(location, C.place.units)).toHaveTextContent(/^U\d+/);
     expect(location.getByRole('link', { name: C.place.elevation })).toBeInTheDocument();
     const health = card('health');
-    expect(fact(health, C.health.power)).toHaveTextContent(/^On · observed/);
+    expect(fact(health, C.health.power)).toHaveTextContent(/^On · \d+ min ago$/);
     expect(fact(card('firmware'), C.firmware.bmc)).toHaveTextContent(/^7\.10\.30/);
     expect(card('firmware').getByTestId('fleet-plugin-server-missing')).toHaveTextContent('Not recorded: BIOS, NIC');
     expect(fact(location, C.place.plannedSlot).querySelector('a')).not.toBeNull();
@@ -159,6 +159,21 @@ describe('Server page: header and cards', () => {
 });
 
 describe('Server page: header', () => {
+  it.each([
+    ['a current reading with its age', 5 * 60_000, /On · 5 min ago$/, null],
+    ['a reading over two hours old as stale', 3 * 3_600_000, /On · Stale\. Check: Power was last read 3 h ago, over the 2 h limit, so it may have changed · 3 h ago$/, 'warning'],
+  ])('shows %s, in the header and the health card', (_, age, words, tone) => {
+    const inventory = fixtureInventory();
+    const discovery = inventory.slots.flatMap(slot => slot.devices).find(device => device.metadata.name === IN_USE)!.status!.discovery!;
+    discovery.inventory!.observedAt = new Date(Date.now() - age).toISOString();
+    show(IN_USE, { inventory });
+    const header = screen.getByTestId('fleet-plugin-server-header').querySelector<HTMLElement>('.fleet-site-fact:last-child')!;
+    for (const place of [header, fact(card('health'), C.health.power)]) {
+      expect(place).toHaveTextContent(words);
+      expect(within(place).getByText(/^On/).getAttribute('data-tone')).toBe(tone);
+    }
+  });
+
   it('offers only Power and Qualify: no sale, edit, refresh or More', () => {
     show(HEALTHY);
     const actions = within(screen.getByTestId('fleet-plugin-server-actions'));
