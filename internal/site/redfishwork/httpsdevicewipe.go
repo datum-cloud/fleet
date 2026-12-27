@@ -35,6 +35,12 @@ type HTTPSDeviceWipe struct {
 	Off          bool
 	OffObserve   time.Duration
 	WindowLookup time.Duration
+	// OffRetry is the first delay between reads of a BMC that does not
+	// answer once every disk is wiped. It defaults to burnInOffRetry.
+	OffRetry time.Duration
+	// BriefGap is the longest gap in the BMC's answers after that which
+	// counts for nothing. It defaults to wipeBriefGap.
+	BriefGap time.Duration
 	// Follow is how often the worker reads the endpoint while the erase runs.
 	// It defaults to 30 seconds. The BMC is not read meanwhile.
 	Follow time.Duration
@@ -44,6 +50,7 @@ type HTTPSDeviceWipe struct {
 	// BMCEraseWait bounds how long the worker follows one BMC erase task
 	// of a drive behind a RAID controller. It defaults to 30 minutes.
 	BMCEraseWait time.Duration
+	power        *wipePower
 }
 
 var (
@@ -322,6 +329,7 @@ func (k HTTPSDeviceWipe) Run(ctx context.Context, work *site.Work) (any, error) 
 		return nil, refusal
 	}
 	core, run := k.core(), releaseRun{}
+	k.power = core.newWipePower(work, k.offObserve(), k.OffRetry, k.BriefGap)
 	evidence, err := k.begin(ctx, work, core, plan, &run)
 	return k.settle(ctx, work, core, plan, run, evidence, err)
 }
@@ -332,6 +340,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 		return nil, refusal
 	}
 	core, run := k.core(), releaseRun{adopted: true}
+	k.power = core.newWipePower(work, k.offObserve(), k.OffRetry, k.BriefGap)
 	work.Report(ops.WipeStepResuming, nil)
 	status, found, err := k.lookup(ctx, work, core, plan, releaseResume)
 	if err == nil && !found {
@@ -434,6 +443,22 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 			return nil, unproven("the boot settings restore is unverified", err)
 		}
 		return k.erase(ctx, work, core, plan, status.BootSecretSHA256)
+	case erase.State == httpsboot.EraseDone && status.Closed:
+		k.power.wiped, k.power.lost = true, true
+		return nil, &site.Cause{Message: "every drive was erased, but an earlier site process closed the erase window and left no result, so what the server did since is unknown and the wipe is not recorded"}
+	case erase.State == httpsboot.EraseDone && len(plan.bmc) > 0:
+		// The window opened once the BMC had erased its drives, and only the
+		// lost journal held the proof. They are not erased twice.
+		k.power.wiped, k.power.lost = true, true
+		return nil, &site.Cause{Message: "every drive was erased, but the site process that had the BMC erase its drives is gone, and with it the proof of those erases, so the wipe is not recorded"}
+	case erase.State == httpsboot.EraseDone:
+		// Whether a server that is on still runs the installer is unknown.
+		k.power.untouched = true
+	default:
+		// The reading that the ones after the erase are compared with.
+		if power, err := conn(work).Observe(ctx); err == nil {
+			k.power.before(power, nil)
+		}
 	}
 	return k.finish(ctx, work, core, plan, status.BootSecretSHA256)
 }
@@ -448,13 +473,14 @@ func (k HTTPSDeviceWipe) erase(ctx context.Context, work *site.Work, core HTTPSI
 }
 
 func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) error {
-	if err := k.sameServer(ctx, work, core, "before the erase", 0); err != nil {
+	if _, err := core.identity(ctx, work, "before the erase"); err != nil {
 		return err
 	}
 	power, err := conn(work).Observe(ctx)
 	if err != nil || power.State != "On" {
 		return &site.Cause{Message: "the server could not be shown on before the erase", Err: err}
 	}
+	k.power.before(power, nil)
 	status, read, err := k.read(ctx, work, core, plan, secret, true)
 	if err != nil {
 		return err
@@ -473,45 +499,6 @@ func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HT
 		return &site.Cause{Message: "a newer operation holds the Device"}
 	}
 	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
-}
-
-func (k HTTPSDeviceWipe) sameServer(ctx context.Context, work *site.Work, core HTTPSInstall, when string, within time.Duration) error {
-	another := &site.Cause{Message: "the BMC reports another serial number or system UUID " + when + " than the Device records"}
-	until := core.now().Add(within)
-	for {
-		unread := &site.Cause{Message: "the server's identity could not be read " + when}
-		hardware, err := conn(work).BMC.Hardware(ctx, conn(work).System)
-		if err == nil {
-			serial := strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])
-			sameUUID := strings.EqualFold(hardware.UUID, work.Snapshot.SystemUUID)
-			sameSerial := serial == "" || strings.EqualFold(hardware.SerialNumber, serial) || strings.EqualFold(hardware.SKU, serial)
-			switch {
-			case sameUUID && sameSerial:
-				return nil
-			case !sameUUID && hardware.UUID != "", !sameSerial && hardware.SerialNumber != "" && (!sameUUID || hardware.SKU != ""):
-				return another
-			case !sameSerial && hardware.SerialNumber != "":
-				unread = another
-			}
-			err = errors.New("the BMC reports no system UUID, no serial number or no SKU")
-		}
-		if unread != another {
-			unread.Err = err
-		}
-		if !core.now().Before(until) {
-			return unread
-		}
-		waiting := time.NewTimer(core.powerPoll())
-		select {
-		case <-work.Leaving():
-			waiting.Stop()
-			return site.ErrLeft
-		case <-ctx.Done():
-			waiting.Stop()
-			return unread
-		case <-waiting.C:
-		}
-	}
 }
 
 // evidenceMethod is the method the evidence records for a disk. Evidence is
@@ -775,6 +762,14 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	if slices.ContainsFunc(status.Erase.Disks, func(disk httpsboot.ErasedDisk) bool { return !disk.Complete() }) {
 		return nil, k.partly(work, plan, status, "the installer reported an erase that did not finish")
 	}
+	// The erase is over, so nothing needs the window. Closed, it tells a
+	// process that takes over that this one was gone before it left a result.
+	k.power.wiped, k.power.step = true, ops.WipeStepPoweringOff
+	k.power.start()
+	closeWindow := func(ctx context.Context) error { return work.Step(ctx, core.closeStep(plan.boot)) }
+	if closeWindow(ctx) != nil {
+		k.power.silent = closeWindow
+	}
 	// A process that resumed a wipe whose journal is lost has no record of
 	// the BMC erases an earlier one sent, and erases those drives again.
 	if err := k.eraseBMC(ctx, work, core, plan); err != nil {
@@ -783,12 +778,17 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	if err := work.Step(ctx, site.Step{Name: stepReleaseErased, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
 		return nil, err
 	}
-	if err := work.Step(ctx, site.Step{Name: stepReleaseFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
-		Send: func(ctx context.Context) error { return core.forceOff(ctx, work, k.offObserve(), k.offObserve()) }}); err != nil {
-		return nil, &site.Cause{Message: "every drive was erased, but the server could not be shown powered off, so the wipe is not recorded", Err: err}
+	notOff := func(err error) error {
+		return &site.Cause{Message: "every drive was erased, but the server could not be shown powered off, so the wipe is not recorded" + k.power.why(), Err: err}
 	}
+	k.power.start()
+	if err := work.Step(ctx, site.Step{Name: stepReleaseFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
+		Send: func(ctx context.Context) error { return k.power.showOff(ctx, k.offObserve()) }}); err != nil {
+		return nil, notOff(err)
+	}
+	k.power.step, k.power.repeats = ops.WipeStepCheckingEvidence, k.power.brief
 	work.Report(ops.WipeStepCheckingEvidence, nil)
-	if err := k.sameServer(ctx, work, core, "after the erase", releaseIdentityWait); err != nil {
+	if err := k.power.sameServer(ctx, "after the erase", notOff); err != nil {
 		return nil, err
 	}
 	evidence := k.evidence(work, plan, status)
@@ -842,6 +842,8 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 		notes = append(notes, "nothing was sent to the server")
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case k.power.leave(undo):
+		notes = append(notes, k.power.left())
 	case core.forceOff(undo, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,13 +419,24 @@ func TestTheReleaseWipeReportsItsBMCErase(t *testing.T) {
 	}
 }
 
+// onceTakenOver has the erase go on only once the next site process follows
+// it.
+func (r *releaseTest) onceTakenOver(goOn func()) {
+	var reads atomic.Int64
+	r.endpoint.onRead = func(int) {
+		if reads.Add(1) == 3 {
+			goOn()
+		}
+	}
+}
+
 func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 	// A process that lost its journal while the installer erased finds no
 	// record of the BMC erases, and erases those drives again once the
 	// installer is done, with the BMC running no task.
 	t.Run("lost while the installer erases", func(t *testing.T) {
 		r, raid := newBMCReleaseTest(t)
-		r.stopDuring(t, 2)()
+		r.onceTakenOver(r.stopDuring(t, 2))
 		result := r.finish(t)
 		r.requireProven(t, result)
 		posts, opened := raid.sent()
@@ -443,7 +455,7 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		raid.mu.Lock()
 		raid.running = true
 		raid.mu.Unlock()
-		goOn()
+		r.onceTakenOver(goOn)
 		result := r.finish(t)
 		if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "runs task") || r.proven(result) == nil {
 			t.Fatalf("result %+v", result)

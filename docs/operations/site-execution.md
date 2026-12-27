@@ -649,7 +649,7 @@ hardware.
 | First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
 | Release wipe of 16 TiB, 94 hours in all | 43 | 6% | 48 |
-| Release wipe whose System page always fails after the erase | 72 | 9% | 78 |
+| Release wipe whose System page always fails after the erase | 69 | 9% | 78 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
 | `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
@@ -1405,6 +1405,10 @@ sent a termination signal and drains:
   install or a burn-in is running.
 - A [release wipe](#release-wipes) that is erasing drives is left running, and
   the drain does not wait for it. The next site process follows it to its end.
+  Once the drives are erased, the drain does wait. That takes a minute or two,
+  and as long as the drain limit when the
+  [BMC stops answering](../development/device-custody.md#a-bmc-that-stops-answering-after-a-wipe).
+  A disk wipe's wait for such a BMC holds the drain as long.
 - A stop assignment delivered during the drain is started. It sends
   nothing, and it ends a worker that could serve until its deadline, such
   as a management session, which can last up to an hour.
