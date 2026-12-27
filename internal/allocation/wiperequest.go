@@ -233,6 +233,14 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 	case pin.BootInterface == "":
 		return refuseWipeRequest(RecoveryNothingCanWipe, "no boot interface is pinned for the server, so no wipe can boot it")
 	}
+	switch err := a.pinErasable(ctx, device, pin); {
+	case errors.Is(err, ErrNoReleaseWipe):
+		return refuseWipeRequest(custody.ReasonNoReleaseWipe, "%v", err)
+	case errors.Is(err, ErrDrivesNotErasable):
+		return refuseWipeRequest(custody.ReasonDrivesNotErasable, "%v", err)
+	case err != nil:
+		return waitWipeRequest("whether the site erases the server's drives could not be read: %v", err)
+	}
 	digest, err := custody.SpecDigest(spec)
 	if err != nil {
 		return waitWipeRequest("the request's spec could not be digested: %v", err)

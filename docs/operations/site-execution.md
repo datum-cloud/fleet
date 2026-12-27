@@ -1127,6 +1127,7 @@ It refuses, and changes nothing, when:
 | `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
 | `Expired` | The release controller did not accept it within five minutes |
 
@@ -1172,7 +1173,8 @@ kubectl get devicereleaserecovery node7-recovery-1 -o custom-columns='PHASE:.sta
 
 It goes `Pending`, `Accepted`, `Wiping`, `Releasing` and ends `Succeeded`,
 `Failed` or `Cancelled`. A `Pending` recovery with the reason `Undecided` waits
-for a second read of the customers. A failed recovery that still holds the
+for a read, such as a second read of the customers or what the server's site
+can erase; its message says which. A failed recovery that still holds the
 server keeps it out of use; create a new one once its cause is fixed.
 
 Creating a recovery needs the `fleet.datumapis.com-device-release-recovery-operator`
@@ -1237,6 +1239,7 @@ refuses, and sends nothing, when:
 | `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, also when it left `Active` after the request was accepted and before its wipe was admitted; or the request names another server, or its Device was deleted or recorded again before the wipe was admitted. Create a new request for the Device as it is recorded now |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
+| `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
 | `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |

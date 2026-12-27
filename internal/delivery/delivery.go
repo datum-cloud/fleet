@@ -51,7 +51,9 @@ type Site interface {
 	// none, which is not an error: a site with no gateway has none.
 	RelayEndpoint(ctx context.Context, device string) (string, bool, error)
 	// ReleaseWipe returns what the site says its release wipe erases for a
-	// "<namespace>/<name>" Device. A site that does not say erases nothing.
+	// "<namespace>/<name>" Device. A site whose report does not say erases
+	// nothing. One that has not reported yet is
+	// custody.ErrReleaseWipeNotReported.
 	ReleaseWipe(ctx context.Context, device string) (custody.WipeCapability, error)
 	// BurnInDigest returns the digest of the burn-in image the site serves,
 	// which a plan pins, or "" when the site serves none or does not say.

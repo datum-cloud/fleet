@@ -40,7 +40,8 @@ type Sites interface {
 	// a current declaration: the coordinator then decides nothing on it.
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
 	// ReleaseWipe returns what the site says its release wipe erases for
-	// the Device. A site that has not said erases nothing: the zero value.
+	// the Device. The zero value erases nothing. A site that has not
+	// reported on the Device yet is ErrReleaseWipeNotReported.
 	ReleaseWipe(ctx context.Context, site string, device *inventory.Device) (WipeCapability, error)
 	// PublicUserData reports whether the site says its installs carry an
 	// installation's public user-data to the Device. A site that has not

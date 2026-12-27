@@ -1646,7 +1646,11 @@ person.
   optional `allocation-uid` label the allocation's. No spec names an object
   UID. The release controller decides it from live reads, and refuses a
   server a customer's live Machine uses, one whose release goes on, and one
-  only a replaced drive or a Device recorded again can free. For a server
+  only a replaced drive or a Device recorded again can free. It also refuses,
+  with `NoReleaseWipe` or `DrivesNotErasable`, a server whose site reports that it
+  would not erase the drives the recovery's pin plans, as a bind does. It waits
+  while the site cannot be read or has not reported on the Device yet, such as
+  right after the Device moved to its cell. For a server
   whose custody was lost it reads the Machine live from the consumer's
   project, through the project incarnation the allocation records: the
   allocation's `CustodyLost` condition says only that a release ran once. The
@@ -1954,7 +1958,8 @@ inputs, and nothing else writes them.
     it does not report that it runs release wipes, so the release could never
     free it. Every release wipes but an allocation-only one, so this covers
     every adopted server and every server with an install target. A site that
-    has not reported does not wipe. The allocator skips such a server and says
+    has not reported does not wipe here, though a staff recovery and a wipe
+    request wait for its report. The allocator skips such a server and says
     why; a Machine waiting for an adopted one waits with that reason. A server
     already bound keeps its Machine. A site that cannot be asked leaves
     `Available` `Unknown` with `ReleaseWipeUnknown`.
@@ -2992,7 +2997,7 @@ and why, and the release controller writes the plan.
 | --- | --- |
 | Request | `spec.creator`, which the creator webhook checks is the caller; `spec.deviceRef`; `spec.authority.serviceRequest.reason`; and `spec.expectedSystemUUID`, the Device's recorded system UUID. The `fleet.datumapis.com/device-uid` label pins the Device's incarnation. CEL requires the service request and refuses an `allocationRef`. The spec cannot change. No spec names an object UID. |
 | Who | Only staff. A request whose creator is a configured Fleet identity is refused with `CreatorNotPermitted`. The **device wipe request operator** role creates requests and inherits the device operations viewer. |
-| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
+| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. Its site must report that it erases the drives the wipe would plan, or the request is refused with `NoReleaseWipe` or `DrivesNotErasable`, as a bind is; while the site cannot be read, or has not reported on the Device yet, the request waits. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
 | Never | A server a customer holds, one a release or a recovery holds, one held for a staff operation, one whose capacity adopts a server that may run a workload, and one bound allocation-only. Custody with no holder does not rule out a customer, so the request is also refused while any record shows one: an allocation that has not ended and names the Device, in this or an earlier incarnation, or pins one of its drive serials, or another Device's custody that holds or runs an operation on a server with the same identity. Each is refused with a reason, and nothing is sent. |
 | Plan | The release controller accepts the request from live reads and records, before any effect, what it accepted: the input digest, custody's fence, and the pin: the cleaning policy the server's capacity names, the manifest of the drives discovery reports now under that policy, and the boot interface the allocator would pin. Each wipe is planned from that pin and the drives discovery reports when it is made. Before each wipe the release controller reads the capacity again. If its policy, boot interface or drives no longer match the pin, the request ends `Failed` with `ServerChanged`, so the wipe always proves what the allocator will compare against. |
 | Wipe | `<request>-wipe-<step>`, so a request whose name leaves no room for that is refused with `NameTooLong`. Created by the release controller, with `authority.serviceRequest` (the request's reason), `spec.wipeRequest` naming the request, and a label with the request's UID, so a wipe left by an earlier request of the same name is never taken as this one's. The request records each wipe, with custody's fence, before it creates it. A wipe of that name that is not the request's own ends the request with `NameTaken`. |
