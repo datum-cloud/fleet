@@ -2,6 +2,7 @@ package registration
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/go-logr/logr"
@@ -64,8 +65,16 @@ type decisions struct {
 }
 
 func (d decisions) Handle(ctx context.Context, request admission.Request) admission.Response {
+	log := logr.FromContextOrDiscard(ctx).WithValues("dryRun", request.DryRun != nil && *request.DryRun, "kind", request.Kind.Kind, "operation", request.Operation, "subResource", request.SubResource, "userUID", request.UserInfo.UID)
+	defer func() {
+		// The webhook outside recovers the panic and refuses the request with
+		// this code and message.
+		if recovered := recover(); recovered != nil {
+			log.Info("admission refused", "code", http.StatusInternalServerError, "reason", fmt.Sprintf("panic: %v [recovered]", recovered))
+			panic(recovered)
+		}
+	}()
 	response := d.inner.Handle(ctx, request)
-	log := logr.FromContextOrDiscard(ctx).WithValues("kind", request.Kind.Kind, "operation", request.Operation, "subResource", request.SubResource, "userUID", request.UserInfo.UID)
 	if response.Allowed {
 		log.V(1).Info("admission allowed")
 		return response
