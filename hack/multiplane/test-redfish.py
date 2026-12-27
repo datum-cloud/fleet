@@ -136,6 +136,7 @@ kea_config = json.loads(next((d['data']['kea-dhcp4.conf'] for d in synced_servic
 subnets = kea_config.get('Dhcp4', {}).get('subnet4', [])
 check('lab Kea serves the bridge subnet from reservations only, with the boot program', kea_config.get('Dhcp4', {}).get('interfaces-config', {}).get('interfaces') == ['fleetpxe0']
       and len(subnets) == 1 and subnets[0].get('subnet') == '192.168.77.0/24' and 'pools' not in subnets[0]
+      and subnets[0].get('user-context') == {'fleet-reservation-pools': ['192.168.77.100-192.168.77.199']}
       and subnets[0].get('boot-file-name') == 'http://${FLEET_BOOT_SERVICE_IP}:8080/pxe/boot.ipxe'
       and kea_config['Dhcp4'].get('control-socket', {}).get('socket-name') == '/var/run/kea/kea4-ctrl-socket', json.dumps(kea_config)[:300])
 check('no Secret in the synced services', not any(d.get('kind') == 'Secret' for d in synced_services))

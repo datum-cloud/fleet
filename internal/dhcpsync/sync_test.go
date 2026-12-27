@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ type fakeKea struct {
 	mu      sync.Mutex
 	pid     float64
 	fail    bool
+	lose    bool // accept a config-set but close without an answer
 	configs []map[string]any
 }
 
@@ -58,9 +60,14 @@ func (k *fakeKea) serve(t *testing.T) string {
 				resp = map[string]any{"result": 1, "text": "synthetic rejection"}
 			case q.Command == "config-set":
 				k.configs = append(k.configs, q.Arguments)
+				if k.lose {
+					resp = nil
+				}
 			}
 			k.mu.Unlock()
-			_ = json.NewEncoder(c).Encode(resp)
+			if resp != nil {
+				_ = json.NewEncoder(c).Encode(resp)
+			}
 			c.Close()
 		}
 	}()
@@ -73,6 +80,23 @@ func (k *fakeKea) applied() int {
 	return len(k.configs)
 }
 
+// serving is the addresses Kea's latest accepted configuration reserves.
+func (k *fakeKea) serving() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := []string{}
+	if len(k.configs) == 0 {
+		return "no configuration"
+	}
+	for _, v := range k.configs[len(k.configs)-1]["Dhcp4"].(map[string]any)["subnet4"].([]any) {
+		hosts, _ := v.(map[string]any)["reservations"].([]any)
+		for _, h := range hosts {
+			out = append(out, h.(map[string]any)["ip-address"].(string))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // fakeSite serves a feed, stamped with a later issue time on each request,
 // only to an instance that names itself, and records applied reports.
 type fakeSite struct {
@@ -80,6 +104,7 @@ type fakeSite struct {
 	feed    bootnet.Feed
 	served  int
 	refuse  bool
+	down    bool // answer no feed request
 	reports []bootnet.Applied
 }
 
@@ -97,6 +122,10 @@ func (f *fakeSite) handler(t *testing.T) http.Handler {
 		case "/dhcp/v1/reservations":
 			if q.Header.Get(bootnet.InstanceHeader) != "kea-0" {
 				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if f.down {
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			f.served++
@@ -143,8 +172,10 @@ func newSyncer(t *testing.T) (*Syncer, *fakeKea, *fakeSite) {
 	srv := httptest.NewTLSServer(site.handler(t))
 	t.Cleanup(srv.Close)
 	base := filepath.Join(t.TempDir(), "kea-dhcp4.conf")
-	os.WriteFile(base, []byte(`{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","relay":{"ip-addresses":["192.0.2.1"]}},{"id":2,"subnet":"198.51.100.0/24"}]}}`), 0600)
-	return &Syncer{Feed: srv.URL, Token: token, Instance: "kea-0", Socket: kea.serve(t), Base: base, HTTP: srv.Client()}, kea, site
+	os.WriteFile(base, []byte(`{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","relay":{"ip-addresses":["192.0.2.1"]},"user-context":{"fleet-reservation-pools":["192.0.2.10-192.0.2.19"]}},{"id":2,"subnet":"198.51.100.0/24"}]}}`), 0600)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(tokenFile, []byte(token+"\n"), 0600)
+	return &Syncer{Feed: srv.URL, TokenFile: tokenFile, Instance: "kea-0", Socket: kea.serve(t), Base: base, HTTP: srv.Client()}, kea, site
 }
 
 var reservation = bootnet.Reservation{MAC: "52:54:00:77:01:0a", Address: "192.0.2.10", Expires: time.Now().Add(time.Hour)}
@@ -230,7 +261,7 @@ func TestAnUnchangedFeedIsReportedAgainAfterTheRefreshInterval(t *testing.T) {
 		t.Fatalf("refused report not sent again with the next fetch: %v, %+v", err, site.reported())
 	}
 	// A changed revision is reported at once, inside the interval.
-	site.set(t, reservation)
+	site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: reservation.Address, Expires: now.Add(time.Hour)})
 	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 4 || !site.reported()[3].Feed.Has(reservation.MAC, reservation.Address) {
 		t.Fatalf("changed revision not reported at once: %v", err)
 	}
@@ -250,7 +281,7 @@ func TestNothingIsReportedThatKeaDidNotAccept(t *testing.T) {
 	kea.fail = false
 	kea.mu.Unlock()
 	site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: "203.0.113.10", Expires: reservation.Expires})
-	if err := s.Cycle(ctx); err == nil || kea.applied() != 0 || len(site.reported()) != 0 {
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 0 {
 		t.Fatal("a reservation without a base subnet was dropped or applied")
 	}
 	// Two base subnets containing one address are ambiguous: refused.
@@ -258,10 +289,10 @@ func TestNothingIsReportedThatKeaDidNotAccept(t *testing.T) {
 	os.WriteFile(overlap, []byte(`{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24"},{"id":2,"subnet":"192.0.2.0/25"}]}}`), 0600)
 	s.Base = overlap
 	site.set(t, reservation)
-	if err := s.Cycle(ctx); err == nil || kea.applied() != 0 || len(site.reported()) != 0 {
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 0 {
 		t.Fatal("a reservation in two base subnets was applied")
 	}
-	s.Token = "wrong-token-wrong-token-wrong-token-0000"
+	os.WriteFile(s.TokenFile, []byte("wrong-token-wrong-token-wrong-token-0000"), 0600)
 	if err := s.Cycle(ctx); err == nil {
 		t.Fatal("an unauthenticated feed was accepted")
 	}
@@ -272,11 +303,11 @@ func TestNothingIsReportedThatKeaDidNotAccept(t *testing.T) {
 func TestTheSynchronizerNamesItselfOnTheFeedRequest(t *testing.T) {
 	s, kea, site := newSyncer(t)
 	s.Instance = "kea-9"
-	if err := s.Cycle(context.Background()); err == nil || kea.applied() != 0 || len(site.reported()) != 0 {
+	if err := s.Cycle(context.Background()); err == nil || kea.serving() != "" || len(site.reported()) != 0 {
 		t.Fatal("a feed refused to this instance was applied")
 	}
 	s.Instance = "kea-0"
-	if err := s.Cycle(context.Background()); err != nil || kea.applied() != 1 {
+	if err := s.Cycle(context.Background()); err != nil || len(site.reported()) != 1 {
 		t.Fatalf("the named instance was not served: %v", err)
 	}
 }
@@ -287,7 +318,181 @@ func TestForgedFeedIsRejectedBeforeKea(t *testing.T) {
 	site.mu.Lock()
 	site.feed.Reservations[0].Address = "192.0.2.99"
 	site.mu.Unlock()
-	if err := s.Cycle(context.Background()); err == nil || kea.applied() != 0 {
+	if err := s.Cycle(context.Background()); err == nil || kea.serving() != "" {
 		t.Fatal("a feed whose revision does not match its reservations was applied")
+	}
+}
+
+// TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable: each
+// reservation leaves Kea at its own expiry without a fetch, nothing is
+// reported meanwhile, and the next served feed is reported at once although
+// Kea already holds exactly its reservations.
+func TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := start
+	s.Now = func() time.Time { return now }
+	first := bootnet.Reservation{MAC: reservation.MAC, Address: "192.0.2.10", Expires: start.Add(time.Minute)}
+	second := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: start.Add(time.Hour)}
+	site.set(t, first, second)
+	if err := s.Cycle(ctx); err != nil || kea.serving() != "192.0.2.10 192.0.2.11" || len(site.reported()) != 1 {
+		t.Fatalf("not applied and reported: %v, %q", err, kea.serving())
+	}
+	site.mu.Lock()
+	site.down = true
+	site.mu.Unlock()
+	now = first.Expires.Add(-time.Second)
+	if err := s.Cycle(ctx); err == nil || kea.applied() != 1 {
+		t.Fatalf("an unreachable feed changed Kea before any expiry: %v", err)
+	}
+	now = first.Expires
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.11" || len(site.reported()) != 1 {
+		t.Fatalf("expired reservation: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
+	}
+	// A Kea restarted meanwhile gets back only what has not expired.
+	kea.mu.Lock()
+	kea.pid = 101
+	kea.mu.Unlock()
+	if err := s.Cycle(ctx); err == nil || kea.applied() != 3 || kea.serving() != "192.0.2.11" {
+		t.Fatalf("restarted Kea: %v, serves %q", err, kea.serving())
+	}
+	site.set(t, second)
+	site.mu.Lock()
+	site.down = false
+	site.mu.Unlock()
+	if err := s.Cycle(ctx); err != nil || kea.applied() != 3 || len(site.reported()) != 2 || site.reported()[1].Feed.Serves(first.MAC, first.Address) {
+		t.Fatalf("withdrawal not reported once the feed served it: %v, %d reports", err, len(site.reported()))
+	}
+}
+
+// TestAFeedWithAnExpiredReservationIsNotReported: with a clock ahead of the
+// site's, the feed still carries what this clock says expired. It is not
+// served, and no report claims that it is, or that it was withdrawn.
+func TestAFeedWithAnExpiredReservationIsNotReported(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	other := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: reservation.Expires.Add(time.Hour)}
+	site.set(t, reservation, other)
+	s.Now = func() time.Time { return reservation.Expires.Add(time.Minute) }
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.11" || len(site.reported()) != 0 {
+		t.Fatalf("expired reservation in the feed: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
+	}
+	site.set(t, other)
+	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 1 {
+		t.Fatalf("the feed without it was not reported: %v", err)
+	}
+}
+
+// TestANewSynchronizerWithoutAFeedClearsKea: reservations left by an earlier
+// synchronizer have no known expiry, so they go, and nothing is reported.
+func TestANewSynchronizerWithoutAFeedClearsKea(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	site.set(t, reservation)
+	if err := s.Cycle(ctx); err != nil || kea.serving() != reservation.Address {
+		t.Fatal(err)
+	}
+	site.mu.Lock()
+	site.down = true
+	site.mu.Unlock()
+	restarted := &Syncer{Feed: s.Feed, TokenFile: s.TokenFile, Instance: s.Instance, Socket: s.Socket, Base: s.Base, HTTP: s.HTTP}
+	if err := restarted.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 1 {
+		t.Fatalf("restart without a feed: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
+	}
+}
+
+// TestALostConfigSetAnswerIsNotTakenAsUnchanged: after a config-set without an
+// answer, the next feed is applied before it is reported.
+func TestALostConfigSetAnswerIsNotTakenAsUnchanged(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	if err := s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	set := func(lose bool) {
+		kea.mu.Lock()
+		kea.lose = lose
+		kea.mu.Unlock()
+	}
+	set(true)
+	// Without a fallback in the same cycle, Kea is left with the reservation.
+	feed, _ := bootnet.NewFeed([]bootnet.Reservation{reservation})
+	if err := s.apply(feed, 100); err == nil || kea.serving() != reservation.Address {
+		t.Fatalf("lost answer: %v, Kea serves %q", err, kea.serving())
+	}
+	set(false)
+	s.Refresh = time.Nanosecond
+	if err := s.Cycle(ctx); err != nil || kea.serving() != "" || len(site.reported()) != 2 {
+		t.Fatalf("Kea serves %q when the withdrawal is reported: %v", kea.serving(), err)
+	}
+}
+
+// TestARefusedFeedStillLetsTheLastOneExpire: a feed the base configuration
+// refuses does not keep an expired reservation in Kea.
+func TestARefusedFeedStillLetsTheLastOneExpire(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	site.set(t, reservation)
+	if err := s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	site.set(t, bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.99", Expires: reservation.Expires.Add(time.Hour)})
+	if err := s.Cycle(ctx); err == nil || kea.serving() != reservation.Address {
+		t.Fatalf("refused feed: %v, Kea serves %q", err, kea.serving())
+	}
+	s.Now = func() time.Time { return reservation.Expires }
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 1 {
+		t.Fatalf("expired under a refused feed: %v, Kea serves %q", err, kea.serving())
+	}
+}
+
+func TestAReservationMustBeFreeInADeclaredPool(t *testing.T) {
+	const pools = `"user-context":{"fleet-reservation-pools":["192.0.2.10 - 192.0.2.19","192.0.2.30-192.0.2.39"]}`
+	for name, c := range map[string]struct{ base, address, want string }{
+		"in the first pool":     {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.19", ""},
+		"in the second pool":    {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.30", ""},
+		"between the pools":     {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.20", "outside"},
+		"no declaration":        {`{"subnet":"192.0.2.0/24"}`, "192.0.2.10", "accepts no reservation"},
+		"Kea pool only":         {`{"subnet":"192.0.2.0/24","pools":[{"pool":"192.0.2.10-192.0.2.19"}]}`, "192.0.2.10", "accepts no reservation"},
+		"unreadable pool":       {`{"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-pools":["192.0.2.0/24"]}}`, "192.0.2.10", "is not an IPv4 range"},
+		"fixed host":            {`{"subnet":"192.0.2.0/24",` + pools + `,"reservations":[{"hw-address":"52:54:00:77:01:ff","ip-address":"192.0.2.10"}]}`, "192.0.2.10", "fixed host"},
+		"gateway":               {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"routers","data":"192.0.2.1, 192.0.2.10"}]}`, "192.0.2.10", "gateway"},
+		"gateway by code":       {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"code":3,"data":"192.0.2.10"}]}`, "192.0.2.10", "gateway"},
+		"unreadable gateway":    {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"routers","csv-format":false,"data":"C000020A"}]}`, "192.0.2.10", "cannot read"},
+		"relay":                 {`{"subnet":"192.0.2.0/24",` + pools + `,"relay":{"ip-addresses":["192.0.2.10"]}}`, "192.0.2.10", "relay"},
+		"boot server":           {`{"subnet":"192.0.2.0/24",` + pools + `,"next-server":"192.0.2.10"}`, "192.0.2.10", "a server"},
+		"server identifier":     {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"dhcp-server-identifier","data":"192.0.2.10"}]}`, "192.0.2.10", "this server"},
+		"address Kea listens":   {`{"subnet":"192.0.2.0/24",` + pools + `}],"interfaces-config":{"interfaces":["eth0/192.0.2.10"]},"option-data":[{"name":"domain-name","data":"example.test"}`, "192.0.2.10", "this server"},
+		"own interface address": {`{"subnet":"127.0.0.0/8","user-context":{"fleet-reservation-pools":["127.0.0.1-127.0.0.9"]}}`, "127.0.0.1", "this server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, kea, site := newSyncer(t)
+			os.WriteFile(s.Base, []byte(`{"Dhcp4":{"subnet4":[`+c.base+`]}}`), 0600)
+			site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: c.address, Expires: reservation.Expires})
+			err := s.Cycle(context.Background())
+			if c.want == "" {
+				if err != nil || kea.serving() != c.address || len(site.reported()) != 1 {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) || len(site.reported()) != 0 || strings.Contains(kea.serving(), c.address) && name != "fixed host" {
+				t.Fatalf("error %v, want one with %q; Kea serves %q", err, c.want, kea.serving())
+			}
+		})
+	}
+}
+
+// TestAChangedTokenFileIsUsedWithoutARestart: the next cycle uses it.
+func TestAChangedTokenFileIsUsedWithoutARestart(t *testing.T) {
+	s, _, site := newSyncer(t)
+	os.WriteFile(s.TokenFile, []byte("wrong-token-wrong-token-wrong-token-0000"), 0600)
+	if err := s.Cycle(context.Background()); err == nil {
+		t.Fatal("the site accepted another token")
+	}
+	os.WriteFile(s.TokenFile, []byte(token+"\n"), 0600)
+	if err := s.Cycle(context.Background()); err != nil || len(site.reported()) != 1 {
+		t.Fatalf("the changed token was not used: %v", err)
 	}
 }

@@ -2,7 +2,8 @@
 // server and reports each applied revision back to the site. It runs beside
 // one Kea instance, owned with DHCP by the network owner; Fleet only decides
 // which reservations exist. A report is sent only after Kea accepted the
-// configuration that serves exactly the reported feed.
+// configuration that serves exactly the reported feed. A reservation is
+// dropped at its expiry, whether or not the feed can be reached.
 package dhcpsync
 
 import (
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strings"
 	"time"
 
 	"go.datum.net/fleet/internal/bootnet"
@@ -23,70 +25,110 @@ import (
 
 // Syncer is one synchronizer for one Kea instance.
 type Syncer struct {
-	Feed     string // the site's https DHCP feed origin
-	Token    string
-	Instance string
-	Socket   string // Kea's unix control socket
-	Base     string // Kea configuration without Fleet reservations
-	HTTP     *http.Client
+	Feed      string // the site's https DHCP feed origin
+	TokenFile string // holds the bearer token; read for every request
+	Instance  string
+	Socket    string // Kea's unix control socket
+	Base      string // Kea configuration without Fleet reservations
+	HTTP      *http.Client
 	// Refresh is the least time between two reports of one unchanged
 	// revision. It defaults to DefaultRefresh.
 	Refresh time.Duration
 	Now     func() time.Time
 
-	applied, reported string
-	reportedIssued    time.Time
-	reportedAt        time.Time
-	pid               float64
+	// held is the reservation set Kea last accepted, from the Kea process
+	// pid. A zero pid means that what Kea serves is not known: nothing was
+	// applied yet, or a config-set did not succeed.
+	held           bootnet.Feed
+	pid            float64
+	reported       string
+	reportedIssued time.Time
+	reportedAt     time.Time
 }
 
 // DefaultRefresh is how often an unchanged applied feed is reported again.
 const DefaultRefresh = 30 * time.Second
 
-// Cycle fetches the feed, applies it when it changed or Kea restarted, and
-// reports it: at once when the applied revision changed, and otherwise again
-// with the issue time of this fetch once Refresh has passed since the last
-// report. The site proves withdrawal only from a report of a feed issued
-// after the admission was published, so an instance whose applied revision
-// never changed, because it never fetched the reservation, must still report
-// a fresh issue. Any failure leaves the last report as the site's evidence,
-// and a refused report is sent again on a later cycle; nothing is reported
-// that Kea did not accept.
+// Cycle fetches the feed, applies its unexpired reservations when they
+// changed or Kea restarted, and reports it: at once when the applied revision
+// changed, and otherwise again with the issue time of this fetch once Refresh
+// has passed since the last report. The site proves withdrawal only from a
+// report of a feed issued after the admission was published, so an instance
+// whose applied revision never changed, because it never fetched the
+// reservation, must still report a fresh issue. Any failure leaves the last
+// report as the site's evidence, and a refused report is sent again on a
+// later cycle; nothing is reported that Kea did not accept.
+//
+// When there is no feed to apply, because the fetch failed or Kea or the base
+// configuration refused the feed, the last accepted reservations stay until
+// each expires. A new synchronizer has none, and cannot tell when those an
+// earlier one left in Kea expire, so it then removes them all.
+//
+// A feed that still carries an expired reservation is applied without it and
+// not reported: the report would claim that Kea serves the reservation, and a
+// report of the smaller set would echo no feed the site served.
 func (s *Syncer) Cycle(ctx context.Context) error {
-	feed, err := s.fetch(ctx)
-	if err != nil {
-		return err
-	}
+	feed, fetchErr := s.fetch(ctx)
 	status, err := s.command("status-get", nil)
 	if err != nil {
-		return err
+		return errors.Join(fetchErr, err)
 	}
 	pid, _ := status["pid"].(float64)
 	if pid == 0 {
-		return errors.New("kea status has no pid")
+		return errors.Join(fetchErr, errors.New("kea status has no pid"))
 	}
-	if feed.Revision != s.applied || pid != s.pid {
-		cfg, err := s.config(feed)
-		if err != nil {
-			return err
-		}
-		if _, err := s.command("config-set", cfg); err != nil {
-			return err
-		}
-		s.applied, s.pid = feed.Revision, pid
+	if fetchErr != nil {
+		return errors.Join(fetchErr, s.apply(s.held, pid))
+	}
+	if err := s.apply(feed, pid); err != nil {
+		return errors.Join(err, s.apply(s.held, pid))
+	}
+	if s.held.Revision != feed.Revision {
+		return errors.New("the feed still carries a reservation that has expired by this clock; it is not served, and the feed is not reported: compare this clock with the site's")
 	}
 	now := s.now()
 	refresh := s.Refresh
 	if refresh <= 0 {
 		refresh = DefaultRefresh
 	}
-	if s.reported == s.applied && (!feed.Issued.After(s.reportedIssued) || now.Sub(s.reportedAt) < refresh) {
+	if s.reported == feed.Revision && (!feed.Issued.After(s.reportedIssued) || now.Sub(s.reportedAt) < refresh) {
 		return nil
 	}
 	if err := s.report(ctx, feed); err != nil {
 		return err
 	}
 	s.reported, s.reportedIssued, s.reportedAt = feed.Revision, feed.Issued, now
+	return nil
+}
+
+// apply makes Kea serve the feed's unexpired reservations, unless this Kea
+// process already does.
+func (s *Syncer) apply(feed bootnet.Feed, pid float64) error {
+	now := s.now()
+	var live []bootnet.Reservation
+	for _, r := range feed.Reservations {
+		if now.Before(r.Expires) {
+			live = append(live, r)
+		}
+	}
+	want, err := bootnet.NewFeed(live)
+	if err != nil {
+		return err
+	}
+	if want.Revision == s.held.Revision && pid == s.pid {
+		return nil
+	}
+	cfg, err := s.config(want)
+	if err != nil {
+		return err
+	}
+	// A failed config-set may still have taken effect, for example when only
+	// its answer was lost, so until one succeeds nothing is known.
+	s.pid = 0
+	if _, err := s.command("config-set", cfg); err != nil {
+		return err
+	}
+	s.held, s.pid = want, pid
 	return nil
 }
 
@@ -98,11 +140,15 @@ func (s *Syncer) now() time.Time {
 }
 
 func (s *Syncer) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	token, err := os.ReadFile(s.TokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("token: %w", err)
+	}
 	q, err := http.NewRequestWithContext(ctx, method, s.Feed+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	q.Header.Set("Authorization", "Bearer "+s.Token)
+	q.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	// The site serves its feed only to an instance it expects.
 	q.Header.Set(bootnet.InstanceHeader, s.Instance)
 	if body != nil {
@@ -145,7 +191,8 @@ func (s *Syncer) report(ctx context.Context, feed bootnet.Feed) error {
 // config adds each reservation to the one base subnet that contains its
 // address. The base subnet supplies the prefix, gateway and boot options. A
 // reservation with no such subnet, or with two, is an error: it is never
-// dropped silently.
+// dropped silently. So is one outside the pools that subnet declares for Fleet,
+// or at an address the base configuration or this server already uses.
 func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 	b, err := os.ReadFile(s.Base)
 	if err != nil {
@@ -159,6 +206,21 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 	subnets, _ := dhcp["subnet4"].([]any)
 	if subnets == nil {
 		return nil, errors.New("base Kea configuration has no Dhcp4 subnet4 list")
+	}
+	used := map[netip.Addr]string{}
+	if len(feed.Reservations) > 0 {
+		if err := usedAddresses(cfg, used); err != nil {
+			return nil, err
+		}
+		own, err := net.InterfaceAddrs()
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range own {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				used[p.Addr().Unmap()] = "this server"
+			}
+		}
 	}
 	for _, r := range feed.Reservations {
 		address := netip.MustParseAddr(r.Address)
@@ -181,10 +243,118 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 		if subnet == nil {
 			return nil, fmt.Errorf("no base subnet contains reservation %s", r.MAC)
 		}
+		if err := inPool(subnet, address); err != nil {
+			return nil, fmt.Errorf("reservation %s: %w", r.MAC, err)
+		}
+		if by := used[address]; by != "" {
+			return nil, fmt.Errorf("reservation %s: %s already belongs to %s", r.MAC, address, by)
+		}
 		hosts, _ := subnet["reservations"].([]any)
 		subnet["reservations"] = append(hosts, map[string]any{"hw-address": r.MAC, "ip-address": address.String()})
 	}
 	return cfg, nil
+}
+
+// PoolsKey is the member of a base subnet's user-context that lists the
+// address ranges its reservations may use, each "first-last". They are not
+// Kea pools: Kea gives an address from its own pools to any client.
+const PoolsKey = "fleet-reservation-pools"
+
+// inPool refuses an address outside every range the subnet declares.
+func inPool(subnet map[string]any, address netip.Addr) error {
+	declared, _ := subnet["user-context"].(map[string]any)
+	pools, _ := declared[PoolsKey].([]any)
+	if len(pools) == 0 {
+		return fmt.Errorf("base subnet %v accepts no reservation: its user-context has no %s list", subnet["subnet"], PoolsKey)
+	}
+	inside := false
+	for _, v := range pools {
+		text, _ := v.(string)
+		from, to, _ := strings.Cut(text, "-")
+		first, err1 := netip.ParseAddr(strings.TrimSpace(from))
+		last, err2 := netip.ParseAddr(strings.TrimSpace(to))
+		if err1 != nil || err2 != nil || !first.Is4() || !last.Is4() || last.Less(first) {
+			return fmt.Errorf("base subnet %v: %s entry %v is not an IPv4 range \"first-last\"", subnet["subnet"], PoolsKey, v)
+		}
+		if !address.Less(first) && !last.Less(address) {
+			inside = true
+		}
+	}
+	if !inside {
+		return fmt.Errorf("%s is outside the %s of base subnet %v", address, PoolsKey, subnet["subnet"])
+	}
+	return nil
+}
+
+// usedAddresses collects, at every level of the base configuration, the
+// addresses it gives to fixed hosts, gateways, relays and servers. A gateway
+// or server identifier it cannot read is an error, so it is never missed.
+func usedAddresses(v any, used map[netip.Addr]string) error {
+	add := func(v any, by string) {
+		text, _ := v.(string)
+		if a, err := netip.ParseAddr(strings.TrimSpace(text)); err == nil && !a.IsUnspecified() {
+			used[a] = by
+		}
+	}
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			if err := usedAddresses(item, used); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		hosts, _ := v["reservations"].([]any)
+		for _, h := range hosts {
+			host, _ := h.(map[string]any)
+			add(host["ip-address"], "a fixed host of the base configuration")
+		}
+		if relay, _ := v["relay"].(map[string]any); relay != nil {
+			add(relay["ip-address"], "a relay of the base configuration")
+			addresses, _ := relay["ip-addresses"].([]any)
+			for _, a := range addresses {
+				add(a, "a relay of the base configuration")
+			}
+		}
+		add(v["next-server"], "a server of the base configuration")
+		interfaces, _ := v["interfaces"].([]any)
+		for _, i := range interfaces {
+			// "name/address" makes Kea listen on that address.
+			text, _ := i.(string)
+			_, address, _ := strings.Cut(text, "/")
+			add(address, "this server")
+		}
+		options, _ := v["option-data"].([]any)
+		for _, o := range options {
+			option, _ := o.(map[string]any)
+			if space, set := option["space"]; set && space != "dhcp4" {
+				continue
+			}
+			by := ""
+			switch {
+			case option["name"] == "routers" || option["code"] == 3.0:
+				by = "a gateway of the base configuration"
+			case option["name"] == "dhcp-server-identifier" || option["code"] == 54.0:
+				by = "this server"
+			}
+			data, _ := option["data"].(string)
+			if by == "" || data == "" {
+				continue
+			}
+			for _, text := range strings.Split(data, ",") {
+				if _, err := netip.ParseAddr(strings.TrimSpace(text)); err != nil {
+					return fmt.Errorf("base Kea configuration: cannot read an address from option %v data %q", option["name"], data)
+				}
+				add(text, by)
+			}
+		}
+		for _, item := range v {
+			if err := usedAddresses(item, used); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // command sends one Kea control command and requires result 0.

@@ -33,7 +33,8 @@ openssl rand -hex 32 > "$state/token"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=feed \
   -addext subjectAltName=DNS:feed -keyout "$state/feed.key" -out "$state/feed.crt" 2>/dev/null
 # The network owner's base configuration: one provisioning subnet, its
-# gateway, no pool, so only reserved MACs get an answer.
+# gateway, no Kea pool, so only reserved MACs get an answer, and the addresses
+# the synchronizer may reserve.
 cat > "$state/kea.json" <<'EOF'
 {"Dhcp4": {
   "interfaces-config": {"interfaces": ["eth0"], "dhcp-socket-type": "raw"},
@@ -41,7 +42,7 @@ cat > "$state/kea.json" <<'EOF'
   "lease-database": {"type": "memfile", "persist": false},
   "host-reservation-identifiers": ["hw-address"],
   "valid-lifetime": 120,
-  "subnet4": [{"id": 1, "subnet": "198.51.100.0/24", "option-data": [{"name": "routers", "data": "198.51.100.1"}]}]
+  "subnet4": [{"id": 1, "subnet": "198.51.100.0/24", "user-context": {"fleet-reservation-pools": ["198.51.100.200-198.51.100.209"]}, "option-data": [{"name": "routers", "data": "198.51.100.1"}]}]
 }}
 EOF
 
