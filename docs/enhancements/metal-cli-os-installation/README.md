@@ -181,7 +181,7 @@ Flags of `install` and `reinstall`:
 | `--ssh-key FILE` | An OpenSSH public key file, repeatable. See [logging in](#logging-in). |
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
-| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. |
+| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -315,8 +315,9 @@ To reinstall it again, run:
   datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
 ```
 
-This holds with `--yes` as well. A rerun with another image is a new request
-and reinstalls again.
+This applies only at a terminal: with `--yes`, `reinstall` refuses without
+`--replaces` or `--name`. At a terminal, a rerun with another image is a new
+request, which the CLI shows and asks about.
 
 A failed request is never retried under the same name. The failure guidance
 prints the command to try again with the next unused name, such as
@@ -348,12 +349,20 @@ sends as the predecessor. If the Machine moves on between the prompt and the
 service running the request, the request fails as a conflict; it never
 replaces a newer OS.
 
-With `--yes`, `reinstall` skips the prompt and does the same: it prints the
-plan and replaces the installation the Machine runs when the command starts.
-That is enough for a person at a command line.
+With `--yes`, `reinstall` skips the prompt and also needs `--replaces` with the
+name the caller believes is current, or a fixed `--name`. The CLI keeps no
+memory of earlier runs, so without either it cannot tell a rerun from a new
+request, and a rerun would erase the disk again. It refuses with exit 2, sends
+nothing, names the Machine's current installation, and gives the flag to add:
 
-A script that may rerun also passes `--replaces` with the name it believes is
-current, or a fixed `--name`. Either one keeps a rerun from reinstalling again
+```text
+$ datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes --project project-a
+Error: reinstall --yes needs --replaces or --name, so that a rerun cannot erase
+the disk again. Machine worker-01 runs worker-01-7c2e91d4. Nothing was sent. To
+replace worker-01-7c2e91d4, add: --replaces worker-01-7c2e91d4
+```
+
+Either one keeps a rerun from reinstalling again
 after the first reinstall succeeded, whatever image it names. With `--name`, a
 different image is a conflict. With `--replaces`, if the Machine's current
 installation is another, the CLI refuses with exit 1 and names the current
@@ -533,7 +542,7 @@ The CLI never turns a failed or unknown result into success.
 | --- | --- |
 | 0 | The request was created or already existed; or the Installation is ready (`wait`, `--wait`, or a rerun that found it ready). |
 | 1 | A check refused the request before writing, the API refused it, the Installation failed, or it does not exist. |
-| 2 | Invalid input, `--yes` missing without terminals, or no SSH key decision. Nothing was sent. |
+| 2 | Invalid input, `--yes` missing without terminals, neither `--replaces` nor `--name` with `reinstall --yes`, or no SSH key decision. Nothing was sent. |
 | 3 | The create's answer was lost, a wait ran out of time or lost its Installation, or the request was created other than as confirmed. The request may exist or may still finish. |
 | 9 | The confirmation was declined or mistyped. Nothing was sent. |
 | 10 to 13 | The project's Bare Metal access is not active, as for every other command. |

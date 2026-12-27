@@ -68,9 +68,9 @@ func newReinstallCommand() *cobra.Command {
 		Long: "Request an install that replaces the Machine's current installation and\n" +
 			"erases its install disk. It replaces the installation the Machine runs\n" +
 			"when it starts, shows it, and asks for the Machine's name unless --yes is\n" +
-			"given. A script also passes --replaces with the installation it means to\n" +
+			"given. With --yes, also pass --replaces with the installation you mean to\n" +
 			"replace, or a fixed --name, so a rerun never reinstalls a second time.",
-		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes\n" +
+		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key\n" +
 			"  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-7c2e91d4 --yes",
 		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -93,7 +93,7 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	flags.BoolVar(&o.wait, "wait", false, "wait for the Installation to finish")
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "how long --wait waits")
 	if reinstall {
-		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another")
+		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
 	}
 }
 
@@ -224,6 +224,10 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			// A rerun with --name: the request of that name already says
 			// what it replaces, and may since have become current itself.
 			r.predecessor = predecessorOf(named)
+		case current != "" && opts.yes && opts.name == "":
+			// The command keeps no memory of earlier runs: after a reinstall
+			// finished, a rerun would take its result as the one to replace.
+			return usagef("reinstall --yes needs --replaces or --name, so that a rerun cannot erase the disk again. Machine %s runs %s. Nothing was sent. To replace %s, add: --replaces %s", machine.Name, current, current, shellQuote(current))
 		case current != "":
 			r.predecessor = current
 		default:

@@ -630,33 +630,67 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 	}
 }
 
-// reinstall --yes with neither --replaces nor --name replaces the
-// installation the Machine runs when it starts, and a rerun with the same
-// image after it finished finds it instead of reinstalling again.
+// reinstall --yes with neither --replaces nor --name refuses, whatever image
+// it names, and says which flag to add. With that flag it proceeds.
 func TestReinstallYesWithoutReplaces(t *testing.T) {
-	stub(t, &isTerminal, func(any) bool { return false })
-	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
-	code, stdout, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
 	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
-	if code != 0 || w.creates != 1 || !strings.Contains(stdout, "created") || !strings.Contains(stderr, name+", replaces worker-01-a") || strings.Contains(stderr, "Type the Machine name") {
-		t.Fatalf("reinstall = %d %q %q", code, stdout, stderr)
+	second := installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+	for _, tc := range []struct {
+		name, current, image string
+		installations        []client.Object
+	}{
+		{"first run", "worker-01-a", "debian-13", []client.Object{first}},
+		{"rerun with the same image", name, "debian-13", []client.Object{first, second}},
+		{"rerun with another image", name, "debian-14", []client.Object{first, second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAPIWorld(t, append([]client.Object{machine("worker-01", tc.current), image(tc.image, imageAvailable, true)}, tc.installations...)...)
+			stub(t, &isTerminal, func(any) bool { return false })
+			args := []string{"reinstall", "worker-01", "--image", tc.image, "--no-ssh-key", "--yes"}
+			code, stdout, stderr := execute(args...)
+			_, add, found := strings.Cut(strings.TrimSpace(stderr), "add: ")
+			if code != exitUsage || stdout != "" || !strings.Contains(stderr, "Machine worker-01 runs "+tc.current+".") || !strings.Contains(stderr, "Nothing was sent") || !found || w.creates != 0 || w.dryRuns != 0 {
+				t.Fatalf("reinstall = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+			}
+
+			// What the refusal says to add makes the same command work, once.
+			args = append(args, strings.Fields(add)...)
+			for range 2 {
+				if code, stdout, stderr := execute(args...); code != 0 || w.creates != 1 {
+					t.Fatalf("%v = %d %q %q, creates %d", args, code, stdout, stderr, w.creates)
+				}
+			}
+			created := &fleetv1.Installation{}
+			if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: derivedName(machine("worker-01", ""), tc.current, tc.image)}, created); err != nil {
+				t.Fatal(err)
+			}
+			if predecessorOf(created) != tc.current {
+				t.Fatalf("predecessor = %+v", created.Spec.ExpectedPredecessor)
+			}
+		})
 	}
-	var created fleetv1.Installation
-	if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: name}, &created); err != nil {
-		t.Fatal(err)
-	}
-	if created.Spec.ExpectedPredecessor != (fleetv1.InstallationPredecessor{Type: "Installation", Name: "worker-01-a"}) {
-		t.Fatalf("predecessor = %+v", created.Spec.ExpectedPredecessor)
+}
+
+// A fixed --name is enough with --yes: it replaces the current installation,
+// and a rerun after that finished creates nothing, whatever image it names.
+func TestReinstallYesWithName(t *testing.T) {
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	args := []string{"reinstall", "worker-01", "--no-ssh-key", "--yes", "--name", "worker-01-os-2", "--image"}
+	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true), first)
+	stub(t, &isTerminal, func(any) bool { return false })
+	if code, _, stderr := execute(append(args, "debian-13")...); code != 0 || w.creates != 1 || !strings.Contains(stderr, "worker-01-os-2, replaces worker-01-a") {
+		t.Fatalf("reinstall = %d %q, creates %d", code, stderr, w.creates)
 	}
 
-	m := machine("worker-01", name)
-	w = newAPIWorld(t, m, image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
-	code, stdout, stderr = execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
-	if code != 0 || w.creates != 0 || !strings.Contains(stderr, "Nothing was reinstalled") || !strings.Contains(stderr, "--replaces "+name) {
-		t.Fatalf("rerun = %d %q %q", code, stdout, stderr)
+	w = newAPIWorld(t, machine("worker-01", "worker-01-os-2"), image("debian-13", imageAvailable, true), image("debian-14", imageAvailable, true), first,
+		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+	stub(t, &isTerminal, func(any) bool { return false })
+	if code, _, stderr := execute(append(args, "debian-13")...); code != 0 || w.creates != 0 {
+		t.Fatalf("rerun = %d %q, creates %d", code, stderr, w.creates)
+	}
+	if code, _, stderr := execute(append(args, "debian-14")...); code != exitError || !strings.Contains(stderr, "another request") || w.creates != 0 {
+		t.Fatalf("rerun with another image = %d %q, creates %d", code, stderr, w.creates)
 	}
 }
 
