@@ -198,6 +198,7 @@ two states counts in both.
 | `NoDriveToWipe` | `no_drive_to_wipe` | The plan covers no drive |
 | `CustodyLost` | `custody_lost` | An `Active` allocation names the server, and custody does not |
 | `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
+| `ReleaseUnproven` | `release_unproven` | The release of a server bound allocation-only stopped, because an operation may have run on it. While the allocation is still `Active`, the summary says instead that taking the server back was refused, with the reason `ReclaimRefused` |
 | `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The stage is Releasing, because nobody uses the server. When custody shows nothing ran since the claim, Fleet undoes it by itself and the summary has no next step; otherwise the next step is a recovery |
 | `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |

@@ -494,7 +494,7 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 	if len(plan) == 0 {
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonNoDriveToWipe, "the plan for the server covers no drive, so a wipe would prove nothing")
 	}
-	if blocked := blockedReason(plan); blocked != nil {
+	if blocked := blockedReason(plan, cleaning.StorageOf(device), pin.CleaningPolicy); blocked != nil {
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, blocked.Reason, blocked.Message)
 	}
 	if err := a.networkBootOffered(ctx, device); errors.Is(err, ErrNoWipeMethod) {
