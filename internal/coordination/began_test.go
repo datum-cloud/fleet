@@ -399,6 +399,8 @@ func (k *lasting) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 }
 
+func (*lasting) ResumeWithin() time.Duration { return time.Minute }
+
 func (k *lasting) Resume(context.Context, *site.Work) (any, error) {
 	return ops.WipeEvidence{}, nil
 }

@@ -347,10 +347,13 @@ type Recoverer interface {
 // reported failed, as Recover does.
 //
 // A server whose BMC does not answer is asked again, further and further
-// apart, until the deadline. Any other refusal of the framework's checks goes
-// to Recover.
+// apart, for up to ResumeWithin and never past the deadline. The operation
+// holds the Device meanwhile, and with it the reset that could bring the BMC
+// back. Then, and for any other refusal of the framework's checks, the
+// refusal goes to Recover.
 type Resumer interface {
 	Recoverer
+	ResumeWithin() time.Duration
 	Resume(ctx context.Context, work *Work) (any, error)
 }
 
@@ -588,10 +591,21 @@ func unanswered(refusal *custody.Refusal) bool {
 	return refusal != nil && (refusal.Reason == ReasonBMCUnavailable || refusal.Reason == ReasonSystemUnanswered)
 }
 
-func (r *Runner) prepareResume(ctx context.Context, work *Work) *custody.Refusal {
+// prepareResume prepares the connection of a resumed run. It asks a BMC that
+// does not answer again until within has passed since the first request it did
+// not answer, and once more then.
+func (r *Runner) prepareResume(ctx context.Context, work *Work, within time.Duration) *custody.Refusal {
+	var until time.Time
 	for wait := r.resumeRetry(); ; wait = min(2*wait, resumeRetryCap*r.resumeRetry()) {
 		refusal := r.prepare(ctx, work, false)
 		if !unanswered(refusal) || ctx.Err() != nil {
+			return refusal
+		}
+		if until.IsZero() {
+			until = time.Now().Add(within)
+		}
+		left := time.Until(until)
+		if left <= 0 {
 			return refusal
 		}
 		select {
@@ -599,7 +613,7 @@ func (r *Runner) prepareResume(ctx context.Context, work *Work) *custody.Refusal
 			return refusal
 		case <-work.Leaving():
 			return refusal
-		case <-time.After(wait):
+		case <-time.After(min(wait, left)):
 		}
 	}
 }
@@ -868,7 +882,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	var refusal *custody.Refusal
 	if resumer != nil {
-		refusal = r.prepareResume(ctx, work)
+		refusal = r.prepareResume(ctx, work, resumer.ResumeWithin())
 		select {
 		case <-work.Leaving():
 			if unanswered(refusal) {
