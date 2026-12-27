@@ -1374,7 +1374,9 @@ request failed, the BMC named no task for it, or the wipe's deadline passed.
 **Known limit.** A site process that takes over from one whose record is lost
 knows of a running erase only from the BMC's tasks. On a BMC without a
 Redfish task service it cannot tell, so it may erase the drive again, and it
-powers the server off when the wipe fails.
+powers the server off when the wipe fails. After a failed wipe, the release's
+next automatic wipe can still cut off an erase on a controller that lists no
+tasks, because its boot powers the server off.
 
 A site process that stops and runs the wipe again keeps its record: it
 follows the task it recorded, reads it again if it recorded the task as

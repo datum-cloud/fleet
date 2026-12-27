@@ -1000,6 +1000,20 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 			unlisted(t, r, r.finish(t))
 		})
 	}
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized, http.StatusNotFound} {
+		t.Run(fmt.Sprintf("a task monitor that answers %d", code), func(t *testing.T) {
+			r, raid := newBMCReleaseTest(t)
+			raid.answer = func(int, string) (int, http.Header, string) {
+				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
+			}
+			raid.task = func(string, int) (int, string) { return code, `{"error":{}}` }
+			result := r.finish(t)
+			unlisted(t, r, result)
+			if posts, _ := raid.sent(); len(posts) != 1 || !strings.Contains(result.Message, "its outcome is unknown") {
+				t.Fatalf("posts %v, result %+v", posts, result)
+			}
+		})
+	}
 	t.Run("a deadline that passes during an erase", func(t *testing.T) {
 		r, raid := newBMCReleaseTest(t)
 		raid.task = func(string, int) (int, string) { return http.StatusOK, `{"TaskState":"Running"}` }
