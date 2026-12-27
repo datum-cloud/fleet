@@ -1289,6 +1289,16 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	if (d.row.Creator == CreatorStaff || d.row.Authority == AuthorityService || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
 	}
+	// A wipe a request made is not admitted for a Device that changed, was
+	// deleted or was recorded again since the read above, such as one that is
+	// being deleted now. The next pass decides it again.
+	if wipe, ok := operation.(*ops.DeviceWipe); ok && wipe.Spec.WipeRequest != nil {
+		if latest, err := c.device(ctx, device.Name); err != nil {
+			return Outcome{}, err
+		} else if latest == nil || latest.ResourceVersion != device.ResourceVersion {
+			return Outcome{Changed: true}, nil
+		}
+	}
 	outcome, err := c.writeCustody(ctx, custody)
 	outcome.RequeueAfter = 0
 	return outcome, err
