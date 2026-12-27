@@ -2382,6 +2382,13 @@ A running one is stopped in this order:
    success becomes `Succeeded` with `Stopped`; evidence that does not prove
    every command ends `Failed` with `InvalidEvidence`.
 
+A stop goes only to the site that admitted the operation. When that site was
+removed from the configuration or renamed, the stop waits, and no other site
+gets it or can report its result. The operation's status keeps the reason
+`Stopping`, and its message names the site and says that it is not configured.
+Configuring the site again under the same name delivers the stop. Otherwise the
+operation ends `Failed` at its deadline plus the skew margin.
+
 While an operation is stopping, it still holds custody, so a release's wipe
 waits in `Pending` behind it and is admitted once the stop's result is in.
 
