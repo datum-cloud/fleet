@@ -511,12 +511,22 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	want := activeStatus(*active)
 	// Progress has no copy in custody: its only source is the site's
 	// handoff, and only AcceptActivity changes it. It is kept while the
-	// operation runs, and resultStatus drops it once the operation ends.
-	want.Progress = operation.OperationStatus().Progress
+	// operation runs, and resultStatus drops it once the operation ends. A
+	// new fence starts without it: a step belongs to the run that reported it.
+	if copiedAtFence(operation.OperationStatus(), *active) {
+		want.Progress = operation.OperationStatus().Progress
+	}
 	if sites, ok := c.Sites.(ConfiguredSites); ok && active.Stop != nil && active.Site != "" && !sites.Configured(active.Site) {
 		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
 	}
 	return c.writeStatus(ctx, operation, want)
+}
+
+// copiedAtFence reports whether status is a copy of the active operation at
+// its current fence, so any progress it holds is that fence's. The status
+// records the admission's fence, and a stop's fence only as ReasonStopping.
+func copiedAtFence(status *ops.OperationStatus, active ops.ActiveOperation) bool {
+	return status.Fence == active.Fence && (status.Reason == ReasonStopping) == (active.Stop != nil)
 }
 
 func activeStatus(active ops.ActiveOperation) ops.OperationStatus {

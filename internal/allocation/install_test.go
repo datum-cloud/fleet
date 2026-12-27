@@ -169,6 +169,89 @@ func TestInstallChecksWhatTheServerRuns(t *testing.T) {
 	}
 }
 
+// TestInstallOverAnExistingWorkload covers what each expectedPredecessor may
+// do on an adopted server and on any other. An adopted one needs
+// ExistingWorkload until an installation has succeeded on it, which then has to
+// be named. An operation that exists is returned whatever the request says.
+func TestInstallOverAnExistingWorkload(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := metav1.ObjectMeta{Name: "server-example-001", Namespace: "default"}
+	none, over := fleetv1.InstallationPredecessor{Type: "None"}, fleetv1.InstallationPredecessor{Type: fleetv1.PredecessorExistingWorkload}
+	named := fleetv1.InstallationPredecessor{Type: "Installation", Name: "ran"}
+	const same = "installation-2"
+	for name, test := range map[string]struct {
+		adopted bool
+		// ran is the phase of an earlier admitted installation, if any, made
+		// for the Installation with the UID, and recorded with its name unless
+		// unnamed.
+		ran     ops.Phase
+		uid     string
+		unnamed bool
+		current string
+		expects fleetv1.InstallationPredecessor
+		want    error
+	}{
+		"adopted, None":                                 {adopted: true, expects: none, want: ErrWorkloadNotAcknowledged},
+		"adopted, ExistingWorkload":                     {adopted: true, expects: over},
+		"adopted, None after a failure":                 {adopted: true, ran: ops.PhaseFailed, expects: none, want: ErrWorkloadNotAcknowledged},
+		"adopted, ExistingWorkload after a failure":     {adopted: true, ran: ops.PhaseFailed, expects: over},
+		"adopted, None after a success":                 {adopted: true, ran: ops.PhaseSucceeded, current: "ran", expects: none, want: ErrPredecessor},
+		"adopted, ExistingWorkload after a success":     {adopted: true, ran: ops.PhaseSucceeded, current: "ran", expects: over, want: ErrPredecessor},
+		"adopted, the success is named":                 {adopted: true, ran: ops.PhaseSucceeded, current: "ran", expects: named},
+		"adopted, ExistingWorkload, stale Machine":      {adopted: true, ran: ops.PhaseSucceeded, expects: over, want: ErrPredecessor},
+		"adopted, ExistingWorkload, nameless success":   {adopted: true, ran: ops.PhaseSucceeded, unnamed: true, expects: over, want: ErrPredecessor},
+		"adopted, None whose operation exists":          {adopted: true, ran: ops.PhasePending, uid: same, expects: none},
+		"adopted, ExistingWorkload while another runs":  {adopted: true, ran: ops.PhaseVerifying, expects: over, want: ErrInstalling},
+		"not adopted, None":                             {expects: none},
+		"not adopted, ExistingWorkload":                 {expects: over},
+		"not adopted, ExistingWorkload after a success": {ran: ops.PhaseSucceeded, current: "ran", expects: over, want: ErrPredecessor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			allocation := &fleetv1.MachineAllocation{
+				ObjectMeta: metav1.ObjectMeta{Name: "alloc-example", Labels: map[string]string{fleetv1.LabelDeviceUID: "device-1"}},
+				Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: meta.Name}, BootInterface: "primary", TargetDisks: []string{"disk-0"},
+					Hardware: fleetv1.Hardware{CPU: fleetv1.HardwareCPU{Architecture: "amd64"}, Firmware: &fleetv1.HardwareFirmware{BootMode: fleetv1.FirmwareUEFI}}},
+				Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationActive, InstallationsSeenAfterBind: &[]string{}},
+			}
+			if test.adopted {
+				allocation.Spec.Adoption = &fleetv1.MachineAdoption{}
+			}
+			request := Installation{Current: test.current, Image: image(), Installation: &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Name: "next", Namespace: "default", UID: same}, Spec: fleetv1.InstallationSpec{ExpectedPredecessor: test.expects}}}
+			objects := []client.Object{&inventory.Device{ObjectMeta: meta}, &ops.DeviceCustody{ObjectMeta: meta}}
+			build := func() *Allocator {
+				return &Allocator{Provider: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Namespace: "default", Sites: installTestSite{offering{methods: custody.NetworkBootOnly}}}
+			}
+			if test.ran != "" {
+				earlier := request
+				earlier.Current = ""
+				earlier.Installation = overWorkload(request.Installation.DeepCopyObject().(*fleetv1.Installation))
+				if test.uid == "" {
+					earlier.Installation.Name, earlier.Installation.UID = "ran", "installation-1"
+				}
+				ran, err := build().Install(context.Background(), allocation, earlier)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ran.ResourceVersion = ""
+				admitted := metav1.Now()
+				ran.Status = ops.OperationStatus{Phase: test.ran, AdmittedAt: &admitted}
+				if test.unnamed {
+					delete(ran.Annotations, ops.AnnotationInstallationName)
+				}
+				objects = append(objects, ran)
+			}
+			if operation, err := build().Install(context.Background(), allocation, request); !errors.Is(err, test.want) || (operation == nil) != (test.want != nil) {
+				t.Fatalf("operation = %v, err = %v, want %v", operation, err, test.want)
+			}
+		})
+	}
+}
+
 // An installation records its Machine's name as the hostname, and none when
 // the installer could not write that name. One created before installations
 // recorded a hostname is still the same installation.

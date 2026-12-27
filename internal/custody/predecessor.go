@@ -21,7 +21,7 @@ const (
 // Messages of the two refusals, which the customer reads.
 const (
 	PredecessorMismatchMessage = "Another installation finished on this Machine after this one was asked for, or at about the same time, so this one did not run. Create a new Installation that names the Machine's current installation as its predecessor."
-	PredecessorUnknownMessage  = "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was created before that one ended, or at about the same time, so it did not run. To overwrite the server, create a new Installation that names the Machine's current installation as its predecessor, or None if the Machine names none."
+	PredecessorUnknownMessage  = "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was created before that one ended, or at about the same time, so it did not run. To overwrite the server, create a new Installation that names the Machine's current installation as its predecessor. If the Machine names none, its expectedPredecessor type is None, or ExistingWorkload if the server ran a workload before Fleet took it over."
 )
 
 // NoPredecessor is the AnnotationPredecessor value of an installation asked

@@ -1126,7 +1126,8 @@ spec:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
               # The site's latest report of the running wipe's step. It is
-              # status, never evidence, and is cleared when the wipe ends.
+              # status, never evidence, and is cleared at a new fence, at a
+              # stop and when the wipe ends.
               progress:
                 type: object
                 required: [step, stepStartedAt, reportedAt, series, sequence]

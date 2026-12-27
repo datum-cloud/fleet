@@ -40,6 +40,11 @@ const (
 
 const noPredecessor = "None"
 
+// overWorkload takes the predecessor's place in the derived name of an install
+// that may erase a workload Fleet did not install, so it never shares a name
+// with one that does not say so. No Installation can have this name.
+const overWorkload = fleetv1.PredecessorExistingWorkload
+
 // finished reports whether the service wrote an Installation's result.
 func finished(installation *fleetv1.Installation) bool {
 	return installation.Status.Phase == phaseReady || installation.Status.Phase == phaseFailed
@@ -69,6 +74,19 @@ func predecessorOf(installation *fleetv1.Installation) string {
 		return installation.Spec.ExpectedPredecessor.Name
 	}
 	return noPredecessor
+}
+
+// replacesWorkload reports whether an Installation says that it may erase a
+// workload Fleet did not install.
+func replacesWorkload(installation *fleetv1.Installation) bool {
+	return installation.Spec.ExpectedPredecessor.Type == fleetv1.PredecessorExistingWorkload
+}
+
+// refusedForWorkload reports whether the service refused an Installation
+// because it does not say that it may erase the server's workload.
+func refusedForWorkload(installation *fleetv1.Installation) bool {
+	ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready")
+	return installation.Status.Phase == phaseFailed && ready != nil && ready.Reason == "WorkloadNotAcknowledged"
 }
 
 // history is the Installations of one namespace and its Machines.
@@ -162,7 +180,8 @@ const (
 
 // workload reports whether the Machine's server was adopted with a workload,
 // and no Installation has succeeded on it since. The Ready reason alone does
-// not say so, because it stays after an install. The reason CustodyLost
+// not say so, because it stays after an install. The service also says so when
+// it refuses an Installation that does not mention it. The reason CustodyLost
 // replaces it on any Machine that Fleet bound to a server and can no longer
 // confirm holds it. A Machine never bound has other reasons.
 func (h *history) workload(machine *fleetv1.Machine) workloadState {
@@ -170,12 +189,13 @@ func (h *history) workload(machine *fleetv1.Machine) workloadState {
 	if current, _ := h.current(machine); current != "" || slices.ContainsFunc(mine, func(i *fleetv1.Installation) bool { return i.Status.Phase == phaseReady }) {
 		return noWorkload
 	}
-	if bound := apiMeta.FindStatusCondition(machine.Status.Conditions, "Bound"); bound != nil && bound.Status != metav1.ConditionTrue && bound.Reason == "CustodyLost" {
+	refused := slices.ContainsFunc(mine, refusedForWorkload)
+	if bound := apiMeta.FindStatusCondition(machine.Status.Conditions, "Bound"); !refused && bound != nil && bound.Status != metav1.ConditionTrue && bound.Reason == "CustodyLost" {
 		return unknownWorkload
 	}
 	ready := apiMeta.FindStatusCondition(machine.Status.Conditions, "Ready")
 	switch {
-	case ready == nil || !slices.Contains(adoptedReasons, ready.Reason):
+	case !refused && (ready == nil || !slices.Contains(adoptedReasons, ready.Reason)):
 		return noWorkload
 	case slices.ContainsFunc(mine, mayHaveWritten):
 		return ranWorkload
@@ -394,6 +414,9 @@ func describe(w io.Writer, h *history, installation *fleetv1.Installation) {
 	if replaces == noPredecessor {
 		replaces = "nothing (a first install)"
 	}
+	if replacesWorkload(installation) {
+		replaces = "any workload Fleet did not install"
+	}
 	fmt.Fprintf(tw, "Replaces:\t%s\n", replaces)
 	fmt.Fprintf(tw, "Phase:\t%s\n", orDash(installation.Status.Phase))
 	fmt.Fprintf(tw, "Disk:\t%s\n", orDash(installation.Status.Disk))
@@ -530,10 +553,20 @@ func suggestion(h *history, machine *fleetv1.Machine, replaces, image string, ke
 	if replaces != "" {
 		parts = append(parts, "--replaces", shellQuote(replaces))
 	} else if h.workload(machine) != noWorkload {
+		predecessor = overWorkload
 		parts = append(parts, "--replace-workload")
 	}
-	if derived := derivedName(machine, predecessor, image); h.exists(derived) {
+	derived := derivedName(machine, predecessor, image)
+	first := h.named(derivedName(machine, noPredecessor, image))
+	switch {
+	case h.exists(derived):
 		parts = append(parts, "--name", retryName(h, derived))
+	case predecessor == overWorkload && first != nil && !refusedForWorkload(first):
+		// Without a name, install would find this earlier request again.
+		parts = append(parts, "--name", derived)
+	case predecessor == noPredecessor && h.exists(derivedName(machine, overWorkload, image)):
+		// The same holds for one that may erase a workload.
+		parts = append(parts, "--name", derived)
 	}
 	return strings.Join(parts, " ") + scope
 }

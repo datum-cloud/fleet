@@ -768,6 +768,11 @@ delivery, or no site process began it. A deadline, rejected evidence or any
 refusal by the site is not. After an unknown result the customer creates a new
 Installation, which may overwrite the server.
 
+On a server that Fleet adopted with a workload, an Installation must say that it
+may erase it, with `expectedPredecessor.type: ExistingWorkload`. See
+[Installing over an existing workload](device-custody.md#installing-over-an-existing-workload),
+also for the rollout order.
+
 <a id="a-server-taken-back"></a>
 When the provider takes a Machine's server back, by a reclaim or a staff recovery,
 the Machine never gets another. An Installation on it that never ran fails as
