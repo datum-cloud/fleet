@@ -345,7 +345,8 @@ type OperationStatus struct {
 	// Progress is the site's latest report of what the running operation is
 	// doing. It is status, never evidence: custody never records it, and
 	// nothing reads it to decide an outcome. It is set only while the
-	// operation runs, and only for a kind that declares steps.
+	// operation runs, only for a kind that declares steps, and only from the
+	// fence the operation runs at.
 	Progress *OperationProgress `json:"progress,omitempty"`
 }
 

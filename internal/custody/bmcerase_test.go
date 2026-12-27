@@ -1,6 +1,8 @@
 package custody
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +10,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -173,5 +178,116 @@ func TestAHiddenDriveIsNeitherWipedByStaffNorInstalledTo(t *testing.T) {
 	storage := &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{ID: "x", SerialNumber: "SN-R0", BehindRAIDController: true}}}
 	if why := recordedDrive(storage, "SN-R0"); !strings.Contains(why, "behind a RAID controller") {
 		t.Fatalf("disk wipe: %q", why)
+	}
+}
+
+func TestWhetherABMCEraseMayStillRun(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := ops.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: "default", UID: "device-uid", Generation: 1},
+		Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: uid(1)}, BMC: &inventory.BMC{Endpoint: "https://192.0.2.10:443"}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Endpoint: "https://192.0.2.10:443", Systems: []inventory.ObservedSystem{{ID: "A", UUID: uid(1)}}}}
+	device.Status.Conditions = []metav1.Condition{{Type: inventory.ConditionDiscovered, Status: metav1.ConditionFalse, Reason: ReasonBMCRedfishStuck, ObservedGeneration: 1}}
+	small, large := hiddenDrive("disk-0", "SN-R0"), hiddenDrive("disk-1", "SN-R1")
+	small.CapacityBytes, large.CapacityBytes = 1<<40, 4<<40
+	small.TimePerTiB, large.TimePerTiB = &metav1.Duration{Duration: time.Hour}, &metav1.Duration{Duration: time.Hour}
+	wipe := func(name string, ago time.Duration, change func(*ops.DeviceWipe)) *ops.DeviceWipe {
+		finished := metav1.NewTime(now.Add(-ago))
+		w := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: "device-uid"}},
+			Spec:   ops.DeviceWipeSpec{Drives: []ops.PlannedDrive{small, large, plannedDrive("disk-2", "SN-2", ops.ProtocolNVMe, ops.MethodOverwrite)}},
+			Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: 3}, Fence: 3, Phase: ops.PhaseFailed, Reason: ReasonStepFailed, FinishedAt: &finished}}
+		if change != nil {
+			change(w)
+		}
+		return w
+	}
+	erased := func(drives ...ops.PlannedDrive) func(*ops.DeviceWipe) {
+		return func(w *ops.DeviceWipe) {
+			evidence := ops.WipeEvidence{}
+			for _, drive := range drives {
+				evidence.Drives = append(evidence.Drives, bmcErasedDrive(drive))
+			}
+			raw, err := json.Marshal(evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Status.Evidence = &runtime.RawExtension{Raw: raw}
+		}
+	}
+	because := func(reason string) func(*ops.DeviceWipe) {
+		return func(w *ops.DeviceWipe) { w.Status.Reason = reason }
+	}
+	last := func(kind, reason string, ago time.Duration) *ops.OperationResult {
+		return &ops.OperationResult{OperationReference: ops.OperationReference{Kind: kind, Name: "gone"}, Fence: 3, Phase: ops.PhaseFailed, Reason: reason, FinishedAt: metav1.NewTime(now.Add(-ago))}
+	}
+	for name, c := range map[string]struct {
+		wipes []*ops.DeviceWipe
+		last  *ops.OperationResult
+		want  string
+	}{
+		"no wipe": {},
+		"it failed inside the largest drive's time": {wipes: []*ops.DeviceWipe{wipe("a", 3*time.Hour, nil)}, want: "a"},
+		"it failed before the largest drive's time": {wipes: []*ops.DeviceWipe{wipe("a", 5*time.Hour, nil)}},
+		"its deadline passed":                       {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, because(ReasonDeadlineExceeded))}, want: "a"},
+		"a newer operation overtook it":             {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, because(ReasonSuperseded))}, want: "a"},
+		"the BMC could not be read":                 {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, because(ReasonBMCUnavailable))}},
+		"only the small drive is left":              {wipes: []*ops.DeviceWipe{wipe("a", 2*time.Hour, erased(large))}},
+		"the large drive is left":                   {wipes: []*ops.DeviceWipe{wipe("a", 2*time.Hour, erased(small))}, want: "a"},
+		"the BMC erased both and it failed":         {wipes: []*ops.DeviceWipe{wipe("a", time.Minute, erased(small, large))}},
+		"it still runs":                             {wipes: []*ops.DeviceWipe{wipe("a", 0, func(w *ops.DeviceWipe) { w.Status.Phase, w.Status.FinishedAt = ops.PhaseDispatched, nil })}, want: "a"},
+		"a later wipe erased everything":            {wipes: []*ops.DeviceWipe{wipe("a", 3*time.Hour, nil), wipe("b", time.Hour, func(w *ops.DeviceWipe) { w.Status.Phase = ops.PhaseSucceeded })}},
+		"an earlier wipe erased everything":         {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, nil), wipe("b", 3*time.Hour, func(w *ops.DeviceWipe) { w.Status.Phase = ops.PhaseSucceeded })}, want: "a"},
+		"the Device was recorded again": {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) {
+			w.Labels, w.Status.Snapshot = nil, &ops.DeviceSnapshot{SystemUUID: strings.ToUpper(uid(1))}
+		})}, want: "a"},
+		"the plan gives no time":         {wipes: []*ops.DeviceWipe{wipe("a", 48*time.Hour, func(w *ops.DeviceWipe) { w.Spec.Drives[1].TimePerTiB = nil })}, want: "a"},
+		"the wipe was deleted":           {last: last("DeviceWipe", ReasonStepFailed, 48*time.Hour), want: "gone"},
+		"the wipe was deleted long ago":  {last: last("DeviceWipe", ReasonStepFailed, MaxWipeDeadline)},
+		"a deleted wipe sent nothing":    {last: last("DeviceWipe", ReasonBMCSystemUnanswered, time.Hour)},
+		"the last operation was no wipe": {last: last("DeviceInstallation", ReasonStepFailed, time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(scheme)
+			for _, w := range c.wipes {
+				builder = builder.WithObjects(w)
+			}
+			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: "default"}, Spec: ops.DeviceCustodySpec{LastResult: c.last}}
+			reader := builder.Build()
+			got, err := BMCEraseMayRun(t.Context(), reader, device, state, now)
+			if err != nil || got != c.want {
+				t.Fatalf("wipe %q, %v; want %q", got, err, c.want)
+			}
+			// Custody holds Fleet's own reset back on it, and never one
+			// that staff order.
+			for _, creator := range []CreatorClass{CreatorReleaseController, CreatorStaff} {
+				admission := &Admission{Device: device, Custody: state, Reader: reader, Now: now, Row: Rule{Creator: creator},
+					Operation: &ops.DeviceBMCReset{Spec: ops.DeviceBMCResetSpec{ExpectedSystemUUID: uid(1), OnlyIfHung: creator == CreatorReleaseController, Method: ops.BMCResetIPMI}}}
+				refusal := checkBMCReset(t.Context(), admission)
+				if held := c.want != "" && creator == CreatorReleaseController; held != (refusal != nil) || held && (refusal.Reason != ReasonBMCBusy || refusal.Retry) {
+					t.Fatalf("%s: refusal = %+v", creator, refusal)
+				}
+			}
+			// The site reads the BMC as idle before every Redfish reset.
+			hung := device.DeepCopyObject().(*inventory.Device)
+			hung.Status.Conditions[0].Reason = ReasonBMCSystemUnanswered
+			for _, method := range []ops.BMCResetMethod{"", ops.BMCResetRedfish} {
+				refusal := checkBMCReset(t.Context(), &Admission{Device: hung, Custody: state, Reader: reader, Now: now, Row: Rule{Creator: CreatorReleaseController},
+					Operation: &ops.DeviceBMCReset{Spec: ops.DeviceBMCResetSpec{ExpectedSystemUUID: uid(1), OnlyIfHung: true, Method: method}}})
+				if held := c.want != "" && method == ""; held != (refusal != nil) {
+					t.Fatalf("method %q: refusal = %+v", method, refusal)
+				}
+			}
+		})
+	}
+	unread := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).Build(), interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("unavailable")
+	}})
+	refusal := checkBMCReset(t.Context(), &Admission{Device: device, Custody: &ops.DeviceCustody{}, Reader: unread, Now: now, Row: Rule{Creator: CreatorReleaseController},
+		Operation: &ops.DeviceBMCReset{Spec: ops.DeviceBMCResetSpec{ExpectedSystemUUID: uid(1), OnlyIfHung: true, Method: ops.BMCResetIPMI}}})
+	if refusal == nil || !refusal.Retry {
+		t.Fatalf("wipes that cannot be read: %+v", refusal)
 	}
 }

@@ -632,7 +632,8 @@ exclusively bound, competing claims remain pending, release must complete before
 finalizer removal, and release wakes waiting claims for reuse. Only the manager
 may remove that finalizer, and a Machine that disappears without a release is
 released anyway; see
-[Machine deletion and protection](device-custody.md#machine-deletion-and-protection). Public conditions
+[Machine deletion and protection](device-custody.md#machine-deletion-and-protection), and
+[A Machine being released](#a-machine-being-released) for what it says meanwhile. Public conditions
 say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
 caller-preserving authorization.
 
@@ -714,14 +715,44 @@ for the gates, wipe steps and recovery.
 
 One Installation runs on a Machine at a time. While another has not ended, a
 new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
-follows that one). One asked for while its Machine is being deleted waits for
-the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
+follows that one).
 
-- `machineUID`: the Machine it found under the name in `machineRef`. An
-  Installation may be created before its Machine. If the recorded Machine is
-  deleted and another takes its name, the Installation is refused
-  `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
-  Installation cannot be told apart from one the Installation was waiting for.
+An Installation needs its Machine first. Fleet refuses one that has not started,
+for good, in these cases. The customer creates the Machine, then a new
+Installation:
+
+- `MachineNotFound`: no Machine has the name. The cache can show an Installation
+  before a Machine created just ahead of it, so Fleet refuses only after a read
+  past the cache finds none.
+- `MachineDeleting`: the Machine is being deleted.
+- `MachineReplaced`: the Machine was created after the Installation, or is not
+  the one recorded for it.
+
+Without the last rule, an Installation that Fleet first sees after its Machine
+was deleted and recreated would run on the new one. It compares the two creation
+times, which one consumer API server sets. Creation times of different API
+servers are never compared, as for
+[an adopted server](../../internal/allocation/installations.go). They have a
+resolution of one second, and equal times are accepted, because one manifest can
+create a Machine and then its Installation. That works only with a tool that
+applies objects in the order the file lists them, such as `kubectl apply -f`.
+`kustomize build`, `kubectl apply -k` and Flux put the Installation first, and it
+can then be refused for good. With those, create the Machine in an earlier step,
+for example in a Flux Kustomization that the Installation's `dependsOn`.
+An Installation, a deletion and a new Machine that all fall in one second cannot
+be told apart. If a consumer project has several API servers whose clocks
+differ, an Installation created within that difference after its Machine can be
+refused.
+
+Earlier versions let an Installation be created before its Machine. When this
+version starts, it refuses every one that is older than its Machine and has not
+started, whatever it waits for, also when an earlier version already recorded
+that Machine for it.
+
+When Fleet first sees an Installation it records, in status:
+
+- `machineUID`: the Machine it found under the name in `machineRef`. The
+  Installation never runs on another Machine that takes the name.
 - `predecessorUID`: the Installation that `expectedPredecessor` named, or
   `None`. Another one created later under that name is not the predecessor,
   and neither is one that failed under the name of the current installation.
@@ -736,6 +767,11 @@ proof: custody never admitted the operation, custody withdrew it before
 delivery, or no site process began it. A deadline, rejected evidence or any
 refusal by the site is not. After an unknown result the customer creates a new
 Installation, which may overwrite the server.
+
+On a server that Fleet adopted with a workload, an Installation must say that it
+may erase it, with `expectedPredecessor.type: ExistingWorkload`. See
+[Installing over an existing workload](device-custody.md#installing-over-an-existing-workload),
+also for the rollout order.
 
 <a id="a-server-taken-back"></a>
 When the provider takes a Machine's server back, by a reclaim or a staff recovery,
@@ -820,6 +856,42 @@ discovery saw the BMC offer it, and one `ForceRestart` otherwise. The
 simulator proves the restart. No physical BMC has run a `GracefulRestart` for
 Fleet, and the Redfish worker treats it as it treats `ForceRestart`, which is
 not proven on hardware either for a customer request.
+
+### A Machine being released
+
+A deleted Machine stays until its release ends. Meanwhile the manager's handler
+says on its `Ready` condition, always `False`, how the release stands:
+
+| Reason | Meaning |
+| --- | --- |
+| `Releasing` | The release runs. |
+| `ReleaseBlocked` | The release cannot go on: a failed or deleted staff recovery holds the server, or none does and the allocation's `Cleaning` condition is `False`. The customer contacts the provider. |
+| `ReleaseUnproven` | An operation was admitted on an allocation-only server, so the release is refused. Staff resolve the server. |
+
+- A drive that cannot be cleaned blocks the release only after the cleaning
+  grace. Until then the Machine says `Releasing`.
+- `ReleaseBlocked` goes back to `Releasing` once the cause is gone, or while a
+  staff recovery wipes the server. While a recovery holds the server, only its
+  outcome counts, because the allocation can keep a condition from before it. If
+  that recovery fails, or is deleted, the Machine says `ReleaseBlocked` until
+  another takes over. Once the `Cleaning` gate is closed, the Machine says
+  `Releasing`.
+- When custody or the recovery cannot be read, the Machine keeps the reason it
+  has, and Fleet tries again.
+- A Machine that has no allocation, so never had a server, keeps its reason.
+- `Bound` and `status.phase` keep their last value, because the server is still
+  held. A Machine whose release stopped because custody was lost says
+  `ReleaseBlocked`, although its allocation stays `Active`. Its `Bound` is
+  `False` with reason `CustodyLost` only if the handler noticed the loss before
+  the Machine was deleted. After a refused release the allocation also stays
+  `Active`.
+- The messages are fixed sentences. A customer can read a Machine but not its
+  allocation, so why a release stopped, which names the server and its wipes, is
+  only on the allocation and in
+  [server status](server-status.md).
+- The reasons replace `Adopted`, `AllocationOnly` and the others that described
+  the bound server. A reader that needs those must check
+  `metadata.deletionTimestamp` first.
 
 ## Network lifecycle adapter
 

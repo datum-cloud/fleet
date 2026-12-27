@@ -3,6 +3,7 @@ package custody
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,13 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
+
+// The message is for every server, and None is refused on an adopted one.
+func TestThePredecessorUnknownMessageCoversAnAdoptedServer(t *testing.T) {
+	if !strings.Contains(PredecessorUnknownMessage, "None, or ExistingWorkload if the server ran a workload before Fleet took it over") {
+		t.Fatal(PredecessorUnknownMessage)
+	}
+}
 
 // TestAnInstallationRunsOnlyOverThePredecessorItRecorded covers the check
 // admission makes for an allocation's installation.

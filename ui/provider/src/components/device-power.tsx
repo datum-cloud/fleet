@@ -21,6 +21,8 @@ import {
 import { labelWithModel } from '../lib/display-names';
 import { fleetRefusal } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
+import { knownPower, powerDoubt, type KnownPower } from '../lib/power-reading';
+import { useSummaryClock } from '../lib/server-status';
 import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
 import { InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
@@ -41,26 +43,53 @@ export function PowerOutcomeBadge({ outcome, prefix }: { outcome: PowerOutcome; 
   </Badge>;
 }
 
+export interface ShownPower { power: KnownPower; check?: string; now: number }
+
+/**
+ * The Device's power as the manager would judge it: discovery's read, or the
+ * state a later power operation proved, with why it may not hold. Undefined
+ * when neither gives a state. The custody read is the one the Power control
+ * on the same page makes; while it is missing or fails, only age counts.
+ */
+export function usePowerReading(device: Device): ShownPower | undefined {
+  const now = useSummaryClock();
+  const custody = useCustody(device.spec.bmc ? device : undefined);
+  const inventory = device.status?.discovery?.inventory;
+  const power = knownPower({ state: comparedSystem(device)?.powerState, observedAt: inventory?.observedAt }, custody.data?.spec.lastResult);
+  if (!power) return undefined;
+  const check = [!power.proven && staleReason(inventory, device), powerDoubt(power, now)].filter(Boolean).join('. ') || undefined;
+  return { power, check, now };
+}
+
+/**
+ * The power state, then its age: "On · 3 min ago". One an operation has run
+ * since, or past the manager's age limit, is amber and says "Stale"; one read
+ * from another endpoint is amber.
+ */
+export function PowerReading({ reading: { power, check, now } }: { reading: ShownPower }) {
+  const { observedAt } = power;
+  const observed = observedAt ? Date.parse(observedAt) : NaN;
+  const seen = `${power.proven ? 'Proven by the last power operation' : 'Observed'} ${observedAt ?? ''}`;
+  return <span>
+    <span className={check ? 'inventory-discovery-mark' : undefined} data-tone={check ? 'warning' : undefined} title={check ?? seen}>{powerWord(power.state)}{powerDoubt(power, now) && ' · Stale'}{check && <span className="inventory-visually-hidden">. Check: {check}</span>}</span>
+    {Number.isFinite(observed) && <span className="inventory-muted"> · <time dateTime={observedAt} title={seen}>{formatAge((now - observed) / 1000)}</time></span>}
+  </span>;
+}
+
 /**
  * The header's power fact: the observed state, then the latest operation
  * while it runs and for an hour after it ends.
  */
 export function DevicePowerFact({ device }: { device: Device }) {
   const operations = usePowerOperations(device);
-  const system = comparedSystem(device);
-  const stale = staleReason(device.status?.discovery?.inventory, device);
-  const state = powerWord(system?.powerState);
+  const reading = usePowerReading(device);
   const latest = operations.data?.[0];
   const outcome = latest && powerOutcome(latest);
   const finished = latest?.status?.finishedAt ? Date.parse(latest.status.finishedAt) : NaN;
   const recent = outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
-  if (!state && !recent) return null;
-  // The state is the System's as BMC discovery last read it; the read's time follows it.
-  const observedAt = device.status?.discovery?.inventory?.observedAt;
-  const observed = observedAt ? Date.parse(observedAt) : NaN;
+  if (!reading && !recent) return null;
   return <div className="inventory-power-fact"><dt>Power state</dt><dd>
-    {state && <span className={stale ? 'inventory-discovery-mark' : undefined} data-tone={stale ? 'warning' : undefined} title={stale ?? `Observed ${observedAt ?? ''}`}>{state}{stale && <span className="inventory-visually-hidden">. Check: {stale}</span>}</span>}
-    {state && Number.isFinite(observed) && <span className="inventory-muted"> · <time dateTime={observedAt} title={`Observed ${observedAt}`}>{formatAge((Date.now() - observed) / 1000)}</time></span>}
+    {reading && <PowerReading reading={reading} />}
     {recent && latest && <> <PowerOutcomeBadge outcome={outcome} prefix={ACTION_WORDS[latest.spec.action] ?? latest.spec.action} /></>}
   </dd></div>;
 }

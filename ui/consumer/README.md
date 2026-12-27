@@ -193,6 +193,7 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 | Existing system | "Existing system" | None |
 | Disk changed | "The disk may have been changed." | Install operating system |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
+| Accepted, no step reported | "Install of … accepted", the time so far, and "Progress is not shown; it may already be running." | None |
 | Installing | The image, and the time so far | None |
 | Installed | The image, the date and the `ssh` command. Without a known address, the user only | Reinstall |
 | Failed | What happened, and whether the disk may have changed | Try again |
@@ -207,10 +208,9 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   the Machine again just before it sends the request, and sends nothing when
   another Machine has taken the name, when the Machine can't take an install any
   more (it is being released, lost its server or runs an existing system), when
-  the read fails, or when the dialog was closed meanwhile. A release
-  matters here because Fleet keeps an install asked for during one and runs it on
-  the next Machine of the name. A Machine released or recreated between that
-  read and the request is still not noticed.
+  the read fails, or when the dialog was closed meanwhile. Fleet refuses
+  an install asked for during a release or older than its Machine. A Machine
+  recreated between that read and the request is still not noticed.
 - The dialog offers only images that are Available, list `NoCloud` in
   `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
   stays off.
@@ -241,13 +241,18 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   disk is no longer this Machine's. If the one shown may have changed the disk,
   the slot says so and never that nothing was installed. With none of these, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
-  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
-  replace the Ready reason that marked an existing system, so the page then says
+  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection, a take-back
+  and a release replace the Ready reason that marked an existing system, so the page then says
   nothing of the disk without an Installation record.
-- **Release not confirmed.** Fleet gives the Ready reason `ReleaseUnproven` while
-  it releases an allocation-only server and can't show that nothing ran on it.
-  The reason replaces `AllocationOnly`, so nothing is offered and the slot never
-  says "Not installed". An install that is on record still shows, with its login.
+- **Being released.** Once a deleted Machine's release starts, Fleet gives the
+  Ready reason `Releasing`, `ReleaseBlocked` when the release cannot go on, or
+  `ReleaseUnproven` when it can't show that nothing ran on an allocation-only
+  server. The reason replaces `AllocationOnly` and the ones of an existing
+  system, so the slot never says "Not installed" or "Existing system". It says
+  that the machine is being released. For `ReleaseBlocked` it says instead that
+  the release is blocked and to contact support, also beside an install on record
+  and when the server was lost. The status reads "Releasing" for all three. An
+  install that is on record still shows, with its login.
 - **Disk changed.** Only a refused second install is left, and the run before it
   may have changed the disk. The slot never says "Not installed" then.
 - After a reinstall the slot adds `ssh-keygen -R <address>`, because the
@@ -313,8 +318,10 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 
 ## Fixture mode
 
-The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
-`VITE_FLEET_FIXTURES=true` at build time makes `useMachines` return the
+The Fleet CRDs are on staging, but reading them needs a Bare Metal role.
+`pnpm build:fixtures` sets `VITE_FLEET_FIXTURES=true` and builds with
+`--mode fixtures`; any other build or dev server with the variable set fails.
+In such a build `useMachines` returns the
 synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
 control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running

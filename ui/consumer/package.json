@@ -8,7 +8,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "build": "vite build",
-    "build:fixtures": "VITE_FLEET_FIXTURES=true vite build",
+    "build:fixtures": "VITE_FLEET_FIXTURES=true vite build --mode fixtures",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

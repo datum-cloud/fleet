@@ -2,8 +2,10 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +56,7 @@ func DeviceBMCResetKind() Kind {
 			{Name: ReasonBMCNotHung, RaisedBy: RaisedByCoordinator},
 			{Name: ReasonResetTypeNotOffered, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCManagerUnproven, RaisedBy: RaisedByWorker},
-			{Name: ReasonBMCBusy, RaisedBy: RaisedByWorker},
+			{Name: ReasonBMCBusy, RaisedBy: RaisedByBoth},
 			{Name: ReasonBMCResetUnproven, RaisedBy: RaisedByWorker},
 			{Name: ReasonBMCAnswered, RaisedBy: RaisedByWorker},
 			{Name: ReasonIPMINotAllowed, RaisedBy: RaisedByWorker},
@@ -80,7 +82,7 @@ func BMCResetRules() []Rule {
 	}
 }
 
-func checkBMCReset(_ context.Context, admission *Admission) *Refusal {
+func checkBMCReset(ctx context.Context, admission *Admission) *Refusal {
 	recorded := admission.Device.Spec.Identity.SystemUUID
 	if recorded == "" {
 		return refuse(ReasonSystemUUIDNotRecorded, "the Device has no system UUID on record")
@@ -94,12 +96,13 @@ func checkBMCReset(_ context.Context, admission *Admission) *Refusal {
 		return refuse(ReasonDiscoveryNotCurrent, "discovery has never read the system with the recorded UUID at the current BMC endpoint, so nothing shows which server this BMC manages")
 	}
 	if admission.Row.Creator == CreatorReleaseController {
-		return checkAutomaticBMCReset(admission.Operation.(*ops.DeviceBMCReset), device)
+		return checkAutomaticBMCReset(ctx, admission)
 	}
 	return nil
 }
 
-func checkAutomaticBMCReset(reset *ops.DeviceBMCReset, device *inventory.Device) *Refusal {
+func checkAutomaticBMCReset(ctx context.Context, admission *Admission) *Refusal {
+	reset, device := admission.Operation.(*ops.DeviceBMCReset), admission.Device
 	if !reset.Spec.OnlyIfHung {
 		return refuse(ReasonCreatorNotPermitted, "the release controller may reset a BMC only with onlyIfHung")
 	}
@@ -109,7 +112,112 @@ func checkAutomaticBMCReset(reset *ops.DeviceBMCReset, device *inventory.Device)
 	default:
 		return refuse(ReasonBMCNotHung, "discovery does not report that this BMC hangs, or that its Redfish service is stuck and the reset uses IPMI, and the release controller may reset no other BMC")
 	}
+	// The site sends a Redfish reset only once it read that nothing is in use,
+	// and never sends IPMI in its place.
+	if reset.Spec.Method == ops.BMCResetRedfish {
+		return nil
+	}
+	switch wipe, err := BMCEraseMayRun(ctx, admission.Reader, device, admission.Custody, admission.Now); {
+	case err != nil:
+		return &Refusal{Reason: ReasonBMCBusy, Message: "whether the BMC may still run an erase that Fleet started could not be read", Retry: true, Cause: err}
+	case wipe != "":
+		return refuse(ReasonBMCBusy, "the BMC may still run an erase that wipe %s started, so Fleet does not reset it by itself", wipe)
+	}
 	return nil
+}
+
+// BMCEraseMayRun returns the name of a wipe that may have left an erase
+// running on the server's BMC, or nothing when the records show none. The BMC
+// goes on with an erase after its wipe ended without following it to its end.
+//
+// No record says when such an erase was sent, only that it was before the
+// wipe ended. The site has the BMC erase one drive at a time, so the erase
+// may run for as long after that as the policy allows the slowest drive that
+// has no proof. A record that does not say how long gets the longest time a
+// wipe may allow its drives.
+func BMCEraseMayRun(ctx context.Context, reader client.Reader, device *inventory.Device, state *ops.DeviceCustody, now time.Time) (string, error) {
+	var list ops.DeviceWipeList
+	if err := reader.List(ctx, &list, client.InNamespace(state.Namespace)); err != nil {
+		return "", fmt.Errorf("list wipes: %w", err)
+	}
+	// The site sends an erase only while the BMC runs no task, so a wipe
+	// whose own erases all ended shows that every earlier one had.
+	var idle time.Time
+	var unproven []*ops.DeviceWipe
+	last := state.Spec.LastResult
+	recorded := last == nil || last.Kind != "DeviceWipe"
+	for index := range list.Items {
+		wipe := &list.Items[index]
+		status := &wipe.Status
+		recorded = recorded || wipe.Name == last.Name && admittedAt(wipe, last.Fence)
+		sameServer := status.Snapshot != nil && device.Spec.Identity.SystemUUID != "" && strings.EqualFold(status.Snapshot.SystemUUID, device.Spec.Identity.SystemUUID)
+		if wipe.Labels[ops.LabelDeviceUID] != string(device.UID) && !sameServer {
+			continue
+		}
+		drives, _ := BMCDrives(wipe.Spec.Drives)
+		switch {
+		case len(drives) == 0:
+		case status.Phase == ops.PhaseSucceeded || status.Phase == ops.PhaseFailed && len(unerased(wipe)) == 0:
+			if status.FinishedAt != nil && status.FinishedAt.After(idle) {
+				idle = status.FinishedAt.Time
+			}
+		case status.Phase.Running() || mayHaveRun(*status):
+			unproven = append(unproven, wipe)
+		}
+	}
+	for _, wipe := range unproven {
+		finished := wipe.Status.FinishedAt
+		if finished == nil {
+			return wipe.Name, nil
+		}
+		if finished.After(idle) && now.Before(finished.Add(slowest(unerased(wipe)))) {
+			return wipe.Name, nil
+		}
+	}
+	// A deleted wipe no longer says which drives it planned.
+	if !recorded && mayHaveRun(ops.OperationStatus{Phase: last.Phase, Reason: last.Reason, Admission: &ops.OperationAdmission{Fence: last.Fence}}) && now.Before(last.FinishedAt.Add(slowest(nil))) {
+		return last.Name, nil
+	}
+	return "", nil
+}
+
+// mayHaveRun is Unproven, and also a wipe that a newer operation overtook.
+// Every other failure is a refusal, made before the wipe sent anything or
+// after its last BMC erase ended.
+func mayHaveRun(status ops.OperationStatus) bool {
+	return Unproven(status) || status.Phase == ops.PhaseFailed && status.Reason == ReasonSuperseded
+}
+
+// unerased returns the drives planned for a BMC erase whose erase the wipe's
+// evidence does not show ended.
+func unerased(wipe *ops.DeviceWipe) []ops.PlannedDrive {
+	var evidence ops.WipeEvidence
+	if raw := wipe.Status.Evidence; raw != nil && json.Unmarshal(raw.Raw, &evidence) != nil {
+		evidence = ops.WipeEvidence{}
+	}
+	drives, _ := BMCDrives(wipe.Spec.Drives)
+	return slices.DeleteFunc(drives, func(planned ops.PlannedDrive) bool {
+		return slices.ContainsFunc(evidence.Drives, func(drive ops.DriveWipeEvidence) bool {
+			return drive.Name == planned.Name && drive.SerialNumber == planned.SerialNumber && bmcErased(planned, drive) == nil
+		})
+	})
+}
+
+// slowest is the longest the cleaning policy allows one of the drives.
+func slowest(drives []ops.PlannedDrive) time.Duration {
+	const unknown = MaxWipeDeadline - WipeDeadline
+	if len(drives) == 0 {
+		return unknown
+	}
+	var longest time.Duration
+	for _, drive := range drives {
+		allowed, _ := WipeTime([]ops.PlannedDrive{drive})
+		if allowed <= 0 {
+			return unknown
+		}
+		longest = max(longest, allowed)
+	}
+	return longest
 }
 
 // BMCFault returns why discovery could not read the Device's BMC as the

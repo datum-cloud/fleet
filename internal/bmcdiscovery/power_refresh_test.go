@@ -124,8 +124,11 @@ func TestAnOperationThatEndedWhileDiscoveryWasDownGetsTheStartupReadOnly(t *test
 
 func TestWhichEndingsGetARead(t *testing.T) {
 	finished := t0.Add(5 * time.Minute)
-	other := powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished)
-	other.Kind = "DeviceManagementSession"
+	ended := func(kind string, phase ops.Phase, at time.Time) *ops.DeviceCustody {
+		result := powerResult(phase, "", at)
+		result.Kind = kind
+		return custodyOf("device-requested", result, nil)
+	}
 	reset := powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished)
 	reset.Kind = "DeviceBMCReset"
 	for name, c := range map[string]struct {
@@ -141,7 +144,11 @@ func TestWhichEndingsGetARead(t *testing.T) {
 		"proven":                              {state: custodyOf("device-requested", powerResult(ops.PhaseSucceeded, "", finished), nil), reads: 1},
 		"refused before admission, no result": {state: custodyOf("device-requested", nil, nil), reads: 1},
 		"a BMC reset":                         {state: custodyOf("device-requested", nil, reset), reads: 1},
-		"another kind":                        {state: custodyOf("device-requested", other, nil), reads: 1},
+		"an installed server":                 {state: ended("DeviceInstallation", ops.PhaseSucceeded, finished), reads: 2},
+		"a failed installation":               {state: ended("DeviceInstallation", ops.PhaseFailed, finished), reads: 2},
+		"a wiped server":                      {state: ended("DeviceWipe", ops.PhaseSucceeded, finished), reads: 2},
+		"an ended management session":         {state: ended("DeviceManagementSession", ops.PhaseSucceeded, finished), reads: 2},
+		"installed before the last read":      {state: ended("DeviceInstallation", ops.PhaseSucceeded, t0.Add(-time.Minute)), reads: 1},
 		"another Device incarnation":          {state: custodyOf("device-other", powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished), nil), reads: 1},
 		"finished before the last read":       {state: custodyOf("device-requested", powerResult(ops.PhaseFailed, custody.ReasonStepFailed, t0.Add(-time.Minute)), nil), reads: 1},
 		"the setting is off":                  {state: custodyOf("device-requested", powerResult(ops.PhaseFailed, custody.ReasonStepFailed, finished), nil), off: true, reads: 1},
@@ -158,6 +165,25 @@ func TestWhichEndingsGetARead(t *testing.T) {
 			h.reconcile(t, requestedDevice)
 			h.requireReads(t, name, c.reads)
 		})
+	}
+}
+
+func TestEachFinishedOperationGetsOneRead(t *testing.T) {
+	h, uid := requestedHarness(t)
+	h.reconcile(t, requestedDevice)
+	for i, kind := range []string{"DeviceWipe", "DeviceInstallation", "DeviceManagementSession"} {
+		finished := h.now.Add(time.Minute)
+		result := powerResult(ops.PhaseSucceeded, "", finished)
+		result.Kind, result.Name = kind, fmt.Sprintf("operation-%d", i)
+		state := custodyOf(uid, result, nil)
+		h.custody(t, state, nil)
+		h.now = finished.Add(5 * time.Second)
+		for range 5 {
+			h.watched(t, state)
+			h.reconcile(t, requestedDevice)
+			h.now = h.now.Add(2 * time.Minute)
+		}
+		h.requireReads(t, "after "+kind, i+2)
 	}
 }
 

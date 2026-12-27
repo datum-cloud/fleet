@@ -24,9 +24,9 @@ import (
 
 // Reasons a wipe request ends or waits for. Shared reasons, such as
 // CreatorNotPermitted, DeviceIdentityMismatch, OperationInProgress,
-// AdoptedDevice and Expired, keep their custody names, and the recovery's
-// SystemUUIDMismatch, NothingCanWipe, NoCleaningPolicy and Undecided are
-// reused.
+// AdoptedDevice, ExternalWorkload and Expired, keep their custody names, and
+// the recovery's SystemUUIDMismatch, NothingCanWipe, NoCleaningPolicy and
+// Undecided are reused.
 const (
 	// WipeRequestNotFree: the server is held, or an allocation that has not
 	// ended still names it.
@@ -135,7 +135,8 @@ func waitWipeRequest(format string, args ...any) wipeRequestDecision {
 // decideWipeRequest checks a Pending request against live reads of the
 // Device, its custody, the allocations that name it and its capacity. It
 // accepts only a free server: custody with no holder and no operation, no
-// allocation that has not ended, an Active Device that no adoption protects,
+// allocation that has not ended, an Active Device that no recorded external
+// workload or adoption protects,
 // and a capacity that names a cleaning policy and a boot interface.
 func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWipeRequest) wipeRequestDecision {
 	spec := request.Spec
@@ -185,6 +186,11 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 		return waitWipeRequest("the allocations that name the Device could not be read: %v", err)
 	} else if occupant != "" {
 		return refuseWipeRequest(WipeRequestNotFree, "allocation %s still names the server", occupant)
+	}
+	if record, err := custody.ExternalWorkload(ctx, a.Provider, device); err != nil {
+		return waitWipeRequest("the Devices that may record a running workload could not be read: %v", err)
+	} else if record != "" {
+		return refuseWipeRequest(custody.ReasonExternalWorkload, "%s", custody.ExternalWorkloadMessage(record))
 	}
 	if protects, err := custody.AdoptionProtects(ctx, a.Provider, device); err != nil {
 		return waitWipeRequest("%v", err)

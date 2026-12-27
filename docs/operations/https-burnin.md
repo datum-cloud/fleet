@@ -264,8 +264,17 @@ window opens at the endpoint before the server is changed.
 | `netburnin-power-on` | `Reset On`, then waits for the image to report `running` |
 | `netburnin-restore` | Clears the override and the URI as soon as the image runs, before the long wait |
 | `netburnin-verdict` | Waits for the image's report and verifies it against the window, the plan and the floors |
-| `netburnin-final-off` | Waits up to 2 minutes for the image to power the server off, then sends `ForceOff` and reads the server off |
+| `netburnin-final-off` | Waits up to 2 minutes for the image to power the server off, then sends `ForceOff` and reads the server off. A server that reads off is sent nothing |
 | `netburnin-close` | Closes the window. The site store keeps no token after this |
+
+A BMC that stops answering during the final power off, or during the
+identity read that follows it, does not cost the run its verdict at once.
+The worker reads the power state again after 15 seconds, then at doubling
+intervals of up to 4 minutes, until 4 minutes before the deadline. It sends
+nothing while the BMC is silent. When the BMC answers, a server that reads on
+is forced off, and the verdict is recorded once the server reads off and its
+identity matches. A BMC still silent 4 minutes before the deadline ends the
+run with no verdict, and the undo below follows.
 
 A burn-in is never resumed. A site process that is told to stop undoes the
 run before it exits. The site's journal does not outlive the process, so a

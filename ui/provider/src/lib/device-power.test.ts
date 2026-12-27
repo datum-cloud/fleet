@@ -42,6 +42,9 @@ describe('fixture custody', () => {
   it('covers a free, an allocated and a busy Device', () => {
     expect(powerBlock(named(FIXTURE_NAMES.server), { custody: fixtureCustody(FIXTURE_NAMES.server) })).toBeUndefined();
     expect(powerBlock(named(FIXTURE_NAMES.server), { custody: fixtureCustody('example-srv-a01-02') })).toBe('Allocated to a customer');
+    const marked = structuredClone(named(FIXTURE_NAMES.server));
+    marked.spec.externalWorkload = { state: 'Running', revision: 1, reason: 'synthetic' };
+    expect(powerBlock(marked, { custody: fixtureCustody(FIXTURE_NAMES.server) })).toBe('Runs a workload Fleet did not install');
     // a01-02's own discovery reports a serial mismatch, which the coordinator refuses first.
     expect(powerBlock(named('example-srv-a01-02'), { custody: fixtureCustody('example-srv-a01-02') })).toBe('Identity not matched');
     expect(powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody: fixtureCustody(FIXTURE_NAMES.singleFeedServer) })).toMatch(/^DevicePowerOperation .* is running$/);

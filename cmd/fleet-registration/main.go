@@ -44,7 +44,7 @@ func bindFlags(flags *flag.FlagSet) *options {
 	o := &options{}
 	flags.StringVar(&o.configFile, "config", "", "Fleet manager discovery configuration")
 	flags.StringVar(&o.providers, "provider-projects", "", "complete comma-separated provider scope searched for duplicate hardware identity")
-	flags.StringVar(&o.powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power and the only remover of the Machine protection finalizer, which is also refused every change to registered capacity; empty refuses both power changes and finalizer removal")
+	flags.StringVar(&o.powerWriter, "machine-power-writer", "", "username of the manager's Milo identity, the only writer of Machine status.power and of Installation status, and the only remover of the Machine protection finalizer, which is also refused every change to registered capacity; empty refuses power changes, Installation status writes and finalizer removal")
 	flags.StringVar(&o.cert, "tls-cert", "/etc/fleet/registration/tls.crt", "serving certificate")
 	flags.StringVar(&o.key, "tls-key", "/etc/fleet/registration/tls.key", "serving key")
 	flags.StringVar(&o.clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")

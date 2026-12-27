@@ -310,6 +310,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check('partition marker counts a second partition', partitioned.findall(log + traced.stdout) == [receipt, receipt])
     for name, text in (('steps', steps), ('evidence', evidence), ('harness', harness.read_text())):
         check('no docker process launch in site execution: ' + name, '-vm' not in text and 'cell.pid' not in text)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('harness', harness)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    downloads = '\n'.join('go: downloading example.com/module%d v1.0.0' % n for n in range(40))
+    timeout = 'ok  \texample.com/a\t1.2s\npanic: test timed out after 20m0s\n\trunning tests:\nFAIL\texample.com/b\t1200.1s\nFAIL\n'
+    check('a timed out package is named', module.failing_tests(timeout, downloads) == 'panic: test timed out after 20m0s; FAIL\texample.com/b\t1200.1s', module.failing_tests(timeout, downloads))
+    check('a failed test is named', module.failing_tests('--- FAIL: TestB (0.1s)\n' + timeout, downloads) == 'TestB')
+    check('other failures show the end of the output', module.failing_tests('', 'timed out after 1500s') == 'timed out after 1500s')
     sequence = (root / 'hack/multiplane/acceptance.sh').read_text()
     order = ['custody-crd-rules', 'import-inert', 'staff-access', 'commission-dispatch', 'commission', 'commission-settle', 'allocate', 'verify-contention', 'tenant-isolation', 'admit-install', 'await-delivery', 'partition', 'dispatch', 'complete',
              'partition-readiness', 'heal', 'install', 'install-repeat',

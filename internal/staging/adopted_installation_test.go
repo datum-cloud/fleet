@@ -3,14 +3,19 @@ package staging
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/manager"
 )
@@ -59,6 +64,7 @@ func TestAnInstallationAskedForBeforeAnAdoptedBindNeverRuns(t *testing.T) {
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("an Installation asked for before the bind created %d operations", len(created))
 	}
+	i.says(early, "whose expectedPredecessor type is ExistingWorkload")
 	// The refusal is final: another event changes nothing.
 	i.reconcile(early)
 	if created := i.operations(); len(created) != 0 {
@@ -66,11 +72,110 @@ func TestAnInstallationAskedForBeforeAnAdoptedBindNeverRuns(t *testing.T) {
 	}
 
 	// A new Installation, created after the bind, installs on the declared disk.
-	late := i.ask(machine, imageName, "")
+	late := i.askOverWorkload(machine)
 	i.reconcile(late)
 	assertInstallation(t, i.current(late), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
 	if created := i.operations(); len(created) != 1 || len(created[0].Spec.TargetDisks) != 1 {
 		t.Fatalf("operations = %+v", created)
+	}
+}
+
+// askOverWorkload creates an Installation that says it may erase a workload
+// Fleet did not install.
+func (i *installer) askOverWorkload(machine *fleetv1.Machine) *fleetv1.Installation {
+	i.t.Helper()
+	i.n++
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: fmt.Sprintf("install-%d", i.n)}, Spec: fleetv1.InstallationSpec{
+		MachineRef: fleetv1.MachineReference{Name: machine.Name}, ImageRef: fleetv1.LocalReference{Name: imageName}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: fleetv1.PredecessorExistingWorkload}}}
+	if err := i.public.Create(i.ctx, installation); err != nil {
+		i.t.Fatal(err)
+	}
+	return installation
+}
+
+// TestAnInstallationOverAWorkloadSaysSo asks for installs on an adopted
+// Machine. One that does not mention the workload is refused with no operation
+// and the disk unchanged. One that does installs. When it fails after it may
+// have written the disk, no message tells the customer to ask with None.
+func TestAnInstallationOverAWorkloadSaysSo(t *testing.T) {
+	s, i := adoptedInstaller(t)
+	machine := dedicatedClaim("adopted")
+	s.createIn(i.public, machine)
+	drive(t, s.ctx, i.handlerFor(i.public, consumerProject), consumerProject, machine, 2)
+
+	silent := i.ask(machine, imageName, "")
+	i.refusedFor(silent, ReasonWorkloadNotAcknowledged)
+	if ready := apiMeta.FindStatusCondition(i.current(silent).Status.Conditions, "Ready"); ready.Message != "This Machine's server already ran a workload that Fleet did not install, and an install would erase what is on its install disk. This Installation does not say that is intended, so nothing was installed. To replace the workload, create a new Installation, with a new name, whose expectedPredecessor type is ExistingWorkload. With datumctl metal, update it to its latest version, then run install with --replace-workload." {
+		t.Fatalf("message = %q", ready.Message)
+	}
+	if disk := i.current(silent).Status.Disk; disk != fleetv1.DiskUnchanged {
+		t.Fatalf("disk = %q", disk)
+	}
+	if created := i.operations(); len(created) != 0 {
+		t.Fatalf("a refused Installation created %d operations", len(created))
+	}
+
+	over := i.askOverWorkload(machine)
+	i.reconcile(over)
+	assertInstallation(t, i.current(over), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+
+	// One that names an installation the Machine does not have.
+	wrong := i.ask(machine, imageName, "absent")
+	i.refusedFor(wrong, "PredecessorMismatch")
+	i.says(wrong, "whose expectedPredecessor type is ExistingWorkload")
+
+	// Two that waited for the first, which then failed at an unknown point.
+	waiting := i.askOverWorkload(machine)
+	i.waitsFor(waiting, "InstallationInProgress")
+	operation := i.operationFor(machine, over)
+	finished := metav1.Now()
+	operation.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: custody.ReasonDeadlineExceeded, AdmittedAt: &finished, FinishedAt: &finished}
+	if err := i.admin.Status().Update(i.ctx, operation); err != nil {
+		t.Fatal(err)
+	}
+	i.refusedFor(waiting, custody.ReasonPredecessorUnknown)
+	i.says(waiting, "whose expectedPredecessor type is ExistingWorkload")
+}
+
+// TestAnInstallNotAdmittedYetEndsOnceItsDeviceLeavesService is how staff stop
+// an install that has a DeviceInstallation and that custody has not admitted:
+// they move the Device to Decommissioning. It ends without having run, and
+// stays ended when the Device is Active again.
+func TestAnInstallNotAdmittedYetEndsOnceItsDeviceLeavesService(t *testing.T) {
+	s, i := adoptedInstaller(t)
+	machine := dedicatedClaim("adopted")
+	s.createIn(i.public, machine)
+	drive(t, s.ctx, i.handlerFor(i.public, consumerProject), consumerProject, machine, 2)
+	over := i.askOverWorkload(machine)
+	i.reconcile(over)
+	assertInstallation(t, i.current(over), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+
+	move := func(lifecycle inventory.DeviceLifecycle) {
+		device := &inventory.Device{}
+		if err := i.admin.Get(i.ctx, client.ObjectKey{Namespace: i.allocator.Namespace, Name: i.allocationOf(machine).Spec.DeviceRef.Name}, device); err != nil {
+			t.Fatal(err)
+		}
+		device.Spec.Lifecycle = lifecycle
+		if err := i.admin.Update(i.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(inventory.DeviceDecommissioning)
+	i.finish(over, InstallationFailed)
+	if operation := i.operationFor(machine, over); operation.Status.Reason != custody.ReasonDeviceNotActive || operation.Status.Admission != nil {
+		t.Fatalf("operation = %+v", operation.Status)
+	}
+	if disk := i.current(over).Status.Disk; disk != fleetv1.DiskUnchanged {
+		t.Fatalf("disk = %q", disk)
+	}
+	move(inventory.DeviceActive)
+	for range 3 {
+		if err := s.loop.Pass(s.ctx); err != nil {
+			t.Logf("pass: %v", err)
+		}
+	}
+	if operation := i.operationFor(machine, over); operation.Status.Phase != ops.PhaseFailed || operation.Status.Admission != nil {
+		t.Fatalf("operation = %+v", operation.Status)
 	}
 }
 
@@ -153,7 +258,7 @@ func TestAnInstallationCreatedAsAnAdoptedMachineBindsNeverRuns(t *testing.T) {
 		t.Fatalf("an Installation created as the Machine was bound created %d operations", len(created))
 	}
 
-	late := i.ask(machine, imageName, "")
+	late := i.askOverWorkload(machine)
 	i.reconcile(late)
 	assertInstallation(t, i.current(late), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
 	if created := i.operations(); len(created) != 1 {

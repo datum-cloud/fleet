@@ -14,6 +14,7 @@ import { selectorMatches, type RawMachineCapacity } from '../types';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, listAllProvider, proxyFetch } from './api';
 import { fetchCustody, type Caller } from './device-power';
 import { labelWithModel } from './display-names';
+import { runsExternalWorkload } from './external-workload';
 import { readFailure } from './failure';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -229,6 +230,7 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
   if (!device?.metadata.uid || blockers.length) return { blockers, waits, unread };
 
   if (device.spec.lifecycle && device.spec.lifecycle !== 'Active') block('not-active', device.spec.lifecycle === 'Retired' ? Q.blocked.retired : Q.blocked.decommissioning);
+  if (runsExternalWorkload(device)) block('external-workload', Q.blocked.externalWorkload);
 
   if (facts.custody.error !== undefined) block('custody-unread', Q.blocked.unread(Q.reads.custody, facts.custody.error));
   else if (facts.custody.value) {
@@ -327,6 +329,7 @@ export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldB
   if (state.stage === 'Releasing' || state.heldBy === 'Release') return hidden(Q.blocked.releasing);
   if (state.stage === 'InUse' || state.heldBy === 'Customer' || machine) return hidden(Q.blocked.held);
   if (state.operation || state.heldBy === 'Service') return { kind: 'busy', reason: state.operation ? Q.busy : Q.blocked.staff };
+  if (state.reasonCode === 'ExternalWorkload') return hidden(Q.blocked.externalWorkload);
   if (state.reasonCode && QUALIFY_REASONS.has(state.reasonCode)) return undefined;
   if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(!state.reasonCode || state.reasonCode === 'DiscoveryPending' ? Q.tooEarly : state.reason ?? Q.tooEarly);
   return undefined;

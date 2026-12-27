@@ -120,6 +120,8 @@ func (r Reset) Run(ctx context.Context, work *site.Work) (any, error) {
 	controller, refusal := redfish.Controller{}, connection.Unreadable
 	if refusal == nil {
 		controller, refusal = ready(ctx, connection)
+	} else if busy := occupied(ctx, connection, controller); busy != nil {
+		refusal = busy
 	}
 	proven := connection.KeyProven || refusal == nil
 	if refusal != nil && refusal.Reason != site.ReasonBMCUnavailable && refusal.Reason != custody.ReasonResetTypeNotOffered {
@@ -205,18 +207,40 @@ func ready(ctx context.Context, connection *site.ManagerConnection) (redfish.Con
 	case errors.Is(err, redfish.ErrManagerMedia):
 		return controller, because(refuse(custody.ReasonBMCBusy, "the BMC links its virtual media outside its manager, so the site cannot show that none is inserted and sent nothing"), err)
 	case errors.Is(err, redfish.ErrUnsupported), err == nil && controller.ResetType() == "":
+		if busy := occupied(ctx, connection, controller); busy != nil {
+			return controller, busy
+		}
 		return controller, because(refuse(custody.ReasonResetTypeNotOffered, "the BMC offers no restart of its manager that the site can send"), err)
 	case err != nil:
+		if busy := occupied(ctx, connection, controller); busy != nil {
+			return controller, busy
+		}
 		return controller, because(refuse(site.ReasonBMCUnavailable, "the BMC's manager could not be read, so the site sent nothing"), err)
 	}
-	if err := connection.BMC.ControllerIdle(ctx, controller); impostor(err) != nil {
-		return controller, impostor(err)
-	} else if errors.Is(err, redfish.ErrControllerBusy) {
-		return controller, because(refuse(custody.ReasonBMCBusy, "the BMC shows virtual media inserted, an update or a task running, so the site sent nothing"), err)
+	if err := connection.BMC.ControllerIdle(ctx, controller); inUse(err) != nil {
+		return controller, inUse(err)
 	} else if err != nil {
 		return controller, because(refuse(custody.ReasonBMCBusy, "the site could not show that no virtual media, update or task is in use, so it sent nothing"), err)
 	}
 	return controller, nil
+}
+
+// occupied refuses a reset of a BMC that Redfish cannot reset when Redfish
+// still shows something in use. What cannot be read refuses nothing here: the
+// manager orders no reset by itself while an erase it started may still run,
+// and a person's IPMI reset is the way out when nothing answers.
+func occupied(ctx context.Context, connection *site.ManagerConnection, controller redfish.Controller) *custody.Refusal {
+	return inUse(connection.BMC.ControllerIdle(ctx, controller))
+}
+
+func inUse(err error) *custody.Refusal {
+	if refusal := impostor(err); refusal != nil {
+		return refusal
+	}
+	if errors.Is(err, redfish.ErrControllerBusy) {
+		return because(refuse(custody.ReasonBMCBusy, "the BMC shows virtual media inserted, an update or a task running, so the site sent nothing"), err)
+	}
+	return nil
 }
 
 func impostor(err error) *custody.Refusal {

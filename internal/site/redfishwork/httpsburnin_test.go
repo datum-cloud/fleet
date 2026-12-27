@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -695,6 +696,205 @@ func TestHTTPSBurnInFinalPowerOff(t *testing.T) {
 		result, _ := r.run(t)
 		if result.Phase != ops.PhaseFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "could not be shown powered off") {
 			t.Fatalf("%+v", result)
+		}
+	})
+}
+
+// bmcOutage is a BMC that stops answering at the first request after starts
+// says so, until over says the outage has ended.
+type bmcOutage struct {
+	mu           sync.Mutex
+	began        time.Time
+	starts       func() bool
+	over         func(began time.Time) bool
+	reads, sends int
+	// status, when set, answers requests in the outage. Without it their
+	// connections are dropped.
+	status int
+	// after, when set, answers requests once the outage has ended.
+	after func(w http.ResponseWriter, r *http.Request) bool
+}
+
+func (o *bmcOutage) serve(w http.ResponseWriter, request *http.Request) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.began.IsZero() {
+		if !o.starts() {
+			return false
+		}
+		o.began = time.Now()
+	}
+	if o.over(o.began) {
+		return o.after != nil && o.after(w, request)
+	}
+	if request.Method == http.MethodGet {
+		o.reads++
+	} else {
+		o.sends++
+	}
+	if o.status != 0 {
+		w.WriteHeader(o.status)
+	} else if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		_ = conn.Close()
+	}
+	return true
+}
+
+func (o *bmcOutage) counts() (reads, sends int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.reads, o.sends
+}
+
+// A BMC that stops answering once the verdict is in costs the run its
+// verdict only when it stays away until the deadline, less the cleanup
+// allowance. While it is away it is read a few times and the retries send it
+// nothing.
+func TestHTTPSBurnInVerdictOutlivesABMCOutage(t *testing.T) {
+	const outage = 400 * time.Millisecond
+	ends := func(began time.Time) bool { return time.Since(began) > outage }
+	never := func(time.Time) bool { return false }
+	journaled := func(r *burnInTest, step string) func() bool {
+		return func() bool { _, done := journaledAt(r, step); return done }
+	}
+	// Every wait is one read, and the retries are 40, 80, 160 and 320
+	// milliseconds apart.
+	setup := func(t *testing.T) (*burnInTest, *bmcOutage) {
+		r := newBurnInTest(t)
+		r.worker.Boot.ShutdownWait, r.worker.OffObserve, r.worker.OffRetry = time.Nanosecond, time.Nanosecond, 40*time.Millisecond
+		o := &bmcOutage{starts: journaled(r, stepBurnInVerdict), over: ends}
+		r.bmc.extra = o.serve
+		return r, o
+	}
+	// The image reports and leaves the server on.
+	stays := func(r *burnInTest) {
+		image := r.image(nil, nil)
+		r.bmc.installer = func(l *installLab) {
+			image(l)
+			l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+				now := time.Now().UTC()
+				s.BurnIn.Report, s.BurnIn.ReportReceivedAt, s.BurnIn.From = passedReport(), &now, s.Source
+			})
+		}
+	}
+	// Once the step is journaled, the worker's clock stands one second
+	// before the retries end.
+	nearlyOver := func(r *burnInTest, step string) {
+		deadline := r.work.Deadline
+		r.worker.Boot.Now = func() time.Time {
+			if at, done := journaledAt(r, step); done {
+				return deadline.Add(-burnInCleanupAllowance - time.Second + time.Since(at))
+			}
+			return time.Now()
+		}
+	}
+	otherSystem := func(answered *atomic.Int64) func(http.ResponseWriter, *http.Request) bool {
+		return func(w http.ResponseWriter, request *http.Request) bool {
+			if request.Method != http.MethodGet || strings.TrimSuffix(request.URL.Path, "/") != systemPath {
+				return false
+			}
+			answered.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"@odata.id": systemPath, "Id": "A", "UUID": "00000000-0000-4000-8000-000000000002", "PowerState": "On"})
+			return true
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		prepare func(*burnInTest, *bmcOutage)
+		resets  []string
+	}{
+		"server already off": {func(*burnInTest, *bmcOutage) {}, []string{"On"}},
+		"server still on":    {func(r *burnInTest, _ *bmcOutage) { stays(r) }, []string{"On", "ForceOff"}},
+		"server errors":      {func(r *burnInTest, o *bmcOutage) { stays(r); o.status = http.StatusServiceUnavailable }, []string{"On", "ForceOff"}},
+		"silent after ForceOff": {func(r *burnInTest, o *bmcOutage) {
+			stays(r)
+			o.starts = func() bool { return slices.Contains(r.resets(), "ForceOff") }
+		}, []string{"On", "ForceOff"}},
+		"after the off read": {func(r *burnInTest, o *bmcOutage) { o.starts = journaled(r, stepBurnInFinalOff) }, []string{"On"}},
+		"after the off read, powered on": {func(r *burnInTest, o *bmcOutage) {
+			o.starts = func() bool {
+				if !journaled(r, stepBurnInFinalOff)() {
+					return false
+				}
+				r.bmc.lab.mu.Lock()
+				defer r.bmc.lab.mu.Unlock()
+				r.bmc.lab.power = "On"
+				return true
+			}
+		}, []string{"On", "ForceOff"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, o := setup(t)
+			tc.prepare(r, o)
+			result, evidence := r.run(t)
+			if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningPassed || r.bmc.power() != "Off" {
+				t.Fatalf("%+v", result)
+			}
+			if resets := r.resets(); !slices.Equal(resets, tc.resets) {
+				t.Fatalf("resets %v, want %v", resets, tc.resets)
+			}
+			// The client may repeat a read whose kept-alive connection was
+			// dropped, so one more than the five sent can arrive.
+			if reads, sends := o.counts(); reads == 0 || reads > 6 || sends != 0 {
+				t.Fatalf("the unreachable BMC was read %d times and sent %d commands", reads, sends)
+			}
+		})
+	}
+	for name, step := range map[string]string{"outlasts the deadline": stepBurnInVerdict, "after the off read, outlasts the deadline": stepBurnInFinalOff} {
+		t.Run(name, func(t *testing.T) {
+			r, o := setup(t)
+			o.starts, o.over = journaled(r, step), never
+			nearlyOver(r, step)
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 || !strings.Contains(result.Message, "could not be shown powered off, so the verdict is not recorded") {
+				t.Fatalf("%+v", result)
+			}
+			at, _ := journaledAt(r, step)
+			if took := time.Since(at); took < time.Second {
+				t.Fatalf("the worker gave up after %s, before the cleanup allowance began", took)
+			}
+			// Six reads and one the client may repeat, then the undo's own
+			// two reads and its one ForceOff.
+			if reads, sends := o.counts(); reads > 9 || sends != 1 {
+				t.Fatalf("the unreachable BMC was read %d times and sent %d commands", reads, sends)
+			}
+		})
+	}
+	for name, step := range map[string]string{"another system answers": stepBurnInVerdict, "after the off read, another system answers": stepBurnInFinalOff} {
+		t.Run(name, func(t *testing.T) {
+			r, o := setup(t)
+			var answered atomic.Int64
+			o.starts, o.after = journaled(r, step), otherSystem(&answered)
+			result, _ := r.run(t)
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "could not be shown powered off") || slices.Contains(r.resets(), "ForceOff") {
+				t.Fatalf("%+v, resets %v", result, r.resets())
+			}
+			// The retry, the undo and the runner's diagnosis of the failure
+			// read the mismatch once each: nothing retries it.
+			if n := answered.Load(); n != 3 {
+				t.Fatalf("the other system was read %d times", n)
+			}
+		})
+	}
+	t.Run("superseded during the outage", func(t *testing.T) {
+		r, o := setup(t)
+		stays(r)
+		var once sync.Once
+		o.after = func(http.ResponseWriter, *http.Request) bool {
+			once.Do(func() {
+				if err := r.runner.Store.Raise(r.work.Device, r.work.Fence+1); err != nil {
+					t.Error(err)
+				}
+			})
+			return false
+		}
+		result, err := r.runWith(context.Background())
+		if err != nil || result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "a newer operation superseded this burn-in") {
+			t.Fatalf("%+v %v", result, err)
+		}
+		if resets := r.resets(); !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" {
+			t.Fatalf("a superseded burn-in sent resets %v, power %s", resets, r.bmc.power())
 		}
 	})
 }

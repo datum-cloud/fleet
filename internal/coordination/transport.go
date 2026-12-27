@@ -512,68 +512,68 @@ func (h *Hub) InternetSSH(ctx context.Context, device string) (bool, error) {
 	return observation.InternetSSH, nil
 }
 
-// Results returns each unanswered assignment's reflected result. A result
-// counts only when it is for exactly the assignment the handoff carries.
+// Results returns each unanswered assignment's reflected result, as Reports
+// does.
 func (h *Hub) Results(ctx context.Context) ([]site.Stored, error) {
+	results, _, err := h.Reports(ctx)
+	return results, err
+}
+
+// Reports returns, from one list, each unanswered assignment's reflected
+// result and its reflected step report. Either counts only when it is for
+// exactly the assignment the handoff carries. A step report also carries the
+// series and sequence the site gave it, and there is none beside a final
+// result.
+func (h *Hub) Reports(ctx context.Context) ([]site.Stored, []custody.SiteActivity, error) {
 	list, err := h.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + h.Cell + "," + RoleLabel + "=" + RoleAssignment + "," + AnsweredLabel + "!=true"})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []site.Stored
+	var results []site.Stored
+	var steps []custody.SiteActivity
 	for index := range list.Items {
 		spec, observation, err := h.reflected(&list.Items[index])
 		if err != nil || observation.AssignmentDigest != Digest(spec.AssignmentJSON) {
 			continue
 		}
-		// The final result, when the site holds one, replaces its progress.
-		reported := observation.Result
-		if reported == nil {
-			reported = observation.Progress
-			if reported == nil || !site.Progressing(reported.Phase) {
-				continue
-			}
-		} else if site.Progressing(reported.Phase) {
-			continue
-		}
 		var assignment site.Assignment
 		if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || list.Items[index].GetName() != AssignmentName(assignment) {
 			continue
 		}
-		result := *reported
-		if result.Operation != assignment.Operation || result.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+result.Device {
-			continue
+		if result, ok := reportedResult(spec, observation, assignment); ok {
+			results = append(results, site.Stored{Device: spec.Device, Result: result})
 		}
-		out = append(out, site.Stored{Device: spec.Device, Result: result})
+		if step, ok := reportedStep(spec, observation, assignment); ok {
+			steps = append(steps, step)
+		}
 	}
-	return out, nil
+	return results, steps, nil
 }
 
-// Activities returns each unanswered assignment's reflected step report. A
-// report counts only when it is for exactly the assignment the handoff
-// carries, and carries the series and sequence the site gave it.
-func (h *Hub) Activities(ctx context.Context) ([]custody.SiteActivity, error) {
-	list, err := h.api().List(ctx, metav1.ListOptions{LabelSelector: CellLabel + "=" + h.Cell + "," + RoleLabel + "=" + RoleAssignment + "," + AnsweredLabel + "!=true"})
-	if err != nil {
-		return nil, err
+// reportedResult is the assignment's result, if the site reports one.
+func reportedResult(spec Spec, observation Observation, assignment site.Assignment) (custody.SiteResult, bool) {
+	// The final result, when the site holds one, replaces its progress.
+	reported := observation.Result
+	if reported == nil {
+		reported = observation.Progress
+		if reported == nil || !site.Progressing(reported.Phase) {
+			return custody.SiteResult{}, false
+		}
+	} else if site.Progressing(reported.Phase) {
+		return custody.SiteResult{}, false
 	}
-	var out []custody.SiteActivity
-	for index := range list.Items {
-		spec, observation, err := h.reflected(&list.Items[index])
-		if err != nil || observation.AssignmentDigest != Digest(spec.AssignmentJSON) || observation.StepReport == nil || observation.Result != nil {
-			continue
-		}
-		var assignment site.Assignment
-		if err := json.Unmarshal([]byte(spec.AssignmentJSON), &assignment); err != nil || assignment.Device != spec.Device || list.Items[index].GetName() != AssignmentName(assignment) {
-			continue
-		}
-		report := *observation.StepReport
-		if report.Operation != assignment.Operation || report.Fence != assignment.Fence || spec.Device != namespaceOf(spec.Device)+"/"+report.Device ||
-			report.Sequence < 1 || report.Sequence > observation.StepSequence || report.Series.IsZero() {
-			continue
-		}
-		out = append(out, report)
+	result := *reported
+	return result, result.Operation == assignment.Operation && result.Fence == assignment.Fence && spec.Device == namespaceOf(spec.Device)+"/"+result.Device
+}
+
+// reportedStep is the running assignment's step report, if the site made one.
+func reportedStep(spec Spec, observation Observation, assignment site.Assignment) (custody.SiteActivity, bool) {
+	if observation.StepReport == nil || observation.Result != nil {
+		return custody.SiteActivity{}, false
 	}
-	return out, nil
+	report := *observation.StepReport
+	return report, report.Operation == assignment.Operation && report.Fence == assignment.Fence && spec.Device == namespaceOf(spec.Device)+"/"+report.Device &&
+		report.Sequence >= 1 && report.Sequence <= observation.StepSequence && !report.Series.IsZero()
 }
 
 // Unanswered returns the operation and the fence of each assignment of this

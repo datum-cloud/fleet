@@ -249,6 +249,11 @@ func TestARecoveryRefusesWhatItCannotShow(t *testing.T) {
 	}
 	e.requireRefused(next(func(*ops.DeviceReleaseRecovery) {}), stays, RecoveryReleaseNotRequested)
 
+	// Staff recorded that the server runs a workload Fleet did not install.
+	e.markWorkload(device.Name, inventory.ExternalWorkloadRunning)
+	e.requireRefused(next(func(*ops.DeviceReleaseRecovery) {}), stays, custody.ReasonExternalWorkload)
+	e.markWorkload(device.Name, inventory.ExternalWorkloadEnded)
+
 	// A recovery not accepted within the staff expiry is cancelled.
 	late := next(func(*ops.DeviceReleaseRecovery) {})
 	e.create(late)
@@ -519,5 +524,35 @@ func TestARecoveryWipeIsAdmittedOnlyForItsRecovery(t *testing.T) {
 	condition := apiMeta.FindStatusCondition(e.read(held).Status.Conditions, ConditionRecovered)
 	if condition == nil || !strings.Contains(condition.Message, recovery.Name) {
 		t.Fatalf("recovered = %+v", condition)
+	}
+}
+
+// TestARecoveryAcceptedBeforeAnExternalWorkloadWipesNothingAfterIt accepts a
+// recovery, then records a running workload before its first wipe is
+// admitted: every wipe is refused and the recovery fails.
+func TestARecoveryAcceptedBeforeAnExternalWorkloadWipesNothingAfterIt(t *testing.T) {
+	e, device, held := failingRelease(t)
+	e.enrollDrive(device.Name, "disk-1")
+	recovery := e.newRecovery("recovery-before-mark", device, held.Name)
+	e.create(recovery)
+	e.recoverUntil(e.allocator, recovery.Name, nil, ops.RecoveryWiping)
+	e.markWorkload(device.Name, inventory.ExternalWorkloadRunning)
+	e.recoverUntil(e.allocator, recovery.Name, nil, ops.RecoveryFailed)
+	var wipes ops.DeviceWipeList
+	if err := e.admin.List(e.ctx, &wipes, client.InNamespace(namespace)); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, wipe := range wipes.Items {
+		if wipe.Spec.Recovery == nil || wipe.Spec.Recovery.Name != recovery.Name {
+			continue
+		}
+		seen++
+		if wipe.Status.Reason != custody.ReasonExternalWorkload || wipe.Status.Admission != nil {
+			t.Fatalf("wipe %s = %+v, want refused with %s", wipe.Name, wipe.Status, custody.ReasonExternalWorkload)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("the recovery made no wipe")
 	}
 }
