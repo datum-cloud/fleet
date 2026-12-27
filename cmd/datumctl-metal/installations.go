@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -140,6 +141,60 @@ func (h *history) current(machine *fleetv1.Machine) (name string, stale bool) {
 		}
 	}
 	return ref.Name, false
+}
+
+// adoptedReasons are the reasons Fleet writes on Ready for a bound server
+// that ran a workload before Fleet took it over.
+var adoptedReasons = []string{"Adopted", "AdoptedUnobserved", "AdoptedNetworkNotAttached"}
+
+// workloadState is what is known of a workload that Fleet did not install on
+// a Machine's server.
+type workloadState int
+
+const (
+	noWorkload workloadState = iota
+	runsWorkload
+	// ranWorkload: a failed install may have written over it since.
+	ranWorkload
+	// unknownWorkload: Fleet does not say now whether there is one.
+	unknownWorkload
+)
+
+// workload reports whether the Machine's server was adopted with a workload,
+// and no Installation has succeeded on it since. The Ready reason alone does
+// not say so, because it stays after an install. The reason CustodyLost
+// replaces it on any Machine that Fleet bound to a server and can no longer
+// confirm holds it. A Machine never bound has other reasons.
+func (h *history) workload(machine *fleetv1.Machine) workloadState {
+	mine := h.of(machine)
+	if current, _ := h.current(machine); current != "" || slices.ContainsFunc(mine, func(i *fleetv1.Installation) bool { return i.Status.Phase == phaseReady }) {
+		return noWorkload
+	}
+	if bound := apiMeta.FindStatusCondition(machine.Status.Conditions, "Bound"); bound != nil && bound.Status != metav1.ConditionTrue && bound.Reason == "CustodyLost" {
+		return unknownWorkload
+	}
+	ready := apiMeta.FindStatusCondition(machine.Status.Conditions, "Ready")
+	switch {
+	case ready == nil || !slices.Contains(adoptedReasons, ready.Reason):
+		return noWorkload
+	case slices.ContainsFunc(mine, mayHaveWritten):
+		return ranWorkload
+	}
+	return runsWorkload
+}
+
+// workloadWarning says that an install erases the workload the Machine's
+// server has, or may have, with a space after it. It is "" when there is none.
+func workloadWarning(h *history, machine *fleetv1.Machine) string {
+	switch h.workload(machine) {
+	case runsWorkload:
+		return fmt.Sprintf("Machine %s's server already runs a workload that Fleet did not install, and an install erases it. ", machine.Name)
+	case ranWorkload:
+		return fmt.Sprintf("Machine %s's server already ran a workload that Fleet did not install, and an install erases what is left of it. ", machine.Name)
+	case unknownWorkload:
+		return fmt.Sprintf("Fleet cannot confirm now which server Machine %s holds, so it cannot tell whether the server runs a workload that an install would erase. ", machine.Name)
+	}
+	return ""
 }
 
 // currentMark is the CURRENT column of an Installation: yes, stale or "".
@@ -412,6 +467,9 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
 	image := installation.Spec.ImageRef.Name
 	current, stale := h.current(machine)
+	if warning := workloadWarning(h, machine); warning != "" {
+		fmt.Fprintln(w, strings.TrimSpace(warning))
+	}
 	var command string
 	switch {
 	case slices.Contains(overtaken, reason) || mayHaveWritten(installation):
@@ -471,6 +529,8 @@ func suggestion(h *history, machine *fleetv1.Machine, replaces, image string, ke
 	}
 	if replaces != "" {
 		parts = append(parts, "--replaces", shellQuote(replaces))
+	} else if h.workload(machine) != noWorkload {
+		parts = append(parts, "--replace-workload")
 	}
 	if derived := derivedName(machine, predecessor, image); h.exists(derived) {
 		parts = append(parts, "--name", retryName(h, derived))
