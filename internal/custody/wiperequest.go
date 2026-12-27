@@ -66,6 +66,11 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	if expected := request.Status.Wipes[index].Fence; admission.Custody.Spec.Fence != expected {
 		return refuse(ReasonWipeRequestMismatch, "custody's fence is %d, and wipe request %s made the wipe at fence %d: an operation ran since", admission.Custody.Spec.Fence, quoteBounded(name), expected)
 	}
+	// The fence alone does not show an operation that already had the fence
+	// when the request recorded the wipe.
+	if ran := RanSince(request, request.Status.Wipes[:index], &admission.Custody.Spec); ran != "" {
+		return refuse(ReasonWipeRequestMismatch, "%s", ran)
+	}
 	if digest, err := SpecDigest(request.Spec); err != nil || digest != accepted.InputDigest {
 		return refuse(ReasonWipeRequestMismatch, "wipe request %s changed since it was accepted", quoteBounded(name))
 	}
@@ -95,6 +100,45 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its request and current discovery give")
 	}
 	return nil
+}
+
+// RanSince returns what ran on the server since the request was accepted, or
+// "". wipes are the request's wipes made so far. Custody runs nothing, and its
+// fence is the one the request accepted, or was last raised by the admission
+// and end of the last of those wipes that was admitted. That wipe is then
+// custody's last result, and no BMC operation has a later one.
+//
+// The end of a wipe raises the fence only when custody ended it without a
+// result it could accept. Any other rise is an operation's.
+func RanSince(request *ops.DeviceWipeRequest, wipes []ops.RequestWipe, spec *ops.DeviceCustodySpec) string {
+	if active := spec.ActiveOperation; active != nil {
+		return fmt.Sprintf("%s %s is running on the server", active.Kind, active.Name)
+	}
+	// A wipe refused before it was admitted left the fence it was made at.
+	for len(wipes) != 0 && wipes[len(wipes)-1].Fence == spec.Fence {
+		wipes = wipes[:len(wipes)-1]
+	}
+	if len(wipes) == 0 {
+		if accepted := request.Status.Acceptance.Fence; spec.Fence != accepted {
+			return fmt.Sprintf("custody's fence is %d, not the %d the request accepted: an operation ran on the server since", spec.Fence, accepted)
+		}
+		return ""
+	}
+	previous, last := wipes[len(wipes)-1], spec.LastResult
+	if last == nil || last.Kind != "DeviceWipe" || last.Name != previous.Name || last.Fence <= previous.Fence ||
+		(spec.Fence != last.Fence && !(spec.Fence == last.Fence+1 && endRaisedFence(last))) {
+		return fmt.Sprintf("an operation other than wipe %s ran on the server since the request made it", previous.Name)
+	}
+	if bmc := spec.LastBMCResult; bmc != nil && bmc.Fence > last.Fence {
+		return fmt.Sprintf("%s %s ran on the server after wipe %s", bmc.Kind, bmc.Name, previous.Name)
+	}
+	return ""
+}
+
+// endRaisedFence reports whether the result is one failActive records, which
+// raises the fence. A site can report these reasons too, without a rise.
+func endRaisedFence(result *ops.OperationResult) bool {
+	return result.Phase == ops.PhaseFailed && (result.Reason == ReasonDeadlineExceeded || result.Reason == ReasonInvalidEvidence)
 }
 
 // RefuseLostWipe ends a free server's wipe that was not admitted and whose

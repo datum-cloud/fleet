@@ -1244,7 +1244,7 @@ refuses, and sends nothing, when:
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
 | `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |
 | `ServerChanged` | An operation ran, or the capacity's policy, boot interface or drives changed, since the request looked |
-| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, or its Device was deleted since |
+| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, its Device was deleted since, or the records that show it could not be read for five minutes |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
 | `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
 | `Expired` | It was not accepted within five minutes, or its wipe was not admitted in that time |
