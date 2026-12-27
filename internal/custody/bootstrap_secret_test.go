@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -212,19 +213,6 @@ func TestBootstrapSecretRefusals(t *testing.T) {
 				return `no Secret "` + secret + `" in namespace "default"; create it with type fleet.datumapis.com/cloud-init and a user-data key`
 			},
 		},
-		"the coordinator may not read it": {
-			setup: func(e *env, _ *inventory.Device, recorded *calls) string {
-				e.cloudInitSecret("cloud-init-b", sealed.CloudInitSecretType, userData(cloudInitUserData))
-				recorded.set(func(c *calls) {
-					c.failSecret = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "cloud-init-b", fmt.Errorf("no permission"))
-				})
-				return "cloud-init-b"
-			},
-			reason: ReasonBootstrapUnavailable,
-			message: func(_ *env, secret string) string {
-				return `the coordinator is not permitted to read Secret "` + secret + `" in namespace "default"`
-			},
-		},
 		"another type": {
 			setup: func(e *env, _ *inventory.Device, _ *calls) string {
 				e.cloudInitSecret("cloud-init-c", corev1.SecretTypeOpaque, userData(cloudInitUserData))
@@ -305,9 +293,8 @@ func TestBootstrapSecretRefusals(t *testing.T) {
 				e.cloudInitSecret("cloud-init-k", sealed.CloudInitSecretType, userData(cloudInitUserData))
 				return "cloud-init-k"
 			},
-			reason:   ReasonBootstrapUnsupported,
-			message:  func(*env, string) string { return NoBootstrapSecretYet },
-			resolved: true,
+			reason:  ReasonBootstrapUnsupported,
+			message: func(*env, string) string { return NoBootstrapSecretYet },
 		},
 		"a site that cannot carry payloads": {
 			setup: func(e *env, device *inventory.Device, _ *calls) string {
@@ -369,9 +356,9 @@ func TestBootstrapSecretRefusals(t *testing.T) {
 			if copies := e.copies(operation.Name); len(copies) != 0 {
 				t.Fatalf("%d sealed copies remain", len(copies))
 			}
-			if name == "no digest key" {
+			if name == "no digest key" || name == "Secrets not yet admitted" {
 				if reads, _ := recorded.counts(); reads != 0 {
-					t.Fatalf("the Secret was read %d times without a key", reads)
+					t.Fatalf("the Secret was read %d times", reads)
 				}
 			}
 			e.requireUntouched(device.Name, fence)
@@ -394,6 +381,46 @@ func TestBootstrapSecretRefusals(t *testing.T) {
 		recorded.set(func(c *calls) { c.failSecret = nil })
 		e.settle(device.Name)
 		e.requirePhase(operation, ops.PhaseAdmitted, "")
+	})
+
+	t.Run("a Secret the coordinator may not read waits and names the missing role", func(t *testing.T) {
+		for name, bound := range map[string]bool{"until the role is bound": true, "and expires with the cause": false} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				n++
+				device := e.verified(fmt.Sprintf("server-example-%04d", n), uid(n), fmt.Sprintf("%064x", n))
+				recorded := e.bootstrapCoordinator(digestKey(t))
+				secret := fmt.Sprintf("cloud-init-denied-%d", n)
+				e.cloudInitSecret(secret, sealed.CloudInitSecretType, userData(cloudInitUserData))
+				recorded.set(func(c *calls) {
+					c.failSecret = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, secret, fmt.Errorf("no permission"))
+				})
+				fence := e.custody(device.Name).Spec.Fence
+				operation := e.serviceInstallation(device, named(secret, ""))
+				outcome := e.settle(device.Name)
+				status := e.requirePhase(operation, ops.PhasePending, ReasonBootstrapUnavailable)
+				want := `waiting: the coordinator is not permitted to read Secret "` + secret + `" in namespace "default"; bind the role fleet.datumapis.com-device-bootstrap-reader to its identity in this project`
+				if status.Message != want || outcome.RequeueAfter == 0 || status.ResolvedBootstrap != nil {
+					t.Fatalf("status = %+v, requeue %s", status, outcome.RequeueAfter)
+				}
+				e.requireUntouched(device.Name, fence)
+				if bound {
+					recorded.set(func(c *calls) { c.failSecret = nil })
+					e.settle(device.Name)
+					e.requirePhase(operation, ops.PhaseAdmitted, "")
+					return
+				}
+				e.clock.Advance(DefaultStaffExpiry + time.Minute)
+				e.settle(device.Name)
+				if status := e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired); !strings.Contains(status.Message, want) {
+					t.Fatalf("message = %q, want the cause it waited for", status.Message)
+				}
+				if copies := e.copies(operation.Name); len(copies) != 0 {
+					t.Fatalf("%d sealed copies remain", len(copies))
+				}
+				e.requireUntouched(device.Name, fence)
+			})
+		}
 	})
 }
 

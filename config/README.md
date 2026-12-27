@@ -314,7 +314,9 @@ following before the new manager runs:
    issue each a client certificate with a cert-manager Certificate whose
    Secret is the one below. Bind each role on the provider project, not on
    one namespace: evaluating capacity lists Devices in every namespace to
-   find a duplicate identity.
+   find a duplicate identity. Where the manager runs with
+   `--bootstrap-payloads`, also bind the coordinator's identity to
+   `fleet.datumapis.com-device-bootstrap-reader`.
 4. Give the manager's own identity, the Metal provider, these roles in the
    provider project: `metal.datumapis.com-controller`, which now deletes an
    allocation that lost its Device before it held it;
@@ -700,7 +702,7 @@ manager runs under its leader lease together with fixture discovery:
 
 | Input | Flag | Content |
 | --- | --- | --- |
-| Secret `fleet-system/fleet-custody-coordinator-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-coordinator-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-coordinator` role in the provider project, as a cert-manager Certificate writes it. Supplied by the environment. |
+| Secret `fleet-system/fleet-custody-coordinator-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-coordinator-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-coordinator` role in the provider project, and with `fleet.datumapis.com-device-bootstrap-reader` where the manager runs with `--bootstrap-payloads`, as a cert-manager Certificate writes it. Supplied by the environment. |
 | Secret `fleet-system/fleet-release-controller-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-release-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-device-wipe-requester` role in the provider project. The release controller uses it to create release wipes and to consume recoveries and wipe requests. Supplied by the environment. |
 | Secret `fleet-system/fleet-capacity-projector-client-cert`, keys `tls.crt` and `tls.key` | `--synthetic-projector-client-cert-dir` | The Milo client certificate of an identity with the `fleet.datumapis.com-capacity-projector` role in the provider project. The same identity writes each server's `ServerStatus` summary ([server status](../docs/development/server-status.md)). Supplied by the environment. |
 | ConfigMap `fleet-system/fleet-synthetic-site-enrollment`, key `enrollment.json` | `--synthetic-site-enrollment-file` | The Devices the synthetic site serves, keyed `<namespace>/<name>`, each with its BMC endpoint, system UUID, boot MAC address, key digest and disks. The overlay ships a synthetic placeholder for `server-example-001`, and an environment replaces it with the Devices it imports. |
@@ -812,7 +814,9 @@ disabled.
 
 ### The coordinator can read every Secret in the provider project
 
-`fleet.datumapis.com-device-coordinator` holds `core.miloapis.com/secrets.get`.
+`fleet.datumapis.com-device-coordinator` and
+`fleet.datumapis.com-device-bootstrap-reader` each hold
+`core.miloapis.com/secrets.get`. The second role holds nothing else.
 This is an accepted exposure. The coordinator needs one Secret at a time, the
 one a staff `DeviceInstallation` names in `spec.bootstrapSecretRef`, but Milo
 cannot limit the permission to it:
@@ -829,6 +833,12 @@ refuses a Secret that is not of type `fleet.datumapis.com/cloud-init`. That
 check limits what it installs, not what it can read. No other Fleet role holds
 a permission on Secrets.
 
+If the API server forbids the read, the installation waits as `Pending` with
+`BootstrapUnavailable`, and its message names the role to bind. It goes on once
+the role is bound. If that takes longer than five minutes from the create, it is
+cancelled as `Expired`, and that message repeats the cause. Nothing is sent to
+the server. After you bind the role, create a new installation.
+
 Treat the coordinator's credential as able to read everything in the project:
 
 - Before you bind the role, list the project's Secrets and move out any the
@@ -839,7 +849,19 @@ Treat the coordinator's credential as able to read everything in the project:
   other identities.
 
 The permission is needed only where the manager runs with
-`--bootstrap-payloads`, but the role always includes it.
+`--bootstrap-payloads`. Without the flag the coordinator refuses an installation
+that names a Secret with `BootstrapUnsupported`, and does not read the Secret.
+
+A later release takes the permission out of
+`fleet.datumapis.com-device-coordinator`, and only
+`fleet.datumapis.com-device-bootstrap-reader` keeps it. Prepare each
+environment before that release:
+
+- Where the manager runs with `--bootstrap-payloads`, bind
+  `fleet.datumapis.com-device-bootstrap-reader` to the coordinator's identity on
+  the provider project. Keep its `fleet.datumapis.com-device-coordinator`
+  binding.
+- Everywhere else, bind nothing.
 
 The person who names a Secret is checked when the installation is created, and
 not again when the coordinator reads the Secret; see [Naming a bootstrap

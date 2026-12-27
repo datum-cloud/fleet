@@ -88,6 +88,8 @@ spec:
     # copy. It gets no list, watch or write on Secrets. Milo cannot limit
     # the grant to that Secret, so it reaches every Secret in the provider
     # project: an accepted exposure, recorded in config/README.md.
+    # device-bootstrap-reader.yaml holds the same permission. A later release
+    # drops it here, so bind that role first where bootstrap payloads are on.
     - fleet.datumapis.com/sealedpayloads.create
     - core.miloapis.com/secrets.get
     # The coordinator records an Event on a wipe and its Device at each

@@ -162,7 +162,8 @@ subjects:
   - {kind: ServiceAccount, name: fleet-standalone-smoke, namespace: fleet-system}
 ---
 # The custody coordinator writes custody and operation status, and reads the
-# Devices, allocations and operations custody depends on.
+# Devices, allocations and operations custody depends on. It carries no
+# bootstrap payloads here, so it has no grant on Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: fleet-custody-coordinator, namespace: fleet-system}

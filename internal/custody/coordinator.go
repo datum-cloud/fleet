@@ -101,8 +101,8 @@ type Config struct {
 	// identity to count as current. It defaults to twice DiscoveryInterval.
 	DiscoveryMaxAge time.Duration
 	// AdmitBootstrapSecrets lets an installation that names a bootstrap
-	// Secret be admitted once the Secret resolves. Off, the Secret is
-	// resolved and the installation is refused BootstrapUnsupported. The
+	// Secret be admitted once the Secret resolves. Off, the installation is
+	// refused BootstrapUnsupported and the Secret is not read. The
 	// manager's --bootstrap-payloads sets it.
 	AdmitBootstrapSecrets bool
 	// UnverifiedHandoff admits a physical HTTPS installation for an
