@@ -147,7 +147,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `concurrency` | `4` | BMCs contacted at once (1–64). |
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
 | `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
-| `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after a power operation that ended without proving the server's power state. See [After a power operation](#after-a-power-operation). Needs the role in [Milo access](#milo-access). |
+| `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after any operation that ended without proving the server's power state, not only a power operation. See [After an operation](#after-an-operation). Needs the role in [Milo access](#milo-access). |
 
 ### BMC management networks
 
@@ -209,9 +209,9 @@ With `refreshAfterPowerOperations`, also bind
 `fleet.datumapis.com/devicecustodies.get`, `.list` and `.watch`. That is read
 access to every `DeviceCustody` in the project, so bind it only to discovery's
 identity. Discovery watches them all, and gets one by name only when the watch
-shows a failed power operation that no BMC read has followed. Without the
-binding, discovery runs and keeps its schedule, but no power operation gets a
-read. It logs one error that names the setting and the role, and the client
+shows an operation that left power unproven and that no BMC read has followed.
+Without the binding, discovery runs and keeps its schedule, but no operation
+gets a read. It logs one error that names the setting and the role, and the client
 library logs each refused list as it retries. Once the role is bound, the
 refresh starts working without a restart.
 
@@ -583,27 +583,26 @@ is `StaleObservation`.
 - A failed status write keeps the attempt in memory and writes it on the next
   reconcile, without contacting the BMC again before its schedule.
 
-### After a power operation
+### After an operation
 
-A failed or interrupted power operation may have changed the server's power.
-Until discovery reads the BMC again, the Machine's power is `Unknown`, for up
-to `interval`. With `refreshAfterPowerOperations`, discovery reads the BMC once
-when that happens.
+An installation, a wipe, a management session, or a failed or interrupted power
+operation may have changed the server's power. Until discovery reads the BMC
+again, the Machine's power is `Unknown`, for up to `interval`. With
+`refreshAfterPowerOperations`, discovery reads the BMC once when that happens.
+The setting keeps the name it had when it covered power operations only.
 
-**Which endings get a read.** Every `DevicePowerOperation` recorded in
-`DeviceCustody` `spec.lastResult` that did not succeed: one that failed, ran
-past its deadline, was withdrawn, was refused by the site, or was never started
-there. These need none:
+**Which endings get a read.** Every result recorded in `DeviceCustody`
+`spec.lastResult`, except a power operation that succeeded. That includes an
+operation of any other kind that succeeded, and one of any kind that failed,
+ran past its deadline, was withdrawn, was refused by the site, or was never
+started there. A successful installation is not taken as proof that the server
+is on: only the read says so. These need none:
 
 | Ending | Why |
 | --- | --- |
-| Succeeded | Custody accepts a success only with the power state the site read afterward. |
+| A power operation that succeeded | Custody accepts a success only with the power state the site read afterward. |
 | Refused, superseded or expired before admission | Nothing was sent, and custody records no result, so the Machine's power stays known. |
 | A BMC reset | Its result is in `spec.lastBMCResult` and does not make power `Unknown`. |
-
-Installations, wipes and management sessions also leave power `Unknown` until
-the next scheduled read. They are not power operations and this setting does
-not cover them.
 
 **How many reads.** At most one for each operation, across restarts. Any
 attempt recorded in `status.discovery.lastAttemptAt` after the operation's
