@@ -152,7 +152,15 @@ with them. That is acceptable because progress proves nothing.
 
 When the coordinator rewrites a running wipe's status from custody, it keeps
 the progress block it holds. Only an accepted report changes the block, and
-only the end of the wipe clears it, so the block does not flap.
+only a new fence or the end of the wipe clears it, so the block does not flap.
+A fence is new when the operation is admitted again, such as after its custody
+was lost, or when it is stopped. The write that copies the new fence, or the
+stop, to the status clears the block, and the status then shows no step until
+that fence's first report. A stop does not change the admission's fence, time or
+deadline in the status, because the run did not start again.
+
+The portal reads custody and the wipe's status apart. It shows a step only when
+the status's fence is the one custody names.
 
 ## Which report counts
 
@@ -165,7 +173,8 @@ The coordinator copies a report only when all of these hold:
 - Its place in order is later than the one the status holds: a later series,
   or the same series and a higher sequence. An equal place is a duplicate and
   changes nothing; an earlier one is stale. A handoff that is recreated starts
-  a later series, so its reports are not dropped as stale.
+  a later series, so its reports are not dropped as stale. Only a report from
+  the same fence is compared: a new fence's first report always counts.
 
 A server's last report time later than the site's write time is set to the
 write time, because the two come from different clocks. A dropped report does
@@ -234,6 +243,9 @@ These remain in datum-cloud/fleet#877 or #931:
 - Duplicates and stale reports: a duplicate changes nothing and records no
   second Event. A report for an older fence, another operation or another site
   is dropped.
+- A new fence: the status drops the earlier fence's step, a late report does not
+  bring it back, and the new fence's first report is taken. The portal shows no
+  step from a fence custody has left.
 - No flapping: reconciles with no new report leave the status unchanged and
   write nothing.
 - Progress is not evidence: a report changes no custody field, and a success

@@ -58,7 +58,7 @@ const maxStepLength = 64
 // status. site is the site the report came from. The report must be for
 // custody's active operation at its current fence, from the site it was
 // admitted at, name a step its kind declares, and carry a higher sequence
-// than the report the status holds. The report the status already holds
+// than the report the status holds from the same fence. The report the status already holds
 // changes nothing and returns nil. Any other report changes nothing and
 // returns ErrActivityRefused. A report with a new step records an Event on
 // the operation and its Device before the status is written.
@@ -91,7 +91,16 @@ func (c *Coordinator) AcceptActivity(ctx context.Context, site string, activity 
 		return err
 	}
 	status := operation.OperationStatus()
-	held := status.Progress
+	if status.Reason == ReasonStopping && active.Stop == nil {
+		return fmt.Errorf("%w: the operation was stopped after custody was read", ErrActivityRefused)
+	}
+	want := *status
+	if !copiedAtFence(status, *active) {
+		// The status still describes an earlier fence. Its step has no place
+		// in this fence's order, and this fence's step is not shown beside it.
+		want = activeStatus(*active)
+	}
+	held := want.Progress
 	if held != nil && held.Series.Equal(&progress.Series) && held.Sequence == progress.Sequence {
 		// The report the status holds, read again on a later pass.
 		return nil
@@ -102,7 +111,6 @@ func (c *Coordinator) AcceptActivity(ctx context.Context, site string, activity 
 	if held == nil || held.Step != progress.Step || !held.StepStartedAt.Equal(&progress.StepStartedAt) {
 		c.stepEvent(ctx, operation, state, active.CurrentFence(), progress)
 	}
-	want := *status
 	want.Progress = progress
 	_, err = c.writeStatus(ctx, operation, want)
 	return err
