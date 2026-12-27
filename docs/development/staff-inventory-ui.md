@@ -1057,7 +1057,8 @@ discovery interval.
   error state with Retry when it failed; the status is the tooltip. The
   server's error message is never shown. Results: Pending,
   Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
-  `Failed` that sent no command) or Failed (red, sent); Expired (amber,
+  `Failed` that custody never admitted) or Failed (red, admitted, so a command
+  may have been sent); Expired (amber,
   `Cancelled` with `Expired`) or Cancelled (amber).
   The reason and message are the tooltip.
 - **Updates.** Operations and custody are polled every 10 seconds, and every

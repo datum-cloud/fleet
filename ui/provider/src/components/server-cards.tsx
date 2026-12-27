@@ -320,10 +320,7 @@ function LifecycleCard({ device, helpers }: { device: RawDevice; helpers: Detail
   </SiteSection>;
 }
 
-// A qualification's outcome is its result, not its phase; every other kind shows its phase, as before.
-const resultOf = (record: OperationRecord) => record.kind === 'DeviceCommissioning' ? operationOutcome(record) : undefined;
-const detailOf = (record: OperationRecord) => resultOf(record)?.detail ?? record.message ?? record.reason ?? record.why;
-const PHASE_TONE: Record<string, Tone> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
+const detailOf = (record: OperationRecord) => operationOutcome(record)?.detail ?? record.message ?? record.reason ?? record.why;
 const when = (value?: string) => value ? value.slice(0, 16).replace('T', ' ') : undefined;
 
 /** The newest operations on this Device. `hideEmpty` leaves the card out once the read finds none. */
@@ -349,7 +346,7 @@ export function OperationsCard({ device, scope = 'server', hideEmpty = false }: 
         : records.length === 0 ? <Text as="p" size="sm" textColor="muted" className="px-4 py-3">{O.none}</Text>
           : <CardTable label={O.title} rows={records} rowKey={record => `${record.kind}/${record.name}`} columns={[
             { head: O.operation, cell: record => <span className="font-medium">{name(record)}</span> },
-            { head: O.result, cell: record => { const result = resultOf(record); return <Pill tone={result?.tone ?? (record.phase ? PHASE_TONE[record.phase] ?? 'info' : 'unknown')}>{result?.label ?? record.phase ?? O.running}</Pill>; } },
+            { head: O.result, cell: record => { const result = operationOutcome(record); return <Pill tone={result?.tone ?? (record.phase ? 'info' : 'unknown')}>{result?.label ?? record.phase ?? O.running}</Pill>; } },
             { head: O.started, cell: record => <span className="tabular-nums">{or(when(record.admittedAt ?? record.createdAt))}</span> },
             { head: O.finished, cell: record => <span className="tabular-nums">{or(when(record.finishedAt))}</span> },
             { head: O.detail, cell: record => <span className="block min-w-64 whitespace-normal break-words" title={detailOf(record)}>{detailOf(record) ?? ''}</span>, empty: record => !detailOf(record) },
