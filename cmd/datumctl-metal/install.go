@@ -33,6 +33,7 @@ type installOptions struct {
 	sshKeyFiles           []string
 	noSSHKey, yes, wait   bool
 	timeout               time.Duration
+	replaceWorkload       bool
 }
 
 // newInstallCommand returns "datumctl metal install".
@@ -46,6 +47,9 @@ func newInstallCommand() *cobra.Command {
 			"first; without a terminal, pass --yes. It creates an Installation request\n" +
 			"and returns; --wait waits for the result. Running the same command again\n" +
 			"finds the same request.\n\n" +
+			"A server may already run a workload that Fleet did not install. The plan\n" +
+			"says so, and the install erases it. With --yes, also pass\n" +
+			"--replace-workload to say that is intended.\n\n" +
 			"For an image that takes SSH keys, pass --ssh-key with your public key to\n" +
 			"log in as the image's login user, or --no-ssh-key to install an OS nobody\n" +
 			"can log in to.",
@@ -94,6 +98,8 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "how long --wait waits")
 	if reinstall {
 		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
+	} else {
+		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server")
 	}
 }
 
@@ -107,6 +113,9 @@ type request struct {
 	predecessor string
 	name        string
 	keys        []string
+	// replaceWorkload: the install may erase a workload Fleet did not
+	// install.
+	replaceWorkload bool
 }
 
 func (r *request) installation() *fleetv1.Installation {
@@ -231,7 +240,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		case current != "":
 			r.predecessor = current
 		default:
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", opts.image, withKeys, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. %sTo install it, run:\n  %s", machine.Name, workloadWarning(h, machine), suggestion(h, machine, "", opts.image, withKeys, scope))
 		}
 	}
 	r.name = opts.name
@@ -284,7 +293,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	}
 	if reinstall {
 		if current == "" {
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", image.Name, withKeys, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. %sTo install it, run:\n  %s", machine.Name, workloadWarning(h, machine), suggestion(h, machine, "", image.Name, withKeys, scope))
 		}
 		if current != r.predecessor {
 			return fmt.Errorf("Machine %s runs %s, not %s. Nothing was sent. Check its history with: datumctl metal installations list --machine %s%s", machine.Name, current, r.predecessor, machine.Name, scope)
@@ -302,6 +311,15 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	for _, other := range mine {
 		if !finished(other) {
 			return fmt.Errorf("Installation %s on Machine %s has not finished, so its outcome is not known yet. Nothing was sent. Wait for it with:\n  datumctl metal installations wait %s%s", other.Name, machine.Name, other.Name, scope)
+		}
+	}
+	if !reinstall {
+		workload := h.runsWorkload(machine)
+		r.replaceWorkload = opts.replaceWorkload || workload
+		// At a terminal the plan names the workload and the prompt asks, as
+		// for a reinstall. --yes alone does not say the workload may go.
+		if workload && opts.yes && !opts.replaceWorkload {
+			return fmt.Errorf("%sNothing was sent. To replace that workload, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
 		}
 	}
 
@@ -507,6 +525,9 @@ func rerunCommand(r *request, scope string) string {
 	if r.reinstall {
 		parts = append(parts, "--replaces", shellQuote(r.predecessor))
 	}
+	if r.replaceWorkload {
+		parts = append(parts, "--replace-workload")
+	}
 	parts = append(parts, "--name", shellQuote(r.name))
 	return strings.Join(parts, " ") + scope
 }
@@ -537,7 +558,11 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 			facts = append(facts, orDash(firmware.BootMode))
 		}
 	}
-	if !r.reinstall {
+	workload := !r.reinstall && h.runsWorkload(machine)
+	switch {
+	case workload:
+		facts = append(facts, "runs a workload Fleet did not install")
+	case !r.reinstall:
 		facts = append(facts, "no installation recorded")
 	}
 	fmt.Fprintf(tw, "  Machine:\t%s\n", strings.Join(facts, ", "))
@@ -581,6 +606,8 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 	}
 	if r.reinstall {
 		fmt.Fprintln(w, "The reinstall erases the Machine's install disk, including the current OS and its data.")
+	} else if workload {
+		fmt.Fprintln(w, "The install erases the Machine's install disk, including the workload the server already runs and its data.")
 	} else {
 		fmt.Fprintln(w, "The install writes the Machine's install disk. Anything on it is lost.")
 	}

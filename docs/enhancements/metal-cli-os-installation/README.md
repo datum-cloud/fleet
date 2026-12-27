@@ -182,6 +182,7 @@ Flags of `install` and `reinstall`:
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
+| `--replace-workload` | `install` only: erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -233,6 +234,27 @@ Follow it with: datumctl metal installations wait worker-01-7c2e91d4 --project p
 With `--no-ssh-key` instead, the plan says `Login: none. Nobody will be able
 to log in to this OS.`
 
+When Fleet adopted the server with a workload already on it, and no
+Installation has succeeded on the Machine since, the plan says so. The Machine
+line ends with `runs a workload Fleet did not install` instead of
+`no installation recorded`, and the last line says that the install erases that
+workload and its data. Typing the Machine's name confirms it, as for a
+reinstall. With `--yes` there is no such answer, so `install` also needs
+`--replace-workload`. Without it, the CLI refuses with exit 1, sends nothing,
+and prints the command to run:
+
+```text
+$ datumctl metal install worker-01 --image debian-12 --no-ssh-key --yes --project project-a
+Error: Machine worker-01's server already runs a workload that Fleet did not
+install, and an install erases it. Nothing was sent. To replace that workload,
+run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+```
+
+On a server without such a workload, `--replace-workload` is accepted and
+changes nothing. The CLI reads this from the Machine, so it cannot warn about a
+Machine that has no server yet.
+
 The plan and the prompt go to stderr. The result line goes to stdout.
 "Created" means the service has the request, not that anything is installed.
 Every command the CLI prints for a next step carries the scope flags the user
@@ -248,6 +270,8 @@ refuse with exit 1 when a check fails:
 - None of its Installations is unfinished: not yet seen by the service,
   pending, or installing. Its outcome is not known yet. The CLI names it and
   the `wait` command.
+- With `--yes`, the server runs no workload that Fleet did not install, or
+  `--replace-workload` is given.
 - The image is published to the project and not marked withdrawn, and takes
   SSH keys if any were given.
 
@@ -509,7 +533,10 @@ The CLI never turns a failed or unknown result into success.
 - **Confirm the destructive step.** When stdin and stderr are terminals, the
   CLI shows the plan and asks for the Machine's name. Otherwise `--yes` is
   required, or the command exits 2 and sends nothing. `--yes` skips only the
-  prompt: every check still runs.
+  prompt: every check still runs. It never says by itself that an OS or a
+  workload may be replaced: `reinstall` also needs `--replaces` or `--name`,
+  and `install` needs `--replace-workload` on a server that already runs a
+  workload.
 - **Never guess the predecessor.** `reinstall` sends the installation it
   showed or was given as the one it replaces. A conflict ends the command; it
   does not retry.

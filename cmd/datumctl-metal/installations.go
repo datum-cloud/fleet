@@ -142,6 +142,31 @@ func (h *history) current(machine *fleetv1.Machine) (name string, stale bool) {
 	return ref.Name, false
 }
 
+// adoptedReasons are the reasons Fleet writes on Ready for a bound server
+// that ran a workload before Fleet took it over.
+var adoptedReasons = []string{"Adopted", "AdoptedUnobserved", "AdoptedNetworkNotAttached"}
+
+// runsWorkload reports whether the Machine's server runs a workload Fleet did
+// not install: the server was adopted, and no Installation has succeeded on it
+// since. The reason alone does not say so, because it stays after an install.
+func (h *history) runsWorkload(machine *fleetv1.Machine) bool {
+	ready := apiMeta.FindStatusCondition(machine.Status.Conditions, "Ready")
+	if ready == nil || !slices.Contains(adoptedReasons, ready.Reason) {
+		return false
+	}
+	current, _ := h.current(machine)
+	return current == "" && !slices.ContainsFunc(h.of(machine), func(i *fleetv1.Installation) bool { return i.Status.Phase == phaseReady })
+}
+
+// workloadWarning says that an install erases the workload the Machine's
+// server already runs, with a space after it. It is "" when there is none.
+func workloadWarning(h *history, machine *fleetv1.Machine) string {
+	if !h.runsWorkload(machine) {
+		return ""
+	}
+	return fmt.Sprintf("Machine %s's server already runs a workload that Fleet did not install, and an install erases it. ", machine.Name)
+}
+
 // currentMark is the CURRENT column of an Installation: yes, stale or "".
 func (h *history) currentMark(installation *fleetv1.Installation) string {
 	machine := h.machines[installation.Spec.MachineRef.Name]
@@ -412,6 +437,9 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
 	image := installation.Spec.ImageRef.Name
 	current, stale := h.current(machine)
+	if h.runsWorkload(machine) {
+		fmt.Fprintln(w, "The server already ran a workload that Fleet did not install. An install erases what is left of it.")
+	}
 	var command string
 	switch {
 	case slices.Contains(overtaken, reason) || mayHaveWritten(installation):
@@ -471,6 +499,8 @@ func suggestion(h *history, machine *fleetv1.Machine, replaces, image string, ke
 	}
 	if replaces != "" {
 		parts = append(parts, "--replaces", shellQuote(replaces))
+	} else if h.runsWorkload(machine) {
+		parts = append(parts, "--replace-workload")
 	}
 	if derived := derivedName(machine, predecessor, image); h.exists(derived) {
 		parts = append(parts, "--name", retryName(h, derived))
