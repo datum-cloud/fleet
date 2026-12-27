@@ -74,6 +74,8 @@ describe('what stands in the way', () => {
     ['an unreadable record', { device: { error: 'Read failed' } }, ['device-unread']],
     ['a retired server', on(device({ lifecycle: 'Retired' })), ['not-active']],
     ['a server being decommissioned', on(device({ lifecycle: 'Decommissioning' })), ['not-active']],
+    ['a workload Fleet did not install', on(device({ externalWorkload: { state: 'Running', revision: 1, reason: 'synthetic' } })), ['external-workload']],
+    ['nothing once that workload ended', on(device({ externalWorkload: { state: 'Ended', revision: 2, reason: 'synthetic' } })), []],
     ['a customer', { custody: { value: custody('Allocation') } }, ['held']],
     ['a release', { custody: { value: custody('Release', 'DeviceWipe') } }, ['operation-running', 'releasing']],
     ['a running operation', { custody: { value: custody('Service', 'DevicePowerOperation') } }, ['operation-running']],
@@ -141,6 +143,7 @@ describe('where it is offered', () => {
   it('is not for a server someone holds, or one that is retired or unread', () => {
     const hidden = (reason: string) => ({ kind: 'hidden', reason });
     expect(qualifyUnavailable({ stage: 'InUse', heldBy: 'Customer' })).toEqual(hidden(Q.blocked.held));
+    expect(qualifyUnavailable({ stage: 'Reachable', heldBy: 'None', reasonCode: 'ExternalWorkload' })).toEqual(hidden(Q.blocked.externalWorkload));
     expect(qualifyUnavailable({}, { machine: true })).toEqual(hidden(Q.blocked.held));
     expect(qualifyUnavailable({ stage: 'Releasing', heldBy: 'Release' })).toEqual(hidden(Q.blocked.releasing));
     expect(qualifyUnavailable({ stage: 'Retired' })).toEqual(hidden(Q.blocked.retired));

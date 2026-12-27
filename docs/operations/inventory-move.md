@@ -577,6 +577,9 @@ Restore these where the saved record has them:
   selects Devices by label, so a Device without them has no current plan.
 - **Device `spec.reportedPlacement`**, with its Facility and Rack names
   translated.
+- **Device `spec.externalWorkload`**, before step 8 and before any staff role
+  binding returns. Without it Fleet would let staff wipe a server that runs a
+  workload. Keep `state`, `reason` and `reference`, and set `revision` to 1.
 - **Display names on records the portal created.** Devices get none.
 - **Any other field someone set outside the importer**, such as a
   DeviceType's `spec.class`. This lists each saved record with a manager

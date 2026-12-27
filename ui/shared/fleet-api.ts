@@ -348,6 +348,8 @@ export interface Device {
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.
     lifecycle?: DeviceLifecycle;
+    /** A workload Fleet did not install. Any state but Ended counts as running. */
+    externalWorkload?: { state: 'Running' | 'Ended'; revision: number; reason: string; reference?: string };
     /** What this box is deployed as; unset means its DeviceType's class decides. */
     function?: DeviceFunction;
   };
