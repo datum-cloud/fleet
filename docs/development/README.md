@@ -733,14 +733,20 @@ times, which one consumer API server sets. Creation times of different API
 servers are never compared, as for
 [an adopted server](../../internal/allocation/installations.go). They have a
 resolution of one second, and equal times are accepted, because one manifest can
-create a Machine and then its Installation. So a manifest lists the Machine first.
+create a Machine and then its Installation. That works only with a tool that
+applies objects in the order the file lists them, such as `kubectl apply -f`.
+`kustomize build`, `kubectl apply -k` and Flux put the Installation first, and it
+can then be refused for good. With those, create the Machine in an earlier step,
+for example in a Flux Kustomization that the Installation's `dependsOn`.
 An Installation, a deletion and a new Machine that all fall in one second cannot
 be told apart. If a consumer project has several API servers whose clocks
 differ, an Installation created within that difference after its Machine can be
 refused.
 
-Earlier versions let an Installation wait for a Machine that did not exist yet.
-Those that still wait when this version starts are refused by the same rules.
+Earlier versions let an Installation be created before its Machine. When this
+version starts, it refuses every one that is older than its Machine and has not
+started, whatever it waits for, also when an earlier version already recorded
+that Machine for it.
 
 When Fleet first sees an Installation it records, in status:
 
