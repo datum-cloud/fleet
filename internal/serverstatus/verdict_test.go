@@ -276,6 +276,17 @@ func TestEveryHealthReason(t *testing.T) {
 	ended := "Record that the workload ended once the server has left it"
 	run(t, "Unregistered external workload", inputs(newDevice(running)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
 	run(t, "External workload not qualified", inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"})), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	adopting := newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"})
+	adopting.Spec.Adoption = &metal.MachineAdoption{}
+	run(t, "External workload waiting for its adoption", inputs(newDevice(running), adopting), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: "Create the Machine that adopts the server"})
+	run(t, "External workload after its adoption was released", func() Inputs {
+		in := inputs(newDevice(running), adopting)
+		released := newAllocation(metal.AllocationReleased)
+		released.Spec.Adoption = &metal.MachineAdoption{}
+		released.Labels = map[string]string{metal.LabelDeviceUID: string(in.Device.UID)}
+		in.Allocations = []metal.MachineAllocation{released}
+		return in
+	}(), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
 	run(t, "External workload held for staff work", func() Inputs {
 		in := inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"}))
 		in.Custody = holding(ops.HolderService)

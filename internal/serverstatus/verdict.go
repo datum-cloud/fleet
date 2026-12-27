@@ -623,7 +623,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 	// refuses while the workload runs. A server held for an operation says so.
 	free := in.Custody == nil || (in.Custody.Holder.Type == ops.HolderNone && in.Custody.ActiveOperation == nil)
 	if device != nil && inventory.LifecycleOf(device) == inventory.DeviceActive && inventory.RunsExternalWorkload(device) && holder == "" && free {
-		return workloadVerdict(device, in)
+		return workloadVerdict(device, awaitsAdoption(capacity, device, in.Allocations), in)
 	}
 
 	reported := false
@@ -699,11 +699,24 @@ func heldBy(a *metav1.Condition, state *ops.DeviceCustodySpec) ops.HolderType {
 	return ""
 }
 
+// awaitsAdoption reports whether the capacity adopts the server and no
+// allocation has adopted this Device incarnation and released it since. Its
+// workload stays on the server, for the Machine still to come.
+func awaitsAdoption(capacity *metal.MachineCapacity, device *inventory.Device, allocations []metal.MachineAllocation) bool {
+	return capacity.Spec.Adoption != nil && !slices.ContainsFunc(allocations, func(a metal.MachineAllocation) bool {
+		return a.Spec.Adopted() && a.Spec.DeviceRef.Name == device.Name && a.Labels[metal.LabelDeviceUID] == string(device.UID) && a.Status.Phase == metal.AllocationReleased
+	})
+}
+
 // workloadVerdict is the verdict for a free server that runs a workload Fleet
-// did not install. A duplicate record or a discovery problem still needs
-// staff, so it follows as the second reason and the next step.
-func workloadVerdict(device *inventory.Device, in Inputs) verdict {
+// did not install. One that waits for the Machine that adopts it is never told
+// to record that the workload ended. A duplicate record or a discovery problem
+// still needs staff, so it follows as the second reason and the next step.
+func workloadVerdict(device *inventory.Device, adopting bool, in Inputs) verdict {
 	f, _ := withCode(available, custody.ReasonExternalWorkload)
+	if adopting {
+		f.next = "Create the Machine that adopts the server"
+	}
 	problem, found := finding{}, false
 	if in.Duplicate {
 		problem, found = withCode(available, "IdentityConflict")
@@ -726,7 +739,7 @@ func deviceVerdict(device *inventory.Device, in Inputs) verdict {
 		return one(finding{state: stateRetired, reason: "DeviceNotActive", message: "Its Device is being decommissioned or is retired."})
 	}
 	if inventory.RunsExternalWorkload(device) {
-		return workloadVerdict(device, in)
+		return workloadVerdict(device, false, in)
 	}
 	if inventory.CapacityBackingError(device) != nil {
 		f, _ := withCode(prepared, "DeviceUnidentified")

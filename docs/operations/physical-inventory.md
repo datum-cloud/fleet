@@ -551,14 +551,14 @@ drops it with only a warning.
    a mark that ended, use its `revision` plus one.
 
    ```sh
-   kubectl patch device "<name>" --type merge -p \
+   kubectl patch device "<name>" -n <inventory-namespace> --type merge -p \
      '{"spec":{"externalWorkload":{"state":"Running","revision":1,"reason":"Node of a running cluster"}}}'
    ```
 
 2. Check that the mark was stored. This prints `Running`.
 
    ```sh
-   kubectl get device "<name>" -o jsonpath='{.spec.externalWorkload.state}'
+   kubectl get device "<name>" -n <inventory-namespace> -o jsonpath='{.spec.externalWorkload.state}'
    ```
 
 3. Check that nobody holds the server and that no operation was admitted
@@ -566,19 +566,24 @@ drops it with only a warning.
    more, or another holder, the server is not protected.
 
    ```sh
-   kubectl get devicecustody "<name>" -o jsonpath='{.spec.holder.type} {.spec.activeOperation.name}'
+   kubectl get devicecustody "<name>" -n <inventory-namespace> -o jsonpath='{.spec.holder.type} {.spec.activeOperation.name}'
    ```
 
 4. After the server has left its cluster, clear the mark. Raise `revision` by
    one and give a new reason. Fleet refuses to remove the field.
 
    ```sh
-   kubectl patch device "<name>" --type merge -p \
+   kubectl patch device "<name>" -n <inventory-namespace> --type merge -p \
      '{"spec":{"externalWorkload":{"state":"Ended","revision":2,"reason":"Drained and removed from the cluster","reference":null}}}'
    ```
 
 A change to the Device makes BMC discovery read the server again. Staff
 operations wait for that read after the mark is cleared.
+
+If two Devices record the same server, a mark on either one makes Fleet refuse
+the work on both. The staff portal shows the mark only on the Device that
+carries it, so it can still offer an action on the other one that Fleet then
+refuses.
 
 A Device that is deleted and created again starts without the mark. Set it
 again first. Before you roll Fleet back past this release, save the marks: the
@@ -586,7 +591,7 @@ older Device schema drops them at the next write. After you roll
 forward, set every mark again with `revision` 1.
 
 ```sh
-kubectl get devices -o json | jq '[.items[] | select(.spec.externalWorkload) | {name: .metadata.name, externalWorkload: .spec.externalWorkload}]'
+kubectl get devices -n <inventory-namespace> -o json | jq '[.items[] | select(.spec.externalWorkload) | {name: .metadata.name, externalWorkload: .spec.externalWorkload}]'
 ```
 
 ## Replacing hardware
