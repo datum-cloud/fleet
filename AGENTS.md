@@ -49,7 +49,8 @@ runs the `hack/validate-*` and `hack/test-*` scripts. The longer runs
 
 A pull request that changes only docs or a portal plugin skips the Go jobs.
 `hack/ci-skip.sh` decides that. When a Go test starts to read a file under `docs/` or
-a plugin, add the file to the list there, or the test fails in CI.
+a plugin, add the file to the list there. CI fails a test that reads an unlisted file
+by name, but not one that scans a directory.
 
 ## Development conventions
 

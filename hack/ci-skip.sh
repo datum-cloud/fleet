@@ -6,7 +6,10 @@
 #                       to skip as a JSON array
 #   ci-skip.sh unread   prints the tracked files whose change skips the Go
 #                       jobs. The Go jobs delete them first, so a test that
-#                       reads one fails until the file is listed as read.
+#                       reads one by name fails until the file is listed as
+#                       read. A test that scans a directory passes without
+#                       them: list its files, or repeat its check in
+#                       test-ci-skip.sh.
 #   ci-skip.sh verdict  reads the required job's needs as JSON and fails
 #                       unless every job succeeded, or was skipped and is one
 #                       the changes job chose to skip
@@ -16,13 +19,13 @@ set -euo pipefail
 # job runs for it.
 kind() {
   case $1 in
+    *.go|*/go.mod|*/go.sum) echo all ;;
     # Go tests and the checks job read these.
     docs/development/hardware-catalog.md|\
     docs/operations/standalone-smoke.md|\
     docs/troubleshooting/bmc-faults.md|\
     docs/troubleshooting/bmc-faults.yaml|\
-    ui/provider/src/lib/burnin-plan-vector.json|\
-    ui/provider/src/lib/commissioning-vectors.json|\
+    ui/provider/src/lib/*vector*.json|\
     ui/provider/src/lib/server-status-fixtures/*|\
     ui/provider/src/lib/server-status.ts) echo all ;;
     docs/*|README.md|AGENTS.md) echo docs ;;

@@ -25,6 +25,8 @@ for path in internal/custody/custody.go cmd/fleet-manager/main.go go.mod go.sum 
   .github/workflows/ci.yml hack/ci-skip.sh config/README.md internal/httpsboot/README.md \
   build/manager.Dockerfile ui/shared/wording.ts ui/serve.ts NOTICE new-file \
   docs/troubleshooting/bmc-faults.yaml docs/operations/standalone-smoke.md \
+  docs/examples/main.go ui/provider/tools/go.mod ui/consumer/tools/go.sum \
+  ui/provider/src/lib/burnin-plan-vector.json ui/provider/src/lib/new-vectors.json \
   ui/provider/src/lib/server-status.ts ui/provider/src/lib/server-status-fixtures/a.json \
   '"docs/quoted\303\251.md"' ''; do
   skips '[]' "$path"
@@ -33,10 +35,11 @@ for path in internal/custody/custody.go cmd/fleet-manager/main.go go.mod go.sum 
 done
 [ "$("$here/ci-skip.sh" jobs </dev/null)" = '[]' ] || fail 'no change at all skips a job'
 
-# Every file named as read exists, so a renamed one is noticed.
+# Every file or pattern named as read matches a tracked file, so a renamed
+# one is noticed.
 while IFS= read -r path; do
-  [ -n "$(git -C "$root" ls-files -- "${path%/\*}")" ] || fail "ci-skip.sh names $path, which does not exist"
-done < <(sed -nE 's/^    ((docs|ui)\/[^|)]*\/[^|)]*\.[a-z]+|ui\/[^|)]*-fixtures\/\*)(\|\\|\) echo all ;;)$/\1/p' "$here/ci-skip.sh")
+  [ -n "$(git -C "$root" ls-files -- "$path")" ] || fail "ci-skip.sh names $path, which does not exist"
+done < <(sed -nE 's/^    ((docs|ui)\/.*)(\|\\|\) echo all ;;)$/\1/p' "$here/ci-skip.sh")
 
 # Every job a change can skip is in ci.yml and asks before it runs.
 for job in $(jq -r '.[]' <<<"$docs"); do
