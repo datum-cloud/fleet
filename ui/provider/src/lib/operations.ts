@@ -49,7 +49,7 @@ export interface RawOperation {
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { progress?: OperationProgress; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
 
 /** The site's latest report of a running operation's step: status, never evidence. */
@@ -88,6 +88,8 @@ export interface OperationRecord {
   accepted?: boolean;
   /** A running operation's step, as the site last reported it. */
   progress?: OperationProgress;
+  /** The fence it was admitted at. A step read apart from custody is shown only for the same fence. */
+  fence?: number;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
   qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
 }
@@ -122,6 +124,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.admittedAt && { admittedAt: raw.status.admittedAt }),
     ...(kind === 'DeviceWipeRequest' && raw.status?.acceptance && { accepted: true }),
     ...(raw.status?.deadline && { deadline: raw.status.deadline }),
+    ...(raw.status?.fence !== undefined && { fence: raw.status.fence }),
     ...(raw.status?.progress?.step && !ENDED.has(raw.status.phase) && { progress: progressOf(raw.status.progress) }),
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
     ...(raw.spec.action && { action: raw.spec.action }),
@@ -302,7 +305,7 @@ export function useOperations(enabled = true) {
 export function custodyOperation(custody: DeviceCustody): OperationRecord | undefined {
   const active = custody.spec.activeOperation;
   if (!active || !isKind(active.kind)) return undefined;
-  return { kind: active.kind, name: active.name, device: custody.spec.deviceRef.name, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline };
+  return { kind: active.kind, name: active.name, device: custody.spec.deviceRef.name, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline, fence: active.fence };
 }
 
 /** What runs on each Device, from the custody collection: one record per Device, so the read stays the size of the fleet. */
@@ -357,22 +360,23 @@ export function useRunningOperations(enabled: boolean, uidOf: (device: string) =
     const out = new Map(byDevice);
     for (const [device, record] of byDevice) {
       const step = record.kind === 'DeviceWipe' ? progress.data.get(record.name) : undefined;
-      if (step) out.set(device, { ...record, progress: step });
+      // Custody and the wipe are read apart, so a step can be from a fence custody has left.
+      if (step && step.fence === record.fence) out.set(device, { ...record, progress: step.progress });
     }
     return out;
   }, [byDevice, progress.data]);
   return { byDevice: merged, failed: read.isError };
 }
 
-/** Each named DeviceWipe's step, when it has one; a wipe that cannot be read shows its phase alone. */
-async function fetchProgress(names: string[]): Promise<Map<string, OperationProgress>> {
-  const out = new Map<string, OperationProgress>();
+/** Each named DeviceWipe's step and the fence it is from, when it has one; a wipe that cannot be read shows its phase alone. */
+async function fetchProgress(names: string[]): Promise<Map<string, { fence?: number; progress: OperationProgress }>> {
+  const out = new Map<string, { fence?: number; progress: OperationProgress }>();
   if (USE_FIXTURES) return out;
   const reads = await Promise.allSettled(names.map((name) => proxyFetch<RawOperation>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL.DeviceWipe}/${encodeURIComponent(name)}`)));
   reads.forEach((read, i) => {
     if (read.status !== 'fulfilled') return;
-    const progress = operationRecord('DeviceWipe', read.value).progress;
-    if (progress) out.set(names[i], progress);
+    const { fence, progress } = operationRecord('DeviceWipe', read.value);
+    if (progress) out.set(names[i], { fence, progress });
   });
   return out;
 }
