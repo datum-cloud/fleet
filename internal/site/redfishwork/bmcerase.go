@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/redfish"
 	"go.datum.net/fleet/internal/site"
 )
@@ -47,11 +48,13 @@ const (
 	// controller is erased.
 	stepReleaseBMCErased = "devicewipe-bmc-erased"
 
-	// bmcEraseWait bounds how long one BMC erase task is followed. The
-	// erases Fleet sends finish in seconds.
-	bmcEraseWait = 30 * time.Minute
-	// bmcListWait bounds the wait for the BMC to list the planned drives.
-	// It leaves most of the 30 minutes the installer waits to be authorized.
+	// bmcEraseWait bounds all of a wipe's BMC erases together, from when the
+	// installer became ready. The installer gives up when it is not
+	// authorized within httpsboot.EraseSilence, and the rest is left for the
+	// authorization. The erases Fleet sends finish in seconds.
+	bmcEraseWait = httpsboot.EraseSilence - 5*time.Minute
+	// bmcListWait bounds the wait for the BMC to list the planned drives,
+	// within bmcEraseWait.
 	bmcListWait = 5 * time.Minute
 )
 
@@ -159,6 +162,17 @@ func bmcMayErase(ctx context.Context, work *site.Work, plan releasePlan, adopted
 	return err != nil || running != ""
 }
 
+// bmcEraseUntil is when a wipe whose installer became ready at ready stops
+// its BMC erases. ready is the endpoint's time, so one later than this site's
+// counts as now.
+func (k HTTPSDeviceWipe) bmcEraseUntil(core HTTPSInstall, ready *time.Time) time.Time {
+	from := core.now()
+	if ready != nil && ready.Before(from) {
+		from = *ready
+	}
+	return from.Add(k.bmcEraseWait())
+}
+
 // eraseBMC erases every planned drive behind a RAID controller that this
 // process's journal does not show erased, while the installer holds the
 // server. Before it sends anything it
@@ -171,11 +185,15 @@ func bmcMayErase(ctx context.Context, work *site.Work, plan releasePlan, adopted
 // all as they were, and each drive again just before its own erase. It waits
 // up to BMCListWait for the BMC to list them all and to run no task. Just
 // before each erase it also shows that the installer still holds the server.
-func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) error {
+// It sends no erase after until, and follows none past it.
+func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string, until time.Time) error {
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return nil
 	}
 	ready := core.now().Add(k.bmcListWait())
+	if until.Before(ready) {
+		ready = until
+	}
 	if err := untilBMCReady(ctx, work, core, ready, func() error {
 		_, err := core.identity(ctx, work, "before the BMC erases")
 		var cause *site.Cause
@@ -237,6 +255,9 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			if _, err := k.held(ctx, work, core, plan, secret); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
+			if !core.now().Before(until) {
+				return k.bmcFailed(work, plan, &site.Cause{Message: "the time for the BMC erases ended, so no BMC erase was sent for drive " + drive.Name})
+			}
 			if err := work.Step(ctx, site.Step{Name: stepBMCErasePrefix + drive.Name, Payload: bmcErasePayload{Drive: path, Listed: at, SentAt: sent}, Send: func(ctx context.Context) error {
 				var err error
 				task, err = bmc.SecureEraseDrive(ctx, path)
@@ -254,7 +275,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		follow := func(ctx context.Context) error {
 			var err error
 			followedNow = true
-			outcome, err = k.awaitBMCTask(ctx, work, core, task)
+			outcome, err = k.awaitBMCTask(ctx, work, core, task, until)
 			return err
 		}
 		err = work.Step(ctx, site.Step{Name: stepBMCTaskPrefix + drive.Name, Payload: bmcTaskPayload{Drive: path, Listed: at, Task: task, SentAt: sent}, Idempotent: true, Send: follow})
@@ -268,7 +289,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			if errors.Is(err, site.ErrLeft) {
 				return err
 			}
-			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err, k.bmcEraseWait())), Err: err})
+			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err)), Err: err})
 		}
 		// Check the hold again before the erase counts.
 		if _, err := k.held(ctx, work, core, plan, secret); err != nil {
@@ -366,12 +387,11 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 	return found[0], nil
 }
 
-// awaitBMCTask follows the task until it ends, the wait bound passes, or the
+// awaitBMCTask follows the task until it ends, until passes, or the
 // worker stops. A task that ended without completing, one the BMC reports
 // no state for, and one still running at the bound are each a failure: the
 // erase's outcome is not shown.
-func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core HTTPSInstall, task redfish.EraseTask) (redfish.TaskOutcome, error) {
-	until := core.now().Add(k.bmcEraseWait())
+func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core HTTPSInstall, task redfish.EraseTask, until time.Time) (redfish.TaskOutcome, error) {
 	for {
 		outcome, err := conn(work).BMC.EraseTaskState(ctx, task)
 		if redfish.Unrenderable(err) {
@@ -385,7 +405,7 @@ func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core
 		case err == nil && outcome.Done:
 			return outcome, nil
 		case !core.now().Before(until):
-			return outcome, fmt.Errorf("%w: %s did not end in %s (last read %s)", errTaskWait, task.URI, k.bmcEraseWait(), orUnread(outcome.State, err))
+			return outcome, fmt.Errorf("%w: %s (last read %s)", errTaskWait, task.URI, orUnread(outcome.State, err))
 		}
 		select {
 		case <-work.Leaving():
@@ -407,14 +427,14 @@ func causeMessage(err error) string {
 }
 
 // taskWhy says why a followed task does not show its erase done.
-func taskWhy(err error, wait time.Duration) string {
+func taskWhy(err error) string {
 	switch {
 	case errors.Is(err, redfish.ErrTaskFailed):
 		return "did not complete, so the drive is not shown erased"
 	case errors.Is(err, redfish.ErrTaskUnreadable):
 		return "did not complete readably: the BMC reports no state Fleet can read, so its outcome is unknown"
 	case errors.Is(err, errTaskWait):
-		return "did not end in " + wait.String() + ", so its outcome is unknown"
+		return "did not end in time, so its outcome is unknown"
 	}
 	return "could not be followed to its end, so its outcome is unknown"
 }

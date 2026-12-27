@@ -1311,8 +1311,11 @@ installer:
 5. It authorizes the installer to erase the other drives.
 
 The installer waits at most 30 minutes for its authorization, so steps 3 and 4
-must end within that time for all hidden drives together. Otherwise the wipe
-fails.
+must end within 25 minutes of its ready report, for all hidden drives together.
+The site sends no erase after that and stops following one that still runs, and
+the wipe fails. The cleaning policy's `timePerTiB` does not extend this time. A
+site process that takes over while the installer erases has 25 minutes of its
+own.
 
 Before the first erase, the site runs the checks in steps 1 and 2 below on
 every hidden drive it has yet to erase, so on a wipe's first run a drive
@@ -1322,7 +1325,16 @@ BMC's `LastResetTime`, where it reports one, has not changed, and that the
 installer still waits or erases in the open window. It checks the
 hold again after the last erase. A later check, the erase request or its task
 can still fail after earlier drives were erased, and the result then names
-those drives. For each drive the site:
+those drives.
+
+**Known limit.** These checks do not prove that the installer still runs. The
+boot endpoint records its first ready report and not the repeats, so a server
+that was reset since looks the same there. A changed `LastResetTime` shows the
+reset, but only on a BMC that reports one, and only from the first reading of
+the site process that runs the wipe. A process that takes over has none from
+before.
+
+For each drive the site:
 
 1. Finds the drive by serial in the BMC's storage under its RAID
    controller, and checks its size against the plan.
@@ -1335,7 +1347,7 @@ those drives. For each drive the site:
    the time before it posts `{}` to the drive's `Drive.SecureErase` action,
    then records the task the BMC returns, from the body or the `202`
    answer's `Location`. A `Location` on another host or port names no task.
-4. Waits for the task, for up to 30 minutes. A task under
+4. Waits for the task, until the 25 minutes end. A task under
    `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
    `Critical` status. Any other path is a task monitor, followed while it
    answers `202`. When it answers `200` or `204`, its task state must read

@@ -409,7 +409,7 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
-			r.worker.BMCEraseWait = 100 * time.Millisecond
+			r.worker.BMCEraseWait = 2 * time.Second
 			tc.edit(raid)
 			result := r.finish(t)
 			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, tc.says) {
@@ -850,6 +850,59 @@ func TestAReleaseWipeWaitsForTheBMCToListTheHiddenDrives(t *testing.T) {
 	})
 }
 
+// The installer waits only so long for its authorization, so the time of the
+// BMC erases counts for all drives together, from when it became ready.
+func TestAReleaseWipeEndsItsBMCErasesBeforeTheInstallerGivesUp(t *testing.T) {
+	if wait := (HTTPSDeviceWipe{}).bmcEraseWait(); wait+httpsboot.EraseLease > httpsboot.EraseSilence || (HTTPSDeviceWipe{}).bmcListWait() >= wait {
+		t.Fatalf("the BMC erases may take %s of the installer's %s", wait, httpsboot.EraseSilence)
+	}
+	// The site's clock moves on by step at each erase.
+	late := func(r *releaseTest, raid *raidLab, step time.Duration) {
+		var ahead atomic.Int64
+		r.worker.Boot.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+		answer := raid.answer
+		raid.answer = func(n int, drive string) (int, http.Header, string) {
+			ahead.Add(int64(step))
+			return answer(n, drive)
+		}
+	}
+	t.Run("two erases that fit together", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		late(r, raid, 10*time.Minute)
+		r.requireProven(t, r.finish(t))
+	})
+	t.Run("two erases that only fit one by one", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		late(r, raid, 20*time.Minute)
+		r.requireHeld(t, r.finish(t), "erase task for drive disk-5 did not end in time")
+		if len(r.authorizations()) != 0 || r.bmc.power() != "On" {
+			t.Fatalf("authorized %v, power %s", r.authorizations(), r.bmc.power())
+		}
+	})
+	t.Run("no time left for the second", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		raid.task = func(string, int) (int, string) {
+			return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+		}
+		late(r, raid, 26*time.Minute)
+		r.requireHeld(t, r.finish(t), "the time for the BMC erases ended")
+		if posts, _ := raid.sent(); len(posts) != 1 || r.bmc.power() != "Off" {
+			t.Fatalf("posts %v, power %s", posts, r.bmc.power())
+		}
+	})
+	t.Run("an installer that became ready long before the takeover", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		r.stopInTask(t, raid)
+		r.restart()
+		ready := time.Now().Add(-26 * time.Minute)
+		r.endpoint.change(r.bmc.key, func(s *httpsboot.WindowStatus) { s.Erase.LastStatusAt = &ready })
+		r.requireHeld(t, r.finish(t), "the time for the BMC erases ended")
+		if posts, _ := raid.sent(); len(posts) != 1 {
+			t.Fatalf("posts %v", posts)
+		}
+	})
+}
+
 // The installer must hold the server at each erase, not only at the first.
 func TestAReleaseWipeSendsNoBMCEraseOnceTheInstallerNoLongerHoldsTheServer(t *testing.T) {
 	for name, test := range map[string]struct {
@@ -913,7 +966,7 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
-			r.worker.BMCEraseWait = 100 * time.Millisecond
+			r.worker.BMCEraseWait = 2 * time.Second
 			raid.task = func(string, int) (int, string) {
 				raid.mu.Lock()
 				defer raid.mu.Unlock()

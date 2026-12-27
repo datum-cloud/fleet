@@ -47,8 +47,9 @@ type HTTPSDeviceWipe struct {
 	// Silence is how long the worker waits for the next accepted post of a
 	// running erase. It defaults to httpsboot.EraseSilence and five minutes.
 	Silence time.Duration
-	// BMCEraseWait bounds how long the worker follows one BMC erase task
-	// of a drive behind a RAID controller. It defaults to 30 minutes.
+	// BMCEraseWait bounds how long the BMC erases of all drives behind a
+	// RAID controller may take, from when the installer became ready. It
+	// defaults to 25 minutes, less than the installer waits.
 	BMCEraseWait time.Duration
 	// BMCListWait bounds how long the worker waits, with the server held in
 	// the installer, for the BMC to list every planned drive behind a RAID
@@ -428,6 +429,7 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	if err := k.awaitReady(ctx, work, core, plan, secret, window.Request.FetchExpires); err != nil {
 		return nil, err
 	}
+	until := k.bmcEraseUntil(core, nil)
 	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
@@ -436,7 +438,7 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	}
 	// The installer waits for its authorization and holds the server
 	// meanwhile, so the BMC erases the drives the host cannot see now.
-	if err := k.eraseBMC(ctx, work, core, plan, secret); err != nil {
+	if err := k.eraseBMC(ctx, work, core, plan, secret, until); err != nil {
 		return nil, err
 	}
 	return k.erase(ctx, work, core, plan, secret)
@@ -460,7 +462,7 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		if err := work.Step(ctx, core.restoreStep(work, "", status.BootSecretSHA256)); err != nil {
 			return nil, unproven("the boot settings restore is unverified", err)
 		}
-		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256); err != nil {
+		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256, k.bmcEraseUntil(core, erase.LastStatusAt)); err != nil {
 			return nil, err
 		}
 		return k.erase(ctx, work, core, plan, status.BootSecretSHA256)
@@ -489,7 +491,7 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		if err := plannedOnly(plan, erase.Disks); err != nil {
 			return nil, err
 		}
-		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256); err != nil {
+		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256, k.bmcEraseUntil(core, nil)); err != nil {
 			return nil, withInstallerEvidence(err, k.evidence(work, plan, status))
 		}
 	}
@@ -516,9 +518,12 @@ func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HT
 	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
 }
 
-// held shows that the installer of this wipe's window holds the server: the
-// server is on and was not reset since the last reading, and the installer
-// waits for its authorization or erases. It reads only.
+// held checks what the BMC and the boot endpoint show of the installer's hold
+// of the server: the server is on, its LastResetTime is the one of this
+// process's last reading, and the open window's installer last reported ready,
+// or erasing. It does not prove that the installer still runs. The endpoint
+// does not record a repeated ready post, a BMC may report no LastResetTime,
+// and a process that took the wipe over has no earlier reading. It reads only.
 func (k HTTPSDeviceWipe) held(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (*httpsboot.EraseStatus, error) {
 	power, err := conn(work).Observe(ctx)
 	if err != nil || power.State != "On" {

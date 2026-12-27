@@ -3578,6 +3578,11 @@ the BMC in that time. Fleet never holds a staff reset back for these records: a
 `DeviceBMCReset` with `method: IPMI` is still sent to a BMC that answers nothing.
 Check first how long the erase can take.
 
+These times are not how long a wipe waits. A site gives all BMC erases of a wipe
+[25 minutes together](../operations/https-install.md#drives-behind-a-raid-controller),
+and then fails the wipe. The BMC may go on with the erase that still ran, for as
+long as the policy allows the drive, so resets are held back for that long.
+
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
 an operation starts. Those resets have their own limit and are not counted
 here.
