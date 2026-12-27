@@ -322,8 +322,22 @@ func TestADiskWipeAccountsForAGapWhileItsServerTurnsOff(t *testing.T) {
 				}
 				return written.Load()
 			}
+			// The gap follows a reading of the running server: once the worker
+			// asks for the third page since the installer started, it has
+			// taken one of them.
+			var running atomic.Bool
+			var pages atomic.Int64
+			reportsSystem(r.bmc, func(page []byte) []byte {
+				if running.Load() {
+					pages.Add(1)
+				}
+				return page
+			})
 			r.bmc.installer = func(l *installLab) {
-				time.Sleep(20 * time.Millisecond)
+				running.Store(true)
+				for end := time.Now().Add(10 * time.Second); pages.Load() < 3 && time.Now().Before(end); {
+					time.Sleep(time.Millisecond)
+				}
 				written.Store(true)
 				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
 					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
