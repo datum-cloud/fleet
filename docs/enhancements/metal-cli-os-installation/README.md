@@ -377,16 +377,29 @@ With `--yes`, `reinstall` skips the prompt and also needs `--replaces` with the
 name the caller believes is current, or a fixed `--name`. The CLI keeps no
 memory of earlier runs, so without either it cannot tell a rerun from a new
 request, and a rerun would erase the disk again. It refuses with exit 2, sends
-nothing, names the Machine's current installation, and gives the flag to add:
+nothing, and names the Machine's current installation. That one may be the
+result of an earlier run, so it gives the flag to add with a warning:
 
 ```text
 $ datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes --project project-a
 Error: reinstall --yes needs --replaces or --name, so that a rerun cannot erase
-the disk again. Machine worker-01 runs worker-01-7c2e91d4. Nothing was sent. To
-replace worker-01-7c2e91d4, add: --replaces worker-01-7c2e91d4
+the disk again. Machine worker-01 runs worker-01-7c2e91d4, which may be the
+result of an earlier run. Nothing was sent. Only if you mean to erase
+worker-01-7c2e91d4, add: --replaces worker-01-7c2e91d4
 ```
 
-Either one keeps a rerun from reinstalling again
+When the current installation is a finished reinstall made by this same
+command, as in [run it again](#run-it-again), the CLI can tell. It still
+refuses with exit 2, but offers no flag to add:
+
+```text
+Error: reinstall --yes needs --replaces or --name, so that a rerun cannot erase
+the disk again. Machine worker-01 runs worker-01-a41f0b37, which is already the
+result of this request. Nothing was sent. Adding --replaces worker-01-a41f0b37
+would erase the disk again
+```
+
+Either flag keeps a rerun from reinstalling again
 after the first reinstall succeeded, whatever image it names. With `--name`, a
 different image is a conflict. With `--replaces`, if the Machine's current
 installation is another, the CLI refuses with exit 1 and names the current

@@ -760,7 +760,8 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 }
 
 // reinstall --yes with neither --replaces nor --name refuses, whatever image
-// it names, and says which flag to add. With that flag it proceeds.
+// it names, and says which flag to add. With that flag it proceeds. When the
+// Machine already runs this request's result, it does not offer the flag.
 func TestReinstallYesWithoutReplaces(t *testing.T) {
 	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
 	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
@@ -770,7 +771,6 @@ func TestReinstallYesWithoutReplaces(t *testing.T) {
 		installations        []client.Object
 	}{
 		{"first run", "worker-01-a", "debian-13", []client.Object{first}},
-		{"rerun with the same image", name, "debian-13", []client.Object{first, second}},
 		{"rerun with another image", name, "debian-14", []client.Object{first, second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -779,7 +779,7 @@ func TestReinstallYesWithoutReplaces(t *testing.T) {
 			args := []string{"reinstall", "worker-01", "--image", tc.image, "--no-ssh-key", "--yes"}
 			code, stdout, stderr := execute(args...)
 			_, add, found := strings.Cut(strings.TrimSpace(stderr), "add: ")
-			if code != exitUsage || stdout != "" || !strings.Contains(stderr, "Machine worker-01 runs "+tc.current+".") || !strings.Contains(stderr, "Nothing was sent") || !found || w.creates != 0 || w.dryRuns != 0 {
+			if code != exitUsage || stdout != "" || !strings.Contains(stderr, "Machine worker-01 runs "+tc.current+", which may be the result of an earlier run.") || !strings.Contains(stderr, "Only if you mean to erase "+tc.current) || !strings.Contains(stderr, "Nothing was sent") || !found || w.creates != 0 || w.dryRuns != 0 {
 				t.Fatalf("reinstall = %d %q %q, creates %d", code, stdout, stderr, w.creates)
 			}
 
@@ -798,6 +798,21 @@ func TestReinstallYesWithoutReplaces(t *testing.T) {
 				t.Fatalf("predecessor = %+v", created.Spec.ExpectedPredecessor)
 			}
 		})
+	}
+}
+
+// A rerun of the same reinstall --yes, after it finished, says that the
+// Machine runs its result, and that --replaces would erase the disk again.
+func TestReinstallYesRerunNamesItsResult(t *testing.T) {
+	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
+	w := newAPIWorld(t, machine("worker-01", name), image("debian-13", imageAvailable, true),
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
+		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+	stub(t, &isTerminal, func(any) bool { return false })
+	code, stdout, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "runs "+name+", which is already the result of this request. Nothing was sent.") ||
+		!strings.Contains(stderr, "--replaces "+name+" would erase the disk again") || strings.Contains(stderr, "add: ") || w.creates != 0 || w.dryRuns != 0 {
+		t.Fatalf("rerun = %d %q %q, creates %d", code, stdout, stderr, w.creates)
 	}
 }
 

@@ -236,7 +236,11 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		case current != "" && opts.yes && opts.name == "":
 			// The command keeps no memory of earlier runs: after a reinstall
 			// finished, a rerun would take its result as the one to replace.
-			return usagef("reinstall --yes needs --replaces or --name, so that a rerun cannot erase the disk again. Machine %s runs %s. Nothing was sent. To replace %s, add: --replaces %s", machine.Name, current, current, shellQuote(current))
+			const needs = "reinstall --yes needs --replaces or --name, so that a rerun cannot erase the disk again."
+			if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil && earlier.same(previous) && previous.Status.Phase == phaseReady {
+				return usagef("%s Machine %s runs %s, which is already the result of this request. Nothing was sent. Adding --replaces %s would erase the disk again", needs, machine.Name, current, shellQuote(current))
+			}
+			return usagef("%s Machine %s runs %s, which may be the result of an earlier run. Nothing was sent. Only if you mean to erase %s, add: --replaces %s", needs, machine.Name, current, current, shellQuote(current))
 		case current != "":
 			r.predecessor = current
 		default:
@@ -252,10 +256,8 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	// current. When that one is this very request, report it rather than
 	// plan to replace it. A first install and a stale current installation
 	// never count.
-	if reinstall && opts.replaces == "" && opts.name == "" && !stale {
-		if previous := h.named(current); previous != nil && predecessorOf(previous) != noPredecessor &&
-			previous.Spec.ImageRef.Name == opts.image && previous.Name == derivedName(machine, predecessorOf(previous), opts.image) {
-			earlier := &request{reinstall: true, machine: machine, imageName: opts.image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}
+	if reinstall && opts.replaces == "" && opts.name == "" {
+		if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil {
 			if earlier.same(previous) && previous.Status.Phase == phaseReady {
 				fmt.Fprintf(stderr, "Nothing was reinstalled. %s already runs %s, which this same request created, completed %s.\n", machine.Name, previous.Name, longTime(previous.Status.CompletedAt))
 				fmt.Fprintf(stderr, "To reinstall it again, run:\n  %s\n", suggestion(h, machine, previous.Name, opts.image, withKeys, scope))
@@ -388,6 +390,19 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	fmt.Fprintf(stdout, "Installation %s created. The service installs it next.\n", created.Name)
 	fmt.Fprintf(stderr, "Follow it with: datumctl metal installations wait %s%s\n", created.Name, scope)
 	return nil
+}
+
+// earlierReinstall returns the Machine's current Installation, when it is a
+// reinstall with this image under the name this command derives, and the
+// request that would have created it. It returns nil for any other, and for a
+// stale one.
+func earlierReinstall(h *history, machine *fleetv1.Machine, current string, stale bool, image string, keys []string) (*request, *fleetv1.Installation) {
+	previous := h.named(current)
+	if stale || previous == nil || predecessorOf(previous) == noPredecessor ||
+		previous.Spec.ImageRef.Name != image || previous.Name != derivedName(machine, predecessorOf(previous), image) {
+		return nil, nil
+	}
+	return &request{reinstall: true, machine: machine, imageName: image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}, previous
 }
 
 // reportExisting reports an Installation found under the request's name:
