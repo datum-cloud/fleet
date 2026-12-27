@@ -8,5 +8,6 @@ resources:
   - publisher.yaml
   - provider.yaml
   - provider-viewer.yaml
+  - capacity-reserver.yaml
   - controller.yaml
   - discovery.yaml
