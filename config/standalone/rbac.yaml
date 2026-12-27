@@ -162,7 +162,8 @@ subjects:
   - {kind: ServiceAccount, name: fleet-standalone-smoke, namespace: fleet-system}
 ---
 # The custody coordinator writes custody and operation status, and reads the
-# Devices, allocations and operations custody depends on.
+# Devices, allocations and operations custody depends on. It carries no
+# bootstrap payloads here, so it has no grant on Secrets.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: fleet-custody-coordinator, namespace: fleet-system}
@@ -195,9 +196,10 @@ rules:
     resources: [devicecommissioningplans, devicecommissioningplanapprovals]
     verbs: [get, list, watch]
   # A recovery's wipe, and a free server's wipe, is admitted against its
-  # request's acceptance.
+  # request's acceptance, and a recovery's also against the capacity's
+  # current cleaning policy when the recovery accepted that one.
   - apiGroups: [fleet.datumapis.com]
-    resources: [devicereleaserecoveries, devicewiperequests]
+    resources: [devicereleaserecoveries, devicewiperequests, cleaningpolicies]
     verbs: [get]
   - apiGroups: [metal.datumapis.com]
     resources: [machineallocations]

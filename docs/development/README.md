@@ -1223,6 +1223,13 @@ go test -race ./...
 
 `task test:envtest` runs the same command.
 
+A test starts its API server with `envteststart.Start(environment)`, from
+`internal/envteststart`, in place of `environment.Start()`. When etcd or the
+API server does not become ready, it stops both and tries again with fresh
+ports and directories, up to five times. The error then shows the last lines
+each server wrote. A failure after both were ready, such as a crash or a
+refused CRD, is not tried again.
+
 Without `KUBEBUILDER_ASSETS`, every test that needs an API server skips itself,
 and `go test` still prints `ok` for the package. Add `-v` and look for
 `--- SKIP` before you count such a run as a pass. A `-run` filter that matches

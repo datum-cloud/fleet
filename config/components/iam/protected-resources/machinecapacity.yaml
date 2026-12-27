@@ -11,7 +11,9 @@ spec:
   # Status has one writer, the capacity projector. With subresource
   # authorization enabled, status writes use machinecapacities/status.update
   # instead of updateStatus.
-  permissions: [list, get, watch, create, update, patch, delete, updateStatus]
+  # reserve is not a verb the API serves. It is the permission to decide which
+  # consumer a server is reserved for, held only by the capacity reserver role.
+  permissions: [list, get, watch, create, update, patch, delete, updateStatus, reserve]
   subresources:
     - name: status
       permissions: [update]

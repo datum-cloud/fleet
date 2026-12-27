@@ -35,6 +35,7 @@ import (
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
@@ -109,7 +110,7 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 		filepath.Join(root, "config", "components", "device-operations", "crds"),
 		filepath.Join(root, "internal", "bootaddress", "testdata"),
 	}, CRDs: crds, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -164,11 +164,17 @@ func newReleaseTest(t *testing.T) *releaseTest {
 	t.Helper()
 	diag := newDiagBMC(t)
 	diag.lab.power = "Off"
-	diag.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
-	endpoint := newFakeEndpoint()
-	bmc := &installLab{diagBMC: diag, endpoint: endpoint}
+	bmc := &installLab{diagBMC: diag, endpoint: newFakeEndpoint()}
 	diag.lab.server.Config.Handler = bmc
-	r := &releaseTest{bmc: bmc, endpoint: endpoint, runner: runner(t, diag.lab), eraser: &eraser{}}
+	return releaseOn(t, bmc, runner(t, diag.lab))
+}
+
+// releaseOn is a release wipe of the lab's server.
+func releaseOn(t *testing.T, bmc *installLab, runner *site.Runner) *releaseTest {
+	t.Helper()
+	diag, endpoint := bmc.diagBMC, bmc.endpoint
+	diag.resetTypes = []string{"On", "GracefulShutdown", "ForceOff"}
+	r := &releaseTest{bmc: bmc, endpoint: endpoint, runner: runner, eraser: &eraser{}}
 	bmc.installer = r.eraser.boot
 	bmc.restoring = func() bool { return false }
 	r.worker = HTTPSDeviceWipe{Boot: &HTTPSInstall{BootURL: installBootURL, LoaderDigest: diagLoader, InstallerDigest: installInstaller, RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM),
@@ -759,6 +765,23 @@ func TestAReleaseWipeSurvivesASiteRestart(t *testing.T) {
 		r.worker.Off = true
 		r.endpoint.forget()
 		r.requireHeld(t, r.finish(t), "the erase window could not be shown closed, so an erase may still run")
+	})
+	t.Run("and the window's status cannot be read", func(t *testing.T) {
+		r := newReleaseTest(t)
+		r.worker.WindowLookup = 20 * time.Millisecond
+		goOn := r.stopDuring(t, 2)
+		defer goOn()
+		r.worker.Off = true
+		r.endpoint.mu.Lock()
+		r.endpoint.windowErr = errors.New("the endpoint answered with an unknown field")
+		r.endpoint.mu.Unlock()
+		r.requireHeld(t, r.finish(t), "the erase window could not be shown closed, so an erase may still run")
+		r.endpoint.mu.Lock()
+		r.endpoint.windowErr = nil
+		r.endpoint.mu.Unlock()
+		if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+			t.Fatal("no close was sent, so the erase window is still open")
+		}
 	})
 	t.Run("and the BMC presents another key", func(t *testing.T) {
 		r := newReleaseTest(t)

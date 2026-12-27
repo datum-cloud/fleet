@@ -581,7 +581,8 @@ type Courier struct {
 }
 
 // Deliver sends a Device's active operation to the site it was admitted at,
-// once its admission is copied to the operation's status.
+// once its admission is copied to the operation's status. When the Device was
+// recorded again since the admission, only a stop is sent.
 func (c *Courier) Deliver(ctx context.Context, name string) error {
 	state := &ops.DeviceCustody{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, state); apierrors.IsNotFound(err) {
@@ -622,8 +623,17 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		c.delivered = append(c.delivered, assignment)
 	}
 	device := &inventory.Device{}
-	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); err != nil {
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, device); apierrors.IsNotFound(err) && active.Stop != nil {
+		// The site that runs the operation is told to stop it also once the
+		// Device is gone.
+		device.Namespace, device.Name = c.Namespace, name
+	} else if err != nil {
 		return err
+	}
+	// An operation is delivered only for the Device it was admitted for. One
+	// that a site already has stays active until its result or its deadline.
+	if active.Stop == nil && custody.AdmittedForAnother(state, operation, device) {
+		return nil
 	}
 	if installation, ok := operation.(*ops.DeviceInstallation); ok && installation.Spec.HTTPSInstall != nil {
 		if refusal := c.Coordinator.CheckHTTPSInstallDispatch(ctx, device, installation); refusal != nil {
