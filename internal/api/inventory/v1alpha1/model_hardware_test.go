@@ -16,6 +16,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // hardwareCases are DeviceType spec.hardware values and whether the CRD
@@ -103,7 +105,7 @@ func TestModelHardwareOnTheAPIServer(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required for disposable hardware declaration validation")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(inventoryRoot, "crds")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

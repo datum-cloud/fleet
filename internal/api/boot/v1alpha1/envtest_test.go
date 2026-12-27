@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 const (
@@ -127,7 +129,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 	ctrllog.SetLogger(logr.Discard())
 	// The component's kustomization is not a CRD; envtest skips it.
 	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,6 +29,7 @@ import (
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/projectdiscovery"
 	resourcemanagerv1alpha1 "go.miloapis.com/milo/pkg/apis/resourcemanager/v1alpha1"
 	servicesv1alpha1 "go.miloapis.com/service-catalog/api/v1alpha1"
@@ -48,7 +49,7 @@ type syntheticMilo struct {
 func startAPIServer(t *testing.T, crds ...string) *rest.Config {
 	t.Helper()
 	env := &envtest.Environment{CRDDirectoryPaths: crds, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
+	cfg, err := envteststart.Start(env)
 	if err != nil {
 		t.Fatalf("start envtest: %v", err)
 	}

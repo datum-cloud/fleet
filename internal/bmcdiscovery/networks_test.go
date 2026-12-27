@@ -24,6 +24,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	"go.datum.net/fleet/internal/bmctest"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -222,7 +223,7 @@ func TestTheRunningControllerRefusesAnAddressOutsideItsNetworks(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "components", "inventory", "crds")}, ErrorIfCRDPathMissing: true}
-	admin, err := environment.Start()
+	admin, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

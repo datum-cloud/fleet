@@ -24,6 +24,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -36,7 +37,7 @@ func TestThePowerRefreshNeedsItsRoleAndOnlyThePowerRefreshDoes(t *testing.T) {
 	}
 	root := filepath.Join("..", "..", "config", "components")
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(root, "inventory", "crds"), filepath.Join(root, "device-operations", "crds")}, ErrorIfCRDPathMissing: true}
-	admin, err := environment.Start()
+	admin, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
