@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -35,7 +37,7 @@ const maxSecretFileBytes = 16 << 10
 // in: the site refuses a snapshot endpoint outside them, and with none it
 // refuses every assignment.
 func Runner(name string, store *site.Store, results *site.Results, credentialDir string, proxy redfish.Dial, networks []netip.Prefix) *site.Runner {
-	access := site.RedfishAccess{Credentials: fileCredentials{Dir: credentialDir}, Snapshot: func(site.Assignment) bool { return true }, Networks: networks, RequireNetworks: true}
+	access := site.RedfishAccess{Credentials: &fileCredentials{Dir: credentialDir}, Snapshot: func(site.Assignment) bool { return true }, Networks: networks, RequireNetworks: true}
 	access.Dial = func(endpoint, username, password, pin string) (*redfish.Client, error) {
 		return redfish.NewPinnedClientDial(endpoint, username, password, pin, 30*time.Second, proxy)
 	}
@@ -47,10 +49,18 @@ func Runner(name string, store *site.Store, results *site.Results, credentialDir
 // the key an operator approved. The prefix is "<namespace>_<name>", which
 // names one Device, or else "<name>", which two Devices of one name in
 // different namespaces would share. They are read on every use, so a mounted
-// Secret's rotation needs no restart.
-type fileCredentials struct{ Dir string }
+// Secret's rotation needs no restart. The name-only prefix is deprecated: its
+// use is logged, so an operator can move the files before it is removed.
+type fileCredentials struct {
+	Dir string
+	// Logger gets the deprecation warnings; nil is slog.Default().
+	Logger *slog.Logger
+	// warned holds each Device already warned about. One operation reads the
+	// credential many times.
+	warned sync.Map
+}
 
-func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.Credential, bool, error) {
+func (c *fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.Credential, bool, error) {
 	namespace, name, ok := strings.Cut(device, "/")
 	if !ok || len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return bmcdiscovery.Credential{}, false, errors.New("a Device is namespace/name")
@@ -61,15 +71,31 @@ func (c fileCredentials) Lookup(_ context.Context, device string) (bmcdiscovery.
 	credential, present, err := c.read(namespace + "_" + name)
 	if present == 0 && err == nil {
 		credential, present, err = c.read(name)
+		if present == len(credentialKeys) && err == nil {
+			c.warnNameOnly(device, namespace+"_"+name)
+		}
 	}
 	return credential, present == len(credentialKeys) && err == nil, err
+}
+
+// warnNameOnly logs, once per Device, that its credential came from files
+// named for the name alone. It logs the prefix they need and no value.
+func (c *fileCredentials) warnNameOnly(device, prefix string) {
+	if _, warned := c.warned.LoadOrStore(device, true); warned {
+		return
+	}
+	logger := c.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn("BMC credential files are named without the Device's namespace; a later release does not read them", "device", device, "neededPrefix", prefix)
 }
 
 var credentialKeys = []string{"username", "password", "tlsPublicKeySHA256"}
 
 // read reads the credential files with one prefix and counts those that
 // exist.
-func (c fileCredentials) read(prefix string) (bmcdiscovery.Credential, int, error) {
+func (c *fileCredentials) read(prefix string) (bmcdiscovery.Credential, int, error) {
 	var values [3]string
 	present := 0
 	sum := sha256.New()
