@@ -158,11 +158,21 @@ describe('a machine that lost its server', () => {
   });
 });
 
-describe('a release Fleet cannot prove clean', () => {
-  it('says only that the release goes on', () => {
-    open('release-unproven');
+describe('a release Fleet reports', () => {
+  it.each(['release-running', 'release-unproven'])('says only that the release goes on (%s)', (name) => {
+    open(name);
     expect(chip()).toBe('Releasing');
-    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releaseUnproven);
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releasing);
+    expect(document.body).not.toHaveTextContent(/not installed/i);
+    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
+  });
+
+  it.each(['release-blocked', 'release-blocked-installed', 'release-blocked-lost'])('says once that it is blocked and whom to ask (%s)', (name) => {
+    open(name);
+    expect(chip()).toBe('Releasing');
+    expect(screen.getAllByText(INSTALL_WORDS.releaseBlocked)).toHaveLength(1);
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releaseBlocked);
+    expect(document.body).not.toHaveTextContent(INSTALL_WORDS.releasing);
     expect(document.body).not.toHaveTextContent(/not installed/i);
     expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
   });

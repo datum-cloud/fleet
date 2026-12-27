@@ -632,7 +632,8 @@ exclusively bound, competing claims remain pending, release must complete before
 finalizer removal, and release wakes waiting claims for reuse. Only the manager
 may remove that finalizer, and a Machine that disappears without a release is
 released anyway; see
-[Machine deletion and protection](device-custody.md#machine-deletion-and-protection). Public conditions
+[Machine deletion and protection](device-custody.md#machine-deletion-and-protection), and
+[A Machine being released](#a-machine-being-released) for what it says meanwhile. Public conditions
 say `SyntheticStagingAdmission`, so this result cannot be mistaken for Milo
 caller-preserving authorization.
 
@@ -850,6 +851,42 @@ discovery saw the BMC offer it, and one `ForceRestart` otherwise. The
 simulator proves the restart. No physical BMC has run a `GracefulRestart` for
 Fleet, and the Redfish worker treats it as it treats `ForceRestart`, which is
 not proven on hardware either for a customer request.
+
+### A Machine being released
+
+A deleted Machine stays until its release ends. Meanwhile the manager's handler
+says on its `Ready` condition, always `False`, how the release stands:
+
+| Reason | Meaning |
+| --- | --- |
+| `Releasing` | The release runs. |
+| `ReleaseBlocked` | The release cannot go on: a failed or deleted staff recovery holds the server, or none does and the allocation's `Cleaning` condition is `False`. The customer contacts the provider. |
+| `ReleaseUnproven` | An operation was admitted on an allocation-only server, so the release is refused. Staff resolve the server. |
+
+- A drive that cannot be cleaned blocks the release only after the cleaning
+  grace. Until then the Machine says `Releasing`.
+- `ReleaseBlocked` goes back to `Releasing` once the cause is gone, or while a
+  staff recovery wipes the server. While a recovery holds the server, only its
+  outcome counts, because the allocation can keep a condition from before it. If
+  that recovery fails, or is deleted, the Machine says `ReleaseBlocked` until
+  another takes over. Once the `Cleaning` gate is closed, the Machine says
+  `Releasing`.
+- When custody or the recovery cannot be read, the Machine keeps the reason it
+  has, and Fleet tries again.
+- A Machine that has no allocation, so never had a server, keeps its reason.
+- `Bound` and `status.phase` keep their last value, because the server is still
+  held. A Machine whose release stopped because custody was lost says
+  `ReleaseBlocked`, although its allocation stays `Active`. Its `Bound` is
+  `False` with reason `CustodyLost` only if the handler noticed the loss before
+  the Machine was deleted. After a refused release the allocation also stays
+  `Active`.
+- The messages are fixed sentences. A customer can read a Machine but not its
+  allocation, so why a release stopped, which names the server and its wipes, is
+  only on the allocation and in
+  [server status](server-status.md).
+- The reasons replace `Adopted`, `AllocationOnly` and the others that described
+  the bound server. A reader that needs those must check
+  `metadata.deletionTimestamp` first.
 
 ## Network lifecycle adapter
 

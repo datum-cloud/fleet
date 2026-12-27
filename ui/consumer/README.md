@@ -240,13 +240,18 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   disk is no longer this Machine's. If the one shown may have changed the disk,
   the slot says so and never that nothing was installed. With none of these, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
-  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
-  replace the Ready reason that marked an existing system, so the page then says
+  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection, a take-back
+  and a release replace the Ready reason that marked an existing system, so the page then says
   nothing of the disk without an Installation record.
-- **Release not confirmed.** Fleet gives the Ready reason `ReleaseUnproven` while
-  it releases an allocation-only server and can't show that nothing ran on it.
-  The reason replaces `AllocationOnly`, so nothing is offered and the slot never
-  says "Not installed". An install that is on record still shows, with its login.
+- **Being released.** Once a deleted Machine's release starts, Fleet gives the
+  Ready reason `Releasing`, `ReleaseBlocked` when the release cannot go on, or
+  `ReleaseUnproven` when it can't show that nothing ran on an allocation-only
+  server. The reason replaces `AllocationOnly` and the ones of an existing
+  system, so the slot never says "Not installed" or "Existing system". It says
+  that the machine is being released. For `ReleaseBlocked` it says instead that
+  the release is blocked and to contact support, also beside an install on record
+  and when the server was lost. The status reads "Releasing" for all three. An
+  install that is on record still shows, with its login.
 - **Disk changed.** Only a refused second install is left, and the run before it
   may have changed the disk. The slot never says "Not installed" then.
 - After a reinstall the slot adds `ssh-keygen -R <address>`, because the

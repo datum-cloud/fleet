@@ -108,6 +108,7 @@ func TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy(t *testing.T) {
 	}
 	got := s.get(claim)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, "ReleaseUnproven")
+	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
 	if holder := s.custody(device.Name).Spec.Holder; len(got.Finalizers) == 0 || holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != record.Name {
 		t.Fatalf("finalizers = %v, holder = %+v; the Machine keeps its server", got.Finalizers, holder)
 	}
