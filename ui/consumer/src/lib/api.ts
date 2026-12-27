@@ -1,10 +1,15 @@
 import { ApiError } from './api-error';
-import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureInstalls, fixtureMachines } from './fixtures';
-import { fixtureImages } from './install-fixtures';
 import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
-import type { ExpectedPredecessor, Installation, MachineImage, NewInstallation } from '../../../shared/installation-api';
+import {
+  SSH_KEYS_BOOTSTRAP,
+  type ExpectedPredecessor,
+  type Installation,
+  type MachineImage,
+  type NewInstallation,
+} from '../../../shared/installation-api';
 import { PAGE_LIMIT, readAllPages } from '../../../shared/paging';
+import { INSTALL_WORDS } from '../../../shared/wording';
 import {
   isSettling,
   toCatalog,
@@ -30,6 +35,8 @@ export { ApiError };
 
 export const PLUGIN_ID = 'metal.datumapis.com';
 
+// Fixtures are imported only behind this flag, which vite.config.ts compiles to
+// false outside `--mode fixtures`, so production bundles drop them.
 const USE_FIXTURES = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 const REFETCH_INTERVAL_MS = 10_000;
 // Faster while a Machine is still changing, so Ready or a finished release
@@ -119,7 +126,7 @@ async function listAll<T>(projectId: string, path: string, signal?: AbortSignal)
 }
 
 export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<Machine[]> {
-  if (USE_FIXTURES) return fixtureMachines.list().map(toMachine);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachine);
   return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachine);
 }
 
@@ -142,7 +149,10 @@ export async function fetchCatalog(
   projectId: string,
   signal?: AbortSignal
 ): Promise<{ offerings: CatalogOffering[]; pages: number }> {
-  if (USE_FIXTURES) return { offerings: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), pages: 1 };
+  if (USE_FIXTURES) {
+    const { FIXTURE_CLASSES, FIXTURE_PROFILES } = await import('./fixtures');
+    return { offerings: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), pages: 1 };
+  }
   const [classes, profiles] = await Promise.all([
     listAll<RawMachineClass>(projectId, `${METAL_API}/machineclasses`, signal),
     listAll<RawMachineProfile>(projectId, `${METAL_API}/machineprofiles`, signal),
@@ -163,7 +173,7 @@ export function useCatalog(projectId: string | undefined): UseQueryResult<Catalo
 
 export async function fetchMachine(projectId: string, name: string): Promise<MachineDetail> {
   if (USE_FIXTURES) {
-    const machine = fixtureMachines.list().find((c) => c.metadata.name === name);
+    const machine = (await import('./fixtures')).fixtureMachines.list().find((c) => c.metadata.name === name);
     if (!machine) throw new ApiError(404, `machines "${name}" not found`);
     return toMachineDetail(machine);
   }
@@ -229,7 +239,7 @@ export async function createMachine(
   input: CreateMachineInput
 ): Promise<RawMachine> {
   const machine = toRawMachine(input);
-  if (USE_FIXTURES) return fixtureMachines.create(machine);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.create(machine);
   return proxyFetch<RawMachine>(projectId, MACHINES_PATH, {
     method: 'POST',
     body: { apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Machine', ...machine },
@@ -249,7 +259,7 @@ export function useCreateMachine(
 // Releasing deletes the machine. Fleet's finalizer keeps it, listed as
 // Releasing, until its capacity is freed; the Machine then disappears.
 export async function releaseMachine(projectId: string, name: string): Promise<void> {
-  if (USE_FIXTURES) return fixtureMachines.release(name);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.release(name);
   await proxyFetch<unknown>(projectId, `${MACHINES_PATH}/${encodeURIComponent(name)}`, {
     method: 'DELETE',
   });
@@ -270,7 +280,7 @@ export function useReleaseMachine(
 // observed state in status.power; the page shows both until they match.
 // Repeating the same intent changes nothing.
 export async function setMachinePower(projectId: string, name: string, state: PowerState): Promise<void> {
-  if (USE_FIXTURES) return fixtureMachines.setPower(name, state);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.setPower(name, state);
   await proxyFetch<unknown>(projectId, `${MACHINES_PATH}/${encodeURIComponent(name)}`, {
     method: 'PATCH',
     body: { spec: { powerState: state } },
@@ -286,7 +296,7 @@ export function restartRequest(now: number = Date.now()): string {
 
 export async function restartMachine(projectId: string, name: string): Promise<void> {
   const request = restartRequest();
-  if (USE_FIXTURES) return fixtureMachines.restart(name, request);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.restart(name, request);
   await proxyFetch<unknown>(projectId, `${MACHINES_PATH}/${encodeURIComponent(name)}`, {
     method: 'PATCH',
     body: { spec: { restartRequest: request } },
@@ -315,7 +325,7 @@ export function useSetMachinePower(
 // ---- Installing an operating system ----
 
 export async function fetchInstalls(projectId: string, signal?: AbortSignal): Promise<Install[]> {
-  if (USE_FIXTURES) return fixtureInstalls.list().map(toInstall);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.list().map(toInstall);
   return (await listAll<Installation>(projectId, INSTALLATIONS_PATH, signal)).map(toInstall);
 }
 
@@ -342,7 +352,7 @@ export function useInstalls(
 }
 
 export async function fetchImages(projectId: string, signal?: AbortSignal): Promise<OsImage[]> {
-  if (USE_FIXTURES) return fixtureImages(projectId).map(toImage);
+  if (USE_FIXTURES) return (await import('./install-fixtures')).fixtureImages(projectId).map(toImage);
   return (await listAll<MachineImage>(projectId, IMAGES_PATH, signal)).map(toImage);
 }
 
@@ -372,22 +382,51 @@ export function toRawInstallation(input: CreateInstallInput): NewInstallation {
     spec: {
       machineRef: { name: input.machineName },
       imageRef: { name: input.image },
-      sshAuthorizedKeys: input.keys,
+      // The CRD refuses either one without the other.
+      ...(input.keys.length > 0 && { bootstrapConfigRef: { name: SSH_KEYS_BOOTSTRAP }, sshAuthorizedKeys: input.keys }),
       expectedPredecessor: input.predecessor,
     },
   };
 }
 
-// Strict, so an API that does not know the key field refuses the request. By
+// What the API's refusals of an Installation mean. The one for a bad key also
+// speaks of a private key, so the private key comes first.
+const INSTALL_REFUSALS: [RegExp, string][] = [
+  // The second is an admission webhook from before #881.
+  [/unknown field|did not read the Secret in spec\.bootstrapConfigRef/i, INSTALL_WORDS.errors.keysUnsupported],
+  [/holds a private key/i, INSTALL_WORDS.errors.privateKey],
+  [/sshAuthorizedKeys(: Too many| has \d+ entries)/i, INSTALL_WORDS.errors.tooManyKeys],
+  [/sshAuthorizedKeys(\[\d+\]: Too long| has \d+ characters)/i, INSTALL_WORDS.errors.keyTooLong],
+  [/Give one SSH public key|Entry \d+ of spec\.sshAuthorizedKeys/i, INSTALL_WORDS.errors.invalidKey],
+];
+
+/**
+ * A failed create, in our words only. The API's text can repeat a key that was
+ * sent, and the host portal's query client keeps the error and may log it.
+ */
+function installError(error: unknown): ApiError {
+  const errors = INSTALL_WORDS.errors;
+  // Without an answer from the API the request may have been carried out.
+  if (!(error instanceof ApiError) || error.status >= 500) {
+    return new ApiError(error instanceof ApiError ? error.status : 0, errors.unconfirmed);
+  }
+  const { status, message } = error;
+  // Fleet's admission webhook refuses a key with a 403 too.
+  const known = [400, 403, 422].includes(status) ? INSTALL_REFUSALS.find(([text]) => text.test(message)) : undefined;
+  return new ApiError(status, known?.[1] ?? (status === 403 ? errors.forbidden : errors.refused));
+}
+
+// Strict, so an API that does not know a key field refuses the request. By
 // default it would drop the keys, and Fleet would erase the disk and install a
 // system no one can sign in to.
 export async function createInstall(projectId: string, input: CreateInstallInput): Promise<void> {
   const installation = toRawInstallation(input);
-  if (USE_FIXTURES) return fixtureInstalls.create(installation);
-  await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, {
-    method: 'POST',
-    body: installation,
-  });
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.create(installation);
+  try {
+    await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, { method: 'POST', body: installation });
+  } catch (error) {
+    throw installError(error);
+  }
 }
 
 function refreshInstalls(queryClient: QueryClient, projectId: string | undefined): void {
@@ -413,7 +452,7 @@ export type CancelInstallInput = Pick<Install, 'name' | 'uid' | 'resourceVersion
 // Installation changed since it was read. Fleet creates the job just before it
 // writes status, so a small gap remains in which a cancel comes too late.
 export async function cancelInstall(projectId: string, { name, uid, resourceVersion }: CancelInstallInput): Promise<void> {
-  if (USE_FIXTURES) return fixtureInstalls.cancel(name, resourceVersion);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.cancel(name, resourceVersion);
   await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}/${encodeURIComponent(name)}`, {
     method: 'DELETE',
     body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } },

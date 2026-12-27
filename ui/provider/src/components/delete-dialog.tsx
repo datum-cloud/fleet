@@ -9,6 +9,14 @@ import type { ReactNode } from 'react';
 import { z } from 'zod';
 import './capacity.css';
 
+/** A refused delete, when the record is no longer the one the list showed. */
+export const CHANGED_SINCE_SEEN = 'This record changed since this list was read, so nothing was deleted. Close this and look at the record again before you delete it.';
+
+function deleteFailure(error: Error, onlyAsSeen: boolean): string {
+  const { conflict, reason } = writeFailure(error);
+  return conflict && onlyAsSeen ? CHANGED_SINCE_SEEN : reason;
+}
+
 export function confirmSchema(name: string) {
   return z.object({
     confirm: z
@@ -43,6 +51,7 @@ export function DeleteDialog({
   typed = label,
   resource,
   warning,
+  onlyAsSeen = false,
   pending,
   error,
   onConfirm,
@@ -57,6 +66,8 @@ export function DeleteDialog({
   /** e.g. "machine capacity", used in the title. */
   resource: string;
   warning?: ReactNode;
+  /** The delete applies only to the version the list showed, so a conflict means the record changed. */
+  onlyAsSeen?: boolean;
   pending: boolean;
   error: Error | null;
   /** A returned promise that rejects keeps the dialog open with its error. */
@@ -87,7 +98,7 @@ export function DeleteDialog({
           {name && label !== name && <code className="block text-sm break-all" data-testid="fleet-plugin-delete-identifier">{name}</code>}
           {error && (
             <Alert variant="destructive">
-              <AlertDescription>{writeFailure(error).reason}</AlertDescription>
+              <AlertDescription>{deleteFailure(error, onlyAsSeen)}</AlertDescription>
             </Alert>
           )}
           {warning && <div className="text-muted-foreground text-sm" data-testid="fleet-plugin-delete-warning">{warning}</div>}

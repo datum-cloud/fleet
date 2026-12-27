@@ -113,6 +113,12 @@ export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 /** The reason Fleet writes on Ready when it cannot show that nothing ran on an allocation-only server being released. */
 export const RELEASE_UNPROVEN_REASON = 'ReleaseUnproven';
 
+/** The reason Fleet writes on Ready when the release of a deleted Machine cannot go on. */
+export const RELEASE_BLOCKED_REASON = 'ReleaseBlocked';
+
+/** The reasons Fleet writes on Ready while it releases a deleted Machine. They replace what Ready said of the server. */
+export const RELEASE_REASONS: ReadonlySet<string> = new Set(['Releasing', RELEASE_BLOCKED_REASON, RELEASE_UNPROVEN_REASON]);
+
 /** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
 export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
 
@@ -422,19 +428,26 @@ export const INSTALL_WORDS = {
   off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
-  /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
-  releaseUnproven: "This machine is still being released, so nothing can be installed on it.",
+  /** The server is being released (RELEASE_REASONS). It claims nothing about the disk. */
+  releasing: "This machine is still being released, so nothing can be installed on it.",
+  /** The release cannot go on (ReleaseBlocked). */
+  releaseBlocked: "This machine's release is blocked. Contact support.",
   /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
   existing: 'Existing system',
   /** The Machine holds no server, so nothing can be said of a disk. */
   noServer: 'No server assigned',
   waiting: 'Waiting',
   installing: (image: string) => `Installing ${image}`,
+  /** Admitted, with no step reported. The note must hold until the install ends. */
+  admitted: (image: string) => `Install of ${image} accepted`,
+  admittedShort: 'Install accepted',
+  admittedNote: 'Progress is not shown; it may already be running.',
   soFar: (time: string) => `${time} so far`,
   /** A finished install whose record is gone, so its image and date are not known. */
   installed: 'Installed',
   addressNote: 'Address at first boot',
   loginMissing: 'No login reported',
+  loginNoAddress: (user: string) => `Log in as ${user}. The address isn't known. Contact support to get it.`,
   hostKeyNote: 'If SSH refuses to connect after the reinstall',
   copy: (command: string) => `Copy ${command}`,
   copied: 'Copied',
@@ -453,8 +466,8 @@ export const INSTALL_WORDS = {
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
   actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
-  powerOff: 'Not available while an operating system is installing',
-  releaseNote: 'An install is running. The release waits until it ends.',
+  powerOff: 'Not available while an install is under way',
+  releaseNote: 'An install is under way. The release waits until it ends.',
   dialog: {
     title: 'Install an operating system',
     image: 'Image',
@@ -478,17 +491,23 @@ export const INSTALL_WORDS = {
   keys: {
     none: 'Add at least one SSH public key.',
     tooMany: 'Add at most 5 keys.',
-    private: 'This is a private key. Remove it and paste the public key, from the file that ends in .pub.',
+    private: 'That was a private key, so it was removed. Replace that key pair, then paste the new public key, from the file that ends in .pub.',
     options: (line: number) => `Line ${line}: remove the options before the key type.`,
     type: (line: number) => `Line ${line}: not an SSH public key. It should start with a type such as ssh-ed25519.`,
     several: (line: number) => `Line ${line}: more than one key. Put each key on its own line.`,
     rsaSize: (line: number) => `Line ${line}: an RSA key must have 2048 to 16384 bits. Use another key.`,
-    malformed: (line: number) => `Line ${line}: the key is incomplete or damaged. Copy it again.`,
+    malformed: (line: number) => `Line ${line}: the key is incomplete or damaged. Copy it again, with the whole key on one line.`,
+    tooLong: (line: number) => `Line ${line}: too long. Shorten the comment after the key.`,
+    tooLongTogether: 'These keys are too long together. Use fewer keys, or shorter ones.',
   },
   errors: {
     keysUnsupported: "Installs with SSH keys aren't available here yet. Nothing was requested.",
     forbidden: "You don't have permission to install on this machine.",
     refused: "The install wasn't accepted. Nothing was requested.",
+    privateKey: 'One of the keys is a private key. Nothing was requested. Replace that key pair, then use the new public key.',
+    tooManyKeys: 'An install takes at most 5 keys. Nothing was requested.',
+    keyTooLong: 'One of the keys is too long. Nothing was requested.',
+    invalidKey: "One of the keys isn't a valid SSH public key. Nothing was requested. Put each key on its own line, with no options before it.",
     replaced: (machine: string) => `${machine} was released, and a new machine has its name. Nothing was requested.`,
     unavailable: (machine: string) => `${machine} has changed, so an operating system can't be installed on it. Nothing was requested.`,
     unchecked: "This machine couldn't be checked. Nothing was requested. Try again.",
@@ -505,8 +524,6 @@ export const INSTALL_WORDS = {
 /** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
 export const INSTALL_WAIT_WORDS: Record<string, string> = {
   MachineNotBound: 'For a server to be assigned',
-  MachineNotFound: 'For the machine to be ready',
-  MachineDeleting: 'For the machine to be ready',
   InstallationInProgress: 'For another install to end',
   PredecessorInstalling: 'For another install to end',
   ServerBusy: 'For earlier work on the server to end',
@@ -567,6 +584,8 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   UnsupportedInstallation: FAILED.target,
   AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
   CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
+  MachineNotFound: "The machine this install was for doesn't exist.",
+  MachineDeleting: 'The machine this install was for was being released.',
   MachineReplaced: FAILED.replaced,
   MachineConflict: FAILED.replaced,
   CredentialMissing: FAILED.connection,
@@ -608,6 +627,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
 export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
 
 const OTHER_IMAGE = 'Choose another image.';
+const NEW_MACHINE = 'To install, create a machine, then ask again.';
 
 /** What to do after a failed install, by its reason. It only helps where the page offers installs. */
 export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
@@ -617,6 +637,8 @@ export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
   ImageNotEntitled: OTHER_IMAGE,
   ImageWithdrawn: OTHER_IMAGE,
   SSHKeyInvalid: 'Try again with another key.',
+  MachineNotFound: NEW_MACHINE,
+  MachineDeleting: NEW_MACHINE,
   [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
 };
 
@@ -959,7 +981,7 @@ export const SERVER_LIST_WORDS = {
   status: 'Status',
   available: 'Available',
   notForSale: 'Not for sale',
-  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported' },
+  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported', stale: (state: string, why: string) => `${state} when last read. ${why}` },
 } as const;
 
 // ---- Who holds a server (DeviceCustody.holder, through the summary) ----
@@ -1083,7 +1105,6 @@ export const SERVER_PAGE = {
     health: {
       title: 'Power and health',
       power: 'Power state',
-      observed: (age: string) => `observed ${age} ago`,
       bmc: 'BMC',
       health: 'Health',
       why: 'Why',

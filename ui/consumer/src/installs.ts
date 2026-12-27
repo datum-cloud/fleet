@@ -18,7 +18,8 @@ import {
   INSTALL_WAIT_DEFAULT,
   INSTALL_WAIT_WORDS,
   INSTALL_WORDS,
-  RELEASE_UNPROVEN_REASON,
+  RELEASE_BLOCKED_REASON,
+  RELEASE_REASONS,
   SERVER_TAKEN_BACK_REASON,
   reclaimedCondition,
 } from '../../shared/wording';
@@ -27,7 +28,8 @@ import { isExistingSystem, serverGone, type Machine, type MachineDetail } from '
 
 export interface Login {
   user: string;
-  address: string;
+  /** Absent when Fleet couldn't confirm it. */
+  address?: string;
 }
 
 /** An Installation without its messages, which are never shown. */
@@ -45,6 +47,8 @@ export interface Install {
   phase: 'waiting' | 'installing' | 'installed' | 'failed';
   /** A server job exists, so deleting the Installation no longer stops it. */
   hasJob: boolean;
+  /** Fleet admitted it, and its site has reported no step. It may be running, so it counts as installing. */
+  startUnknown: boolean;
   deleting: boolean;
   reason?: string;
   createdAt?: string;
@@ -71,11 +75,12 @@ function isAddress(value: string): boolean {
 
 // Project members can write Installation status (fleet#465), and the page
 // offers these as a command to run, so only a plain user name and an IP
-// address literal count as a login.
+// address literal count as a login. A bad address drops the user too.
 function toLogin(login: { user?: unknown; address?: unknown } | undefined): Login | undefined {
   const { user, address } = login ?? {};
-  if (typeof user !== 'string' || typeof address !== 'string') return undefined;
-  return LINUX_USER.test(user) && isAddress(address) ? { user, address } : undefined;
+  if (typeof user !== 'string' || !LINUX_USER.test(user)) return undefined;
+  if (address === undefined || address === '') return { user };
+  return typeof address === 'string' && isAddress(address) ? { user, address } : undefined;
 }
 
 export function toInstall(raw: Installation): Install {
@@ -106,6 +111,7 @@ export function toInstall(raw: Installation): Install {
     phase,
     // A phase this page does not know may have a job.
     hasJob: !!status.resolvedImage || (!!status.phase && status.phase !== 'Pending'),
+    startUnknown: phase === 'installing' && ready?.reason === 'InstallationAdmitted',
     deleting: !!raw.metadata.deletionTimestamp,
     reason,
     createdAt: raw.metadata.creationTimestamp,
@@ -185,11 +191,16 @@ export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
   findCondition(machine.conditions, 'Ready')?.reason === ALLOCATION_ONLY_REASON;
 
 /**
- * Fleet can't show that nothing ran on an allocation-only server that is being
- * released. The reason replaces AllocationOnly, so it is handled like it.
+ * Fleet says that it releases the server, or that the release is blocked or
+ * not confirmed. The reason replaces AllocationOnly and the ones that mark an
+ * existing system, so nothing may then be said of a disk without an install.
  */
-export const isReleaseUnproven = (machine: Pick<MachineDetail, 'conditions'>) =>
-  findCondition(machine.conditions, 'Ready')?.reason === RELEASE_UNPROVEN_REASON;
+export const isReleaseReported = (machine: Pick<MachineDetail, 'conditions'>) =>
+  RELEASE_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
+
+/** The release cannot go on without staff, so the customer is told to ask. */
+export const isReleaseBlocked = (machine: Pick<MachineDetail, 'conditions'>) =>
+  findCondition(machine.conditions, 'Ready')?.reason === RELEASE_BLOCKED_REASON;
 
 export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
 
@@ -203,7 +214,7 @@ export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deleting
   isBound(machine) &&
   !serverGone(machine) &&
   !isAllocationOnly(machine) &&
-  !isReleaseUnproven(machine) &&
+  !isReleaseReported(machine) &&
   !isExistingSystem(machine);
 
 export function osView(machine: OsMachine, installs: Install[]): OsView {

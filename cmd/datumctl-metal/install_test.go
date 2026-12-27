@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/staging"
 )
 
 const (
@@ -161,6 +162,12 @@ func machine(name string, current string) *fleetv1.Machine {
 	return m
 }
 
+// adopted is a Machine whose server ran a workload before Fleet took it over.
+func adopted(m *fleetv1.Machine, reason string) *fleetv1.Machine {
+	m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: reason}}
+	return m
+}
+
 func image(name, availability string, login bool) *fleetv1.MachineImage {
 	i := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}
 	i.Spec.Source = &fleetv1.SourceReference{Name: name}
@@ -250,6 +257,197 @@ func TestInstallCreatesAfterConfirmation(t *testing.T) {
 	items := w.installations()
 	if len(items) != 1 || items[0].Name != name || items[0].Spec.ExpectedPredecessor.Type != "None" || items[0].Spec.ImageRef.Name != "debian-12" || items[0].Spec.MachineRef.Name != "worker-01" {
 		t.Fatalf("installations = %+v", items)
+	}
+}
+
+// printedCommand is the arguments of the command that stderr ends with.
+func printedCommand(t *testing.T, stderr string) []string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	args, found := strings.CutPrefix(strings.TrimSpace(lines[len(lines)-1]), "datumctl metal ")
+	if !found {
+		t.Fatalf("no command to run:\n%s", stderr)
+	}
+	return strings.Fields(args)
+}
+
+// install --yes on an adopted server that Fleet has installed nothing on
+// refuses and says why. The command it prints makes the same request.
+func TestInstallOverAWorkload(t *testing.T) {
+	for _, reason := range []string{staging.ReasonAdopted, staging.ReasonAdoptedUnobserved, staging.ReasonAdoptedNetwork} {
+		t.Run(reason, func(t *testing.T) {
+			w := newAPIWorld(t, adopted(machine("worker-01", ""), reason), image("debian-12", imageAvailable, true))
+			w.keysAccepted = true
+			key := keyFile(t)
+			code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--ssh-key", key, "--name", "worker-01-os", "--yes")
+			if code != exitError || stdout != "" || !strings.Contains(stderr, "already runs a workload that Fleet did not install") || !strings.Contains(stderr, "Nothing was sent") || w.creates != 0 || w.dryRuns != 0 {
+				t.Fatalf("install = %d %q %q, creates %d, dry runs %d", code, stdout, stderr, w.creates, w.dryRuns)
+			}
+
+			args := append(printedCommand(t, stderr), "--yes")
+			args[slices.Index(args, "KEY-FILE")] = key
+			code, _, stderr = execute(args...)
+			if code != 0 || w.creates != 1 || !strings.Contains(stderr, "runs a workload Fleet did not install") || !strings.Contains(stderr, "including the workload the server already runs") || strings.Contains(stderr, "no installation recorded") {
+				t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
+			}
+			if items := w.installations(); len(items) != 1 || items[0].Name != "worker-01-os" {
+				t.Fatalf("installations = %+v", items)
+			}
+		})
+	}
+}
+
+// After a failed install that may have written the disk, the refusal and the
+// plan speak of the workload in the past.
+func TestInstallOverAWorkloadAfterAFailure(t *testing.T) {
+	w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true),
+		failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic."))
+	code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+	if code != exitError || !strings.Contains(stderr, "already ran a workload that Fleet did not install, and an install erases what is left of it") || w.creates != 0 {
+		t.Fatalf("install = %d %q, creates %d", code, stderr, w.creates)
+	}
+	args := append(printedCommand(t, stderr), "--yes")
+	code, _, stderr = execute(args...)
+	if code != 0 || w.creates != 1 || !strings.Contains(stderr, "ran a workload Fleet did not install") || !strings.Contains(stderr, "what is left of the workload the server already ran") || strings.Contains(stderr, "runs") {
+		t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
+	}
+}
+
+// unbound is a Machine as Fleet reports one that is not bound: no hardware,
+// and one reason on Bound and Ready.
+func unbound(m *fleetv1.Machine, reason string) *fleetv1.Machine {
+	m.Status.Phase, m.Status.AllocatedHardware = "Pending", nil
+	for _, kind := range []string{"Bound", "Ready"} {
+		m.Status.Conditions = append(m.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionFalse, Reason: reason})
+	}
+	return m
+}
+
+// While Fleet has lost custody of a bound Machine's server, its status does
+// not say whether the server was adopted, so install --yes refuses.
+func TestInstallWhileCustodyIsLost(t *testing.T) {
+	w := newAPIWorld(t, unbound(machine("worker-01", ""), "CustodyLost"), image("debian-12", imageAvailable, true))
+	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+	if code != exitError || stdout != "" || !strings.Contains(stderr, "cannot tell whether the server runs a workload") || !strings.Contains(stderr, "Nothing was sent") || w.creates != 0 {
+		t.Fatalf("install = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+	}
+	args := append(printedCommand(t, stderr), "--yes")
+	code, _, stderr = execute(args...)
+	if code != 0 || w.creates != 1 || !strings.Contains(stderr, "may run a workload Fleet did not install") || strings.Contains(stderr, "no installation recorded") {
+		t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
+	}
+
+	// With an Installation on record, the server runs what Fleet installed.
+	w = newAPIWorld(t, unbound(machine("worker-01", "worker-01-a"), "CustodyLost"), image("debian-12", imageAvailable, true),
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
+	code, _, stderr = execute("reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes")
+	if code != 0 || strings.Contains(stderr, "workload") || w.creates != 1 {
+		t.Fatalf("reinstall = %d %q", code, stderr)
+	}
+}
+
+// A Machine that was never bound installs with --yes alone.
+func TestInstallBeforeTheMachineIsBound(t *testing.T) {
+	bare := machine("worker-01", "")
+	bare.Status = fleetv1.MachineStatus{}
+	for name, m := range map[string]*fleetv1.Machine{
+		"no status":         bare,
+		"no capacity":       unbound(machine("worker-01", ""), "InsufficientCapacity"),
+		"awaiting delivery": unbound(machine("worker-01", ""), fleetv1.ReasonAwaitingDelivery),
+	} {
+		w := newAPIWorld(t, m, image("debian-12", imageAvailable, true))
+		code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
+		if code != 0 || w.creates != 1 || !strings.Contains(stderr, "no installation recorded") || strings.Contains(stderr, "workload") {
+			t.Fatalf("%s: install = %d %q, creates %d", name, code, stderr, w.creates)
+		}
+	}
+}
+
+// At a terminal the plan names the workload, and typing the Machine's name
+// is enough, as for a reinstall.
+func TestInstallOverAWorkloadConfirmed(t *testing.T) {
+	args := []string{"install", "worker-01", "--image", "debian-12", "--no-ssh-key"}
+	for _, answer := range []string{"yes\n", "worker-01\n"} {
+		w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true))
+		code, _, stderr := executeWith(context.Background(), answer, args...)
+		plan, _, asked := strings.Cut(stderr, "Type the Machine name")
+		if !asked || !strings.Contains(plan, "runs a workload Fleet did not install") || !strings.Contains(plan, "including the workload the server already runs") {
+			t.Fatalf("install = %d %q", code, stderr)
+		}
+		wantCode, wantCreates := exitDeclined, 0
+		if answer == "worker-01\n" {
+			wantCode, wantCreates = 0, 1
+		}
+		if code != wantCode || w.creates != wantCreates {
+			t.Fatalf("answer %q = %d %q, creates %d", answer, code, stderr, w.creates)
+		}
+	}
+}
+
+// The commands printed after a lost answer, after a failure and by reinstall
+// keep the intent to replace the workload, so they run with --yes.
+func TestReplaceWorkloadInPrintedCommands(t *testing.T) {
+	newWorld := func(objects ...client.Object) *apiWorld {
+		return newAPIWorld(t, append(objects, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true))...)
+	}
+	proceeds := func(w *apiWorld, stderr string) {
+		t.Helper()
+		args := append(printedCommand(t, stderr), "--yes")
+		before := w.creates
+		if code, _, stderr := execute(args...); !slices.Contains(args, "--replace-workload") || code != 0 || w.creates != before+1 {
+			t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates-before)
+		}
+	}
+
+	w := newWorld()
+	w.createErr = errors.New("connection reset by peer")
+	code, _, stderr := executeWith(context.Background(), "worker-01\n", "install", "worker-01", "--image", "debian-12", "--no-ssh-key")
+	if code != exitNotProven {
+		t.Fatalf("lost install = %d %q", code, stderr)
+	}
+	w.createErr = nil
+	proceeds(w, strings.Replace(stderr, "Or run again, which finds it: ", "", 1))
+
+	for disk, want := range map[string]string{
+		fleetv1.DiskUnchanged:      "already runs a workload that Fleet did not install",
+		fleetv1.DiskMayHaveChanged: "already ran a workload that Fleet did not install",
+	} {
+		w = newWorld(failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-12", phaseFailed, disk, t0), "StepFailed", "Synthetic."))
+		code, stdout, _ := execute("installations", "describe", "worker-01-x")
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Fatalf("describe = %d %q", code, stdout)
+		}
+		proceeds(w, stdout)
+	}
+
+	for _, args := range [][]string{
+		{"reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key"},
+		{"reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes"},
+	} {
+		w = newWorld()
+		code, _, stderr = execute(args...)
+		if code != exitError || !strings.Contains(stderr, "already runs a workload that Fleet did not install") || w.creates != 0 {
+			t.Fatalf("%v = %d %q", args, code, stderr)
+		}
+		proceeds(w, stderr)
+	}
+}
+
+// The Machine keeps the reason Adopted after an install, which then points to
+// reinstall and speaks of no workload.
+func TestAdoptedMachineOnceInstalled(t *testing.T) {
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	for _, current := range []string{"worker-01-a", ""} {
+		w := newAPIWorld(t, adopted(machine("worker-01", current), staging.ReasonAdopted), image("debian-13", imageAvailable, true), first)
+		code, _, stderr := execute("install", "worker-01", "--image", "debian-13", "--no-ssh-key", "--replace-workload", "--yes")
+		if code != exitError || !strings.Contains(stderr, "--replaces worker-01-a") || strings.Contains(stderr, "workload") || w.creates != 0 {
+			t.Fatalf("install = %d %q", code, stderr)
+		}
+	}
+	w := newAPIWorld(t, adopted(machine("worker-01", "worker-01-a"), staging.ReasonAdopted), image("debian-13", imageAvailable, true), first)
+	code, _, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--replaces", "worker-01-a", "--yes")
+	if code != 0 || strings.Contains(stderr, "workload") || w.creates != 1 {
+		t.Fatalf("reinstall = %d %q", code, stderr)
 	}
 }
 
@@ -630,33 +828,82 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 	}
 }
 
-// reinstall --yes with neither --replaces nor --name replaces the
-// installation the Machine runs when it starts, and a rerun with the same
-// image after it finished finds it instead of reinstalling again.
+// reinstall --yes with neither --replaces nor --name refuses, whatever image
+// it names, and says which flag to add. With that flag it proceeds. When the
+// Machine already runs this request's result, it does not offer the flag.
 func TestReinstallYesWithoutReplaces(t *testing.T) {
-	stub(t, &isTerminal, func(any) bool { return false })
-	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
-	code, stdout, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
 	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
-	if code != 0 || w.creates != 1 || !strings.Contains(stdout, "created") || !strings.Contains(stderr, name+", replaces worker-01-a") || strings.Contains(stderr, "Type the Machine name") {
-		t.Fatalf("reinstall = %d %q %q", code, stdout, stderr)
-	}
-	var created fleetv1.Installation
-	if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: name}, &created); err != nil {
-		t.Fatal(err)
-	}
-	if created.Spec.ExpectedPredecessor != (fleetv1.InstallationPredecessor{Type: "Installation", Name: "worker-01-a"}) {
-		t.Fatalf("predecessor = %+v", created.Spec.ExpectedPredecessor)
-	}
+	second := installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+	for _, tc := range []struct {
+		name, current, image string
+		installations        []client.Object
+	}{
+		{"first run", "worker-01-a", "debian-13", []client.Object{first}},
+		{"rerun with another image", name, "debian-14", []client.Object{first, second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAPIWorld(t, append([]client.Object{machine("worker-01", tc.current), image(tc.image, imageAvailable, true)}, tc.installations...)...)
+			stub(t, &isTerminal, func(any) bool { return false })
+			args := []string{"reinstall", "worker-01", "--image", tc.image, "--no-ssh-key", "--yes"}
+			code, stdout, stderr := execute(args...)
+			_, add, found := strings.Cut(strings.TrimSpace(stderr), "add: ")
+			if code != exitUsage || stdout != "" || !strings.Contains(stderr, "Machine worker-01 runs "+tc.current+", which may be the result of an earlier run.") || !strings.Contains(stderr, "Only if you mean to erase "+tc.current) || !strings.Contains(stderr, "Nothing was sent") || !found || w.creates != 0 || w.dryRuns != 0 {
+				t.Fatalf("reinstall = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+			}
 
-	m := machine("worker-01", name)
-	w = newAPIWorld(t, m, image("debian-13", imageAvailable, true),
+			// What the refusal says to add makes the same command work, once.
+			args = append(args, strings.Fields(add)...)
+			for range 2 {
+				if code, stdout, stderr := execute(args...); code != 0 || w.creates != 1 {
+					t.Fatalf("%v = %d %q %q, creates %d", args, code, stdout, stderr, w.creates)
+				}
+			}
+			created := &fleetv1.Installation{}
+			if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: derivedName(machine("worker-01", ""), tc.current, tc.image)}, created); err != nil {
+				t.Fatal(err)
+			}
+			if predecessorOf(created) != tc.current {
+				t.Fatalf("predecessor = %+v", created.Spec.ExpectedPredecessor)
+			}
+		})
+	}
+}
+
+// A rerun of the same reinstall --yes, after it finished, says that the
+// Machine runs its result, and that --replaces would erase the disk again.
+func TestReinstallYesRerunNamesItsResult(t *testing.T) {
+	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
+	w := newAPIWorld(t, machine("worker-01", name), image("debian-13", imageAvailable, true),
 		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
 		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
-	code, stdout, stderr = execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
-	if code != 0 || w.creates != 0 || !strings.Contains(stderr, "Nothing was reinstalled") || !strings.Contains(stderr, "--replaces "+name) {
-		t.Fatalf("rerun = %d %q %q", code, stdout, stderr)
+	stub(t, &isTerminal, func(any) bool { return false })
+	code, stdout, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "runs "+name+", which is already the result of this request. Nothing was sent.") ||
+		!strings.Contains(stderr, "--replaces "+name+" would erase the disk again") || strings.Contains(stderr, "add: ") || w.creates != 0 || w.dryRuns != 0 {
+		t.Fatalf("rerun = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+	}
+}
+
+// A fixed --name is enough with --yes: it replaces the current installation,
+// and a rerun after that finished creates nothing, whatever image it names.
+func TestReinstallYesWithName(t *testing.T) {
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	args := []string{"reinstall", "worker-01", "--no-ssh-key", "--yes", "--name", "worker-01-os-2", "--image"}
+	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true), first)
+	stub(t, &isTerminal, func(any) bool { return false })
+	if code, _, stderr := execute(append(args, "debian-13")...); code != 0 || w.creates != 1 || !strings.Contains(stderr, "worker-01-os-2, replaces worker-01-a") {
+		t.Fatalf("reinstall = %d %q, creates %d", code, stderr, w.creates)
+	}
+
+	w = newAPIWorld(t, machine("worker-01", "worker-01-os-2"), image("debian-13", imageAvailable, true), image("debian-14", imageAvailable, true), first,
+		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+	stub(t, &isTerminal, func(any) bool { return false })
+	if code, _, stderr := execute(append(args, "debian-13")...); code != 0 || w.creates != 0 {
+		t.Fatalf("rerun = %d %q, creates %d", code, stderr, w.creates)
+	}
+	if code, _, stderr := execute(append(args, "debian-14")...); code != exitError || !strings.Contains(stderr, "another request") || w.creates != 0 {
+		t.Fatalf("rerun with another image = %d %q, creates %d", code, stderr, w.creates)
 	}
 }
 
@@ -789,6 +1036,8 @@ func TestFailureGuidance(t *testing.T) {
 		{"may have changed", fleetv1.DiskMayHaveChanged, "StepFailed", "", []string{"The disk may have been written", "Reinstall before using the Machine.", "has no current installation", "--name " + name + "-2"}, []string{"The disk was not written."}},
 		{"not reported", "", "StepFailed", "", []string{"The disk may have been written"}, nil},
 		{"no retry", fleetv1.DiskUnchanged, "ImageWithdrawn", "", []string{"The disk was not written."}, []string{"datumctl metal install"}},
+		{"no machine", fleetv1.DiskUnchanged, "MachineNotFound", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
+		{"machine being deleted", fleetv1.DiskUnchanged, "MachineDeleting", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1305,5 +1554,17 @@ func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
 	}
 	if _, err := readKeys([]string{rsa}); err == nil || !strings.Contains(err.Error(), "holds a private key") || strings.Contains(err.Error(), "c3ludGhldGlj") {
 		t.Fatalf("rsa: %v", err)
+	}
+}
+
+// The phase Installing begins at admission, which does not show that the
+// server is installing.
+func TestProgressLineSaysOnlyWhatTheServiceSays(t *testing.T) {
+	for reason, want := range map[string]string{"InstallationAdmitted": "Under way: Synthetic sentence.", "Installing": "Installing: Synthetic sentence."} {
+		i := installation("i", "worker-01", noPredecessor, "debian-12", "Installing", "", t0)
+		i.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: "Synthetic sentence."}}
+		if got := progressLine(i); got != want {
+			t.Errorf("%s: %q, want %q", reason, got, want)
+		}
 	}
 }

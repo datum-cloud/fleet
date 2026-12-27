@@ -7,22 +7,19 @@
 // directories and checks the strings only the mock contains: absent from the
 // production build, present in the fixture build (so the check can fail).
 
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'vite';
 import { afterAll, describe, expect, it } from 'vitest';
+import { bundleFiles } from '../../../shared/bundle-files';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 // Strings that exist only in src/lib/telemetry-mock.ts.
 const MOCK_ONLY = ['fleet-synthetic-telemetry-preview-only', 'Synthetic preview telemetry', 'synthetic-pdu-collector', 'synthetic-bmc-collector'];
-const TEXT = /\.(js|mjs|html|json|css|ts)$/;
+// Record names that exist only in the fixture modules (src/lib/*fixture*.ts): capacity, inventory, consumer projects and history.
+const FIXTURE_ONLY = ['synthetic-', 'example-srv-', 'example-dc1', 'example-rack-', 'example-project-', 'r-7f3c'];
 const directories: string[] = [];
-
-async function files(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  return (await Promise.all(entries.map(entry => entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]))).flat();
-}
 
 async function bundle(mode: 'production' | 'fixtures') {
   const outDir = await mkdtemp(join(tmpdir(), `fleet-bundle-${mode}-`));
@@ -41,13 +38,15 @@ async function bundle(mode: 'production' | 'fixtures') {
     if (federation === undefined) delete process.env.MFE_VITE_NO_TEST_ENV_CHECK;
     else process.env.MFE_VITE_NO_TEST_ENV_CHECK = federation;
   }
-  const texts = await Promise.all((await files(outDir)).filter(file => TEXT.test(file)).map(async file => ({ file, text: await readFile(file, 'utf8') })));
-  return Object.assign((needle: string) => texts.filter(item => item.text.includes(needle)).map(item => item.file.slice(outDir.length + 1)), { outDir });
+  const files = await bundleFiles(outDir);
+  return Object.assign((needle: string) => files.filter(item => item.text.includes(needle)).map(item => item.file), { outDir, files: files.map(item => item.file) });
 }
 
-// The production bundle is built once and shared by the checks below.
+// Each bundle is built once and shared by the checks below.
 let production: ReturnType<typeof bundle> | undefined;
 const productionBundle = () => (production ??= bundle('production'));
+let fixture: ReturnType<typeof bundle> | undefined;
+const fixtureBundle = () => (fixture ??= bundle('fixtures'));
 
 afterAll(async () => { await Promise.all(directories.map(dir => rm(dir, { recursive: true, force: true }))); });
 
@@ -58,8 +57,20 @@ describe('mock telemetry production guard', () => {
     // The production bundle still ships the default source's words.
     expect(found('No telemetry source configured').length).toBeGreaterThan(0);
 
-    const fixtures = await bundle('fixtures');
+    const fixtures = await fixtureBundle();
     expect(fixtures(MOCK_ONLY[0]).some(file => file.endsWith('.js'))).toBe(true);
+  }, 240_000);
+});
+
+describe('fixture record production guard', () => {
+  it('leaves every fixture record out of the production bundle, and the fixture bundle proves the check works', async () => {
+    // Every file the image would serve, whatever its kind, and what is inside an archive.
+    const production = await productionBundle();
+    for (const needle of FIXTURE_ONLY) expect(production(needle), needle).toEqual([]);
+    expect(production.files.filter(file => /fixture/i.test(file))).toEqual([]);
+
+    const fixtures = await fixtureBundle();
+    for (const needle of FIXTURE_ONLY) expect(fixtures(needle).length, needle).toBeGreaterThan(0);
   }, 240_000);
 });
 

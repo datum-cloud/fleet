@@ -59,6 +59,7 @@
 /* ---- A site's list (CapacityTable layout="site"): one line per server. ---- */
 .fleet-power-dot { display:inline-block; width:7px; height:7px; margin-right:7px; border-radius:50%; vertical-align:1px; background:var(--muted-foreground); opacity:.45; }
 .fleet-power-dot[data-power="On"] { background:var(--success, #16a34a); opacity:1; }
+.fleet-power-dot[data-power="stale"] { background:transparent; border:2px solid var(--warning, #b45309); opacity:1; }
 .fleet-power-dot[data-power="unknown"] { background:transparent; border:1px dashed var(--muted-foreground); }
 .fleet-site-where { font-family:var(--font-mono, ui-monospace, monospace); font-size:12px; white-space:nowrap; text-decoration-color:color-mix(in oklab, currentColor 45%, transparent); }
 .fleet-site-customer { white-space:nowrap; }

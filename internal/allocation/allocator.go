@@ -667,11 +667,9 @@ func (a *Allocator) capacityUsable(ctx context.Context, allocation *fleetv1.Mach
 }
 
 // registeredFor reports whether registered capacity was created for this
-// Device incarnation. Capacity that registration did not create records
-// none.
+// Device incarnation.
 func registeredFor(machine *fleetv1.MachineCapacity, device *inventory.Device) bool {
-	registered, ok := machine.Annotations[capacity.RegisteredDeviceUID]
-	return !ok || registered == string(device.UID)
+	return capacity.RegisteredFor(machine, device)
 }
 
 // reservedFor reports whether the capacity's reservation lets the consumer

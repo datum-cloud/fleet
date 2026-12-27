@@ -1,10 +1,12 @@
 package hardware
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -121,6 +123,47 @@ func TestFileCredentialsByNamespace(t *testing.T) {
 	for _, device := range []string{"a_b/server-example-031", "a.b/server-example-031", "/server-example-031"} {
 		if _, ok, err := credentials.Lookup(t.Context(), device); ok || err == nil {
 			t.Fatalf("%q read a credential", device)
+		}
+	}
+}
+
+// A credential read by the name alone is logged once for each Device, with
+// the prefix its files need and no value. A namespaced one is not logged.
+func TestNameOnlyCredentialsAreLoggedOncePerDevice(t *testing.T) {
+	dir := t.TempDir()
+	var logged bytes.Buffer
+	credentials := &fileCredentials{Dir: dir, Logger: slog.New(slog.NewJSONHandler(&logged, nil))}
+	pin := strings.Repeat("ab", 32)
+	read := func(device string) {
+		t.Helper()
+		for range 3 {
+			if _, ok, err := credentials.Lookup(t.Context(), device); err != nil || !ok {
+				t.Fatalf("%s = %v, %v", device, ok, err)
+			}
+		}
+	}
+	credentialFiles(t, dir, "default_server-example-032", pin)
+	read("default/server-example-032")
+	if logged.Len() != 0 {
+		t.Fatalf("a namespaced credential was logged: %s", logged.String())
+	}
+	credentialFiles(t, dir, "server-example-031", pin)
+	read("default/server-example-031")
+	read("other/server-example-031")
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%d warnings for two Devices: %s", len(lines), logged.String())
+	}
+	for index, namespace := range []string{"default", "other"} {
+		for _, want := range []string{`"level":"WARN"`, `"device":"` + namespace + `/server-example-031"`, `"neededPrefix":"` + namespace + `_server-example-031"`} {
+			if !strings.Contains(lines[index], want) {
+				t.Errorf("warning %s lacks %s", lines[index], want)
+			}
+		}
+	}
+	for _, value := range []string{"operator", "synthetic-secret", pin} {
+		if strings.Contains(logged.String(), value) {
+			t.Errorf("a credential value was logged: %s", logged.String())
 		}
 	}
 }

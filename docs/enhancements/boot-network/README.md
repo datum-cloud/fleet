@@ -208,8 +208,10 @@ The synchronizer runs beside one DHCP server instance and is owned and deployed
 by the network owner. Each cycle it verifies the fetched feed, adds each
 reservation to the base subnet with exactly its prefix, applies the configuration
 when the revision changed or the server restarted, and reports only after the
-server accepted it. A reservation with no matching base subnet fails the cycle;
-it is never dropped. A restarted server loses its reservations, which fails
+server accepted it. A reservation with no matching base subnet, or outside the
+address ranges that subnet declares, fails the cycle; it is never dropped. An
+expired reservation is removed even while the feed is unreachable. A restarted
+server loses its reservations, which fails
 closed.
 
 Instance names must survive restarts, for example StatefulSet pod names. A

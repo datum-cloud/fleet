@@ -56,8 +56,8 @@ The one `fleet-manager` Deployment serves every Milo project that consumes the
 
 The separate `fleet-registration` Deployment serves inert inventory-backed
 capacity admission, the DeviceClaim deletion and hardware model checks, the
-operation creator webhook, the Machine power webhook, and the Machine
-protection webhook. `config/components/machine-power-admission` admits a change to a
+operation creator webhook, the Machine power webhook, the Machine protection
+webhook, and the Installation status webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
 `--machine-power-writer` flag, the manager's Milo identity; unset, every power
 change is refused. `config/milo` includes it, and `config/standalone` enforces
@@ -69,6 +69,11 @@ every removal is refused, so a deleted Machine is released but does not finish
 deleting. `config/milo` includes it, and the management-plane overlay enforces
 the same rule with a ValidatingAdmissionPolicy. See
 [Machine deletion and protection](../docs/development/device-custody.md#machine-deletion-and-protection).
+`config/components/installation-status-admission` admits a write to an
+Installation's status only from that same identity; unset, every such write is
+refused, the manager's included. It is opt-in, and no root includes it. Without
+it, the consumer roles can write the status of their own Installations. Follow
+[the order to register it](../docs/development/device-custody.md#the-one-writer-of-installation-status).
 The service keeps no state: each capacity create is checked against live
 Devices and capacities in the provider projects. Its TLS trust, read/SAR
 credentials and webhook serving CA are environment-owned; it has no host RBAC
@@ -77,7 +82,8 @@ and mounts no service account token. Read the
 before applying either root: an unavailable service blocks capacity writes,
 DeviceClaim deletes, DeviceClaim creates and model changes, operation creates,
 Machine power changes and protection finalizer removals globally, and nothing
-else. Pod
+else. With the opt-in Installation status webhook it also blocks every
+Installation status write, so no new installation starts. Pod
 TCP readiness is transport-only; it must not
 enable UI registration. This does not enable production allocation or
 provisioning.
@@ -534,6 +540,25 @@ listed. The list holds one root:
 | Lab root | Why it may turn the flag on |
 | --- | --- |
 | `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers which have never been wiped. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
+
+A root outside that list also fails if the cluster could supply the flag
+where the rendered output does not show it. The check reads the command and
+arguments of each container that runs the manager, or could run it, and
+refuses:
+
+- `$(NAME)`, when `NAME` is not a literal `value` or a `fieldRef` in the same
+  container. A Secret, a ConfigMap, `envFrom`, a label and an annotation are
+  all refused, and so is a name the container does not set.
+- `${NAME}`, a substitution that is still unresolved, anywhere in an argument
+  or in a variable the argument uses.
+- A literal variable that completes the flag's name.
+- A `command` or `args` that is not a list of strings.
+
+`$(NAME)` from any source is accepted as a flag's value in the one form
+`--flag=$(NAME)`, with the flag's name written out. Kubernetes never splits an
+argument, so the value cannot become another flag. The two-argument form,
+`--flag` and then `$(NAME)`, is refused unless `NAME` is a literal `value` or
+an accepted `fieldRef`. The error names the container and the variable.
 
 A new root is refused until it is added to that list with its reason. A file
 that names the flag outside a lab root also fails, because a deploying

@@ -108,7 +108,9 @@ func TestACaptureOfEachFault(t *testing.T) {
 	})
 	t.Run("Redfish never replies", func(t *testing.T) {
 		bmc := bmctest.New(t, bmctest.NeverReplies)
-		bundle, _ := capture(t, pinned(t, bmc, bmc.Pin, 500*time.Millisecond))
+		// Long enough for the TLS handshake on a busy runner: a request that
+		// ends in the handshake is another failure than no reply.
+		bundle, _ := capture(t, pinned(t, bmc, bmc.Pin, 2*time.Second))
 		if bundle.Stopped != unanswered || bundle.Requests != maxUnanswered || bundle.Responses[0].Failure != failedNoReply {
 			t.Errorf("bundle = %+v", bundle)
 		}

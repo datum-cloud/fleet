@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -26,7 +25,7 @@ func main() {
 	var feed, tokenPath, caPath, instance, socket, base string
 	var interval, refresh time.Duration
 	flag.StringVar(&feed, "feed", "", "site DHCP feed origin, https://host[:port]")
-	flag.StringVar(&tokenPath, "token-file", "", "file holding the synchronizer bearer token")
+	flag.StringVar(&tokenPath, "token-file", "", "file holding the synchronizer bearer token; read again for every request")
 	flag.StringVar(&caPath, "ca-file", "", "PEM CA bundle the feed's certificate must chain to; default the system roots")
 	flag.StringVar(&instance, "instance", os.Getenv("POD_NAME"), "stable name of this Kea instance")
 	flag.StringVar(&socket, "kea-socket", "/var/run/kea/kea4-ctrl-socket", "Kea DHCPv4 unix control socket; Kea 2.6 allows only /var/run/kea")
@@ -46,8 +45,9 @@ func run(logger *slog.Logger, feed, tokenPath, caPath, instance, socket, base st
 	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
 		return errors.New("feed must be an https origin")
 	}
-	token, err := os.ReadFile(tokenPath)
-	if err != nil {
+	// The synchronizer reads the token again for every request; this only
+	// stops a start without one.
+	if _, err := os.ReadFile(tokenPath); err != nil {
 		return fmt.Errorf("token: %w", err)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -64,7 +64,7 @@ func run(logger *slog.Logger, feed, tokenPath, caPath, instance, socket, base st
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	s := &dhcpsync.Syncer{
-		Feed: u.Scheme + "://" + u.Host, Token: strings.TrimSpace(string(token)), Instance: instance, Socket: socket, Base: base, Refresh: refresh,
+		Feed: u.Scheme + "://" + u.Host, TokenFile: tokenPath, Instance: instance, Socket: socket, Base: base, Refresh: refresh,
 		HTTP: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

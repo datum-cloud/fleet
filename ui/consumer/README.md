@@ -193,8 +193,9 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 | Existing system | "Existing system" | None |
 | Disk changed | "The disk may have been changed." | Install operating system |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
+| Accepted, no step reported | "Install of … accepted", the time so far, and "Progress is not shown; it may already be running." | None |
 | Installing | The image, and the time so far | None |
-| Installed | The image, the date and the `ssh` command | Reinstall |
+| Installed | The image, the date and the `ssh` command. Without a known address, the user only | Reinstall |
 | Failed | What happened, and whether the disk may have changed | Try again |
 
 - **Install operating system**, **Reinstall** and **Try again** open one dialog: an image, one to
@@ -207,15 +208,22 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   the Machine again just before it sends the request, and sends nothing when
   another Machine has taken the name, when the Machine can't take an install any
   more (it is being released, lost its server or runs an existing system), when
-  the read fails, or when the dialog was closed meanwhile. A release
-  matters here because Fleet keeps an install asked for during one and runs it on
-  the next Machine of the name. A Machine released or recreated between that
-  read and the request is still not noticed.
+  the read fails, or when the dialog was closed meanwhile. Fleet refuses
+  an install asked for during a release or older than its Machine. A Machine
+  recreated between that read and the request is still not noticed.
 - The dialog offers only images that are Available, list `NoCloud` in
   `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
   stays off.
-- Each line of the keys field holds one key. An RSA key must have 2048 to 16384
-  bits, and a line with a second key is refused, as Fleet does.
+- Each line of the keys field holds one key. The form refuses what the CRD and
+  `internal/sshkeys` refuse, such as an RSA key outside 2048 to 16384 bits, a
+  second key on a line, an entry over 4096 characters, or keys that come to more
+  than 8192 characters together. Only Fleet checks that an ECDSA point is on its
+  curve.
+- A private key is removed from the field as soon as it is entered, before the
+  form reads it, and the page says to replace it. Public keys on other lines stay.
+- The request sends the keys with `spec.bootstrapConfigRef.name:
+  ssh-authorized-keys`, because the CRD refuses either without the other. A
+  refusal shows in the page's own words, and the API's text is dropped.
 - **When an install is offered.** Install, Reinstall and Try again show only
   while the Machine's Bound condition is True, and never on one that is
   releasing, allocation-only, an existing system or without its server. An open dialog closes when
@@ -233,19 +241,27 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   disk is no longer this Machine's. If the one shown may have changed the disk,
   the slot says so and never that nothing was installed. With none of these, the slot is hidden, unless the
   installs can't be read, which it says with Retry. A Machine being released keeps its last state,
-  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection and a take-back
-  replace the Ready reason that marked an existing system, so the page then says
+  unless it was refused, or its server was lost or taken back. `CustodyLost`, a rejection, a take-back
+  and a release replace the Ready reason that marked an existing system, so the page then says
   nothing of the disk without an Installation record.
-- **Release not confirmed.** Fleet gives the Ready reason `ReleaseUnproven` while
-  it releases an allocation-only server and can't show that nothing ran on it.
-  The reason replaces `AllocationOnly`, so nothing is offered and the slot never
-  says "Not installed". An install that is on record still shows, with its login.
+- **Being released.** Once a deleted Machine's release starts, Fleet gives the
+  Ready reason `Releasing`, `ReleaseBlocked` when the release cannot go on, or
+  `ReleaseUnproven` when it can't show that nothing ran on an allocation-only
+  server. The reason replaces `AllocationOnly` and the ones of an existing
+  system, so the slot never says "Not installed" or "Existing system". It says
+  that the machine is being released. For `ReleaseBlocked` it says instead that
+  the release is blocked and to contact support, also beside an install on record
+  and when the server was lost. The status reads "Releasing" for all three. An
+  install that is on record still shows, with its login.
 - **Disk changed.** Only a refused second install is left, and the run before it
   may have changed the disk. The slot never says "Not installed" then.
 - After a reinstall the slot adds `ssh-keygen -R <address>`, because the
   server's SSH identity changed. After a failed reinstall it shows the old login
-  only when no attempt since may have touched the disk. A login that isn't a
-  plain user name and an IP address is never shown.
+  only when no attempt since may have touched the disk. Fleet writes only the
+  user when it can't confirm the address. The slot then names the user, says the
+  address isn't known, and shows no command, because Fleet never adds the
+  address later. A user name that isn't plain, or an address that isn't an IP
+  address, is never shown.
 - **Matching.** Installations outlive their Machine and names are reused, so the
   card matches `status.machineUID` to the Machine's UID. While that is empty it
   matches by name, and ignores an Installation older than the Machine.
@@ -259,23 +275,21 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   every 3 seconds while one of this Machine's waits, runs or has just finished.
   The interval grows with the number of pages, as for the other lists.
 
-**Installs are off.** `INSTALLS_OFFERED` in `src/install-switch.ts` is `false`,
-because the API takes `spec.sshAuthorizedKeys` only with
-`spec.bootstrapConfigRef.name: ssh-authorized-keys`, and the page does not send
-that yet, so the API would refuse every install the page asks for. The page then
-has no Install, Reinstall or Try again. An empty Machine and an allocation-only
-one say "Operating system installs aren't available yet.", and no text says to
-install. Installs already on record still show, and one that waits can still be
-cancelled.
+**Installs are off.** `INSTALLS_OFFERED` in `src/install-switch.ts` is `false`.
+Set it to `true` only once production and staging both run a CRD and a manager
+that include [#881](https://github.com/datum-cloud/fleet/pull/881) and
+[#892](https://github.com/datum-cloud/fleet/pull/892). An API or manager without
+#881 refuses every install the page asks for.
 
-To turn installs on, send the fixed name with the keys, and set the constant to
-`true` once the live CRD has the key field and the manager that takes both runs.
-Before that, show a login without an address: Fleet writes only the user when it
-can't confirm the address, and the page then says "No login reported".
+While it is off, the page has no Install, Reinstall or Try again. An empty
+Machine and an allocation-only one say "Operating system installs aren't
+available yet.", and no text says to install. Installs already on record still
+show, and one that waits can still be cancelled.
+
 The table and rules above describe the page with installs on. The tests cover
 both settings, whatever the constant is. The plugin creates with
-`fieldValidation=Strict`, so an API without the field refuses the request with a
-400 rather than dropping the keys.
+`fieldValidation=Strict`, so an API without either field refuses the request
+with a 400 rather than dropping the keys.
 
 This started as the MVP from [#16](https://github.com/datum-cloud/fleet/issues/16).
 It is deployed by `config/components/consumer-ui-plugin` and registered through
@@ -304,8 +318,10 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 
 ## Fixture mode
 
-The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
-`VITE_FLEET_FIXTURES=true` at build time makes `useMachines` return the
+The Fleet CRDs are on staging, but reading them needs a Bare Metal role.
+`pnpm build:fixtures` sets `VITE_FLEET_FIXTURES=true` and builds with
+`--mode fixtures`; any other build or dev server with the variable set fails.
+In such a build `useMachines` returns the
 synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
 control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running

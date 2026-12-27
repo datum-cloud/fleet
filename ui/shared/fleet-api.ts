@@ -587,7 +587,8 @@ export interface DeviceCustody {
     holder: { type: CustodyHolderType; allocationRef?: LocalReference; openGates?: string[] };
     fence: number;
     activeOperation?: OperationReference & { fence: number; phase: OperationPhase; admittedAt: string; deadline: string; creator: OperationCreator };
-    lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string };
+    /** `evidence` is a power operation's only when `kind` is DevicePowerOperation. */
+    lastResult?: OperationReference & { fence: number; phase: OperationPhase; reason?: string; message?: string; finishedAt: string; evidence?: PowerEvidence };
     /** The same for operations that reach only the BMC, which leave lastResult standing. */
     lastBMCResult?: OperationReference & { fence: number; phase: OperationPhase; finishedAt: string };
     /** Set by the first allocation that held the server, and never removed. */
