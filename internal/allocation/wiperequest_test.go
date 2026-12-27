@@ -315,6 +315,63 @@ func TestAWipeRequestRefusesARetiringDevice(t *testing.T) {
 	e.refuseWipeRequest(newWipeRequest("wipe-retiring", e.device(device.Name)), WipeRequestDeviceNotActive)
 }
 
+// retire moves the Device out of Active, and keeps its discovery current, so
+// only the lifecycle can stop an operation.
+func (e *env) retire(name string) {
+	e.t.Helper()
+	device := e.device(name)
+	device.Spec.Lifecycle = inventory.DeviceDecommissioning
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	for index := range device.Status.Conditions {
+		device.Status.Conditions[index].ObservedGeneration = device.Generation
+	}
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestAWipeRequestWhoseDeviceLeavesActiveSendsNothing moves the Device out of
+// Active after the request was accepted. That moves no fence, so only the
+// coordinator's check refuses the wipe, and the request ends with its reason.
+func TestAWipeRequestWhoseDeviceLeavesActiveSendsNothing(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-retired-after", device)
+	e.create(request)
+	e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestWiping)
+	e.retire(device.Name)
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonDeviceNotActive || len(got.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v, want Failed %s", got.Status, custody.ReasonDeviceNotActive)
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: got.Status.Wipes[0].Name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Status.Reason != custody.ReasonDeviceNotActive || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, want refused with %s", wipe.Status, custody.ReasonDeviceNotActive)
+	}
+}
+
+// TestAReleaseWipesADeviceThatLeftActive releases a customer's server whose
+// Device left Active: the customer's data is wiped all the same.
+func TestAReleaseWipesADeviceThatLeftActive(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.retire(device.Name)
+	e.release(held, machine(1))
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(held.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+		t.Fatalf("wipe = %+v, %v", wipe.Status, err)
+	}
+}
+
 // TestAWipeRequestWhoseServerChangedSendsNothing moves the fence after the
 // request was accepted and before it made a wipe: another operation ran, so
 // the request fails and makes no wipe.

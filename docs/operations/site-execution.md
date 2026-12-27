@@ -1234,7 +1234,7 @@ refuses, and sends nothing, when:
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
 | `AlreadyWiped` | The server's current result already proves it clean |
 | `OperationInProgress` | An operation runs on the server |
-| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, or the request names another server |
+| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, also when it left `Active` after the request was accepted and before its wipe was admitted, or the request names another server |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |

@@ -25,7 +25,8 @@ const ReasonWipeRequestMismatch = "WipeRequestMismatch"
 // the wipe, for the same Device incarnation, and only if its plan is exactly
 // what the shared planner makes from the request's pin and the drives
 // discovery reports now, and only at the custody fence the request made it
-// at. The row admits it from holder None only; it is also refused while any
+// at. The row admits it from holder None only; it is also refused for a
+// Device that left Active since the request was accepted, and while any
 // record shows the server in a customer's use, which custody with no holder
 // does not rule out.
 func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
@@ -70,6 +71,9 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	}
 	if request.Spec.DeviceRef != wipe.Spec.DeviceRef || request.Labels[ops.LabelDeviceUID] != wipe.Labels[ops.LabelDeviceUID] || wipe.Labels[ops.LabelDeviceUID] != string(admission.Device.UID) {
 		return refuse(ReasonWipeRequestMismatch, "the wipe is for another Device than wipe request %s", quoteBounded(name))
+	}
+	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
 	}
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
