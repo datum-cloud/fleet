@@ -156,6 +156,11 @@ describe('capacityActions', () => {
     expect(actions(held, stateOf({ stage: 'Qualified', operation: { kind: 'DeviceCommissioning', name: 'c-1' } })).delete?.reason).toBe('Fleet is working on it');
   });
 
+  it('keeps Reserve disabled on a server for sale whose BMC hangs, and says why', () => {
+    const hung = stateOf({ stage: 'Offered', health: 'NeedsAction', reasons: [{ reason: 'Available' }, { reason: 'BMCSystemUnanswered' }] });
+    expect(actions(ready, hung).reserve?.reason).toBe('Offered · Needs action: BMC not answering for the server');
+  });
+
   it('says that a release has stopped, not that the server is being wiped', () => {
     const releasing = { ...held, machine: 'example-db', machinePhase: 'Releasing' as const };
     for (const reason of STOPPED_RELEASE_REASONS) {

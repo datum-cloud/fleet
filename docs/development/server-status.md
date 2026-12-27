@@ -140,7 +140,32 @@ health like this:
 | --- | --- |
 | Not ready, Unhealthy, No Location | NeedsAction |
 | Unknown | Unknown |
-| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, or its release has stopped, which makes it NeedsAction |
+| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, its BMC is at fault, or its release has stopped, which makes it NeedsAction |
+
+A BMC can keep answering for itself while it fails every request for its server.
+Discovery then records `Discovered=Unknown` with reason `BMCSystemUnanswered`,
+and the summary raises the same reason on the first such read, also while
+`Healthy` still reads True. The fault never hides or outranks another problem:
+
+- It is the last of `reasons`, and the stage does not change.
+- Its next step, "Reset the BMC", shows only when the rest of the verdict has
+  none. Fleet refuses that reset while the server's identity or BMC key is in
+  doubt, so those problems keep their own step.
+- It stands in for `DiscoveryStale`, which it causes, unless another Device
+  shares the server's identity.
+- A server with a Retired holder, or whose Device is not Active, does not show it.
+
+A connection that fails is recorded under another reason and never reads as this
+fault. The next read the server answers clears it. A failed operation that met
+the same fault does not raise it yet; only discovery does.
+
+A server for sale stays Offered with the fault, because the allocator can still
+give it out. The portal keeps Reserve disabled on it and shows the fault as the
+reason, because an install there would fail.
+
+Before you reset a BMC out of band, check that no `DeviceBMCReset` is running on
+the server. Fleet orders one by itself for the models its
+[automatic resets](device-custody.md#bmc-resets) cover.
 
 The reason codes are the projector's condition reasons where one applies
 (`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,

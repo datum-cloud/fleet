@@ -348,11 +348,11 @@ func withCode(table map[string]finding, reason string) (finding, bool) {
 // discoveryCause ports discoveryCause (device-discovery.ts): the first
 // failing discovery condition, else why the evidence is stale, else a check
 // that has not caught up.
-func discoveryCause(device *inventory.Device, now time.Time, maxAge time.Duration) finding {
+func discoveryCause(device *inventory.Device, in Inputs) finding {
 	if f, ok := discoveryProblem(device); ok {
 		return f
 	}
-	if f, ok := discoveryStale(device, now, maxAge); ok {
+	if f, ok := discoveryStale(device, in); ok {
 		return f
 	}
 	return finding{state: stateUnhealthy, reason: "CheckPending", message: "The Device's hardware read is current, but Fleet's health check still reports it old."}
@@ -391,6 +391,43 @@ func discoveryProblem(device *inventory.Device) (finding, bool) {
 	return finding{}, false
 }
 
+// What discovery's latest read reports when it reached the BMC and the BMC
+// itself is at fault. A network failure has other reasons.
+var bmcFaults = map[string]finding{
+	"BMCSystemUnanswered": {state: stateUnhealthy, message: "The management controller answers, but not for the server itself.", next: "Reset the BMC"},
+}
+
+// bmcFault is the fault of the server's BMC. A server that is retired, or
+// being retired, has none: nobody acts on it, and Fleet refuses to reset the
+// BMC under a Retired holder.
+func bmcFault(in Inputs) (finding, bool) {
+	if in.Device == nil || inventory.LifecycleOf(in.Device) != inventory.DeviceActive || (in.Custody != nil && in.Custody.Holder.Type == ops.HolderRetired) {
+		return finding{}, false
+	}
+	return withCode(bmcFaults, custody.BMCFault(in.Device))
+}
+
+func isBMCFault(f finding) bool {
+	_, ok := bmcFaults[f.reason]
+	return ok
+}
+
+// withBMCFault adds the BMC's fault to a verdict as its last reason, so it
+// never hides another problem or that problem's next step. The summary says it
+// only when nothing else is wrong.
+func withBMCFault(v verdict, in Inputs) verdict {
+	f, ok := bmcFault(in)
+	if !ok {
+		return v
+	}
+	v.findings = slices.DeleteFunc(slices.Clone(v.findings), isBMCFault)
+	if len(v.findings) > 0 && healthOf(v) == ops.HealthOK {
+		v.findings[0].message = strings.TrimSuffix(v.findings[0].message, ".") + "; " + lowerFirst(f.message)
+	}
+	v.findings, v.warning = append(v.findings, f), true
+	return v
+}
+
 func ageWords(d time.Duration) string {
 	switch {
 	case d < time.Hour:
@@ -401,7 +438,7 @@ func ageWords(d time.Duration) string {
 	return fmt.Sprintf("%d d", int(d/(24*time.Hour)))
 }
 
-func discoveryStale(device *inventory.Device, now time.Time, maxAge time.Duration) (finding, bool) {
+func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	stale := func(reason, message string) (finding, bool) {
 		return finding{state: stateUnhealthy, reason: reason, message: message, next: "Retry discovery"}, true
 	}
@@ -416,8 +453,12 @@ func discoveryStale(device *inventory.Device, now time.Time, maxAge time.Duratio
 	if discovery == nil || discovery.Inventory == nil || discovery.Inventory.ObservedAt.IsZero() {
 		return stale("BMCNotRead", "Fleet has no hardware read from the management controller.")
 	}
-	if age := now.Sub(discovery.Inventory.ObservedAt.Time); age > maxAge {
-		return stale("DiscoveryStale", fmt.Sprintf("The last hardware read was %s ago; Fleet needs one from the last %s.", ageWords(age), ageWords(maxAge)))
+	if age := in.Now.Sub(discovery.Inventory.ObservedAt.Time); age > in.DiscoveryMaxAge {
+		// The read is old because of the fault, and a retry meets it again.
+		if f, ok := bmcFault(in); ok && !in.Duplicate {
+			return f, true
+		}
+		return stale("DiscoveryStale", fmt.Sprintf("The last hardware read was %s ago; Fleet needs one from the last %s.", ageWords(age), ageWords(in.DiscoveryMaxAge)))
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
 		return stale("BMCKeyNotRecorded", "Discovery has not recorded the BMC key at the current endpoint.")
@@ -517,7 +558,7 @@ func isStatus(c *metav1.Condition, status metav1.ConditionStatus) bool {
 func evidenceProblem(capacity *metal.MachineCapacity, device *inventory.Device, in Inputs) (finding, bool) {
 	p, h := condition(capacity, custody.ConditionPrepared), condition(capacity, custody.ConditionHealthy)
 	if !isStatus(p, metav1.ConditionFalse) && isStatus(h, metav1.ConditionFalse) && h.Reason == "DiscoveryNotCurrent" && device != nil {
-		return discoveryCause(device, in.Now, in.DiscoveryMaxAge), true
+		return discoveryCause(device, in), true
 	}
 	if isStatus(p, metav1.ConditionFalse) {
 		if f, ok := withCode(prepared, p.Reason); ok {
@@ -550,9 +591,10 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 	problem, hasProblem := evidenceProblem(capacity, device, in)
 	one := func(f finding) verdict { return verdict{findings: []finding{f}} }
 	// A held server keeps its state; its evidence problem is a warning, the
-	// second reason and the next step.
+	// second reason and the next step. withBMCFault adds a fault of its BMC.
+	heldProblem := hasProblem && !isBMCFault(problem)
 	withProblem := func(f finding) verdict {
-		if !hasProblem {
+		if !heldProblem {
 			return one(f)
 		}
 		f.message = strings.TrimSuffix(f.message, ".") + "; " + lowerFirst(problem.message)
@@ -572,7 +614,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 		machine := bound.allocation.Spec.MachineRef.Name + " in " + consumerWords(bound.allocation.Spec.ConsumerRef)
 		stuck := func(f finding) verdict {
 			v := verdict{findings: []finding{f}, warning: true}
-			if hasProblem {
+			if heldProblem {
 				v.findings = append(v.findings, problem)
 			}
 			return refused(v)
@@ -721,9 +763,9 @@ func workloadVerdict(device *inventory.Device, adopting bool, in Inputs) verdict
 	if in.Duplicate {
 		problem, found = withCode(available, "IdentityConflict")
 	} else if problem, found = discoveryProblem(device); !found && discovered(device) {
-		problem, found = discoveryStale(device, in.Now, in.DiscoveryMaxAge)
+		problem, found = discoveryStale(device, in)
 	}
-	if !found {
+	if !found || isBMCFault(problem) {
 		return verdict{findings: []finding{f}}
 	}
 	f.message = strings.TrimSuffix(f.message, ".") + "; " + lowerFirst(problem.message)
@@ -752,7 +794,7 @@ func deviceVerdict(device *inventory.Device, in Inputs) verdict {
 	if f, ok := discoveryProblem(device); ok {
 		return one(f)
 	}
-	if f, ok := discoveryStale(device, in.Now, in.DiscoveryMaxAge); ok {
+	if f, ok := discoveryStale(device, in); ok {
 		if !discovered(device) {
 			// Not read yet: nothing has failed, discovery has not run.
 			return one(finding{state: stateBusy, reason: "DiscoveryPending", message: "BMC discovery has not read the server yet.", next: "Wait for discovery, or retry it"})
@@ -903,6 +945,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	ended := v.primary().reason == reasonHolderEnded
 	v = withRecovery(v, in)
 	out.Stage = stageOf(device, capacity, bound, v, in)
+	v = withBMCFault(v, in)
 	out.Health = healthOf(v)
 	for _, f := range v.findings {
 		out.Reasons = append(out.Reasons, f.healthReason())

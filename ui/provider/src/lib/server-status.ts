@@ -157,6 +157,8 @@ export interface ServerStateView {
    * when no current summary was read: the Servers list's Reason facet.
    */
   reasonCode?: string;
+  /** Fleet is taking the server back, also when reasonCode names a problem. */
+  reclaiming?: boolean;
   /** When the summary was computed. */
   computedAt?: string;
   /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
@@ -226,6 +228,7 @@ export function serverState(
     ...(summary.heldBy.allocationPhase && { allocationPhase: summary.heldBy.allocationPhase }),
     ...(summary.operation && { operation: `${summary.operation.kind} ${summary.operation.name}`, operationKind: summary.operation.kind }),
     ...(reasonCodeOf(summary) && { reasonCode: reasonCodeOf(summary) }),
+    ...(summary.reasons?.some((r) => r.reason === 'Reclaiming') && { reclaiming: true }),
     computedAt: summary.computedAt,
     current: true,
   };
@@ -249,7 +252,7 @@ export function serverState(
 // Reasons that name what holds the server or where it stands, not a problem. A held
 // server with a problem lists its state first and the problem after it (withProblem
 // in internal/serverstatus/verdict.go); the problem is the reason worth filtering by.
-const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held']);
+const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held', 'AllocationDisabled', 'CapacityDeleting', 'NotRegistered']);
 
 /**
  * The reason codes of a release that has stopped, so its server stays held:
