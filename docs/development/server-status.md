@@ -167,6 +167,12 @@ Before you reset a BMC out of band, check that no `DeviceBMCReset` is running on
 the server. Fleet orders one by itself for the models its
 [automatic resets](device-custody.md#bmc-resets) cover.
 
+Fleet refuses to qualify an adopted server while an allocation holds it. Until
+its release the summary therefore leaves `Prepared=False` with reason `Adopted`
+out. Only another problem makes the server NeedsAction: a duplicate Device, no
+recorded BMC, or a discovery problem. Once it is free, the summary says to
+qualify it.
+
 The reason codes are the projector's condition reasons where one applies
 (`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,
 `CleaningPolicyUnresolved`, …), discovery causes (`BMCUnreachable`,

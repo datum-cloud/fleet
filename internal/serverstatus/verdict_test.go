@@ -523,6 +523,48 @@ func TestEveryHealthReason(t *testing.T) {
 	if got.Reasons[1].Reason != "BMCUnreachable" || got.Summary != "Used by example-machine in example-project; Fleet cannot reach the server's management controller." {
 		t.Errorf("stale in use = %+v", got)
 	}
+	// Nobody can qualify an adopted server while an allocation holds it, so only
+	// another problem needs action. The conditions are the projector's own.
+	adoptedAt := now.Add(-time.Hour)
+	adoptedServer := func(device *inventory.Device, spec *ops.DeviceCustodySpec, allocations ...metal.MachineAllocation) Inputs {
+		projected := custody.ProjectCapacity(custody.CapacityInputs{Generation: 1, DeviceUID: string(device.UID), DeviceActive: true, Discovery: custody.DiscoveryInput{Current: true}, Custody: spec, AllocationPolicyEnabled: true, Cleaning: custody.CleaningResolved, AdoptedAt: &adoptedAt})
+		return heldBy(inputs(device, newCapacity(projected.Conditions...)), spec, allocations...)
+	}
+	otherOne := newAllocation(metal.AllocationActive)
+	otherOne.Name = "example-allocation-2"
+	for name, allocations := range map[string][]metal.MachineAllocation{"active": {newAllocation(metal.AllocationActive)}, "named by two allocations": {newAllocation(metal.AllocationActive), otherOne}} {
+		inUse := holding(ops.HolderAllocation)
+		inUse.Holder.AllocationRef = &ops.LocalReference{Name: "example-allocation"}
+		for device, mod := range map[string]func(*inventory.Device){"plain": func(*inventory.Device) {}, "never read": undiscovered, "with a workload mark": running} {
+			if got := run(t, "Adopted, "+name+", "+device, adoptedServer(newDevice(mod), inUse, allocations...), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer}); len(got.Reasons) != 1 || got.Next != "" {
+				t.Errorf("adopted %s, %s: next %q, reasons %v", name, device, got.Next, reasonsOf(got))
+			}
+		}
+		noBMC := func(d *inventory.Device) { d.Spec.BMC = nil }
+		for problem, test := range map[string]struct {
+			mods      []func(*inventory.Device)
+			duplicate bool
+			reason    string
+			next      string
+		}{
+			"unreachable":        {mods: []func(*inventory.Device){failing(inventory.ConditionReachable, "ConnectFailed")}, reason: "BMCUnreachable", next: "Check the BMC address and its network"},
+			"hung":               {mods: []func(*inventory.Device){hung}, reason: fault, next: reset},
+			"read long ago":      {mods: []func(*inventory.Device){threeHours}, reason: "DiscoveryStale", next: "Retry discovery"},
+			"duplicate":          {duplicate: true, reason: "IdentityConflict", next: "Resolve the duplicate Device"},
+			"no BMC":             {mods: []func(*inventory.Device){noBMC}, reason: "BMCNotRecorded", next: "Record its BMC endpoint and system UUID"},
+			"no BMC, never read": {mods: []func(*inventory.Device){undiscovered, noBMC}, reason: "BMCNotRecorded", next: "Record its BMC endpoint and system UUID"},
+		} {
+			in := adoptedServer(newDevice(test.mods...), inUse, allocations...)
+			in.Duplicate = test.duplicate
+			if got := run(t, "Adopted, "+name+", "+problem, in, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: test.next}); !slices.Equal(reasonsOf(got), []string{"InUse", test.reason}) {
+				t.Errorf("adopted %s, %s: reasons = %v", name, problem, reasonsOf(got))
+			}
+		}
+	}
+	run(t, "Adopted, then released", adoptedServer(newDevice(), holding(ops.HolderNone), newAllocation(metal.AllocationReleased)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: "Adopted", next: "Qualify the server"})
+	unqualified := bound(newAllocation(metal.AllocationActive))
+	unqualified.Capacities[0].Status.Conditions = []metav1.Condition{prep("PlanChanged"), notPrepared, notHealthy}
+	run(t, "In use, plan changed", unqualified, want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse", next: "Qualify the server again"})
 	namespaced := newAllocation(metal.AllocationActive)
 	namespaced.Spec.ConsumerRef = api.TypedReference{Kind: "Namespace", Name: "example-tenant"}
 	got = run(t, "Namespace consumer", bound(namespaced), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "InUse", held: ops.HeldByCustomer})

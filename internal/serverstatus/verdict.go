@@ -442,8 +442,8 @@ func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	stale := func(reason, message string) (finding, bool) {
 		return finding{state: stateUnhealthy, reason: reason, message: message, next: "Retry discovery"}, true
 	}
-	if device.Spec.BMC == nil || strings.TrimSpace(device.Spec.BMC.Endpoint) == "" || device.Spec.Identity.SystemUUID == "" {
-		return finding{state: stateUnhealthy, reason: "BMCNotRecorded", message: "The Device records no BMC endpoint or system UUID.", next: "Record its BMC endpoint and system UUID"}, true
+	if f, ok := bmcNotRecorded(device); ok {
+		return f, true
 	}
 	matched := apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
 	if matched == nil || matched.Status != metav1.ConditionTrue || matched.ObservedGeneration != device.Generation {
@@ -464,6 +464,26 @@ func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 		return stale("BMCKeyNotRecorded", "Discovery has not recorded the BMC key at the current endpoint.")
 	}
 	return finding{}, false
+}
+
+func bmcNotRecorded(device *inventory.Device) (finding, bool) {
+	if device.Spec.BMC == nil || strings.TrimSpace(device.Spec.BMC.Endpoint) == "" || device.Spec.Identity.SystemUUID == "" {
+		return finding{state: stateUnhealthy, reason: "BMCNotRecorded", message: "The Device records no BMC endpoint or system UUID.", next: "Record its BMC endpoint and system UUID"}, true
+	}
+	return finding{}, false
+}
+
+// deviceProblem is what is wrong with a server whose qualification does not
+// matter now: a duplicate record or a discovery problem. Discovery that has not
+// run yet is none.
+func deviceProblem(device *inventory.Device, in Inputs) (finding, bool) {
+	if in.Duplicate {
+		return withCode(available, "IdentityConflict")
+	}
+	if f, ok := discoveryProblem(device); ok || !discovered(device) {
+		return f, ok
+	}
+	return discoveryStale(device, in)
 }
 
 // binding is the one live allocation that names the server.
@@ -554,11 +574,25 @@ func isStatus(c *metav1.Condition, status metav1.ConditionStatus) bool {
 }
 
 // evidenceProblem ports evidenceProblem: a problem from Prepared, then
-// Healthy, with stale discovery explained from the Device.
-func evidenceProblem(capacity *metal.MachineCapacity, device *inventory.Device, in Inputs) (finding, bool) {
+// Healthy, with stale discovery explained from the Device. allocated says that
+// an allocation holds the server.
+func evidenceProblem(capacity *metal.MachineCapacity, device *inventory.Device, allocated bool, in Inputs) (finding, bool) {
 	p, h := condition(capacity, custody.ConditionPrepared), condition(capacity, custody.ConditionHealthy)
 	if !isStatus(p, metav1.ConditionFalse) && isStatus(h, metav1.ConditionFalse) && h.Reason == "DiscoveryNotCurrent" && device != nil {
 		return discoveryCause(device, in), true
+	}
+	if allocated && isStatus(p, metav1.ConditionFalse) && p.Reason == custody.ReasonAdopted {
+		// Fleet refuses to qualify an adopted server until it is released, so
+		// that is no problem yet. The conditions stop at Adopted, so any other
+		// problem comes from the Device.
+		if device == nil {
+			return finding{}, false
+		}
+		f, ok := deviceProblem(device, in)
+		if !ok && !discovered(device) {
+			return bmcNotRecorded(device)
+		}
+		return f, ok
 	}
 	if isStatus(p, metav1.ConditionFalse) {
 		if f, ok := withCode(prepared, p.Reason); ok {
@@ -588,7 +622,10 @@ func orDefault(value, fallback string) string {
 // explains the state. Nothing unreported reads as available.
 func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, bound binding, in Inputs) verdict {
 	p, h, a := condition(capacity, custody.ConditionPrepared), condition(capacity, custody.ConditionHealthy), condition(capacity, custody.ConditionAvailable)
-	problem, hasProblem := evidenceProblem(capacity, device, in)
+	// Available reads Held only once the server is healthy, which an adopted one
+	// never is, so custody says whether an allocation holds it.
+	allocated := bound.allocation != nil || (in.Custody != nil && in.Custody.Holder.Type == ops.HolderAllocation)
+	problem, hasProblem := evidenceProblem(capacity, device, allocated, in)
 	one := func(f finding) verdict { return verdict{findings: []finding{f}} }
 	// A held server keeps its state; its evidence problem is a warning, the
 	// second reason and the next step. withBMCFault adds a fault of its BMC.
@@ -651,7 +688,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			}
 		}
 	}
-	if holder == ops.HolderAllocation {
+	if allocated || holder == ops.HolderAllocation {
 		message := "Allocated to a Machine."
 		if bound.unknown {
 			message = "Allocated to a Machine; more than one allocation names it."
@@ -759,12 +796,7 @@ func workloadVerdict(device *inventory.Device, adopting bool, in Inputs) verdict
 	if adopting {
 		f.next = "Create the Machine that adopts the server"
 	}
-	problem, found := finding{}, false
-	if in.Duplicate {
-		problem, found = withCode(available, "IdentityConflict")
-	} else if problem, found = discoveryProblem(device); !found && discovered(device) {
-		problem, found = discoveryStale(device, in)
-	}
+	problem, found := deviceProblem(device, in)
 	if !found || isBMCFault(problem) {
 		return verdict{findings: []finding{f}}
 	}
