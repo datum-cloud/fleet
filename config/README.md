@@ -69,6 +69,11 @@ every removal is refused, so a deleted Machine is released but does not finish
 deleting. `config/milo` includes it, and the management-plane overlay enforces
 the same rule with a ValidatingAdmissionPolicy. See
 [Machine deletion and protection](../docs/development/device-custody.md#machine-deletion-and-protection).
+`config/components/installation-status-admission` admits a write to an
+Installation's status only from that same identity; unset, every such write is
+refused, the manager's included. It is opt-in, and no root includes it. Without
+it, the consumer roles can write the status of their own Installations. Follow
+[the order to register it](../docs/development/device-custody.md#the-one-writer-of-installation-status).
 The service keeps no state: each capacity create is checked against live
 Devices and capacities in the provider projects. Its TLS trust, read/SAR
 credentials and webhook serving CA are environment-owned; it has no host RBAC
@@ -77,7 +82,8 @@ and mounts no service account token. Read the
 before applying either root: an unavailable service blocks capacity writes,
 DeviceClaim deletes, DeviceClaim creates and model changes, operation creates,
 Machine power changes and protection finalizer removals globally, and nothing
-else. Pod
+else. With the opt-in Installation status webhook it also blocks every
+Installation status write, so no new installation starts. Pod
 TCP readiness is transport-only; it must not
 enable UI registration. This does not enable production allocation or
 provisioning.
