@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/stmcginnis/gofish"
@@ -53,6 +54,16 @@ func SecureErasable(path string) bool {
 	return err == nil && p == path && secureErasable.MatchString(p) && !strings.Contains(p, "/Chassis/NVMe") && !strings.Contains(p, "NVMeSSD")
 }
 
+// listsSecureErasable reports whether any of a Storage's drives is one Fleet
+// may send Drive.SecureErase. Only such a Storage's controllers must be
+// readable.
+func listsSecureErasable(drives []link) bool {
+	return slices.ContainsFunc(drives, func(d link) bool {
+		p, err := cleanPath(d.ID)
+		return err == nil && SecureErasable(p)
+	})
+}
+
 const tasksPrefix = "/redfish/v1/TaskService/Tasks/"
 
 // RAIDDrive is one drive a RAID controller lists, as the BMC reports it now.
@@ -74,7 +85,10 @@ type RAIDStorage struct {
 // RAIDStorage reads every Storage of the System whose controller builds RAID
 // volumes, with its volumes and drives. It issues GETs only. A read that
 // fails, or a collection past the bounds discovery reads, fails the whole
-// read rather than dropping a Storage or a drive.
+// read rather than dropping a Storage or a drive. A Storage whose
+// controllers cannot be read, and that lists no drive SecureErasable accepts,
+// is kept as if they built volumes: it cannot stop an unrelated drive's erase,
+// and the caller still sees a drive it lists twice, or a volume that holds it.
 func (c *Client) RAIDStorage(ctx context.Context, sys System) ([]RAIDStorage, error) {
 	api, err := c.connect(ctx)
 	if err != nil {
@@ -108,7 +122,10 @@ func (c *Client) RAIDStorage(ctx context.Context, sys System) ([]RAIDStorage, er
 		}
 		raid, err := raidController(api, storage, doc.StorageControllers, doc.Controllers)
 		if err != nil {
-			return nil, err
+			if listsSecureErasable(doc.Drives) {
+				return nil, err
+			}
+			raid = true
 		}
 		if !raid && !createsVolumes(storage, doc.Volumes, doc.Actions) {
 			continue
