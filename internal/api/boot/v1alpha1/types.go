@@ -73,6 +73,10 @@ type BootWindowSpec struct {
 	// fence. The window's name is the window key of Operation.
 	Operation string `json:"operation"`
 	Fence     int64  `json:"fence"`
+	// Site is the site whose evidence token opened the window, as the
+	// endpoint's site token file names it. It is empty for a window opened
+	// with the token sites share, or by an endpoint that recorded no site.
+	Site string `json:"site,omitempty"`
 	// MACs are the boot NIC MACs in lowercase colon form.
 	MACs []string `json:"macs"`
 	// LoaderDigest is sha256:<hex> of the loader the open named for the

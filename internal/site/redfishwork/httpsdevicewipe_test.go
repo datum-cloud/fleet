@@ -758,6 +758,14 @@ func TestAReleaseWipeSurvivesASiteRestart(t *testing.T) {
 			t.Fatalf("wrote %v", r.eraser.wrote())
 		}
 	})
+	t.Run("and the endpoint shows the site no window", func(t *testing.T) {
+		r := newReleaseTest(t)
+		goOn := r.stopDuring(t, 2)
+		defer goOn()
+		r.worker.Off = true
+		r.endpoint.forget()
+		r.requireHeld(t, r.finish(t), "the erase window could not be shown closed, so an erase may still run")
+	})
 	t.Run("and the BMC presents another key", func(t *testing.T) {
 		r := newReleaseTest(t)
 		goOn := r.stopDuring(t, 2)

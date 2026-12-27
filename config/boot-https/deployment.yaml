@@ -12,8 +12,11 @@
 #                                               for the boot address that
 #                                               chains to the boot root the
 #                                               image was built with
-#   Secret    fleet-boot-https-evidence-token   token, the bearer token site
-#                                               workers present
+#   Secret    fleet-boot-https-evidence-token   sites, each site's own bearer
+#                                               token, one "<site> <token>"
+#                                               a line, and token, the one
+#                                               that sites without their own
+#                                               share. Either may be absent
 # The Pod stays in CreateContainerConfigError or ContainerCreating until all
 # three exist. The environment also owns everything that exposes or guards
 # the endpoint: the load balancer in front of port boot, which must keep the
@@ -254,9 +257,8 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        # Every key is mounted, so either of token and sites may be absent.
+        # The endpoint reads both again every 10 seconds.
         - name: evidence-token
           secret:
             secretName: fleet-boot-https-evidence-token
-            items:
-              - key: token
-                path: token

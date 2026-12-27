@@ -604,7 +604,8 @@ func (s *Store) Secrets(ctx context.Context, key string) (httpsboot.WindowSecret
 
 // admit refuses a new window that a kept one stands in the way of. counts
 // says which of the windows that are live at admission.Now came first: those
-// hold their Device, their MACs and a slot against the new one. It reads
+// hold a slot against the new one, and keep it from opening when they Block
+// it. It reads
 // only what every window's spec and close hold, so a window the store cannot
 // otherwise read still holds what it holds.
 func admit(objects []*bootv1.BootWindow, opening httpsboot.Window, admission httpsboot.Admission, counts func(*bootv1.BootWindow) bool) error {
@@ -620,8 +621,8 @@ func admit(objects []*bootv1.BootWindow, opening httpsboot.Window, admission htt
 		if object.Spec.Purpose != bootv1.PurposeErase || object.Status.Erase == nil {
 			live++
 		}
-		device := object.Spec.DeviceRef.Namespace + "/" + object.Spec.DeviceRef.Name
-		held = held || device == opening.Device || slices.ContainsFunc(opening.MACs, func(mac string) bool { return slices.Contains(object.Spec.MACs, mac) })
+		holder := httpsboot.Window{Site: object.Spec.Site, Device: object.Spec.DeviceRef.Namespace + "/" + object.Spec.DeviceRef.Name, MACs: object.Spec.MACs}
+		held = held || holder.Blocks(opening)
 	}
 	switch {
 	case held:

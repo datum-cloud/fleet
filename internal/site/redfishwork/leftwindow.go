@@ -46,7 +46,7 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 	case found:
 		return "the " + noun + " window at the boot endpoint was closed" + unread
 	}
-	return "the boot endpoint holds no window of this " + noun + unread
+	return "the boot endpoint shows this site no window of this " + noun + unread
 }
 
 // closeLeft closes the window the operation left at the boot endpoint under

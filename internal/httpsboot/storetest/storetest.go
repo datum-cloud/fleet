@@ -81,6 +81,7 @@ func Run(t *testing.T, newStore func(t *testing.T) httpsboot.WindowStore, option
 	}
 	t.Run("a create that loses says what it lost to", func(t *testing.T) { createReportsWhatItLostTo(t, newStore(t)) })
 	t.Run("a create is admitted past ended windows", func(t *testing.T) { createAdmitsPastEndedWindows(t, newStore(t)) })
+	t.Run("sites share MACs and not Devices", func(t *testing.T) { sitesShareMACsAndNotDevices(t, newStore(t)) })
 	t.Run("an update from a stale snapshot is refused", func(t *testing.T) { updateRefusesAStaleSnapshot(t, newStore(t)) })
 	t.Run("a race has one winner", func(t *testing.T) { racesHaveOneWinner(t, newStore, options) })
 	t.Run("two creators at the room limit", func(t *testing.T) { roomHasOneWinner(t, newStore, options) })
@@ -186,6 +187,39 @@ func createAdmitsPastEndedWindows(t *testing.T, store httpsboot.WindowStore) {
 	}
 	if _, err := store.Create(ctx, Window("a", "default/nine", "aa:aa:aa:aa:aa:09"), Secrets("a"), admission); err != nil {
 		t.Fatalf("a deleted window's key was taken: %v", err)
+	}
+}
+
+// A MAC is held against every site. A Device is held against the same site's
+// windows and against one that records no site, which may be any site's.
+func sitesShareMACsAndNotDevices(t *testing.T, store httpsboot.WindowStore) {
+	create := func(name, site, device, mac string) error {
+		window := Window(name, device, mac)
+		window.Site = site
+		_, err := store.Create(t.Context(), window, Secrets(name), httpsboot.Admission{Now: Now})
+		return err
+	}
+	if err := create("a", "site-a", "default/one", "aa:aa:aa:aa:aa:01"); err != nil {
+		t.Fatal(err)
+	}
+	for _, site := range []string{"site-a", "site-b", ""} {
+		if err := create("b", site, "default/other", "aa:aa:aa:aa:aa:01"); !errors.Is(err, httpsboot.ErrStoreHeld) {
+			t.Fatalf("a second window for the MAC opened by %q: %v", site, err)
+		}
+	}
+	if err := create("b", "site-b", "default/one", "aa:aa:aa:aa:aa:02"); err != nil {
+		t.Fatalf("another site's window held the Device's name: %v", err)
+	}
+	for _, site := range []string{"site-a", "site-b", ""} {
+		if err := create("c", site, "default/one", "aa:aa:aa:aa:aa:03"); !errors.Is(err, httpsboot.ErrStoreHeld) {
+			t.Fatalf("a second window for the Device opened by %q: %v", site, err)
+		}
+	}
+	if err := create("d", "", "default/two", "aa:aa:aa:aa:aa:04"); err != nil {
+		t.Fatal(err)
+	}
+	if err := create("e", "site-a", "default/two", "aa:aa:aa:aa:aa:05"); !errors.Is(err, httpsboot.ErrStoreHeld) {
+		t.Fatalf("a window that records no site did not hold its Device: %v", err)
 	}
 }
 
@@ -401,7 +435,7 @@ func same(t *testing.T, what string, got, want httpsboot.Window) {
 }
 
 func describe(w httpsboot.Window) string {
-	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " " + w.Kind + " " + strconv.Quote(w.LoaderDigest) + " " + strconv.Quote(w.ImageDigest) + " " + w.RootSHA256 + " " + w.BootAddress.String()
+	text := strconv.Quote(w.Key) + " " + strconv.Quote(w.Device) + " " + strconv.Quote(w.Operation) + " " + strconv.FormatInt(w.Fence, 10) + " site=" + strconv.Quote(w.Site) + " " + w.Kind + " " + strconv.Quote(w.LoaderDigest) + " " + strconv.Quote(w.ImageDigest) + " " + w.RootSHA256 + " " + w.BootAddress.String()
 	for _, mac := range w.MACs {
 		text += " " + mac
 	}
@@ -436,6 +470,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 
 	install := Window("a", "default/one", "aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:02")
 	install.Request = [32]byte{1, 2, 3}
+	install.Site = "site-a"
 	install.ReportPhase = httpsboot.ReportPhasePending
 	created, err := store.Create(ctx, install, Secrets("a"), httpsboot.Admission{Now: Now})
 	if err != nil {

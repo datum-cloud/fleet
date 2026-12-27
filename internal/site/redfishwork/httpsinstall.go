@@ -331,7 +331,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 // nothing is sent.
 func began(ctx context.Context, work *site.Work, noun string) error {
 	unknown := func(why string, err error) error {
-		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint holds no window of this operation, and " + why +
+		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint shows this site no window of this operation, and " + why +
 			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
 	}
 	connection := conn(work)

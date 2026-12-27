@@ -73,7 +73,7 @@ volumes = {v["name"]: {k: w for k, w in v.items() if k != "name"} for v in pod["
 mounts = {m["mountPath"]: m["name"] for m in endpoint["volumeMounts"]}
 assert mounts == {"/run/boot-tls": "serving", "/run/boot-evidence": "evidence-token", "/run/health": "health"}, mounts
 assert volumes["serving"] == {"secret": {"secretName": "fleet-boot-https-serving", "items": [{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}]}}, volumes["serving"]
-assert volumes["evidence-token"] == {"secret": {"secretName": "fleet-boot-https-evidence-token", "items": [{"key": "token", "path": "token"}]}}, volumes["evidence-token"]
+assert volumes["evidence-token"] == {"secret": {"secretName": "fleet-boot-https-evidence-token"}}, "no key is required, so the shared token and the sites\x27 own may each be absent: %s" % volumes["evidence-token"]
 assert volumes["health"] == {"emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}}, volumes["health"]
 budget = by[("PodDisruptionBudget", namespace, name)]["spec"]
 assert budget == {"minAvailable": 1, "selector": {"matchLabels": labels}}, "a voluntary disruption leaves one replica serving: %s" % budget
