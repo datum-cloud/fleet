@@ -497,13 +497,14 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	if err != nil {
 		return false, err
 	}
-	// An operation refused by a racing coordinator, or deleted, before its
-	// admission was copied has been delivered nowhere: delivery waits for
-	// the Admitted status. Withdraw it. A status with admittedAt shows this
-	// admission, or an earlier one whose custody was lost, and stays active.
-	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended() && operation.OperationStatus().AdmittedAt == nil) {
-		message := "the operation ended or was deleted before its admission was recorded"
-		if operation != nil && operation.OperationStatus().Reason == ReasonWithdrawn {
+	// Delivery waits for the Admitted status, so an operation whose status
+	// ended before its admission was copied has been delivered nowhere.
+	// Withdraw it. Any other operation, also one whose object is gone or no
+	// longer records its admission, stays active until the site's result or
+	// its deadline.
+	if active.Phase == ops.PhaseAdmitted && operation != nil && operation.OperationStatus().Phase.Ended() && !admissionCopied(operation.OperationStatus(), *active) {
+		message := "the operation ended before its admission was recorded"
+		if operation.OperationStatus().Reason == ReasonWithdrawn {
 			message = operation.OperationStatus().Message
 		}
 		custody.Spec.ActiveOperation = nil
@@ -521,7 +522,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// delivered nowhere. Its status ends first, on the resourceVersion just
 	// read, so no other coordinator can still copy the admission and deliver
 	// it. The next reconcile then withdraws it above.
-	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && status.Fence != active.Fence && status.AdmittedAt == nil {
+	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && !admissionCopied(status, *active) {
 		finished := metav1.NewTime(c.now())
 		return c.writeStatus(ctx, operation, ops.OperationStatus{Admission: status.Admission, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: withdrawnForAnother, FinishedAt: &finished})
 	}
@@ -553,6 +554,14 @@ const (
 func AdmittedForAnother(custody *ops.DeviceCustody, operation ops.Operation, device *inventory.Device) bool {
 	uid := string(device.UID)
 	return custody.Labels[ops.LabelDeviceUID] != uid || operation.GetLabels()[ops.LabelDeviceUID] != uid
+}
+
+// admissionCopied reports whether status ever showed an admission of the active
+// operation, this one or an earlier one whose custody was lost, after which the
+// courier may have delivered it. Admission alone does not show that: it is
+// written before custody names the operation.
+func admissionCopied(status *ops.OperationStatus, active ops.ActiveOperation) bool {
+	return status.Fence == active.Fence || status.AdmittedAt != nil
 }
 
 // copiedAtFence reports whether status is a copy of the active operation at

@@ -1596,10 +1596,16 @@ operation. Admission refuses:
   change in between. A claim followed by its installation's create is
   therefore seen before the installation could be refused.
 - **Racing refusals.** Delivery must wait until operation status shows
-  `Admitted`. If a racing coordinator ends an operation, or it is deleted,
-  after custody admitted it but before the status copy, custody withdraws it
-  (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
+  `Admitted`. If an operation's status ends after custody admitted it but
+  before the status copy, and still records the admission, custody withdraws
+  it (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
   raised.
+- **An active operation ends by its result or its deadline.** Custody keeps
+  every other admitted operation active until the site reports its result or
+  its deadline passes. That includes one whose object was deleted, whose status
+  was ended after the copy, or whose status no longer records the admission.
+  Deleting an operation's object neither stops the operation nor frees the
+  server.
 - **Fences.** Admission raises the fence above both custody's fence and every
   fence a serving site reports having seen.
 
@@ -2785,8 +2791,9 @@ bindings do:
 
 A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
-named an approval, and it is refused. Let running wipes finish, or delete
-them, before upgrading, and order them again after.
+named an approval, and it is refused. Before upgrading, let each running wipe
+finish or reach its deadline. Deleting the wipe's object does not stop it and
+does not free the server.
 
 ### A used server is remembered
 
@@ -3345,8 +3352,8 @@ and why, and the release controller writes the plan.
   itself in the wipe's status before custody names the wipe. If the wipe ends
   before that record, the admission is refused. If it ends after the record,
   custody may still name the ended wipe, but the courier delivers only an
-  operation whose status says it is admitted at custody's fence, and the
-  coordinator's next reconcile withdraws it. A wipe that custody names and
+  operation whose status says it is admitted at custody's fence, and the server
+  stays in use until the wipe's deadline. A wipe that custody names and
   that has not ended keeps the request `Wiping` until its result or its deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
