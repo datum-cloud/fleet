@@ -413,14 +413,33 @@ func (a *Allocator) resumed(ctx context.Context, allocation *fleetv1.MachineAllo
 	return a.Provider.Status().Update(ctx, allocation)
 }
 
-// ReleaseBlocked reports whether the allocation's release cannot go on: the
-// allocation says so, or the staff recovery that holds the release failed. A
-// drive that cannot be cleaned blocks it only after the grace: until then the
-// release waits for the drive.
+// ReleaseBlocked reports whether the allocation's release cannot go on.
+// Custody decides first, because the allocation can keep a stop that no longer
+// holds: a staff recovery makes its own wipes and removes only some stops.
+// While a recovery holds the server, only its outcome counts. The allocation's
+// stop counts otherwise, and a drive that cannot be cleaned blocks only after
+// the grace: until then the release waits for the drive. An error says that
+// neither is known.
 func (a *Allocator) ReleaseBlocked(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	holder := state.Spec.Holder
+	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
+	switch {
+	case !ours && allocation.Status.Phase == fleetv1.AllocationReleasing:
+		// Custody returned the Device after every gate closed.
+		return false, nil
+	case ours && holder.Type == ops.HolderRelease && !slices.Contains(holder.OpenGates, ops.GateCleaning):
+		// The server is clean, whatever stopped the cleaning before.
+		return false, nil
+	case ours && holder.Recovery != nil:
+		return a.recoveryFailed(ctx, holder.Recovery.Name)
+	}
 	current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
 	if current == nil || current.Status != metav1.ConditionFalse {
-		return a.recoveryFailed(ctx, allocation)
+		return false, nil
 	}
 	if current.Reason == custody.ReasonDriveMissing || current.Reason == custody.ReasonDriveUncovered {
 		return a.now().Sub(current.LastTransitionTime.Time) >= a.cleaningGrace(), nil
@@ -428,21 +447,12 @@ func (a *Allocator) ReleaseBlocked(ctx context.Context, allocation *fleetv1.Mach
 	return true, nil
 }
 
-// recoveryFailed reports whether a DeviceReleaseRecovery that failed, or is
-// gone, holds the allocation's release at its Cleaning gate. Only a recovery
-// closes that gate then, so the release waits until another takes over. The
-// release removed the allocation's own stop when the recovery took it.
-func (a *Allocator) recoveryFailed(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
-	state := &ops.DeviceCustody{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	holder := state.Spec.Holder
-	if holder.Type != ops.HolderRelease || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name || holder.Recovery == nil || !slices.Contains(holder.OpenGates, ops.GateCleaning) {
-		return false, nil
-	}
+// recoveryFailed reports whether the DeviceReleaseRecovery failed or is gone.
+// Only a recovery closes the Cleaning gate of a release that one holds, so the
+// release then waits until another takes over.
+func (a *Allocator) recoveryFailed(ctx context.Context, name string) (bool, error) {
 	recovery := &ops.DeviceReleaseRecovery{}
-	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: holder.Recovery.Name}, recovery); apierrors.IsNotFound(err) {
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, recovery); apierrors.IsNotFound(err) {
 		return true, nil
 	} else if err != nil {
 		return false, err

@@ -19,6 +19,15 @@ import (
 	"go.datum.net/fleet/internal/site"
 )
 
+var errUnread = errors.New("synthetic read failure")
+
+// unreadable is an API whose every read of one object fails.
+type unreadable struct{ client.Client }
+
+func (unreadable) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errUnread
+}
+
 // failingWipe is a site whose wipe always fails.
 type failingWipe struct{ site.Kind }
 
@@ -118,6 +127,13 @@ func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 		if record, err = s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim)); err != nil || apiMeta.FindStatusCondition(record.Status.Conditions, allocation.ConditionCleaning) != nil {
 			t.Fatalf("allocation = %+v, %v; the recovery took over its stop", record, err)
 		}
+		assertCondition(t, s.get(claim), "Ready", metav1.ConditionFalse, step.want)
+		// While the recovery cannot be read, the Machine says what it said.
+		s.allocator.Releaser = unreadable{s.admin}
+		if err := handler.reportRelease(s.ctx, s.get(claim), machineIdentity(consumerProject, claim), nil); !errors.Is(err, errUnread) {
+			t.Fatalf("report = %v, want %v", err, errUnread)
+		}
+		s.allocator.Releaser = s.admin
 		assertCondition(t, s.get(claim), "Ready", metav1.ConditionFalse, step.want)
 	}
 	if err := s.admin.Delete(s.ctx, recovery); err != nil {

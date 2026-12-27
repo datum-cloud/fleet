@@ -830,15 +830,19 @@ says on its `Ready` condition, always `False`, how the release stands:
 | Reason | Meaning |
 | --- | --- |
 | `Releasing` | The release runs. |
-| `ReleaseBlocked` | The release cannot go on: the allocation's `Cleaning` condition is `False`, or a failed staff recovery holds the release. The customer contacts the provider. |
+| `ReleaseBlocked` | The release cannot go on: a failed or deleted staff recovery holds the server, or none does and the allocation's `Cleaning` condition is `False`. The customer contacts the provider. |
 | `ReleaseUnproven` | An operation was admitted on an allocation-only server, so the release is refused. Staff resolve the server. |
 
 - A drive that cannot be cleaned blocks the release only after the cleaning
   grace. Until then the Machine says `Releasing`.
 - `ReleaseBlocked` goes back to `Releasing` once the cause is gone, or while a
-  staff recovery wipes the server. The release removes the allocation's
-  condition when a recovery takes it. If that recovery fails, or is deleted,
-  the Machine says `ReleaseBlocked` until another takes over.
+  staff recovery wipes the server. While a recovery holds the server, only its
+  outcome counts, because the allocation can keep a condition from before it. If
+  that recovery fails, or is deleted, the Machine says `ReleaseBlocked` until
+  another takes over. Once the `Cleaning` gate is closed, the Machine says
+  `Releasing`.
+- When custody or the recovery cannot be read, the Machine keeps the reason it
+  has, and Fleet tries again.
 - A Machine that has no allocation, so never had a server, keeps its reason.
 - `Bound` and `status.phase` keep their last value, because the server is still
   held. A Machine whose release stopped because custody was lost says

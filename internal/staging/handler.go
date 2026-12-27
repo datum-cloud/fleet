@@ -771,8 +771,9 @@ const ReasonReleaseUnproven = "ReleaseUnproven"
 // cannot go on. Bound stays, because the server is still held. The customer
 // reads fixed sentences: why the release stopped names servers and wipes, and
 // stays on the allocation. A Machine without an allocation has no server to
-// release, so nothing is said. It writes only a change. cause is what the
-// release returned.
+// release, so nothing is said. When what holds the release cannot be read, the
+// Machine keeps what it says and the read is retried. It writes only a change.
+// cause is what the release returned.
 func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine, cause error) error {
 	reason, message := ReasonReleasing, "Fleet is releasing this Machine's server."
 	if errors.Is(cause, allocation.ErrEffectsUnproven) {
