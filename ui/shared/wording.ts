@@ -962,7 +962,7 @@ export const SERVER_LIST_WORDS = {
   status: 'Status',
   available: 'Available',
   notForSale: 'Not for sale',
-  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported' },
+  power: { On: 'Powered on', Off: 'Powered off', unknown: 'Power state not reported', stale: (state: string, why: string) => `${state} when last read. ${why}` },
 } as const;
 
 // ---- Who holds a server (DeviceCustody.holder, through the summary) ----

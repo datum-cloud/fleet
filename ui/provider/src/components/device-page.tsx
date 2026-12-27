@@ -12,12 +12,12 @@ import { DEVICE_PAGE, HEALTH_WORDS, SERVER_PAGE } from '../../../shared/wording'
 import type { PhysicalComponent } from '../../../shared/fleet-api';
 import type { RawDevice } from '../inventory';
 import { typeTitle } from '../lib/device-connections';
-import { comparedSystem, conditionChips } from '../lib/device-discovery';
+import { conditionChips } from '../lib/device-discovery';
 import { deviceCatalog, effectiveFunction, FUNCTION_LABEL, listedTypes } from '../lib/hardware-catalog';
 import { portRows, type PortRow } from '../lib/server-page';
 import type { ServerHealth } from '../lib/server-status';
 import { BmcChip } from './device-discovery';
-import { DevicePowerControl, PowerReading } from './device-power';
+import { DevicePowerControl, PowerReading, usePowerReading } from './device-power';
 import { Pill, healthTone } from './fleet-ui';
 import type { DetailHelpers, DetailView } from './inventory-record-detail';
 import { drawWords } from './power-feed-path';
@@ -59,7 +59,8 @@ export function DeviceHeader({ device, helpers, title, back, backLabel, headingR
   const health = deviceHealth(device);
   const telemetry = useTelemetry();
   const draw = drawWords(telemetry.source, telemetry.now, device);
-  const power = comparedSystem(device)?.powerState ? <PowerReading device={device} /> : (draw.freshness === 'missing' ? undefined : draw.text);
+  const reading = usePowerReading(device);
+  const power = reading ? <PowerReading reading={reading} /> : (draw.freshness === 'missing' ? undefined : draw.text);
   const lifecycle = device.spec.lifecycle && device.spec.lifecycle !== 'Active' ? device.spec.lifecycle : undefined;
   return <RecordHeader device={device} helpers={helpers} title={title} back={back} backLabel={backLabel} headingRef={headingRef} scope="device" power={power}
     actions={device.spec.bmc ? <DeviceActions device={device} /> : undefined}

@@ -113,9 +113,9 @@ describe('identity rows', () => {
   });
 
   it('calls a power reading old once it is past two hours, not at two hours', () => {
-    expect(powerReadOld(device(current('2026-05-31T22:00:00Z')), Date.parse('2026-06-01T00:00:00Z'))).toBeUndefined();
-    expect(powerReadOld(device(current('2026-05-31T22:00:00Z')), Date.parse('2026-06-01T00:00:01Z'))).toBe('Power was last read 2 h ago, over the 2 h limit, so it may have changed');
-    expect(powerReadOld(device({}), Date.now())).toBeUndefined();
+    expect(powerReadOld('2026-05-31T22:00:00Z', Date.parse('2026-06-01T00:00:00Z'))).toBeUndefined();
+    expect(powerReadOld('2026-05-31T22:00:00Z', Date.parse('2026-06-01T00:00:01Z'))).toBe('Power was last read 2 h ago, over the 2 h limit, so it may have changed');
+    expect(powerReadOld(undefined, Date.now())).toBeUndefined();
   });
 
   it('shows power state as a short word', () => {

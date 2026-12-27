@@ -159,13 +159,13 @@ const POWER_WORDS: Record<string, string> = { On: 'On', Off: 'Off', PoweringOn: 
 export const powerWord = (state?: string) => state ? POWER_WORDS[state] ?? state : undefined;
 
 /**
- * Why the power state discovery last read may no longer hold: the read is
+ * Why a power state read or proven at `observedAt` may no longer hold: it is
  * older than DISCOVERY_MAX_AGE_MS, past which the manager reports a Machine's
  * power as Unknown (internal/manager/power.go). Undefined at the limit or
  * within it, and before any read.
  */
-export function powerReadOld(device: Device, now: number): string | undefined {
-  const age = now - Date.parse(device.status?.discovery?.inventory?.observedAt ?? '');
+export function powerReadOld(observedAt: string | undefined, now: number): string | undefined {
+  const age = now - Date.parse(observedAt ?? '');
   return age > DISCOVERY_MAX_AGE_MS ? `Power was last read ${ageWords(age)} ago, over the ${ageWords(DISCOVERY_MAX_AGE_MS)} limit, so it may have changed` : undefined;
 }
 
