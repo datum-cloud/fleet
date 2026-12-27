@@ -1067,6 +1067,94 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 	}
 }
 
+// At a terminal, a reinstall with other SSH keys over the result of the same
+// command plans a new one that replaces it. A rerun with the same keys finds
+// its own request, before and after it finished, and --yes still refuses.
+func TestReinstallWithOtherSSHKeys(t *testing.T) {
+	oldKey, newKey := keyFile(t), keyFile(t)
+	oldKeys, err := readKeys([]string{oldKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reinstall := func(flags ...string) []string {
+		return append([]string{"reinstall", "worker-01", "--image", "debian-13"}, flags...)
+	}
+	for rotation, test := range map[string]struct {
+		had      []string
+		now, was []string
+	}{
+		"another key": {oldKeys, reinstall("--ssh-key", newKey), reinstall("--ssh-key", oldKey)},
+		"a first key": {nil, reinstall("--ssh-key", newKey), reinstall("--no-ssh-key")},
+		"no key":      {oldKeys, reinstall("--no-ssh-key"), reinstall("--ssh-key", oldKey)},
+	} {
+		t.Run(rotation, func(t *testing.T) {
+			ran := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
+			first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+			second := installation(ran, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+			if second.Spec.SSHAuthorizedKeys = test.had; test.had != nil {
+				second.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}
+			}
+			w := newAPIWorld(t, machine("worker-01", ran), image("debian-13", imageAvailable, true), first, second)
+			w.keysAccepted = true
+
+			// The same keys find the request that ran.
+			if code, _, stderr := executeWith(context.Background(), "worker-01\n", test.was...); code != 0 || w.creates != 0 || !strings.Contains(stderr, "Nothing was reinstalled") {
+				t.Fatalf("%v = %d %q, creates %d", test.was, code, stderr, w.creates)
+			}
+			// Another comment is no other key, so it plans nothing.
+			if test.had != nil {
+				renamed := filepath.Join(t.TempDir(), "renamed.pub")
+				if err := os.WriteFile(renamed, []byte(strings.Replace(test.had[0], "alice@", "bob@", 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if code, _, stderr := executeWith(context.Background(), "worker-01\n", reinstall("--ssh-key", renamed)...); code != exitError || w.creates != 0 || !strings.Contains(stderr, "Nothing was changed") {
+					t.Fatalf("another comment = %d %q, creates %d", code, stderr, w.creates)
+				}
+			}
+			// --yes does not say that the disk may go.
+			if code, _, stderr := execute(append(slices.Clone(test.now), "--yes")...); code != exitUsage || w.creates != 0 || w.dryRuns != 0 || !strings.Contains(stderr, "--replaces "+ran) {
+				t.Fatalf("with --yes = %d %q, creates %d", code, stderr, w.creates)
+			}
+			if code, _, stderr := executeWith(context.Background(), "no\n", test.now...); code != exitDeclined || w.creates != 0 || !strings.Contains(stderr, "with other SSH keys") {
+				t.Fatalf("declined = %d %q, creates %d", code, stderr, w.creates)
+			}
+			code, _, stderr := executeWith(context.Background(), "worker-01\n", test.now...)
+			if code != 0 || w.creates != 1 || !strings.Contains(stderr, "replaces "+ran) || !strings.Contains(stderr, "including the current OS and its data") {
+				t.Fatalf("%v = %d %q, creates %d", test.now, code, stderr, w.creates)
+			}
+			key := client.ObjectKey{Namespace: testNamespace, Name: derivedName(machine("worker-01", ""), ran, "debian-13")}
+			made := &fleetv1.Installation{}
+			if err := w.client.Get(context.Background(), key, made); err != nil {
+				t.Fatal(err)
+			}
+			if predecessorOf(made) != ran || slices.Equal(made.Spec.SSHAuthorizedKeys, test.had) {
+				t.Fatalf("made %+v", made.Spec)
+			}
+
+			// A rerun finds it while it waits.
+			if code, stdout, stderr := execute(test.now...); code != 0 || w.creates != 1 || !strings.Contains(stdout, made.Name+" already exists") {
+				t.Fatalf("rerun = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+			}
+			// And once it finished.
+			made.Status = installation("", "worker-01", ran, "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(2*time.Hour)).Status
+			if err := w.client.Update(context.Background(), made); err != nil {
+				t.Fatal(err)
+			}
+			m := &fleetv1.Machine{}
+			if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "worker-01"}, m); err != nil {
+				t.Fatal(err)
+			}
+			m.Status.CurrentInstallationRef.Name = made.Name
+			if err := w.client.Update(context.Background(), m); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, stderr := executeWith(context.Background(), "worker-01\n", test.now...); code != 0 || w.creates != 1 || !strings.Contains(stderr, "Nothing was reinstalled") {
+				t.Fatalf("rerun after it finished = %d %q, creates %d", code, stderr, w.creates)
+			}
+		})
+	}
+}
+
 // reinstall --yes with neither --replaces nor --name refuses, whatever image
 // it names, and says which flag to add. With that flag it proceeds. When the
 // Machine already runs this request's result, it does not offer the flag.

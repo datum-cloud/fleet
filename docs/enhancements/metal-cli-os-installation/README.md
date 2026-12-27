@@ -377,7 +377,12 @@ To reinstall it again, run:
 
 This applies only at a terminal: with `--yes`, `reinstall` refuses without
 `--replaces` or `--name`. At a terminal, a rerun with another image is a new
-request, which the CLI shows and asks about.
+request, which the CLI shows and asks about. So is one with other SSH keys, or
+with none: that is how to change the keys, and it erases the disk like any
+reinstall. The CLI first says that the Machine already runs the result of this
+command with other keys. A rerun with the same keys finds its own request. The
+same keys in another order or with other comments are a conflict, and plan
+nothing.
 
 A failed request is never retried under the same name. The failure guidance
 prints the command to try again with the next unused name, such as

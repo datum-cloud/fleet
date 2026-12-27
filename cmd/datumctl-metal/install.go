@@ -160,6 +160,23 @@ func sameReference(a, b *fleetv1.LocalReference) bool {
 	return *a == *b
 }
 
+// sameKeys reports whether two lists hold the same SSH keys, whatever their
+// order and comments.
+func sameKeys(a, b []string) bool {
+	bare := func(keys []string) []string {
+		var out []string
+		for _, key := range keys {
+			if fields := strings.Fields(key); len(fields) > 1 {
+				key = fields[0] + " " + fields[1]
+			}
+			out = append(out, key)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(bare(a), bare(b))
+}
+
 // derivedName is the Machine's name and a code made from the Machine's
 // identity, the installation it replaces and the image. The same request
 // gets the same name; a Machine created again under the name gets others.
@@ -264,9 +281,14 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	// A rerun of a reinstall without --replaces sees the new installation as
 	// current. When that one is this very request, report it rather than
 	// plan to replace it. A first install and a stale current installation
-	// never count.
+	// never count. One that finished with other SSH keys is replaced like any
+	// other, and the plan says so. --yes never gets here without --replaces or
+	// --name.
+	otherKeys := false
 	if reinstall && opts.replaces == "" && opts.name == "" {
-		if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil {
+		if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil && previous.Status.Phase == phaseReady && !sameKeys(previous.Spec.SSHAuthorizedKeys, keys) {
+			otherKeys = true
+		} else if previous != nil {
 			if earlier.same(previous) && previous.Status.Phase == phaseReady {
 				fmt.Fprintf(stderr, "Nothing was reinstalled. %s already runs %s, which this same request created, completed %s.\n", machine.Name, previous.Name, longTime(previous.Status.CompletedAt))
 				fmt.Fprintf(stderr, "To reinstall it again, run:\n  %s\n", suggestion(h, machine, previous.Name, opts.image, withKeys, scope))
@@ -345,6 +367,9 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		}
 	}
 
+	if otherKeys {
+		fmt.Fprintf(stderr, "%s already runs %s, which this command created with other SSH keys. To change them, this reinstalls it.\n", machine.Name, current)
+	}
 	printPlan(stderr, cmd, opts, r, mine, h, current, stale, takesKeys)
 	if !opts.yes {
 		fmt.Fprint(stderr, "Type the Machine name to continue: ")
