@@ -229,7 +229,7 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		}
 		return Outcome{}, nil
 	}
-	if changed, err := c.copyStatus(ctx, custody); err != nil || changed {
+	if changed, err := c.copyStatus(ctx, custody, device); err != nil || changed {
 		return Outcome{Changed: changed}, err
 	}
 	if custody.Spec.ActiveOperation != nil {
@@ -465,8 +465,8 @@ func admissionFence(operation ops.Operation) int64 {
 
 // copyStatus copies the active operation and the last result from custody to
 // operation status. Custody is written first, so after a crash this copies
-// again. A missing operation is skipped.
-func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody) (bool, error) {
+// again. A missing operation is skipped. device is nil when it is gone.
+func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody, device *inventory.Device) (bool, error) {
 	for _, result := range []*ops.OperationResult{custody.Spec.LastResult, custody.Spec.LastBMCResult} {
 		if result == nil {
 			continue
@@ -499,17 +499,36 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	}
 	// An operation refused by a racing coordinator, or deleted, before its
 	// admission was copied has been delivered nowhere: delivery waits for
-	// the Admitted status. Withdraw it.
-	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended()) {
+	// the Admitted status. Withdraw it. A status with admittedAt shows this
+	// admission, or an earlier one whose custody was lost, and stays active.
+	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended() && operation.OperationStatus().AdmittedAt == nil) {
+		message := "the operation ended or was deleted before its admission was recorded"
+		if operation != nil && operation.OperationStatus().Reason == ReasonWithdrawn {
+			message = operation.OperationStatus().Message
+		}
 		custody.Spec.ActiveOperation = nil
-		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: "the operation ended or was deleted before its admission was recorded", FinishedAt: metav1.NewTime(c.now())}
+		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: message, FinishedAt: metav1.NewTime(c.now())}
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
-	if operation == nil {
+	// An ended status is final, so nothing more is copied to it.
+	if operation == nil || operation.OperationStatus().Phase.Ended() {
 		return false, nil
 	}
+	another := device != nil && active.Stop == nil && AdmittedForAnother(custody, operation, device)
+	// Delivery waits for the Admitted status, so an operation that never had
+	// it, for this admission or an earlier one whose custody was lost, was
+	// delivered nowhere. Its status ends first, on the resourceVersion just
+	// read, so no other coordinator can still copy the admission and deliver
+	// it. The next reconcile then withdraws it above.
+	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && status.Fence != active.Fence && status.AdmittedAt == nil {
+		finished := metav1.NewTime(c.now())
+		return c.writeStatus(ctx, operation, ops.OperationStatus{Admission: status.Admission, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: withdrawnForAnother, FinishedAt: &finished})
+	}
 	want := activeStatus(*active)
+	if another {
+		want.Reason, want.Message = ReasonDeviceIdentityMismatch, heldForAnother
+	}
 	// Progress has no copy in custody: its only source is the site's
 	// handoff, and only AcceptActivity changes it. It is kept while the
 	// operation runs, and resultStatus drops it once the operation ends. A
@@ -521,6 +540,19 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
 	}
 	return c.writeStatus(ctx, operation, want)
+}
+
+const (
+	withdrawnForAnother = "the Device was recorded again after the operation was admitted and before it was delivered, so it did not run"
+	heldForAnother      = "the Device was recorded again after the operation was admitted, so the operation is not delivered any more; a site may already run it, so the server stays in use until the site's result or the deadline"
+)
+
+// AdmittedForAnother reports whether custody's active operation was admitted
+// for another Device than the one now recorded under its name: the UID that
+// custody and the operation carry is not the Device's.
+func AdmittedForAnother(custody *ops.DeviceCustody, operation ops.Operation, device *inventory.Device) bool {
+	uid := string(device.UID)
+	return custody.Labels[ops.LabelDeviceUID] != uid || operation.GetLabels()[ops.LabelDeviceUID] != uid
 }
 
 // copiedAtFence reports whether status is a copy of the active operation at
