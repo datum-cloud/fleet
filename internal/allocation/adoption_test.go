@@ -209,8 +209,10 @@ func TestAnAdoptedServerIsNotReinstalledOnTheGlobalTargetDisks(t *testing.T) {
 		t.Fatalf("custody after the bind = %+v (fence was %d)", state.Spec, fence)
 	}
 
-	if _, err := e.allocator.Install(e.ctx, bound, Installation{Installation: e.installation(1, "reinstall", ""), Image: image()}); !errors.Is(err, ErrAdoptedNoTarget) || !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("install = %v, want %v", err, ErrAdoptedNoTarget)
+	for _, installation := range []*fleetv1.Installation{e.installation(1, "reinstall", ""), overWorkload(e.installation(1, "reinstall", ""))} {
+		if _, err := e.allocator.Install(e.ctx, bound, Installation{Installation: installation, Image: image()}); !errors.Is(err, ErrAdoptedNoTarget) || !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("install over %s = %v, want %v", installation.Spec.ExpectedPredecessor.Type, err, ErrAdoptedNoTarget)
+		}
 	}
 	if after := e.operations(device.Name); !maps.Equal(after, before) {
 		t.Fatalf("operations after the refused install = %v, before %v", after, before)
@@ -269,7 +271,7 @@ func TestAnAdoptedServerReinstallsOnlyOnTheDiskStaffDeclared(t *testing.T) {
 	if want := []string{httpsboot.TargetDisk(storage.Drives[0].SerialNumber)}; !slices.Equal(bound.Spec.TargetDisks, want) || bound.Spec.HTTPSInstall == nil || bound.Spec.CleanHandoff != nil {
 		t.Fatalf("the adopted allocation's install target = %+v", bound.Spec)
 	}
-	request := Installation{Installation: e.installation(1, "reinstall", ""), Consumer: e.admin, Image: image()}
+	request := Installation{Installation: overWorkload(e.installation(1, "reinstall", "")), Consumer: e.admin, Image: image()}
 	request.Image.Definition.HTTPSInstall = &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}
 	operation, err := e.allocator.Install(e.ctx, bound, request)
 	if err != nil {
@@ -326,8 +328,18 @@ func TestAnAdoptedServerInstallsOnlyWhatWasAskedForAfterTheBind(t *testing.T) {
 	if got := e.operations(e.read(bound).Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
 		t.Fatalf("a refused Installation created %d operations", got)
 	}
-	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
-		t.Fatalf("an Installation asked for after the bind = %v, %v", operation, err)
+	// The intent to erase the workload does not make up for the wrong time.
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: overWorkload(e.installation(1, "asked-before", "")), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrCreatedBeforeAdoption) {
+		t.Fatalf("an Installation over the workload asked for before the bind = %v, want %v", err, ErrCreatedBeforeAdoption)
+	}
+	if _, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "asked-after", ""), Consumer: e.admin, Image: picked}); !errors.Is(err, ErrWorkloadNotAcknowledged) {
+		t.Fatalf("an Installation that does not speak of the workload = %v, want %v", err, ErrWorkloadNotAcknowledged)
+	}
+	if got := e.operations(e.read(bound).Spec.DeviceRef.Name)["DeviceInstallation"]; got != 0 {
+		t.Fatalf("refused Installations created %d operations", got)
+	}
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: overWorkload(e.installation(4, "over-workload", "")), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+		t.Fatalf("an Installation over the workload asked for after the bind = %v, %v", operation, err)
 	}
 
 	// An allocation that records nothing installs nothing.
@@ -406,7 +418,7 @@ func TestAnEarlierAdoptedAllocationRefusesTheInstallationsThatPrecededIt(t *test
 	if got := e.operations(device)["DeviceInstallation"]; got != 0 {
 		t.Fatalf("refused Installations created %d operations", got)
 	}
-	if operation, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: e.installation(2, "new-one", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+	if operation, err := e.allocator.Install(e.ctx, earlier(), Installation{Installation: overWorkload(e.installation(2, "new-one", "")), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
 		t.Fatalf("an Installation created after the record = %v, %v", operation, err)
 	}
 }
@@ -812,7 +824,7 @@ func TestAnInstallationCreatedAsTheAllocationIsMadeNeverRuns(t *testing.T) {
 	if err := e.admin.Status().Update(e.ctx, rewritten); err == nil {
 		t.Fatal("the API server let the record be rewritten")
 	}
-	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: e.installation(2, "late", ""), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
+	if operation, err := e.allocator.Install(e.ctx, e.read(bound), Installation{Installation: overWorkload(e.installation(2, "late", "")), Consumer: e.admin, Image: picked}); err != nil || operation == nil {
 		t.Fatalf("an Installation created after the record = %v, %v", operation, err)
 	}
 }

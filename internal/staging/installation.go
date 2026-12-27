@@ -204,13 +204,15 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 		}
 		switch {
 		case errors.Is(err, allocation.ErrPredecessor):
-			return h.predecessorMismatch(ctx, &installation, &machine)
+			return h.predecessorMismatch(ctx, &installation, &machine, history)
 		case errors.Is(err, allocation.ErrInstalling):
 			return h.waiting(ctx, &installation, "InstallationInProgress", "Waiting for another installation on this Machine to end. This one runs only if that one changed nothing on the server.")
 		case errors.Is(err, allocation.ErrConflict):
 			return h.refused(ctx, &installation, reasonInstallationConflict, "Another installation exists under this Installation's name with other inputs.")
 		case allocation.IsCreatedBeforeAdoption(err):
-			return h.refused(ctx, &installation, "CreatedBeforeAdoption", "This Installation was created before the Machine was bound to its server, which runs an existing workload, so Fleet does not install it. Create a new Installation, with a new name, to install on this Machine.")
+			return h.refused(ctx, &installation, "CreatedBeforeAdoption", "This Installation was created before the Machine was bound to its server, which runs an existing workload, so Fleet does not install it. To erase that workload and install on this Machine, create a new Installation, with a new name, whose expectedPredecessor type is ExistingWorkload.")
+		case errors.Is(err, allocation.ErrWorkloadNotAcknowledged):
+			return h.refused(ctx, &installation, ReasonWorkloadNotAcknowledged, workloadNotAcknowledged)
 		case errors.Is(err, allocation.ErrAllocationOnly):
 			return h.refused(ctx, &installation, "AllocationOnly", "Fleet does not install on this Machine's server.")
 		case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrPhysicalInputs), errors.Is(err, allocation.ErrNoDeliveryMethod):
@@ -222,6 +224,12 @@ func (h InstallationHandler) ReconcileEvent(ctx context.Context, request manager
 	}
 	return h.report(ctx, &installation, operation)
 }
+
+// ReasonWorkloadNotAcknowledged refuses an Installation that does not say it
+// may erase the workload an adopted server ran before Fleet took it over.
+const ReasonWorkloadNotAcknowledged = "WorkloadNotAcknowledged"
+
+const workloadNotAcknowledged = "This Machine's server already ran a workload that Fleet did not install, and an install would erase what is on its install disk. This Installation does not say that is intended, so nothing was installed. To replace the workload, create a new Installation, with a new name, whose expectedPredecessor type is ExistingWorkload. With datumctl metal, update it to its latest version, then run install with --replace-workload."
 
 // Messages of an Installation whose Machine's server the provider took back.
 // takenBack uses the second for one with a resolved image: it had an operation,
@@ -312,7 +320,7 @@ func (h InstallationHandler) record(ctx context.Context, installation *fleetv1.I
 					return true, h.retrying(ctx, installation, err)
 				}
 				if !pending {
-					return true, h.overtaken(ctx, installation, machine, last)
+					return true, h.overtaken(ctx, installation, machine, history)
 				}
 			}
 		}
@@ -384,19 +392,22 @@ func (h InstallationHandler) predecessor(ctx context.Context, installation *flee
 	return string(found.UID), false, nil
 }
 
-// overtaken refuses an Installation because last, which may have changed the
-// server, ended after it was asked for.
-func (h InstallationHandler) overtaken(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, last *ops.DeviceInstallation) manager.Outcome {
-	if last.Status.Phase != ops.PhaseSucceeded {
-		return h.refused(ctx, installation, custody.ReasonPredecessorUnknown, "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was created before that one ended, or at about the same time, so it did not run. To overwrite the server, "+successor(machine))
+// overtaken refuses an Installation because the history's last, which may have
+// changed the server, ended after it was asked for.
+func (h InstallationHandler) overtaken(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, history *allocation.History) manager.Outcome {
+	if history.Last.Status.Phase != ops.PhaseSucceeded {
+		return h.refused(ctx, installation, custody.ReasonPredecessorUnknown, "An earlier installation on this Machine ended without a result Fleet can rely on, so its operating system may be installed and running. This one was created before that one ended, or at about the same time, so it did not run. To overwrite the server, "+successor(machine, history))
 	}
-	return h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine after this one was asked for, or at about the same time, so this one did not run. To replace it, "+successor(machine))
+	return h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine after this one was asked for, or at about the same time, so this one did not run. To replace it, "+successor(machine, history))
 }
 
 // successor tells a customer how to ask for the Machine's next installation.
-func successor(machine *fleetv1.Machine) string {
+func successor(machine *fleetv1.Machine, history *allocation.History) string {
 	if ref := machine.Status.CurrentInstallationRef; ref != nil {
 		return "create a new Installation whose expectedPredecessor names " + ref.Name + "."
+	}
+	if history.Workload {
+		return "create a new Installation whose expectedPredecessor type is ExistingWorkload. It erases what is on the install disk, including any workload that Fleet did not install."
 	}
 	return "create a new Installation whose expectedPredecessor is None."
 }
@@ -435,7 +446,7 @@ func (h InstallationHandler) precedence(ctx context.Context, installation *fleet
 		return true, h.waiting(ctx, installation, "PredecessorInstalling", predecessorInstalling(installation.Spec.ExpectedPredecessor.Name))
 	}
 	if last != installation.Status.LastRunUID && (last != predecessor || history.Last.Status.Phase != ops.PhaseSucceeded) {
-		return true, h.overtaken(ctx, installation, machine, history.Last)
+		return true, h.overtaken(ctx, installation, machine, history)
 	}
 	if current == predecessor {
 		return false, manager.Outcome{}
@@ -449,11 +460,11 @@ func (h InstallationHandler) precedence(ctx context.Context, installation *fleet
 			if finished := history.Current.Status.FinishedAt; finished != nil {
 				after = finished.Add(margin).UTC().Format(time.RFC3339)
 			}
-			return true, h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine about when this one was asked for, so this one did not run. To replace it, after "+after+" "+successor(machine))
+			return true, h.refused(ctx, installation, custody.ReasonPredecessorMismatch, "Another installation finished on this Machine about when this one was asked for, so this one did not run. To replace it, after "+after+" "+successor(machine, history))
 		}
 		return false, manager.Outcome{}
 	}
-	return true, h.predecessorMismatch(ctx, installation, machine)
+	return true, h.predecessorMismatch(ctx, installation, machine, history)
 }
 
 func predecessorInstalling(name string) string {
@@ -636,10 +647,10 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	return manager.Outcome{}
 }
 
-func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine) manager.Outcome {
+func (h InstallationHandler) predecessorMismatch(ctx context.Context, installation *fleetv1.Installation, machine *fleetv1.Machine, history *allocation.History) manager.Outcome {
 	expected := installation.Spec.ExpectedPredecessor
 	mismatch := func() manager.Outcome {
-		return h.refused(ctx, installation, "PredecessorMismatch", "expectedPredecessor is not the Machine's current installation, so this Installation did not run. To install on this Machine, "+successor(machine))
+		return h.refused(ctx, installation, "PredecessorMismatch", "expectedPredecessor is not the Machine's current installation, so this Installation did not run. To install on this Machine, "+successor(machine, history))
 	}
 	if expected.Type != "Installation" || expected.Name == "" || expected.Name == installation.Name {
 		return mismatch()

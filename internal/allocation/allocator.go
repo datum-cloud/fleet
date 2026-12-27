@@ -1058,7 +1058,8 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 		return nil, fmt.Errorf("%w: the bootstrap data is not read", ErrUnsupported)
 	}
 	predecessor := installation.Spec.ExpectedPredecessor
-	if (request.Current == "" && predecessor.Type != "None") || (request.Current != "" && (predecessor.Type != "Installation" || predecessor.Name != request.Current)) {
+	overWorkload := predecessor.Type == fleetv1.PredecessorExistingWorkload
+	if (request.Current == "" && predecessor.Type != "None" && !overWorkload) || (request.Current != "" && (predecessor.Type != "Installation" || predecessor.Name != request.Current)) {
 		return nil, ErrPredecessor
 	}
 	userData, err := sshkeys.ForInstallation(&installation.Spec)
@@ -1135,9 +1136,14 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	// what the server runs. An installation made before its Installation's
 	// name was recorded is not compared here.
 	if history.Current != nil {
-		if recorded := history.Current.Annotations[ops.AnnotationInstallationName]; recorded != "" && recorded != request.Current {
+		if recorded := history.Current.Annotations[ops.AnnotationInstallationName]; overWorkload || recorded != "" && recorded != request.Current {
 			return nil, ErrPredecessor
 		}
+	}
+	// This refusal is final and says that nothing was installed, so it comes
+	// after the lookup of an operation that exists.
+	if history.Workload && predecessor.Type == "None" {
+		return nil, ErrWorkloadNotAcknowledged
 	}
 	operation.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name, ops.AnnotationPredecessor: custody.PredecessorOf(history.Last)}
 	if userData != "" {
@@ -1209,6 +1215,10 @@ type History struct {
 	Last *ops.DeviceInstallation
 	// Unended is one that has not ended, or nil.
 	Unended *ops.DeviceInstallation
+	// Workload: the allocation adopted the server with a workload Fleet did
+	// not install, and no installation has succeeded on it since. One that
+	// failed can have left some of the workload.
+	Workload bool
 }
 
 // History reads the allocation's installations. It leaves out the one named
@@ -1223,6 +1233,7 @@ func (a *Allocator) History(ctx context.Context, allocation *fleetv1.MachineAllo
 	}
 	list.Items = slices.DeleteFunc(list.Items, func(operation ops.DeviceInstallation) bool { return operation.Name == except })
 	history := &History{Current: custody.CurrentInstallation(list.Items, allocation.Name), Last: custody.LastRun(list.Items, allocation.Name)}
+	history.Workload = allocation.Spec.Adopted() && history.Current == nil
 	for index := range list.Items {
 		operation := &list.Items[index]
 		if reference := operation.Spec.Authority.AllocationRef; reference != nil && reference.Name == allocation.Name && !operation.Status.Phase.Ended() {

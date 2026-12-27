@@ -35,6 +35,10 @@ var (
 	// for that server and checked against discovery, and never to the
 	// disks the allocator names for servers Fleet provisioned.
 	ErrAdoptedNoTarget = fmt.Errorf("%w: no install target is declared for this adopted server; staff must declare its HTTPS install target disk before it can be reinstalled", ErrUnsupported)
+	// ErrWorkloadNotAcknowledged means an Installation on an adopted server
+	// that no installation has succeeded on does not say that it may erase
+	// the workload the server ran.
+	ErrWorkloadNotAcknowledged = errors.New("allocation: the Installation does not say that it may erase the server's workload")
 	// ErrCreatedBeforeAdoption means an Installation was asked for before
 	// the Machine's server was bound, or Fleet cannot tell it was not. The
 	// customer did not know which server the Machine would hold, and it runs

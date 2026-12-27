@@ -1,4 +1,4 @@
-import { canCancel, canInstall, hasRunningJob, hasSystem, installAction, installsChanging, loginOf, osView, toImage, toInstall, type OsState } from './installs';
+import { canCancel, canInstall, failureReason, hasRunningJob, hasSystem, installAction, installsChanging, loginOf, osView, toImage, toInstall, type OsState } from './installs';
 import { FIXTURE_MACHINES, fixtureInstalls, fixtureMachines } from './lib/fixtures';
 import { FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
 import { isExistingSystem, toMachineDetail, type RawMachine } from './types';
@@ -335,6 +335,13 @@ it('has no API names in the words for waits and failures', () => {
   for (const word of [...Object.values(INSTALL_WAIT_WORDS), ...Object.values(INSTALL_FAILURE_WORDS)]) {
     expect(word).not.toMatch(/Installation\b|spec\.|status\.|expectedPredecessor|BMC/);
   }
+});
+
+it.each([true, false])('says why Fleet refused an install over a workload, and where to ask, with installs offered: %s', (offered) => {
+  installs.offered = offered;
+  expect(failureReason(toInstall(install('a', 1, STATUS.refused('WorkloadNotAcknowledged', T(2)))))).toMatch(/already running a workload.*datumctl metal install with --replace-workload/);
+  expect(failureReason(toInstall(install('a', 1, STATUS.refused('SSHKeyInvalid', T(2))))).includes('Try again')).toBe(offered);
+  installs.offered = true;
 });
 
 it("gives each fixture login the user of its install's image", () => {

@@ -182,7 +182,7 @@ Flags of `install` and `reinstall`:
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
-| `--replace-workload` | `install` only: erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
+| `--replace-workload` | `install` only: say in the request that it may erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -247,8 +247,13 @@ and prints the command to run:
 $ datumctl metal install worker-01 --image debian-12 --no-ssh-key --yes --project project-a
 Error: Machine worker-01's server already runs a workload that Fleet did not
 install, and an install erases it. Nothing was sent. To install anyway, run:
-  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
 ```
+
+The confirmed prompt and `--replace-workload` both send
+`expectedPredecessor.type: ExistingWorkload`. The service refuses an install on
+such a server without it (`WorkloadNotAcknowledged`). An API from before this
+type refuses the request, and nothing is created.
 
 After a failed install that may have written the disk, the plan and the refusal
 say that the server `already ran` the workload, and that an install erases what
@@ -264,13 +269,19 @@ workload Fleet did not install`, and `--yes` alone is refused:
 Error: Fleet cannot confirm now which server Machine worker-01 holds, so it
 cannot tell whether the server runs a workload that an install would erase.
 Nothing was sent. To install anyway, run:
-  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
 ```
 
-On a server without such a workload, `--replace-workload` is accepted and
-changes nothing. The CLI reads all this from the Machine, so it cannot warn
-about a Machine that has no server yet, or one bound to an adopted server after
-the CLI read it.
+On a server without such a workload, `--replace-workload` is accepted, and the
+service installs as it does without it. The CLI reads all this from the Machine,
+so it cannot warn about a Machine that has no server yet, or one bound to an
+adopted server after the CLI read it. The service refuses those installs. After
+it refused one, the CLI treats the Machine as one that runs a workload.
+
+After the prompt is confirmed, the CLI reads the Machine again, for `install` and
+`reinstall`. It exits 1 and sends nothing when another Machine has the name, the
+Machine is being deleted, or its current installation or what is known of its
+workload is no longer what the plan showed.
 
 The plan and the prompt go to stderr. The result line goes to stdout.
 "Created" means the service has the request, not that anything is installed.
@@ -307,7 +318,9 @@ it has one.
 
 The derived name is the Machine name, shortened if needed to keep the whole
 name within 63 characters with room for a retry suffix, and a short code made from the Machine's
-identity, the image and the installation it replaces. The same request gets
+identity, the image and the installation it replaces, or that it may erase a
+workload Fleet did not install. So a request that the service refused for not
+saying so never holds the name of the one that does. The same request gets
 the same name every time, and a Machine deleted and created again under the
 same name gets other names. SSH keys are not part of the name: the same
 request with other keys is a conflict, not a second request.
@@ -329,6 +342,12 @@ one:
 | One with the same request, unfinished | Says it already exists. Exits 0, or waits with `--wait`. |
 | One with the same request, finished | Reports its result: exit 0 if it succeeded, exit 1 with the failure guidance if it failed. |
 | One with a different request | Refuses with exit 1. Nothing is changed. |
+
+A rerun of `install` without `--replace-workload` also finds the request that may
+erase a workload, because the Machine stops showing the workload once an install
+has succeeded. A rerun with the flag also finds the same request as a CLI from
+before `ExistingWorkload` sent it, unless the service refused that one for the
+workload.
 
 So a script that lost the answer to `install` and reruns it after the install
 succeeded gets exit 0 and the Installation, not a refusal. While the Machine

@@ -100,7 +100,7 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	if reinstall {
 		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
 	} else {
-		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server, or while Fleet cannot tell")
+		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "say that the install may erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server, or while Fleet cannot tell")
 	}
 }
 
@@ -115,7 +115,7 @@ type request struct {
 	name        string
 	keys        []string
 	// replaceWorkload: the install may erase a workload Fleet did not
-	// install.
+	// install, and the Installation says so.
 	replaceWorkload bool
 }
 
@@ -136,6 +136,8 @@ func (r *request) installation() *fleetv1.Installation {
 	}
 	if r.predecessor != noPredecessor {
 		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: r.predecessor}
+	} else if r.replaceWorkload {
+		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: fleetv1.PredecessorExistingWorkload}
 	}
 	return installation
 }
@@ -252,6 +254,12 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	if r.name == "" {
 		r.name = derivedName(machine, r.predecessor, opts.image)
 	}
+	workload := h.workload(machine)
+	if !reinstall {
+		// At a terminal the plan names the workload and the prompt asks, as
+		// for a reinstall. --yes alone does not say the workload may go.
+		r.setWorkload(h, opts, opts.replaceWorkload || workload != noWorkload && !opts.yes)
+	}
 
 	// A rerun of a reinstall without --replaces sees the new installation as
 	// current. When that one is this very request, report it rather than
@@ -316,14 +324,9 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			return fmt.Errorf("Installation %s on Machine %s has not finished, so its outcome is not known yet. Nothing was sent. Wait for it with:\n  datumctl metal installations wait %s%s", other.Name, machine.Name, other.Name, scope)
 		}
 	}
-	if !reinstall {
-		workload := h.workload(machine)
-		r.replaceWorkload = opts.replaceWorkload || workload != noWorkload
-		// At a terminal the plan names the workload and the prompt asks, as
-		// for a reinstall. --yes alone does not say the workload may go.
-		if workload != noWorkload && opts.yes && !opts.replaceWorkload {
-			return fmt.Errorf("%sNothing was sent. To install anyway, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
-		}
+	if !reinstall && workload != noWorkload && !r.replaceWorkload {
+		r.setWorkload(h, opts, true)
+		return fmt.Errorf("%sNothing was sent. To install anyway, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
 	}
 
 	want := r.installation()
@@ -358,6 +361,17 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		fmt.Fprintln(stderr, "Interrupted. Nothing was sent.")
 		return &exitCodeError{code: exitInterrupted}
 	}
+	if !opts.yes {
+		// The Machine is read again after the prompt, which has no time limit.
+		err := unchangedSincePlan(ctx, c, machine, current, stale, workload)
+		if ctx.Err() != nil {
+			fmt.Fprintln(stderr, "Interrupted. Nothing was sent.")
+			return &exitCodeError{code: exitInterrupted}
+		}
+		if err != nil {
+			return err
+		}
+	}
 	created := want.DeepCopyObject().(*fleetv1.Installation)
 	err = c.Create(ctx, created, client.FieldValidation(metav1.FieldValidationStrict))
 	switch {
@@ -391,6 +405,59 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	fmt.Fprintf(stdout, "Installation %s created. The service installs it next.\n", created.Name)
 	fmt.Fprintf(stderr, "Follow it with: datumctl metal installations wait %s%s\n", created.Name, scope)
 	return nil
+}
+
+// unchangedSincePlan reads the Machine again and refuses when it is no longer
+// what the plan showed: another Machine of the name, one being deleted, or one
+// whose current installation or workload changed.
+func unchangedSincePlan(ctx context.Context, c client.Client, shown *fleetv1.Machine, current string, stale bool, workload workloadState) error {
+	machine := &fleetv1.Machine{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(shown), machine); apierrors.IsNotFound(err) {
+		return fmt.Errorf("Machine %s does not exist any more. Nothing was sent", shown.Name)
+	} else if err != nil {
+		return fmt.Errorf("reading Machine %s again: %w. Nothing was sent", shown.Name, err)
+	}
+	switch {
+	case machine.UID != shown.UID:
+		return fmt.Errorf("Machine %s is now another Machine of the same name. Nothing was sent. Run the command again to see its plan", shown.Name)
+	case machine.DeletionTimestamp != nil:
+		return fmt.Errorf("Machine %s is being deleted. Nothing was sent", shown.Name)
+	}
+	h, err := readHistory(ctx, c, shown.Namespace)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing was sent", err)
+	}
+	if now, nowStale := h.current(machine); now != current || nowStale != stale {
+		return fmt.Errorf("Machine %s's current installation changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
+	}
+	if h.workload(machine) != workload {
+		return fmt.Errorf("Machine %s's record of a workload that Fleet did not install changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
+	}
+	return nil
+}
+
+// setWorkload records whether a first install says that it may erase a workload
+// Fleet did not install, and derives its name again. Without the flag, a rerun
+// takes that from the request it made before, because the Machine stops
+// showing the workload once the install has run. With or without it, a rerun
+// finds the same request as an earlier version sent it, with None, unless the
+// service refused that one for the workload.
+func (r *request) setWorkload(h *history, opts *installOptions, replace bool) {
+	overName := derivedName(r.machine, overWorkload, r.imageName)
+	r.replaceWorkload = false
+	switch earlier := h.named(r.name); {
+	case opts.name == "" && h.exists(overName):
+		replace = replace || belongs(h.named(overName), r.machine)
+	case earlier == nil:
+	case opts.name != "" && !opts.replaceWorkload && belongs(earlier, r.machine):
+		replace = replacesWorkload(earlier)
+	case r.same(earlier) && !refusedForWorkload(earlier):
+		replace = false
+	}
+	r.replaceWorkload = replace
+	if replace && opts.name == "" {
+		r.name = overName
+	}
 }
 
 // earlierReinstall returns the Machine's current Installation, when it is a
@@ -456,7 +523,11 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 }
 
 func describeRequest(installation *fleetv1.Installation) string {
-	text := fmt.Sprintf("Machine %s, image %s, replaces %s", installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name, predecessorOf(installation))
+	replaces := predecessorOf(installation)
+	if replacesWorkload(installation) {
+		replaces = "any workload Fleet did not install"
+	}
+	text := fmt.Sprintf("Machine %s, image %s, replaces %s", installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name, replaces)
 	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
 		text += ", " + keyCount(n)
 	}

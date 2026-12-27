@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,10 @@ type apiWorld struct {
 	reads map[string]int
 	// missing reads of these names answer not found.
 	missing map[string]bool
+	// machineAgain, once replaced is set, is what a read of a Machine
+	// returns, or nil when it is gone.
+	machineAgain func() *fleetv1.Machine
+	replaced     bool
 }
 
 func newAPIWorld(t *testing.T, objects ...client.Object) *apiWorld {
@@ -124,6 +129,14 @@ func (w *apiWorld) create(ctx context.Context, c client.WithWatch, object client
 }
 
 func (w *apiWorld) get(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if m, ok := object.(*fleetv1.Machine); ok && w.replaced {
+		again := w.machineAgain()
+		if again == nil {
+			return apierrors.NewNotFound(fleetv1.GroupVersion.WithResource("machines").GroupResource(), key.Name)
+		}
+		*m = *again
+		return nil
+	}
 	installation, ok := object.(*fleetv1.Installation)
 	if ok && w.missing[key.Name] {
 		return apierrors.NewNotFound(fleetv1.GroupVersion.WithResource("installations").GroupResource(), key.Name)
@@ -290,7 +303,7 @@ func TestInstallOverAWorkload(t *testing.T) {
 			if code != 0 || w.creates != 1 || !strings.Contains(stderr, "runs a workload Fleet did not install") || !strings.Contains(stderr, "including the workload the server already runs") || strings.Contains(stderr, "no installation recorded") {
 				t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
 			}
-			if items := w.installations(); len(items) != 1 || items[0].Name != "worker-01-os" {
+			if items := w.installations(); len(items) != 1 || items[0].Name != "worker-01-os" || !replacesWorkload(&items[0]) {
 				t.Fatalf("installations = %+v", items)
 			}
 		})
@@ -326,7 +339,7 @@ func unbound(m *fleetv1.Machine, reason string) *fleetv1.Machine {
 // While Fleet has lost custody of a bound Machine's server, its status does
 // not say whether the server was adopted, so install --yes refuses.
 func TestInstallWhileCustodyIsLost(t *testing.T) {
-	w := newAPIWorld(t, unbound(machine("worker-01", ""), "CustodyLost"), image("debian-12", imageAvailable, true))
+	w := newAPIWorld(t, unbound(machine("worker-01", ""), staging.ReasonCustodyLost), image("debian-12", imageAvailable, true))
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
 	if code != exitError || stdout != "" || !strings.Contains(stderr, "cannot tell whether the server runs a workload") || !strings.Contains(stderr, "Nothing was sent") || w.creates != 0 {
 		t.Fatalf("install = %d %q %q, creates %d", code, stdout, stderr, w.creates)
@@ -336,9 +349,12 @@ func TestInstallWhileCustodyIsLost(t *testing.T) {
 	if code != 0 || w.creates != 1 || !strings.Contains(stderr, "may run a workload Fleet did not install") || strings.Contains(stderr, "no installation recorded") {
 		t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
 	}
+	if items := w.installations(); len(items) != 1 || !replacesWorkload(&items[0]) {
+		t.Fatalf("installations = %+v", items)
+	}
 
 	// With an Installation on record, the server runs what Fleet installed.
-	w = newAPIWorld(t, unbound(machine("worker-01", "worker-01-a"), "CustodyLost"), image("debian-12", imageAvailable, true),
+	w = newAPIWorld(t, unbound(machine("worker-01", "worker-01-a"), staging.ReasonCustodyLost), image("debian-12", imageAvailable, true),
 		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
 	code, _, stderr = execute("reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes")
 	if code != 0 || strings.Contains(stderr, "workload") || w.creates != 1 {
@@ -359,6 +375,9 @@ func TestInstallBeforeTheMachineIsBound(t *testing.T) {
 		code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
 		if code != 0 || w.creates != 1 || !strings.Contains(stderr, "no installation recorded") || strings.Contains(stderr, "workload") {
 			t.Fatalf("%s: install = %d %q, creates %d", name, code, stderr, w.creates)
+		}
+		if items := w.installations(); len(items) != 1 || items[0].Spec.ExpectedPredecessor != (fleetv1.InstallationPredecessor{Type: "None"}) {
+			t.Fatalf("%s: installations = %+v", name, items)
 		}
 	}
 }
@@ -381,6 +400,226 @@ func TestInstallOverAWorkloadConfirmed(t *testing.T) {
 		if code != wantCode || w.creates != wantCreates {
 			t.Fatalf("answer %q = %d %q, creates %d", answer, code, stderr, w.creates)
 		}
+		if items := w.installations(); len(items) != wantCreates || wantCreates == 1 && !replacesWorkload(&items[0]) {
+			t.Fatalf("answer %q: installations = %+v", answer, items)
+		}
+	}
+}
+
+// The service refused an install that did not mention the workload. The
+// command it leads to asks under another derived name, even when the Machine
+// does not show the workload, and a rerun finds the request that ran.
+func TestInstallAfterTheServiceRefusedForAWorkload(t *testing.T) {
+	bare := []string{"install", "worker-01", "--image", "debian-12", "--no-ssh-key"}
+	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	for state, m := range map[string]*fleetv1.Machine{
+		"adopted":      adopted(machine("worker-01", ""), staging.ReasonAdopted),
+		"not shown":    machine("worker-01", ""),
+		"custody lost": unbound(machine("worker-01", ""), staging.ReasonCustodyLost),
+	} {
+		t.Run(state, func(t *testing.T) {
+			w := newAPIWorld(t, m, image("debian-12", imageAvailable, true),
+				failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), staging.ReasonWorkloadNotAcknowledged, "Synthetic."))
+			code, _, stderr := execute(append(slices.Clone(bare), "--yes")...)
+			if code != exitError || w.creates != 0 || !strings.Contains(stderr, "already runs a workload that Fleet did not install") {
+				t.Fatalf("rerun = %d %q, creates %d", code, stderr, w.creates)
+			}
+			args := append(printedCommand(t, stderr), "--yes")
+			if code, _, stderr := execute(args...); !slices.Contains(args, "--replace-workload") || slices.Contains(args, "--name") || code != 0 || w.creates != 1 {
+				t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
+			}
+			var made *fleetv1.Installation
+			for _, item := range w.installations() {
+				if item.Name != name {
+					made = &item
+				}
+			}
+			if made == nil || made.Name != derivedName(m, overWorkload, "debian-12") || !replacesWorkload(made) {
+				t.Fatalf("installations = %+v", w.installations())
+			}
+			made.Status = installation("", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+			if err := w.client.Update(context.Background(), made); err != nil {
+				t.Fatal(err)
+			}
+			for _, rerun := range [][]string{args, append(slices.Clone(bare), "--yes"), bare, append(slices.Clone(bare), "--name", made.Name)} {
+				if code, stdout, stderr := execute(rerun...); code != 0 || w.creates != 1 || !strings.Contains(stdout, made.Name+" already exists and is ready") {
+					t.Fatalf("%v = %d %q %q, creates %d", rerun, code, stdout, stderr, w.creates)
+				}
+			}
+			if _, stdout, _ := execute("installations", "describe", made.Name); !strings.Contains(stdout, "any workload Fleet did not install") {
+				t.Fatalf("describe:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// A CLI from before ExistingWorkload sent None with --replace-workload. A rerun
+// of the same command finds that request, whatever became of it, and the
+// command to try again after a failure makes a new one.
+func TestReplaceWorkloadFindsAnEarlierVersionsRequest(t *testing.T) {
+	args := []string{"install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replace-workload", "--yes"}
+	derived := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+	for _, name := range []string{derived, "worker-01-os"} {
+		command := args
+		if name != derived {
+			command = append(slices.Clone(args), "--name", name)
+		}
+		for phase, want := range map[string]int{"": 0, "Installing": 0, phaseReady: 0, phaseFailed: exitError} {
+			earlier := installation(name, "worker-01", noPredecessor, "debian-12", phase, "", t0)
+			if phase == phaseFailed {
+				earlier = failed(earlier, "StepFailed", "Synthetic.")
+			}
+			w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true), earlier)
+			code, stdout, stderr := execute(command...)
+			if code != want || w.creates != 0 || !strings.Contains(stdout, "Installation "+name+" already exists") {
+				t.Fatalf("%s %q: install = %d %q %q, creates %d", name, phase, code, stdout, stderr, w.creates)
+			}
+			if phase != phaseFailed {
+				continue
+			}
+			retry := append(printedCommand(t, stderr), "--yes")
+			if code, _, stderr := execute(retry...); code != 0 || w.creates != 1 {
+				t.Fatalf("%v = %d %q, creates %d", retry, code, stderr, w.creates)
+			}
+			if !slices.ContainsFunc(w.installations(), func(i fleetv1.Installation) bool { return i.Name != name && replacesWorkload(&i) }) {
+				t.Fatalf("%v: installations = %+v", retry, w.installations())
+			}
+		}
+	}
+
+	// Another request under that name is not this one.
+	other := installation(derived, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0)
+	other.Spec.BootstrapConfigRef, other.Spec.SSHAuthorizedKeys = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}, []string{"ssh-ed25519 AAAA"}
+	w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true), other)
+	if code, _, stderr := execute(args...); code != 0 || w.creates != 1 {
+		t.Fatalf("install = %d %q, creates %d", code, stderr, w.creates)
+	}
+}
+
+// An install with --replace-workload failed, and the Machine shows no workload
+// any more. The command to try again makes a new request instead of finding the
+// failed one, also when the first name it would take is in use.
+func TestRetryOnceTheMachineShowsNoWorkload(t *testing.T) {
+	m := machine("worker-01", "")
+	over, bare := derivedName(m, overWorkload, "debian-12"), derivedName(m, noPredecessor, "debian-12")
+	first := failed(installation(over, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic.")
+	first.Spec.ExpectedPredecessor.Type = fleetv1.PredecessorExistingWorkload
+	taken := failed(installation(bare, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic.")
+	for want, objects := range map[string][]client.Object{bare: {first}, bare + "-2": {first, taken}} {
+		w := newAPIWorld(t, append(objects, m, image("debian-12", imageAvailable, true))...)
+		for _, args := range [][]string{
+			{"installations", "describe", over},
+			{"install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replace-workload", "--yes"},
+		} {
+			_, stdout, stderr := execute(args...)
+			retry := printedCommand(t, stdout+stderr)
+			if name := slices.Index(retry, "--name"); name < 0 || retry[name+1] != want || w.creates != 0 {
+				t.Fatalf("%v prints %v, creates %d; want --name %s", args, retry, w.creates, want)
+			}
+		}
+		_, stdout, _ := execute("installations", "describe", over)
+		retry := append(printedCommand(t, stdout), "--yes")
+		if code, _, stderr := execute(retry...); code != 0 || w.creates != 1 {
+			t.Fatalf("%v = %d %q, creates %d", retry, code, stderr, w.creates)
+		}
+	}
+}
+
+// answering runs during, once, before it gives the prompt its answer.
+type answering struct {
+	io.Reader
+	during func()
+}
+
+func (a *answering) Read(p []byte) (int, error) {
+	if during := a.during; during != nil {
+		a.during = nil
+		during()
+	}
+	return a.Reader.Read(p)
+}
+
+// The Machine is read again after the prompt. When it is not what the plan
+// showed, nothing is sent.
+func TestTheMachineIsReadAgainAfterThePrompt(t *testing.T) {
+	install := []string{"install", "worker-01", "--image", "debian-13", "--no-ssh-key"}
+	reinstall := []string{"reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key"}
+	first := func() *fleetv1.Installation {
+		return installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	}
+	second := func(phase, disk string) *fleetv1.Installation {
+		return installation("worker-01-b", "worker-01", "worker-01-a", "debian-12", phase, disk, t0.Add(time.Hour))
+	}
+	recreated := func(m *fleetv1.Machine) *fleetv1.Machine {
+		m.UID = "00000000-0000-4000-8000-0000000000bb"
+		return m
+	}
+	deleting := func(m *fleetv1.Machine) *fleetv1.Machine {
+		now := metav1.Now()
+		m.DeletionTimestamp, m.Finalizers = &now, []string{"example.com/held"}
+		return m
+	}
+	for name, test := range map[string]struct {
+		args          []string
+		before, after *fleetv1.Machine
+		// also is created during the prompt.
+		also *fleetv1.Installation
+		want string
+	}{
+		"install, unchanged":                      {install, machine("worker-01", ""), machine("worker-01", ""), nil, ""},
+		"install, gone":                           {install, machine("worker-01", ""), nil, nil, "does not exist any more"},
+		"install, recreated":                      {install, machine("worker-01", ""), recreated(machine("worker-01", "")), nil, "another Machine of the same name"},
+		"install, deleting":                       {install, machine("worker-01", ""), deleting(machine("worker-01", "")), nil, "is being deleted"},
+		"install, a workload shows":               {install, machine("worker-01", ""), adopted(machine("worker-01", ""), staging.ReasonAdopted), nil, "workload"},
+		"install, custody lost":                   {install, machine("worker-01", ""), unbound(machine("worker-01", ""), staging.ReasonCustodyLost), nil, "workload"},
+		"install, installed since":                {install, machine("worker-01", ""), machine("worker-01", "worker-01-a"), first(), "current installation changed"},
+		"reinstall, unchanged":                    {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-a"), nil, ""},
+		"reinstall, recreated":                    {reinstall, machine("worker-01", "worker-01-a"), recreated(machine("worker-01", "worker-01-a")), nil, "another Machine of the same name"},
+		"reinstall, deleting":                     {reinstall, machine("worker-01", "worker-01-a"), deleting(machine("worker-01", "worker-01-a")), nil, "is being deleted"},
+		"reinstall, installed since":              {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-b"), second(phaseReady, fleetv1.DiskInstalled), "current installation changed"},
+		"reinstall, one that may have written it": {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-a"), second(phaseFailed, fleetv1.DiskMayHaveChanged), "current installation changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects := []client.Object{test.before, image("debian-13", imageAvailable, true)}
+			if test.args[0] == "reinstall" {
+				objects = append(objects, first())
+			}
+			w := newAPIWorld(t, objects...)
+			var again *fleetv1.Machine
+			w.machineAgain = func() *fleetv1.Machine { return again }
+			stdin := &answering{Reader: strings.NewReader("worker-01\n"), during: func() {
+				again = test.after
+				w.replaced = true
+				if test.also != nil {
+					if err := w.client.Create(context.Background(), test.also); err != nil {
+						t.Fatal(err)
+					}
+				}
+				w.creates = 0
+			}}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), test.args, stdin, &stdout, &stderr)
+			if test.want == "" {
+				if code != 0 || w.creates != 1 {
+					t.Fatalf("%v = %d %q, creates %d", test.args, code, stderr.String(), w.creates)
+				}
+				return
+			}
+			if _, refusal, _ := strings.Cut(stderr.String(), "to continue: "); code != exitError || w.creates != 0 || stdout.Len() != 0 || !strings.Contains(refusal, test.want) || !strings.Contains(refusal, "Nothing was sent") {
+				t.Fatalf("%v = %d %q, creates %d", test.args, code, stderr.String(), w.creates)
+			}
+		})
+	}
+}
+
+// --replace-workload is sent also when the Machine shows no workload.
+func TestReplaceWorkloadIsAlwaysSent(t *testing.T) {
+	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true))
+	if code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replace-workload", "--yes"); code != 0 {
+		t.Fatalf("install = %d %q", code, stderr)
+	}
+	if items := w.installations(); len(items) != 1 || !replacesWorkload(&items[0]) {
+		t.Fatalf("installations = %+v", items)
 	}
 }
 

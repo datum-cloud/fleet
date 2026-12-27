@@ -553,6 +553,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   Withdrawn: 'The installation was withdrawn before it reached the server.',
   Stale: 'The time for the installation ran out.',
   Expired: "The installation didn't start in time.",
+  WorkloadNotAcknowledged: "This server was already running a workload, and the request didn't say to replace it.",
   Superseded: 'Newer work on the server replaced this installation.',
   Stopped: 'The installation was stopped. Contact support.',
   OlderWorkerRunning: "Earlier work on the server didn't stop in time.",
@@ -617,6 +618,7 @@ const OTHER_IMAGE = 'Choose another image.';
 
 /** What to do after a failed install, by its reason. It only helps where the page offers installs. */
 export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
+  WorkloadNotAcknowledged: "To replace the workload, use datumctl metal install with --replace-workload. This page can't ask for that.",
   InstallDownloadUnpinned: OTHER_IMAGE,
   ImageIncompatible: OTHER_IMAGE,
   ImageNotFound: OTHER_IMAGE,
