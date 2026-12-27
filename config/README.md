@@ -810,6 +810,41 @@ It holds no Secret access: allocations, custody and operations live in the
 provider project, not in the management cluster. `fleet-system` has Flux pruning
 disabled.
 
+### The coordinator can read every Secret in the provider project
+
+`fleet.datumapis.com-device-coordinator` holds `core.miloapis.com/secrets.get`.
+This is an accepted exposure. The coordinator needs one Secret at a time, the
+one a staff `DeviceInstallation` names in `spec.bootstrapSecretRef`, but Milo
+cannot limit the permission to it:
+
+- A Role lists permissions and has no field for a name, a namespace, a label or
+  a Secret type.
+- A PolicyBinding covers one named object or every object of a kind. The
+  Secrets that installations will name do not exist when the role is bound.
+- Milo's authorizer does not look at the namespace of a request in a project,
+  so a namespace kept for these Secrets would not narrow the permission.
+
+The coordinator has `get` only. It cannot list, watch or write Secrets, and it
+refuses a Secret that is not of type `fleet.datumapis.com/cloud-init`. That
+check limits what it installs, not what it can read. No other Fleet role holds
+a permission on Secrets.
+
+Treat the coordinator's credential as able to read everything in the project:
+
+- Before you bind the role, list the project's Secrets and move out any the
+  coordinator must not read.
+- Keep BMC credentials out of the provider project. BMC discovery and the sites
+  read them from [namespaces in their own
+  clusters](../docs/operations/bmc-discovery.md#credential-namespace), with
+  other identities.
+
+The permission is needed only where the manager runs with
+`--bootstrap-payloads`, but the role always includes it.
+
+The person who names a Secret is checked when the installation is created, and
+not again when the coordinator reads the Secret; see [Naming a bootstrap
+Secret](../docs/development/device-custody.md#naming-a-bootstrap-secret).
+
 ## Project discovery
 
 `fleet-manager` serves every project that has an Active, not-deleting
