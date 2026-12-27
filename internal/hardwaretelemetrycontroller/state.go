@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"go.datum.net/fleet/internal/hardwarequalification"
@@ -42,18 +43,12 @@ func (controller *Controller) states(ctx context.Context) (map[string]*state, er
 			continue
 		}
 		body, _, _ := unstructured.NestedString(object.Object, "data", "state.json")
-		var legacy struct {
-			CredentialSecret string            `json:"credentialSecret"`
-			Resources        []json.RawMessage `json:"resources"`
-		}
-		if json.Unmarshal([]byte(body), &legacy) != nil {
-			return nil, safeError("durable state decode")
-		}
-		if len(legacy.Resources) != 0 || legacy.CredentialSecret != "" {
-			return nil, ErrLegacyOutputs
-		}
 		var retained state
-		if json.Unmarshal([]byte(body), &retained) != nil {
+		// A field this build does not know would be lost when the record is
+		// next written, so such a record is refused.
+		decoder := json.NewDecoder(strings.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&retained) != nil || decoder.More() {
 			return nil, safeError("durable state decode")
 		}
 		key := stateKey(retained.Device)

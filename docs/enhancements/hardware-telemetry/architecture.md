@@ -336,10 +336,10 @@ The deployment owner must verify separate mounts and access, no Collector access
 to source Secrets, disabled service-account token automount, restrictive security
 contexts, and the intended network/TLS policy. Fleet does not adopt workloads or
 patch Operator-generated children; removing rollout orchestration does not waive
-hardening. Legacy `credential-cache`, `generation`, or `worker` role records, or
-site/quarantine state, block reconciliation pending explicit migration. Fleet does
-not blindly delete them or read Pods to infer safety. Their owners must handle
-old shared credential mounts, retained Secrets, and credential rotation.
+hardening. A Secret or ConfigMap that carries the controller's labels but is
+neither its state nor one of its two outputs blocks reconciliation as an
+ownership conflict. Fleet does not delete it or read Pods to infer safety; its
+owner must remove it.
 
 A separate reviewed deployment change must establish protected inputs, configuration
 application/restarts, and the supported ingress and Project-query path. Verify
