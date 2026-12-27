@@ -1053,6 +1053,7 @@ export const SERVER_PAGE = {
     power: 'Power',
     qualify: 'Qualify',
     wipe: 'Wipe',
+    recover: 'Recover',
   },
   who: {
     title: 'Who’s using it?',
@@ -1885,6 +1886,59 @@ export const WIPE_WORDS = {
   phases: { Pending: 'Pending', Wiping: 'Wiping', Succeeded: 'Wiped', Failed: 'Failed', Cancelled: 'Cancelled', Expired: 'Expired', Refused: 'Refused' },
   /** A request's wipe, for the tooltip: "Wipe 1 · Succeeded". */
   wipe: (step: number, phase: string) => `Wipe ${step} · ${phase}`,
+} as const;
+
+/** Staff recovery of a server whose release stopped (DeviceReleaseRecovery): the Server page and the Servers row menu. */
+export const RECOVER_WORDS = {
+  action: 'Recover',
+  /** The Servers row menu's entry. */
+  menu: 'Recover…',
+  title: (server: string) => `Recover · ${server}`,
+  reason: 'Reason',
+  /** The custody the request names, so staff see what they act on. */
+  names: (allocation: string, holder: string, fence: number) => `Allocation ${allocation} · holder ${holder} · fence ${fence}`,
+  /** The last recovery that did not succeed, with Fleet's reason. */
+  last: (name: string, label: string, why?: string) => `Last recovery ${name}: ${label}${why ? ` · ${why}` : ''}`,
+  confirm: (server: string) => `Erase every drive of ${server} and release it?`,
+  send: (server: string) => `Recover ${server}`,
+  sending: 'Sending…',
+  cancel: 'Cancel',
+  back: 'Back',
+  next: 'Continue',
+  discard: 'Discard this recovery?',
+  requested: 'Recovery requested',
+  checking: 'Checking access…',
+  /** Custody or the allocation changed while the confirmation was open. */
+  moved: 'Server changed. Nothing was sent. Check it, then continue again.',
+  blocked: {
+    notNext: 'A recovery is not the next step now',
+    externalWorkload: 'Runs a workload Fleet did not install',
+    noUUID: 'No system UUID recorded',
+    custodyDenied: 'Custody unreadable',
+    custodyFailed: 'Custody could not be read',
+    checkingCustody: 'Checking custody…',
+    noCustody: 'No custody record',
+    /** The operation as "Kind name". */
+    running: (operation: string) => `${operation} is running`,
+    retired: 'Retired',
+    checkingAllocation: 'Checking allocations…',
+    allocationsUnreadable: 'Allocations unreadable',
+    noAllocation: 'No single allocation names the server',
+    requested: (name: string) => `Recovery ${name} is in progress`,
+    caller: 'Your username could not be read',
+    requestsUnreadable: 'Recoveries unreadable',
+    checkingRequests: 'Checking recoveries…',
+    uncertain: 'Outcome unknown · reload the page and check for a new recovery',
+  },
+  outcome: {
+    denied: 'Recovery access is no longer valid. Nothing was created.',
+    rejected: 'Rejected (422). Nothing was created.',
+    notSent: 'Nothing was sent. Try again.',
+    sessionChanged: 'The session changed. Nothing was sent.',
+    unknownSent: 'Outcome unknown: the session changed after sending. Reload the page and check for a new recovery before another.',
+    unknown: 'Outcome unknown. Reload the page and check for a new recovery before another.',
+  },
+  phases: { Pending: 'Pending', Accepted: 'Accepted', Wiping: 'Wiping', Releasing: 'Releasing', Succeeded: 'Recovered', Failed: 'Failed', Cancelled: 'Cancelled', Expired: 'Expired', Refused: 'Refused' },
 } as const;
 
 /** Long-running operations (proposal slice P4): the row, the Server page and Servers › Operations read these. */

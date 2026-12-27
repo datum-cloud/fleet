@@ -294,6 +294,23 @@ export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'N
 /** Whether a current summary says that the release of the server has stopped. */
 export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reasonCode'>): boolean => !!state?.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '');
 
+/**
+ * The next steps that ask staff to create a recovery now. One that names
+ * something to do first (wait for an operation, set a policy, move a drive)
+ * does not match, as Fleet would refuse the recovery before that. The Go test
+ * TestThePortalKnowsEveryRecoveryStep fails when they differ.
+ */
+export const RECOVERY_STEP = /^(Create a DeviceReleaseRecovery to wipe and release it|Read why recovery .+ failed, then create a new one$|Make the project a customer again, or create a DeviceReleaseRecovery)/;
+
+/**
+ * Whether a current summary says that nobody uses the server, its release does
+ * not go on, and a recovery is the next step. A server that a Machine still
+ * holds is not Releasing, so it is never offered here. Fleet decides the
+ * recovery itself from live reads.
+ */
+export const recoveryIsNext = (state?: Pick<ServerStateView, 'current' | 'stage' | 'next'>): boolean =>
+  !!state?.current && state.stage === 'Releasing' && RECOVERY_STEP.test(state.next ?? '');
+
 /** The reason code the Servers list files a server under: its first problem when it has one, else its first reason. */
 function reasonCodeOf(summary: NonNullable<RawServerStatus['status']>): string | undefined {
   const reasons = summary.reasons ?? [];

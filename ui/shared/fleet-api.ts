@@ -573,6 +573,8 @@ export interface PhysicalRecord {
 
 /** The Device incarnation an operation or custody record is for. */
 export const LABEL_DEVICE_UID = 'fleet.datumapis.com/device-uid';
+/** The incarnation of the allocation a recovery names. */
+export const LABEL_ALLOCATION_UID = 'fleet.datumapis.com/allocation-uid';
 
 export type CustodyHolderType = 'None' | 'Allocation' | 'Release' | 'Service' | 'Retired';
 export type OperationPhase = 'Pending' | 'Admitted' | 'Dispatched' | 'Verifying' | 'Succeeded' | 'Failed' | 'Cancelled';
@@ -667,6 +669,40 @@ export interface DeviceWipeRequest {
     acceptance?: { at: string; inputDigest: string; fence: number; pin: Record<string, unknown> };
     /** At most three. */
     wipes?: RequestWipe[];
+    finishedAt?: string;
+  };
+}
+
+// DeviceReleaseRecovery: a staff request to wipe and release a server whose
+// release stopped, or that nothing releases
+// (internal/api/operations/v1alpha1/recovery.go). The release controller
+// decides it from live reads and records its acceptance before any effect.
+
+export type RecoveryPhase = 'Pending' | 'Accepted' | 'Wiping' | 'Releasing' | 'Succeeded' | 'Failed' | 'Cancelled';
+
+export interface DeviceReleaseRecovery {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta & { generateName?: string };
+  spec: {
+    creator: OperationCreator;
+    deviceRef: { name: string };
+    /** Always a staff serviceRequest. */
+    authority: { serviceRequest?: { reason: string }; allocationRef?: LocalReference };
+    /** The server staff expect behind the BMC, lowercase. */
+    expectedSystemUUID: string;
+    /** The allocation custody names or, when custody lost it, the Active one that names the server. */
+    allocationRef: LocalReference;
+    /** Custody's holder and fence as staff read them: the fence only rises, so a server that changed hands since is refused. */
+    expectedHolder: CustodyHolderType;
+    expectedFence: number;
+  };
+  status?: {
+    phase?: RecoveryPhase;
+    reason?: string;
+    message?: string;
+    acceptance?: { at: string; fence: number; [field: string]: unknown };
+    wipes?: Omit<RequestWipe, 'fence'>[];
     finishedAt?: string;
   };
 }
