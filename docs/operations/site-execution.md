@@ -527,8 +527,13 @@ password of one would be sent to the other. Use the namespaced names
 wherever two namespaces could hold a Device of the same name, and give each
 BMC its own key.
 
-**Move a site to the namespaced names** in these steps. The site keeps its
-access throughout, because it reads both names and the namespaced one first.
+**Move a site to the namespaced names** in these steps. **The site uses the
+new keys as soon as they exist**, not when you remove the old ones. A missing
+key, a mistyped suffix or a wrong value then cuts the site off from that BMC,
+although the old keys are still there. So move one Device at a time, while no
+operation runs on it, and run step 3 right after step 2. **To undo step 2,
+delete all of the Device's new keys.** The site then reads the older name
+again.
 
 1. List the keys without a prefix. This prints key names and no values:
 
@@ -561,9 +566,14 @@ access throughout, because it reads both names and the namespaced one first.
            | select(. as $key | $keys | index($key) | not) | "missing: \(.)" end'
    ```
 
-   It prints nothing when every key is there. Correct each `missing` line,
-   unless another cell serves that Device. A name that no Device has is a
-   leftover, or a mistyped Device name: find out which before you remove it.
+   It prints nothing when every key is there. It also prints nothing on
+   standard output when `kubectl` fails, so an error means that the check did
+   not run. It checks the names of the keys and not their values. Until you
+   have moved every Device, it also lists the ones that are left. Correct each
+   `missing` line of a Device you moved, or undo step 2 for it, unless another
+   cell serves that Device. Then check that the site still reaches the BMC. A
+   name that no Device has is a leftover, or a mistyped Device name: find out
+   which before you remove it.
 4. Remove the keys without a prefix, and run step 1 again. It must print
    nothing. The site reads the keys on every use, so it needs no restart.
 
