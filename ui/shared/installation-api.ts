@@ -11,7 +11,8 @@ import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-ap
 
 export type InstallationPhase = 'Pending' | 'Installing' | 'Ready' | 'Failed';
 
-export type ExpectedPredecessor = { type: 'None' } | { type: 'Installation'; name: string };
+/** ExistingWorkload lets an install erase a workload Fleet did not install. The portal reads it and never sends it. */
+export type ExpectedPredecessor = { type: 'None' } | { type: 'Installation'; name: string } | { type: 'ExistingWorkload' };
 
 /** What an ended install did to the disk. */
 export const INSTALLATION_DISK = {

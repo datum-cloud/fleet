@@ -709,7 +709,8 @@ Machine, and Fleet still starts nothing on it by itself.
   The API server refuses any change to that list once it is written. An
   Installation named in either record is refused for good, reason
   `CreatedBeforeAdoption`, whose message tells the customer to create a new
-  Installation under a new name. A new Installation under an old name is
+  Installation under a new name that
+  [says it may erase the workload](#installing-over-an-existing-workload). A new Installation under an old name is
   refused too, and so is one created after the bind but before the second
   list, which costs its owner a new Installation and never runs anything
   unasked. Until the second list is written, as after a lost write or a
@@ -795,7 +796,8 @@ The gates a customer Installation passes on an adopted Machine:
 | The Machine holds an `Active` allocation | Unchanged. |
 | Allocation-only refusal | Does not apply: an adopted allocation is never allocation-only. |
 | Created after the bind | Required. An Installation that existed when the Machine was bound, or that the allocation cannot show was not, is refused `CreatedBeforeAdoption` and nothing is created. |
-| Predecessor and image resolution | Unchanged. |
+| Intent to erase the workload | Required until an installation has succeeded on the server: `expectedPredecessor.type` must be `ExistingWorkload`. `None` is refused `WorkloadNotAcknowledged` and nothing is created. See [Installing over an existing workload](#installing-over-an-existing-workload). |
+| Predecessor and image resolution | Unchanged. Once an installation has succeeded, the next one must name it. |
 | Image compatibility (architecture, firmware mode, bootstrap) | Checked against the declared hardware. Without a declared firmware mode, an installation is refused `ImageIncompatible`, except under `--physical-customer-lifecycle`, which assumes UEFI as for any server. Staff declare `firmware.bootMode` to allow it. |
 | Commissioning evidence and `Prepared` | Not an installation gate for any Machine: they gate the offer, which adoption skips. |
 | An install target declared for the server | Required. Without one the Installation is refused `UnsupportedInstallation` and nothing is created; the allocator's global target disks are never used. |
@@ -806,6 +808,95 @@ The gates a customer Installation passes on an adopted Machine:
 | Boot address claims and network boot | Unchanged. |
 | Bootstrap data | Unchanged. |
 | Custody holder and the queue behind other operations | Unchanged. |
+
+### Installing over an existing workload
+
+**Implemented and verified** by tests against a real API server, with no
+hardware.
+
+An adopted server runs a workload that no Installation names, so a request
+cannot name it as the one it replaces. The request says it like this:
+
+```yaml
+spec:
+  machineRef: {name: worker-01}
+  imageRef: {name: debian-12}
+  expectedPredecessor: {type: ExistingWorkload}
+```
+
+| Server | `expectedPredecessor.type` | Result |
+| --- | --- | --- |
+| Adopted, no installation has succeeded on it | `None` | Refused `WorkloadNotAcknowledged`, with `status.disk: Unchanged` |
+| The same, also after an install that failed and may have written the disk | `ExistingWorkload` | Installs, if every other gate passes |
+| Any, with a current installation | `None` or `ExistingWorkload` | Refused `PredecessorMismatch`. The request must name that installation |
+| Not adopted, nothing current | `ExistingWorkload` | The same as `None` |
+
+- **It opens no other gate.** A request made before the bind is still refused
+  `CreatedBeforeAdoption`, and one on a server with no declared target disk
+  `UnsupportedInstallation`.
+- **Fleet reads the adoption from the allocation,** which never changes it. So a
+  Machine that reports `CustodyLost` gets the same answer. A client cannot see
+  the adoption then, and `ExistingWorkload` is safe to send on any server.
+- **Only recorded workloads count.** Fleet does not detect a workload that staff
+  did not record as adopted.
+- **Why a type and not a field of its own.** An older manager ignores a field it
+  does not know. It refuses this type, because it takes only `None` when the
+  Machine has no current installation. The name of the SSH key
+  [bootstrap reference](machine-images.md#ssh-public-keys) works the same way.
+
+**Rollout.** In this order:
+
+1. The Installation CRD. An older one refuses the type when the request is
+   created, and stores nothing.
+2. Every manager. An older one refuses `ExistingWorkload` for good, as
+   `PredecessorMismatch`, and its message suggests `None`. On that manager `None`
+   erases the workload, so do not send customers to the new type before this step
+   is complete.
+3. The clients that send the type, such as `datumctl metal`.
+
+A `datumctl metal` from before this type sends `None`, even when it has a
+`--replace-workload` flag. From step 2 it cannot install on an adopted server
+until an installation has succeeded there. Tell its users to update: the refusal
+says so too. It can still install on every other server.
+
+The protection starts with step 2. While any older manager can still run, it
+installs a `None` request over the workload as before.
+
+**Requests in flight** on an adopted server when the new manager starts:
+
+- One with `None` and no `DeviceInstallation` is refused
+  `WorkloadNotAcknowledged`, also when it was waiting. The customer creates a new
+  one.
+- One that already has a `DeviceInstallation` goes on, even if custody has not
+  admitted it yet. The new check does not stop it.
+
+An older manager can create such a `DeviceInstallation` until it stops. So list
+them before the rollout, and again after the last older manager has stopped: those
+that have not ended, whose allocation has `spec.adoption`, and whose Installation
+says `None`. Ask the customer whether each one should run. For one that should not:
+
+- **Before custody admits it** (no `status.admission`), move its Device to
+  `Decommissioning`. Custody then ends the operation as `DeviceNotActive` instead
+  of admitting it. It ran nothing, and the Installation reports the disk
+  `Unchanged`. One that waits for other work or for a site ends only when its turn
+  comes, so leave the Device there until the operation is `Failed`. Then move the
+  Device back to `Active`. In between, no other install on the server is admitted.
+  The Machine can report `AdoptedUnobserved` until BMC discovery has read the
+  server again.
+- **Custody can admit it first.** Check `status.admission` after the change. If it
+  is set, move the Device back to `Active` at once, and expect the installation to
+  run. Fleet cannot recall one that its site already has, and holds back one that
+  was not delivered yet until the Device is `Active` and BMC discovery has read it
+  again. One held back can end at its deadline, and then reads as one that may
+  have changed the disk.
+- **Do not delete the operation.** No packaged role can, an older manager would
+  create it again, and the customer would read that the disk may have changed.
+
+**Rollback.** An older manager installs `None` requests over the workload again.
+It refuses `ExistingWorkload` requests that have no `DeviceInstallation`, and
+finishes those that have one. Keep the CRD: with the earlier one, nobody can
+create the type, and status writes to stored requests that have it were not
+tested.
 
 ### Machine deletion and protection
 

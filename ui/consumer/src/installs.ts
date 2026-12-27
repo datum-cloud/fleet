@@ -350,9 +350,10 @@ function failureCause({ reason = '', touchedDisk }: Install): string {
   return INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
 }
 
-/** Why an install failed, and what to do about it while the page offers installs. */
+/** Why an install failed, and what to do about it while the page offers installs, or where else to do it. */
 export function failureReason(install: Install): string {
-  const advice = INSTALLS_OFFERED ? INSTALL_FAILURE_ADVICE[install.reason ?? ''] : undefined;
+  const elsewhere = install.reason === 'WorkloadNotAcknowledged';
+  const advice = INSTALLS_OFFERED || elsewhere ? INSTALL_FAILURE_ADVICE[install.reason ?? ''] : undefined;
   return [failureCause(install), advice].filter(Boolean).join(' ');
 }
 
