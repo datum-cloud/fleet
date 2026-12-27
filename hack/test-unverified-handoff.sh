@@ -1,7 +1,7 @@
 #!/bin/sh
 # Proves hack/validate-unverified-handoff.sh passes the real config tree and
 # fails when any root but a listed lab root turns on the manager's
-# --physical-unverified-handoff setting.
+# --physical-unverified-handoff setting, or could turn it on unseen.
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
@@ -72,6 +72,20 @@ patches:
   - target: {kind: Deployment, name: fleet-manager}
     patch: |-
       - {op: add, path: /spec/template/spec/containers/0/args/-, value: "$3"}
+KUSTOMIZATION
+}
+
+# fed NAME BASE ARG FIELDS writes an overlay as above that also sets manager
+# container fields, given as YAML flow entries, such as env or envFrom.
+fed() {
+  overlay "$1" "$2" "$3"
+  cat >>"$fixture_root/config/$1/kustomization.yaml" <<KUSTOMIZATION
+  - target: {kind: Deployment, name: fleet-manager}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: fleet-manager}
+      spec: {template: {spec: {containers: [{name: manager, $4}]}}}
 KUSTOMIZATION
 }
 
@@ -153,6 +167,144 @@ patches:
       - {op: add, path: /spec/template/spec/containers/0/args/-, value: --physical-unverified-handoff}
 KUSTOMIZATION
 expect_failure "a component that carries the setting" "components/handoff/kustomization.yaml names --physical-unverified-handoff outside a lab root"
+
+# An argument whose text only the cluster knows could be the setting. The
+# error names the container and the variable.
+production=overlays/management-plane
+from_secret='valueFrom: {secretKeyRef: {name: fleet-manager-extra, key: args}}'
+unseen='overlays/management-plane could turn on --physical-unverified-handoff unseen: Deployment/fleet-manager container "manager" argument'
+
+reset
+fed $production ../../base/manager '$(EXTRA)' "env: [{name: EXTRA, $from_secret}]"
+expect_failure "an argument from a Secret" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '$(EXTRA)' 'env: [{name: EXTRA, valueFrom: {configMapKeyRef: {name: fleet-manager-extra, key: args}}}]'
+expect_failure "an argument from a ConfigMap" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '$(EXTRA)' 'envFrom: [{secretRef: {name: fleet-manager-extra}}]'
+expect_failure "an argument from envFrom" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '$(EXTRA)' "env: [{name: INNER, $from_secret}, {name: EXTRA, value: "'$(INNER)}]'
+expect_failure "an argument from a Secret through a literal variable" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '--$(EXTRA)=true' "env: [{name: EXTRA, $from_secret}]"
+expect_failure "a flag name from a Secret" "$unseen"' "--$(EXTRA)=true" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '$(EXTRA)' "env: [{name: EXTRA, valueFrom: {fieldRef: {fieldPath: \"metadata.annotations['example.com/args']\"}}}]"
+expect_failure "an argument from an annotation" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager --leader-elect 'command: [/fleet-manager, $(EXTRA)], '"env: [{name: EXTRA, $from_secret}]"
+expect_failure "a command from a Secret" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+reset
+fed $production ../../base/manager '--physical-$(REST)' 'env: [{name: REST, value: unverified-handoff}]'
+expect_failure "the setting split across a literal variable" "$unseen"' "--physical-$(REST)" expands to "--physical-unverified-handoff"'
+
+reset
+overlay $production ../../base/manager '${EXTRA}'
+expect_failure "an unresolved substitution" "$unseen"' "${EXTRA}" takes the substitution ${EXTRA},'
+
+reset
+overlay $production ../../base/manager '--leader-election-namespace=${EXTRA}'
+expect_failure "an unresolved substitution as a flag's value" "$unseen"' "--leader-election-namespace=${EXTRA}" takes the substitution ${EXTRA},'
+
+reset
+fed $production ../../base/manager '--leader-election-namespace=$(EXTRA)' 'env: [{name: EXTRA, value: "${NAMESPACE}"}]'
+expect_failure "an unresolved substitution through a literal variable" "$unseen"' "--leader-election-namespace=$(EXTRA)" takes the substitution ${NAMESPACE},'
+
+# A command or args that is not a list shows no arguments at all.
+for field in args command; do
+  reset
+  fed $production ../../base/manager --leader-elect 'image: registry.example/fleet:synthetic'
+  cat >>"$fixture_root/config/$production/kustomization.yaml" <<KUSTOMIZATION
+  - target: {kind: Deployment, name: fleet-manager}
+    patch: |-
+      - {op: add, path: /spec/template/spec/containers/0/$field, value: "\${EXTRA}"}
+KUSTOMIZATION
+  expect_failure "a substitution for the whole $field" "${unseen% argument} $field "'${EXTRA} is not a list of strings'
+done
+
+# The value of a flag is accepted in one form only.
+reset
+fed $production ../../base/manager --leader-election-namespace "env: [{name: EXTRA, $from_secret}]"
+cat >>"$fixture_root/config/$production/kustomization.yaml" <<'KUSTOMIZATION'
+  - target: {kind: Deployment, name: fleet-manager}
+    patch: |-
+      - {op: add, path: /spec/template/spec/containers/0/args/-, value: "$(EXTRA)"}
+KUSTOMIZATION
+expect_failure "a flag's value as its own argument" "$unseen"' "$(EXTRA)" takes variable EXTRA,'
+
+# program WORKLOAD CONTAINER IMAGE writes a root that is not the manager base,
+# with one container that has no command and an argument no variable sets.
+program() {
+  manager overlays/program '$(EXTRA)'
+  cat >"$fixture_root/config/overlays/program/deployment.yaml" <<DEPLOYMENT
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $1, namespace: fleet-system}
+spec:
+  selector: {matchLabels: {app: program}}
+  template:
+    metadata: {labels: {app: program}}
+    spec:
+      containers: [{name: $2, image: "$3", args: ["\$(EXTRA)"]}]
+DEPLOYMENT
+}
+
+# With no command, the names and the image decide what counts as the manager.
+for identity in \
+  'fleet-manager other registry.example/other:synthetic' \
+  'other fleet-manager registry.example/other:synthetic' \
+  'other other registry.example/fleet:synthetic' \
+  'other other registry.example/fleet-manager-debug:synthetic' \
+  'other other ${IMAGE}'; do
+  reset
+  # shellcheck disable=SC2086
+  program $identity
+  expect_failure "a manager identified by: $identity" 'argument "$(EXTRA)" takes variable EXTRA,'
+done
+
+reset
+program other other registry.example/other:synthetic
+expect_pass "another image's argument"
+
+# A reference that cannot name a flag is fine, wherever its value is from.
+reset
+fed $production ../../base/manager '--synthetic-provider-project-name=$(PROJECT)' "env: [{name: PROJECT, $from_secret}]"
+expect_pass "a flag's value from a Secret"
+
+reset
+fed $production ../../base/manager '$(EXTRA)' 'env: [{name: EXTRA, value: --leader-elect}]'
+expect_pass "an argument from a literal variable"
+
+reset
+fed $production ../../base/manager '$(EXTRA)' 'env: [{name: EXTRA, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}]'
+expect_pass "an argument from the Pod's namespace"
+
+reset
+fed $production ../../base/manager '$$(EXTRA)' "env: [{name: EXTRA, $from_secret}]"
+expect_pass "an escaped reference"
+
+# Only the manager has the setting, and a lab root may turn it on.
+reset
+manager overlays/other '$(EXTRA)'
+fed overlays/other-program ../other --quiet "image: registry.example/other:synthetic, command: [/other], env: [{name: EXTRA, $from_secret}]"
+expect_failure "a manager argument no variable sets" 'overlays/other could turn on --physical-unverified-handoff unseen: Deployment/fleet-manager container "manager" argument "$(EXTRA)" takes variable EXTRA,'
+if grep -F "overlays/other-program" "$work_root/output" >/dev/null; then
+  echo "another program's argument from a Secret was rejected:" >&2
+  cat "$work_root/output" >&2
+  exit 1
+fi
+
+reset
+fed overlays/physical-catalog-staging ../synthetic-staging --physical-unverified-handoff "env: [{name: EXTRA, $from_secret}], "'command: [/fleet-manager, $(EXTRA)]'
+expect_pass "a lab root's argument from a Secret"
 
 # A listed root that no longer uses its exemption must leave the list.
 reset

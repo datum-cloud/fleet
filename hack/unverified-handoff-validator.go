@@ -1,7 +1,8 @@
 //go:build ignore
 
 // Fails when a Kustomize root turns on the manager's unverified-handoff
-// setting and is not one of the lab roots listed below. See
+// setting, or gives the manager an argument that could turn it on unseen, and
+// is not one of the lab roots listed below. See
 // config/README.md#unverified-handoff.
 package main
 
@@ -13,7 +14,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -90,11 +93,16 @@ func main() {
 	enabled := map[string]bool{}
 	for _, root := range roots {
 		name := relative(configRoot, root)
-		found, err := renders(root)
+		found, unseen, err := renders(root)
 		if err != nil {
 			// A root that does not render proves nothing about itself.
 			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 			continue
+		}
+		if _, lab := labRoots[name]; !lab {
+			for _, reason := range unseen {
+				failures = append(failures, fmt.Sprintf("%s could turn on --%s unseen: %s", name, setting, reason))
+			}
 		}
 		if len(found) == 0 {
 			continue
@@ -129,36 +137,195 @@ func labRootOf(configRoot, dir string) string {
 }
 
 // renders builds a root and returns the objects whose content names the
-// setting, as "Kind/name".
-func renders(root string) ([]string, error) {
+// setting, as "Kind/name", and the reasons a manager's arguments could name
+// it only in the cluster.
+func renders(root string) (found, unseen []string, err error) {
 	output, err := exec.Command("kustomize", "build", root).CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("kustomize build: %w: %s", err, bytes.TrimSpace(output))
+		return nil, nil, fmt.Errorf("kustomize build: %w: %s", err, bytes.TrimSpace(output))
 	}
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(output)))
-	var found []string
 	for {
 		document, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var object map[string]any
 		if err := yaml.Unmarshal(document, &object); err != nil {
-			return nil, err
-		}
-		if !names(object) {
-			continue
+			return nil, nil, err
 		}
 		kind, _ := object["kind"].(string)
 		metadata, _ := object["metadata"].(map[string]any)
 		name, _ := metadata["name"].(string)
-		found = append(found, kind+"/"+name)
+		for _, reason := range unseenArguments(name, object) {
+			unseen = append(unseen, kind+"/"+name+" "+reason)
+		}
+		if names(object) {
+			found = append(found, kind+"/"+name)
+		}
 	}
 	sort.Strings(found)
-	return found, nil
+	return found, unseen, nil
+}
+
+// unseenArguments checks every manager container in the decoded object named
+// workload, at any depth, so each workload kind's Pod template is covered.
+func unseenArguments(workload string, value any) []string {
+	var reasons []string
+	switch typed := value.(type) {
+	case []any:
+		for _, item := range typed {
+			reasons = append(reasons, unseenArguments(workload, item)...)
+		}
+	case map[string]any:
+		for key, item := range typed {
+			if list, ok := item.([]any); ok && (key == "containers" || key == "initContainers") {
+				for _, entry := range list {
+					if container, ok := entry.(map[string]any); ok {
+						reasons = append(reasons, managerArguments(workload, container)...)
+					}
+				}
+				continue
+			}
+			reasons = append(reasons, unseenArguments(workload, item)...)
+		}
+	}
+	return reasons
+}
+
+// unknown stands for text the rendered output does not show. It is in no
+// YAML string.
+const unknown = "\x00"
+
+var (
+	// Kubernetes replaces $(NAME) in a command, an argument and a variable's
+	// value. $$ is an escaped $, so $$(NAME) stays as text.
+	reference = regexp.MustCompile(`\$\$|\$\(([^)]*)\)`)
+	// Flux replaces ${NAME} in the rendered text, before it is applied.
+	substitution = regexp.MustCompile(`\$\{[^}]*\}?`)
+)
+
+// managerArguments returns why a container that runs the manager could be
+// given the setting without the rendered output naming it. A value the output
+// does not show may only follow "--flag=": Kubernetes never splits an
+// argument, so it cannot name another flag there.
+func managerArguments(workload string, container map[string]any) []string {
+	command, commandShown := texts(container["command"])
+	args, argsShown := texts(container["args"])
+	values := environment(container)
+	// A command the output does not show could be the manager.
+	if commandShown && !runsManager(workload, container, command, values) {
+		return nil
+	}
+	name, _ := container["name"].(string)
+	var reasons []string
+	if !commandShown {
+		reasons = append(reasons, fmt.Sprintf("container %q command %v is not a list of strings", name, container["command"]))
+	}
+	if !argsShown {
+		reasons = append(reasons, fmt.Sprintf("container %q args %v is not a list of strings", name, container["args"]))
+	}
+	for _, argument := range append(command, args...) {
+		expanded := expand(argument, values)
+		// A substitution can hold a line break, so it can add an argument
+		// wherever it stands.
+		if found := substitution.FindString(argument + "\n" + expanded); found != "" {
+			reasons = append(reasons, fmt.Sprintf("container %q argument %q takes the substitution %s, which is not resolved here", name, argument, found))
+			continue
+		}
+		if strings.Contains(expanded, setting) && !strings.Contains(argument, setting) {
+			reasons = append(reasons, fmt.Sprintf("container %q argument %q expands to %q", name, argument, expanded))
+			continue
+		}
+		flag, _, _ := strings.Cut(expanded, "=")
+		if !strings.Contains(expanded, unknown) || strings.HasPrefix(flag, "-") && flag != expanded && !strings.Contains(flag, unknown) {
+			continue
+		}
+		for _, match := range reference.FindAllStringSubmatch(argument, -1) {
+			if match[0] != "$$" && strings.Contains(expand(match[0], values), unknown) {
+				reasons = append(reasons, fmt.Sprintf("container %q argument %q takes variable %s, which is not a literal value or a fieldRef in that container", name, argument, match[1]))
+			}
+		}
+	}
+	return reasons
+}
+
+// runsManager reports whether a container runs the manager, or could: by its
+// command, or, with none, by its name, its workload's name, or the image whose
+// entrypoint is the manager. A program or an image name the output does not
+// show could be the manager.
+func runsManager(workload string, container map[string]any, command []string, values map[string]string) bool {
+	if len(command) != 0 {
+		program := expand(command[0], values)
+		return strings.Contains(strings.Join(command, " "), "fleet-manager") || strings.Contains(program, "fleet-manager") ||
+			strings.Contains(program, unknown) || substitution.MatchString(program)
+	}
+	name, _ := container["name"].(string)
+	image, _ := container["image"].(string)
+	image, _, _ = strings.Cut(substitution.ReplaceAllString(image, unknown), "@")
+	repository, _, _ := strings.Cut(path.Base(image), ":")
+	return workload == "fleet-manager" || name == "fleet-manager" || name == "manager" ||
+		repository == "fleet" || strings.Contains(image, "fleet-manager") || strings.Contains(repository, unknown)
+}
+
+// environment returns the container's variables as Kubernetes sets them, in
+// order. A value the output does not show holds unknown.
+func environment(container map[string]any) map[string]string {
+	values := map[string]string{}
+	list, _ := container["env"].([]any)
+	for _, item := range list {
+		variable, _ := item.(map[string]any)
+		name, _ := variable["name"].(string)
+		source, _ := variable["valueFrom"].(map[string]any)
+		field, _ := source["fieldRef"].(map[string]any)
+		fieldPath, _ := field["fieldPath"].(string)
+		switch {
+		case source == nil:
+			value, _ := variable["value"].(string)
+			values[name] = expand(value, values)
+		// A label or an annotation holds any text. Every other field is the
+		// Pod's own name, namespace, account, node or address.
+		case fieldPath != "" && !strings.HasPrefix(fieldPath, "metadata.labels") && !strings.HasPrefix(fieldPath, "metadata.annotations"):
+			values[name] = "<" + fieldPath + ">"
+		default:
+			values[name] = unknown
+		}
+	}
+	return values
+}
+
+// expand replaces each reference in text. A name that env does not set is
+// unknown: envFrom could set it.
+func expand(text string, values map[string]string) string {
+	return reference.ReplaceAllStringFunc(text, func(match string) string {
+		if match == "$$" {
+			return "$"
+		}
+		if value, ok := values[match[2:len(match)-1]]; ok {
+			return value
+		}
+		return unknown
+	})
+}
+
+// texts returns a list's strings, and whether the value is absent or a list
+// of nothing else.
+func texts(value any) ([]string, bool) {
+	list, ok := value.([]any)
+	shown := ok || value == nil
+	var out []string
+	for _, item := range list {
+		text, ok := item.(string)
+		if !ok {
+			shown = false
+			continue
+		}
+		out = append(out, text)
+	}
+	return out, shown
 }
 
 // names reports whether any key or string value of a decoded object names

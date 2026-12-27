@@ -535,6 +535,25 @@ listed. The list holds one root:
 | --- | --- |
 | `config/overlays/physical-catalog-staging` | The non-production overlay that serves physical servers which have never been wiped. It builds on `config/overlays/synthetic-staging`, which must never be promoted to production. |
 
+A root outside that list also fails if the cluster could supply the flag
+where the rendered output does not show it. The check reads the command and
+arguments of each container that runs the manager, or could run it, and
+refuses:
+
+- `$(NAME)`, when `NAME` is not a literal `value` or a `fieldRef` in the same
+  container. A Secret, a ConfigMap, `envFrom`, a label and an annotation are
+  all refused, and so is a name the container does not set.
+- `${NAME}`, a substitution that is still unresolved, anywhere in an argument
+  or in a variable the argument uses.
+- A literal variable that completes the flag's name.
+- A `command` or `args` that is not a list of strings.
+
+`$(NAME)` from any source is accepted as a flag's value in the one form
+`--flag=$(NAME)`, with the flag's name written out. Kubernetes never splits an
+argument, so the value cannot become another flag. The two-argument form,
+`--flag` and then `$(NAME)`, is refused unless `NAME` is a literal `value` or
+an accepted `fieldRef`. The error names the container and the variable.
+
 A new root is refused until it is added to that list with its reason. A file
 that names the flag outside a lab root also fails, because a deploying
 repository could include it in a production root. A listed root that no longer
