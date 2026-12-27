@@ -496,6 +496,7 @@ empty feed still applies.
 A reservation is also refused, even inside a listed range, when its address
 is:
 
+- the subnet's network or broadcast address;
 - the address of a fixed host in any `reservations` list of the base
   configuration;
 - a gateway (`routers`) or a relay address;

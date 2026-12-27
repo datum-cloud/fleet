@@ -329,6 +329,9 @@ func (s *Syncer) config(base []byte, feed bootnet.Feed) (map[string]any, error) 
 		if err := inRange(subnet, address); err != nil {
 			return nil, fmt.Errorf("reservation %s: %w", r.MAC, err)
 		}
+		if p := netip.MustParsePrefix(subnet["subnet"].(string)); p.Bits() < 31 && (address == p.Masked().Addr() || !p.Contains(address.Next())) {
+			return nil, fmt.Errorf("reservation %s: %s is the network or broadcast address of base subnet %s", r.MAC, address, p)
+		}
 		if by := used[address]; by != "" {
 			return nil, fmt.Errorf("reservation %s: %s already belongs to %s", r.MAC, address, by)
 		}
