@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Device, DeviceCustody } from '../../../shared/fleet-api';
 import { QUALIFY_WORDS as Q } from '../../../shared/wording';
 import { checkQualify, commissioningRequest, currentPlan, planDigest, planSeconds, planSpecJSON, qualifyUnavailable, reasonProblem, type CommissioningPlan, type QualifyFacts } from './commissioning';
+import { stateOf } from '../test/server-status';
 import vectors from './commissioning-vectors.json';
+import { BMC_FAULT_STEPS, type ServerStage } from './server-status';
 
 describe('the request is Go\'s (commissioning-vectors.json, checked by internal/custody too)', () => {
   for (const vector of vectors.cases) {
@@ -139,6 +141,21 @@ describe('where it is offered', () => {
   it('leaves a stale reading to the dialog, and gives Fleet\'s own reason for the others', () => {
     for (const stage of ['Received', 'Racked'] as const) expect(qualifyUnavailable({ stage, heldBy: 'None', reasonCode: 'DiscoveryStale', reason: 'Read two days ago.' })).toBeUndefined();
     expect(qualifyUnavailable({ stage: 'Racked', heldBy: 'None', reasonCode: 'BMCKeyNotApproved', reason: 'The BMC key has not been approved.' })).toEqual({ kind: 'hidden', reason: 'The BMC key has not been approved.' });
+  });
+  it('agrees with the next step when the BMC is at fault', () => {
+    const read = (stage: ServerStage, next: string, ...codes: string[]) => qualifyUnavailable(stateOf({ stage, health: 'NeedsAction', next, reasons: codes.map(reason => ({ reason })) }));
+    for (const [fault, words] of [['BMCSystemUnanswered', 'BMC not answering for the server.'], ['BMCRedfishStuck', 'BMC Redfish service stuck.']] as const) {
+      const reset = BMC_FAULT_STEPS[fault]!;
+      const disabled = { kind: 'busy', reason: words };
+      // Beside a state, and standing in for a stale read.
+      for (const state of ['NotRegistered', 'Adopted', 'CheckPending']) expect(read('Received', reset, state, fault)).toEqual(disabled);
+      expect(read('Received', reset, fault)).toEqual(disabled);
+      expect(read('Qualified', reset, 'AllocationDisabled', fault)).toEqual(disabled);
+      // Fleet would refuse the reset, or qualifying is a problem of its own.
+      for (const state of ['NotRegistered', 'NotCommissioned']) expect(read('Received', 'Qualify the server', state, fault)).toBeUndefined();
+      expect(read('Received', reset, 'ExternalWorkload', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.externalWorkload });
+      expect(read('InUse', reset, 'InUse', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.held });
+    }
   });
   it('is not for a server someone holds, or one that is retired or unread', () => {
     const hidden = (reason: string) => ({ kind: 'hidden', reason });

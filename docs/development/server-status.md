@@ -176,6 +176,10 @@ A server for sale stays Offered with the fault, because the allocator can still
 give it out. The portal keeps Reserve disabled on it and shows the fault as the
 reason, because an install there would fail.
 
+Qualify follows the next step in the portal. On a free server that runs no other
+workload it is disabled, with the fault as the reason, where the step is to reset
+the BMC, and enabled where the step is to qualify the server.
+
 Before you reset a BMC out of band, check that no `DeviceBMCReset` is running on
 the server. Fleet orders one by itself for the models its
 [automatic resets](device-custody.md#bmc-resets) cover.

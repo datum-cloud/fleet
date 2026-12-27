@@ -34,10 +34,13 @@ describe('serverState', () => {
     const fault = { reason: 'BMCSystemUnanswered', message: 'The management controller answers, but not for the server itself.' };
     const read = (health: 'OK' | 'NeedsAction', ...reasons: { reason: string; message: string }[]) => serverState(summary({ name: 'a' }, { stage: 'Qualified', health, reasons }, NOW), { now: NOW });
     const say = (reason: string) => ({ reason, message: 'Its state.' });
-    for (const state of ['Available', 'AllocationDisabled', 'NotRegistered']) expect(read('NeedsAction', say(state), fault).reasonCode).toBe('BMCSystemUnanswered');
+    for (const state of ['Available', 'AllocationDisabled', 'NotRegistered', 'Adopted', 'ExternalWorkload', 'WaitingForDrive', 'Recovering']) expect(read('NeedsAction', say(state), fault).reasonCode).toBe('BMCSystemUnanswered');
     expect(read('OK', say('AllocationDisabled')).reasonCode).toBe('AllocationDisabled');
     // The fault comes last, so a release that stopped still reads as stopped.
     expect(releaseStopped(read('NeedsAction', say('Releasing'), say('NotACustomer'), fault))).toBe(true);
+    // A recovery deals with what stopped the release, so that no longer counts.
+    const recovering = read('NeedsAction', say('Recovering'), say('WipeFailed'), fault);
+    expect([recovering.reasonCode, releaseStopped(recovering)]).toEqual(['BMCSystemUnanswered', false]);
     expect(serverVerdict({ state: read('NeedsAction', say('Reclaiming'), fault) })).toMatchObject({ operation: 'reclaiming', reason: 'BMCSystemUnanswered' });
   });
 
