@@ -1218,10 +1218,10 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 }
 
 // markerOwner returns the site of the live window that holds the MAC of a
-// marker, and open when none does. While the windows cannot be read the marker
-// is neither open nor a site's, so only a caller with the shared token reads
-// it. The marker is already answered.
-func (i *installs) markerOwner(ctx context.Context, arrived time.Time, from netip.Addr, mac string) (site string, open bool) {
+// marker, and open when none does. When the windows cannot be read the owner is
+// unknown: only a caller with the shared token reads the marker until
+// resolveMarkers finds its window. The marker is already answered.
+func (i *installs) markerOwner(ctx context.Context, arrived time.Time, from netip.Addr, mac string) (site string, open, unknown bool) {
 	ctx, now := WithReadCaller(context.WithoutCancel(ctx), ReadCaller{Source: from}), i.server.now()
 	found, ok, err := confirmed(i, arrived, func(list windowList) (Window, bool, error) {
 		windows, err := list(ctx, WindowSelector{MAC: mac})
@@ -1234,7 +1234,7 @@ func (i *installs) markerOwner(ctx context.Context, arrived time.Time, from neti
 		}
 		return windows[at], true, nil
 	})
-	return found.Site, err == nil && !ok
+	return found.Site, err == nil && !ok, err != nil
 }
 
 // next answers the loader's chain request with the window's script. It

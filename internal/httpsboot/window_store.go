@@ -225,6 +225,12 @@ func (w Window) ReportOpen(now time.Time) bool { return !w.Closed && now.Before(
 // Live windows hold their Device, their MACs and a slot.
 func (w Window) Live(now time.Time) bool { return w.ReportOpen(now) }
 
+// liveAt reports whether the window was live at a time that has passed. A store
+// may keep ClosedAt up to a second early, so that second counts as live.
+func (w Window) liveAt(at time.Time) bool {
+	return !w.Opened.After(at) && at.Before(w.ReportExpires) && (!w.Closed || !w.ClosedAt.Add(time.Second).Before(at))
+}
+
 // HoldsSlot reports whether a live window counts against MaxLive. An erase
 // runs for hours or days, serves no file once its installer has posted, and
 // then leaves its slot to the installs.

@@ -87,7 +87,9 @@ site, and no others.
 A delivery record goes to the site whose window answered the request. The
 marker names a server and no window, so its record goes to the site of the
 live window that holds the MAC, and to every caller only when none does.
-While the windows cannot be read, no site is shown the marker.
+If the windows cannot be read then, no site is shown the marker until a
+later evidence read finds the window. That read draws on the worker's
+budget, because anyone can use up the one that boot requests share.
 
 An open whose store returns the window without its site is undone and
 answered 500. The formats, rotation and the move away from the shared token

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -412,6 +413,26 @@ func freshTests(t *testing.T, c *cluster) {
 		for range 5 {
 			if _, err := p.stores[1].Fresh(own, p.key, time.Now()); err != nil {
 				t.Fatalf("a read about a held window, with the guesses spent: %v", err)
+			}
+		}
+	})
+
+	// Anyone may fetch a marker, and each looks its window up as a guess. The
+	// diagnostic of a site with its own token still reads its server's marker.
+	t.Run("guesses past their bound do not hide a marker from the sites", func(t *testing.T) {
+		p := newPair(t, c, Options{ProbePerSecond: 0.001, ProbeBurst: 1})
+		marker := func(mac string) {
+			p.want("the marker", p.e[1].ask(false, http.MethodGet, httpsboot.MarkerPrefix+strings.ReplaceAll(mac, ":", "-"), serverSource, nil), http.StatusOK)
+		}
+		for range 20 {
+			marker("aa:aa:aa:aa:aa:98")
+		}
+		p.want("a guess past the bound", p.e[1].ask(false, http.MethodGet, httpsboot.NextPath("aa:aa:aa:aa:aa:97"), serverSource, nil), http.StatusServiceUnavailable)
+		const free = "aa:aa:aa:aa:aa:99"
+		marker(free)
+		for _, bearer := range []string{siteAToken, siteBToken} {
+			if got := p.e[1].deliveries(bearer); !strings.Contains(got, free) {
+				t.Errorf("a site does not read the marker of a server without a window: %s", got)
 			}
 		}
 	})

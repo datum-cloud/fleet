@@ -284,20 +284,52 @@ func (s unlistedStore) List(ctx context.Context, selector WindowSelector) ([]Win
 	return s.WindowStore.List(ctx, selector)
 }
 
-// TestAMarkerOfAnUnknownServerGoesToNoSite: while the windows cannot be read,
-// a marker is still answered, and no site is shown the server.
-func TestAMarkerOfAnUnknownServerGoesToNoSite(t *testing.T) {
+func (s unlistedStore) FreshList(ctx context.Context, selector WindowSelector, since time.Time) ([]Window, error) {
+	if *s.down {
+		return nil, errors.New("the windows cannot be read")
+	}
+	return s.WindowStore.FreshList(ctx, selector, since)
+}
+
+// TestAMarkerOfAnUnknownServerWaitsForItsWindow: a marker fetched while the
+// windows cannot be read is answered, and no site is shown the server until a
+// later evidence read tells whose it is.
+func TestAMarkerOfAnUnknownServerWaitsForItsWindow(t *testing.T) {
+	const free = "02:00:00:00:00:99"
 	down := false
 	f := newSitesFixture(t, func(o *InstallOptions) { o.Store = unlistedStore{NewMemoryWindowStore(), &down} })
 	request := f.defaultRequest()
 	f.openAs(siteAToken, request)
-	down = true
-	f.marker(request.MACs[0])
-	down = false
-	for bearer, want := range map[string]bool{siteAToken: false, siteBToken: false, token: true} {
-		if got := ask(f.evidence, bearer, http.MethodGet, EvidencePath, nil); strings.Contains(got.body, request.MACs[0]) != want {
-			t.Errorf("a caller reads %s, want the marker %t", got.body, want)
+	held := request.MACs[0]
+	reads := func(when string, want map[string][2]bool) {
+		t.Helper()
+		for _, bearer := range []string{siteBToken, siteAToken, token} {
+			body := ask(f.evidence, bearer, http.MethodGet, EvidencePath, nil).body
+			if got := [2]bool{strings.Contains(body, held), strings.Contains(body, free)}; got != want[bearer] {
+				t.Errorf("%s, a caller reads the held and the free server's markers %v, want %v: %s", when, got, want[bearer], body)
+			}
 		}
+	}
+	nobody := map[string][2]bool{siteAToken: {}, siteBToken: {}, token: {true, true}}
+
+	down = true
+	f.marker(held)
+	f.marker(free)
+	reads("while the windows cannot be read", nobody)
+	// The window ends before anyone looks: it still held the server then.
+	down = false
+	ask(f.evidence, siteAToken, http.MethodPost, EvidenceWindowPath(WindowKey(request.Operation))+EvidenceWindowCloseSuffix, nil)
+	reads("once they can", map[string][2]bool{siteAToken: {true, true}, siteBToken: {false, true}, token: {false, true}})
+}
+
+func TestAnOldMarkerOfAnUnknownServerStaysUnknown(t *testing.T) {
+	down := true
+	f := newSitesFixture(t, func(o *InstallOptions) { o.Store = unlistedStore{NewMemoryWindowStore(), &down} })
+	f.marker("02:00:00:00:00:99")
+	down = false
+	f.clock.Advance(markerLookback)
+	if got := ask(f.evidence, siteAToken, http.MethodGet, EvidencePath, nil); strings.Contains(got.body, "02:00:00:00:00:99") {
+		t.Errorf("a site reads a marker whose window may be forgotten: %s", got.body)
 	}
 }
 

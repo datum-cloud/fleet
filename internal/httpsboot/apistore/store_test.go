@@ -865,6 +865,8 @@ var (
 	otherSource   = netip.MustParseAddr("192.0.2.99")
 	workerSource  = netip.MustParseAddr("198.51.100.9")
 	evidenceToken = strings.Repeat("t", 40)
+	siteAToken    = strings.Repeat("a", 40)
+	siteBToken    = strings.Repeat("b", 40)
 	loaderBytes   = []byte("synthetic loader bytes")
 	capabilityURL = regexp.MustCompile(`/boot/v1/w/([0-9a-f]{64})/vmlinuz`)
 )
@@ -874,6 +876,18 @@ func sum(data []byte) string { digest := sha256.Sum256(data); return hex.EncodeT
 // endpoint is one endpoint process: its handlers over its own store.
 type endpoint struct {
 	boot, evidence http.Handler
+	// site is evidence for the callers with a site's own token.
+	site http.Handler
+}
+
+// deliveries is what the caller with a site's own token reads.
+func (e endpoint) deliveries(bearer string) string {
+	request := httptest.NewRequest(http.MethodGet, httpsboot.EvidencePath, nil)
+	request.RemoteAddr = workerSource.String() + ":40000"
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	recorder := httptest.NewRecorder()
+	e.site.ServeHTTP(recorder, request)
+	return recorder.Body.String()
 }
 
 // ask sends one request to the process: to its evidence listener as the
@@ -949,7 +963,18 @@ func (i *installer) endpoint(t *testing.T, store httpsboot.WindowStore) endpoint
 	if err != nil {
 		t.Fatal(err)
 	}
-	return endpoint{boot: server.BootHandler(), evidence: evidence}
+	dir := t.TempDir()
+	shared, sites := filepath.Join(dir, "token"), filepath.Join(dir, "sites")
+	for path, content := range map[string]string{shared: evidenceToken, sites: "site-a " + siteAToken + "\nsite-b " + siteBToken + "\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens, err := httpsboot.NewEvidenceTokens(shared, sites, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint{boot: server.BootHandler(), evidence: evidence, site: server.SiteEvidenceHandler(tokens)}
 }
 
 var (

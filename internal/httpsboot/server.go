@@ -9,6 +9,7 @@
 package httpsboot
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -50,6 +51,9 @@ const (
 	RouteOther      = "other"
 
 	maxRecords = 512
+	// markerLookback is how old a marker may be for its window to be looked up
+	// again. A store forgets ended windows only after many later ones.
+	markerLookback = 10 * time.Minute
 	// MinTokenLength is the shortest evidence bearer accepted.
 	MinTokenLength = 32
 )
@@ -72,6 +76,9 @@ type Delivery struct {
 	// open is true for a marker whose MAC no live window holds, which every
 	// caller may read.
 	open bool
+	// unknown is true for a marker whose window could not be looked up when it
+	// was fetched. The next reads of the evidence look again.
+	unknown bool
 }
 
 // Snapshot is the evidence listener's answer. Instance changes on every
@@ -208,12 +215,51 @@ func (s *Server) Snapshot() Snapshot {
 // diagnostic's records are in every answer: its URL names no window. So is a
 // marker, unless a live window holds its MAC: the loader of a window fetches
 // the marker too.
-func (s *Server) snapshotFor(site string) Snapshot {
+func (s *Server) snapshotFor(ctx context.Context, site string) Snapshot {
+	s.resolveMarkers(ctx, site)
 	snapshot := s.Snapshot()
 	snapshot.Deliveries = slices.DeleteFunc(snapshot.Deliveries, func(d Delivery) bool {
 		return d.site != site && d.Route != RouteLoaderHead && d.Route != RouteLoader && (d.Route != RouteMarker || !d.open)
 	})
 	return snapshot
+}
+
+// resolveMarkers looks up the windows of the markers that could not be looked
+// up when they were fetched. Anyone may fetch a marker, and those lookups share
+// a small budget, so anyone can make one fail. This read draws on the worker's
+// budget, which only a caller with a token can spend. A marker older than
+// markerLookback stays unknown, because its window may be forgotten.
+func (s *Server) resolveMarkers(ctx context.Context, site string) {
+	if s.installs == nil {
+		return
+	}
+	oldest := s.now().Add(-markerLookback)
+	pending := func(d Delivery) bool { return d.unknown && d.At.After(oldest) }
+	s.mu.Lock()
+	next, found := s.next, slices.ContainsFunc(s.records, pending)
+	s.mu.Unlock()
+	if !found {
+		return
+	}
+	ctx = WithReadCaller(ctx, ReadCaller{Worker: true, Site: site})
+	windows, err := s.installs.store.FreshList(ctx, WindowSelector{}, time.Now())
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.records {
+		// The read may not show the window of a marker fetched since.
+		d := &s.records[index]
+		if d.Seq >= next || !pending(*d) {
+			continue
+		}
+		d.unknown = false
+		at := slices.IndexFunc(windows, func(w Window) bool { return slices.Contains(w.MACs, d.MAC) && w.liveAt(d.At) })
+		if d.open = at < 0; !d.open {
+			d.site = windows[at].Site
+		}
+	}
 }
 
 func source(r *http.Request) (netip.Addr, bool) {
@@ -257,7 +303,7 @@ func (s *Server) BootHandler() http.Handler {
 			_, err := w.Write([]byte("ok\n"))
 			marker := Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil, open: s.installs == nil}
 			if s.installs != nil {
-				marker.site, marker.open = s.installs.markerOwner(r.Context(), arrived, addr, mac)
+				marker.site, marker.open, marker.unknown = s.installs.markerOwner(r.Context(), arrived, addr, mac)
 			}
 			s.record(marker)
 		default:
@@ -354,7 +400,7 @@ func (s *Server) evidenceHandler(identify func(authorization string) (site strin
 		switch r.URL.Path {
 		case EvidencePath:
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(s.snapshotFor(site))
+			json.NewEncoder(w).Encode(s.snapshotFor(r.Context(), site))
 		case EvidenceLoaderPath:
 			w.Header().Set("Content-Type", "application/efi")
 			w.Write(s.loader)
