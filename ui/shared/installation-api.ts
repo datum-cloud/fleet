@@ -5,9 +5,6 @@
 // Wire shapes of the metal.datumapis.com/v1alpha1 Installation and
 // MachineImage as a consumer project reads them, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml.
-//
-// NOT HERE YET: spec.bootstrapConfigRef. The CRD takes sshAuthorizedKeys only
-// when its name is ssh-authorized-keys.
 
 import type { Condition } from './conditions';
 import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-api';
@@ -23,10 +20,15 @@ export const INSTALLATION_DISK = {
   installed: 'Installed',
 } as const;
 
+/** The one spec.bootstrapConfigRef.name Fleet takes. The CRD wants it with SSH keys, and refuses it without. */
+export const SSH_KEYS_BOOTSTRAP = 'ssh-authorized-keys';
+
 export interface InstallationSpec {
   machineRef: LocalReference;
   imageRef: LocalReference;
   expectedPredecessor: ExpectedPredecessor;
+  /** Names SSH_KEYS_BOOTSTRAP when there are SSH keys, and is absent otherwise. */
+  bootstrapConfigRef?: LocalReference;
   /** OpenSSH public keys, one per entry. */
   sshAuthorizedKeys?: string[];
 }
@@ -48,7 +50,7 @@ export interface Installation {
     /** Set once a server job exists. */
     resolvedImage?: { name: string; digest: string };
     completedAt?: string;
-    /** How to sign in to the installed system. */
+    /** How to sign in to the installed system. Without an address, Fleet couldn't confirm one. */
     login?: { user?: string; address?: string };
     /** One of INSTALLATION_DISK. */
     disk?: string;

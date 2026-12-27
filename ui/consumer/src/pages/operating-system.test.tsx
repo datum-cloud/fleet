@@ -29,6 +29,7 @@ const INSTALLS = `${BASE}/namespaces/default/installations`;
 const NOW = Date.parse('2026-12-21T12:00:00Z');
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 const LOGIN = { user: 'debian', address: '203.0.113.7' };
+const USER_ONLY = { user: LOGIN.user };
 const SECRET = 'Operator text about device-example that no customer may read.';
 
 const server = {
@@ -256,6 +257,34 @@ describe('the Operating system slot', () => {
     expect(os).not.toHaveTextContent('ssh');
     expect(os.outerHTML).not.toContain('evil');
     expect(buttons(os)).toEqual(['Reinstall']);
+  });
+
+  it.each([
+    ['installed', 'a', () => [install('a', 200, STATUS.installed(ago(180), USER_ONLY))], 'Reinstall'],
+    ['reinstalled', 'b', () => [A, install('b', 60, STATUS.installed(ago(40), { ...USER_ONLY, address: '' }), replaces('a'))], 'Reinstall'],
+    [
+      'left by a failed reinstall',
+      'b',
+      () => [
+        A,
+        install('b', 60, STATUS.installed(ago(40), USER_ONLY), replaces('a')),
+        install('c', 30, STATUS.refused('ImageWithdrawn', ago(29)), replaces('b')),
+      ],
+      'Try again',
+    ],
+  ])('names the user and says the address is not known on a system %s', async (_, current, list, button) => {
+    server.machine = running(current);
+    server.installs = list();
+    for (const offered of [true, false]) {
+      installs.offered = offered;
+      const os = await card();
+      expect(os).toHaveTextContent("Log in as debian. The address isn't known. Contact support to get it.");
+      expect(document.body).not.toHaveTextContent(/ssh|undefined|No login reported|203\.0\.113\.7/);
+      expect(os.querySelector('[data-login]')).toBeNull();
+      expect(buttons(os)).toEqual(offered ? [button] : []);
+      expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Running');
+      cleanup();
+    }
   });
 
   it('adds the ssh-keygen line after a reinstall', async () => {
@@ -647,6 +676,7 @@ describe('the install dialog', () => {
           spec: {
             machineRef: { name: 'm' },
             imageRef: { name: 'debian-12' },
+            bootstrapConfigRef: { name: 'ssh-authorized-keys' },
             sshAuthorizedKeys: [FIXTURE_KEY],
             expectedPredecessor: { type: 'None' },
           },
@@ -842,15 +872,131 @@ describe('the install dialog', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('says a private key was pasted, and sends and repeats nothing', async () => {
+  describe('when a private key is pasted', () => {
+    const MARK = 'RkFLRS1TRUNSRVQtN2YzYQ';
+    const PEM = `-----BEGIN OPENSSH PRIVATE KEY-----\n${MARK}\n-----END OPENSSH PRIVATE KEY-----`;
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    /** What the field held when an input event reached the document, where the form library reads it. */
+    let seen: string[] = [];
+    const see = (event: Event) => seen.push((event.target as HTMLTextAreaElement).value);
+    beforeEach(() => {
+      seen = [];
+      document.addEventListener('input', see);
+      for (const method of METHODS) vi.spyOn(console, method);
+    });
+    afterEach(() => {
+      document.removeEventListener('input', see);
+      vi.restoreAllMocks();
+    });
+    // A browser sends an input event for typing, paste and drop.
+    const enter = (dialog: HTMLElement, value: string) => {
+      fireEvent.focus(keysOf(dialog));
+      fireEvent.input(keysOf(dialog), { target: { value } });
+    };
+    const keysOf = (dialog: HTMLElement) => field(dialog, /SSH public keys/) as HTMLTextAreaElement;
+    const expectGone = () => {
+      expect(document.body.outerHTML).not.toContain(MARK);
+      for (const { value, defaultValue } of document.querySelectorAll('textarea')) expect(value + defaultValue).not.toContain(MARK);
+      expect(seen.join()).not.toContain(MARK);
+      expect(JSON.stringify(server.writes)).not.toContain(MARK);
+      for (const method of METHODS) expect(JSON.stringify(vi.mocked(console[method]).mock.calls)).not.toContain(MARK);
+    };
+
+    it('clears it at once, says so, and never sends, logs or brings it back', async () => {
+      onlyImage();
+      const dialog = await openDialog();
+      enter(dialog, PEM);
+      expect(keysOf(dialog)).toHaveValue('');
+      expect(seen).toEqual(['']);
+      expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expectGone();
+
+      fireEvent.blur(keysOf(dialog));
+      await submit(dialog);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expect(within(dialog).queryByText(INSTALL_WORDS.keys.none)).toBeNull();
+      expect(server.writes).toEqual([]);
+      expectGone();
+
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Install operating system' }));
+      const again = await screen.findByRole('dialog');
+      expect(keysOf(again)).toHaveValue('');
+      expect(within(again).queryByText(INSTALL_WORDS.keys.private)).toBeNull();
+      expectGone();
+    });
+
+    it('drops the message once a good key is entered, and sends only that key', async () => {
+      onlyImage();
+      const dialog = await openDialog();
+      enter(dialog, PEM);
+      enter(dialog, FIXTURE_KEY);
+      expect(within(dialog).queryByText(INSTALL_WORDS.keys.private)).toBeNull();
+      await submit(dialog);
+      await waitFor(() => expect(server.writes).toHaveLength(1));
+      expect(server.writes[0].body).toMatchObject({ spec: { sshAuthorizedKeys: [FIXTURE_KEY] } });
+      expectGone();
+    });
+
+    it('keeps the public keys around it, but not one on the same line', async () => {
+      onlyImage();
+      const dialog = await openDialog();
+      enter(dialog, FIXTURE_KEY);
+      enter(dialog, `${FIXTURE_KEY}\n${PEM}\n${FIXTURE_KEY} ${PEM.replaceAll('\n', ' ')}`);
+      expect(keysOf(dialog)).toHaveValue(FIXTURE_KEY);
+      expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expectGone();
+    });
+
+    it('still says what is wrong with the public keys that stay', async () => {
+      onlyImage();
+      const dialog = await openDialog();
+      const six = [...'ABCDEF'].map((letter) => FIXTURE_KEY.replace(/A{42}(?= )/, letter.repeat(42)));
+      expect(new Set(six).size).toBe(6);
+      enter(dialog, [...six, PEM].join('\n'));
+      await submit(dialog);
+      expect(await within(dialog).findByText(INSTALL_WORDS.keys.tooMany)).toBeInTheDocument();
+      expect(within(dialog).getByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
+      expect(server.writes).toEqual([]);
+      expectGone();
+    });
+
+    it('clears it again when it comes back, and from a change event alone', async () => {
+      const dialog = await openDialog();
+      for (let i = 0; i < 2; i++) {
+        enter(dialog, PEM);
+        expect(keysOf(dialog)).toHaveValue('');
+      }
+      type(keysOf(dialog), PEM);
+      expect(keysOf(dialog)).toHaveValue('');
+      expectGone();
+    });
+  });
+
+  it('never fills in a private key stored with an earlier install', async () => {
+    server.installs = [install('a', 60, STATUS.failed('StepFailed', ago(40)), { sshAuthorizedKeys: ['-----BEGIN RSA PRIVATE KEY----- ZmFrZQ', FIXTURE_KEY] })];
+    const dialog = await openDialog('Try again');
+    expect(field(dialog, /SSH public keys/)).toHaveValue(FIXTURE_KEY);
+    expect(document.body.outerHTML).not.toContain('ZmFrZQ');
+  });
+
+  it("keeps nothing of the API's text where the host portal could log it", async () => {
     onlyImage();
-    const dialog = await openDialog();
-    const secret = '-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0';
-    type(field(dialog, /SSH public keys/), secret);
+    server.write = () =>
+      Response.json({ message: `Installation.metal.datumapis.com "m-abcde" is invalid: spec.sshAuthorizedKeys[0]: Invalid value: "${SECRET}": no` }, { status: 422 });
+    const client = await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Install operating system' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('combobox');
+    type(field(dialog, /SSH public keys/), FIXTURE_KEY);
     await submit(dialog);
-    expect(await within(dialog).findByText(INSTALL_WORDS.keys.private)).toBeInTheDocument();
-    expect(server.writes).toEqual([]);
-    expect(dialog.innerHTML.split('c2VjcmV0').length - 1).toBeLessThanOrEqual(1);
+    expect(await screen.findByTestId('fleet-plugin-install-error')).toHaveTextContent(INSTALL_WORDS.errors.refused);
+    expect(document.body.outerHTML).not.toContain(SECRET);
+    const errors = client.getMutationCache().getAll().map(({ state }) => state.error);
+    expect(errors).toHaveLength(1);
+    expect(`${errors[0]?.message} ${errors[0]?.stack}`).not.toContain(SECRET);
   });
 
   it.each([
