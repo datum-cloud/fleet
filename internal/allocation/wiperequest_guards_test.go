@@ -645,6 +645,7 @@ func TestAWipeRequestStopsForAnotherOperation(t *testing.T) {
 		"an installation runs":               {running("DeviceInstallation"), 1, true},
 		"a disk wipe runs":                   {running("DeviceDiskWipe"), 1, true},
 		"a BMC reset runs":                   {running("DeviceBMCReset"), 1, true},
+		"another release wipe runs":          {running("DeviceWipe"), 1, true},
 		"an installation ended":              {ended("DeviceInstallation"), 1, true},
 		"a disk wipe ended":                  {ended("DeviceDiskWipe"), 1, true},
 		"a BMC reset ended":                  {ended("DeviceBMCReset"), 1, true},
