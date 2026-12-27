@@ -278,11 +278,11 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 		return refuseRecovery(RecoveryNothingCanWipe, "allocation %s is allocation-only: no wipe can clean its server", allocation.Name)
 	}
 	live := allocation != nil && allocation.Spec.DeviceRef.Name == device.Name && allocation.Labels[fleetv1.LabelDeviceUID] == string(device.UID)
-	phase, stop := "", ""
+	phase, stop, stopMessage := "", "", ""
 	if allocation != nil {
 		phase = allocation.Status.Phase
 		if cleaning := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning); cleaning != nil && cleaning.Status == metav1.ConditionFalse {
-			stop = cleaning.Reason
+			stop, stopMessage = cleaning.Reason, cleaning.Message
 		}
 	}
 	// departure asks once whether the allocation's project departed.
@@ -318,7 +318,7 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 		case stop == custody.ReasonNoWipeMethod:
 			return refuseRecovery(RecoveryRecoversItself, "the release waits for its site to offer network boot, and goes on by itself once it does")
 		case stop == custody.ReasonDriveMissing, stop == custody.ReasonDriveUncovered, stop == custody.ReasonNoDriveToWipe, stop == custody.ReasonDeviceRecreated:
-			return refuseRecovery(RecoveryNotRecoverable, "the release stopped with %s, which a recovery's wipe cannot resolve", stop)
+			return refuseRecovery(RecoveryNotRecoverable, "the release stopped with %s, which a recovery's wipe cannot resolve: %s", stop, stopMessage)
 		default:
 			if wait := departure(); wait != nil {
 				return *wait
@@ -379,6 +379,10 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 	if live {
 		pin = ops.RecoveryPin{CleaningPolicy: allocation.Spec.CleaningPolicy, Drives: slices.Clone(allocation.Spec.Drives), BootInterface: allocation.Spec.BootInterface,
 			Physical: allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted())}
+		// The recovery would plan its wipes from the same pin.
+		if why := noErasePath(allocation, device); why != "" {
+			return refuseRecovery(RecoveryNoCleaningPolicy, "%s", why)
+		}
 	} else {
 		var err error
 		if pin, err = a.capacityPin(ctx, device); errors.Is(err, errNoPin) {
@@ -704,7 +708,7 @@ func (a *Allocator) startRecoveryWipe(ctx context.Context, recovery *ops.DeviceR
 		}
 		return a.toReleasing(ctx, recovery)
 	}
-	if blocked := blockedReason(plan); blocked != nil {
+	if blocked := blockedReason(plan, cleaning.StorageOf(device), pin.CleaningPolicy); blocked != nil {
 		return a.concludeRecovery(ctx, recovery, ops.RecoveryFailed, blocked.Reason, blocked.Message)
 	}
 	if err := a.networkBootOffered(ctx, device); errors.Is(err, ErrNoWipeMethod) {

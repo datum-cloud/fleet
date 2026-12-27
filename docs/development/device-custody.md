@@ -413,6 +413,16 @@ update). A retry finds the same allocation by its name.
   | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
   | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
 
+  A release never uses a cleaning method that its pinned policy does not name.
+  When a drive is behind a RAID controller and the pinned policy has a method
+  for it only where the host reaches it, as with a policy from before such
+  rules, the message of `DriveUncovered`, and then of `WipeFailed`, names the
+  drive and the policy.
+  A [staff recovery](#staff-recovery-of-a-stranded-server) wipes with the same
+  policy, so it is refused for that cause. Once the drive is in a bay that the
+  host reaches directly, the policy's rules apply to it again, and a recovery
+  can free the server.
+
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
 - **Done.** Custody returns the Device to `None` only when no gate or

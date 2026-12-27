@@ -508,6 +508,45 @@ func TestEveryHealthReason(t *testing.T) {
 	moved := fence + 1
 	undone.Custody.Fence = moved
 	run(t, "The holder is over and the fence moved since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverMaybeNext})
+	// No recovery wipes a drive behind a RAID controller that the allocation's
+	// policy has no method for. It does once the host reaches the drive.
+	for _, test := range []struct {
+		reason     string
+		protocol   string
+		controller bool
+		next       string
+	}{
+		{custody.ReasonWipeFailed, "NVMe", true, moveDriveRecoverNext},
+		{custody.ReasonWipeFailed, "NVMe", false, recoverNext},
+		{custody.ReasonDriveUncovered, "NVMe", true, moveDriveNext},
+		// No bay makes this one erasable: the policy has no rule for it.
+		{custody.ReasonDriveUncovered, "SAS", true, stops[custody.ReasonDriveUncovered].next},
+	} {
+		uncovered := newAllocation(metal.AllocationReleasing, stoppedAt(test.reason, "", time.Hour))
+		uncovered.Spec.CleaningPolicy.Spec = ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}}}}
+		in := bound(uncovered)
+		device := in.Device.DeepCopyObject().(*inventory.Device)
+		device.Status.Discovery.Inventory.Systems = []inventory.ObservedSystem{{UUID: device.Spec.Identity.SystemUUID, Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
+			{ID: "disk-0", SerialNumber: "SN-EXAMPLE", Protocol: test.protocol, MediaType: "SSD", CapacityBytes: 1 << 30, BehindRAIDController: test.controller}}}}}
+		in.Device, in.Custody = device, holding(ops.HolderRelease)
+		if got := Derive(in); got.Next != test.next || got.Health != ops.HealthNeedsAction {
+			t.Errorf("%s, %s behind a controller %v: next %q, want %q", test.reason, test.protocol, test.controller, got.Next, test.next)
+		}
+		// A recovery is refused for an ended allocation's policy too, but not
+		// for that of an allocation of an earlier incarnation of the Device.
+		if test.reason != custody.ReasonWipeFailed {
+			continue
+		}
+		in.Allocations[0].Status = metal.MachineAllocationStatus{Phase: metal.AllocationReleased}
+		in.Custody = holder(ops.HolderAllocation, "example-allocation")
+		if got := Derive(in); got.Next != test.next || got.Reasons[0].Reason != "HolderEnded" {
+			t.Errorf("released, behind a controller %v: next %q, want %q", test.controller, got.Next, test.next)
+		}
+		in.Allocations[0].Labels[deviceUIDLabel] = "example-uid-0"
+		if got := Derive(in); got.Next != recoverNext {
+			t.Errorf("another incarnation: next %q, want %q", got.Next, recoverNext)
+		}
+	}
 	// A staff recovery that runs comes first and replaces the step to create
 	// one; one that failed is added while the server stays out of use.
 	recovery := func(name string, phase ops.RecoveryPhase, age time.Duration) ops.DeviceReleaseRecovery {

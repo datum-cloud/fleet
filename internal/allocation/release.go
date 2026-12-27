@@ -520,13 +520,50 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 			return false, err
 		}
 		if failed >= maxWipeSteps || current.Step >= maxPlanSteps {
-			return false, a.stopped(ctx, allocation, custody.ReasonWipeFailed, fmt.Sprintf("wipe %s, the last of %d, ended %s: %s", wipe.Name, current.Step, wipe.Status.Reason, wipe.Status.Message),
+			message := fmt.Sprintf("wipe %s, the last of %d, ended %s: %s", wipe.Name, current.Step, wipe.Status.Reason, wipe.Status.Message)
+			if wipe.Status.Reason == custody.ReasonDriveUncovered {
+				device := &inventory.Device{}
+				if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device); client.IgnoreNotFound(err) != nil {
+					return false, err
+				}
+				if why := noErasePath(allocation, device); why != "" {
+					message = why
+				}
+			}
+			return false, a.stopped(ctx, allocation, custody.ReasonWipeFailed, message,
 				fmt.Errorf("%w: %s: %s", ErrWipeFailed, wipe.Status.Reason, wipe.Status.Message))
 		}
 		step := current.Step + 1
 		return a.startWipe(ctx, allocation, fleetv1.WipeReference{Name: custody.WipeName(allocation.Name, step), Step: step})
 	}
 	return false, nil
+}
+
+// noErasePath says which drive behind a RAID controller the allocation's pinned
+// cleaning policy has no method for, and what staff can do, or nothing. A
+// recovery plans its wipes from the same policy, so it cannot erase the drive
+// there either.
+func noErasePath(allocation *fleetv1.MachineAllocation, device *inventory.Device) string {
+	pin, storage := allocation.Spec.CleaningPolicy, cleaning.StorageOf(device)
+	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, storage, nil)
+	if err != nil {
+		return ""
+	}
+	why := noControllerMethod(plan, storage, pin)
+	if why == "" {
+		return ""
+	}
+	return why + ", so neither the release nor a recovery can erase it there. Keep the server out of use until the drive is in a bay that the host reaches directly, then create a DeviceReleaseRecovery"
+}
+
+// noControllerMethod names the planned drive behind a RAID controller that the
+// policy has no method for, or nothing.
+func noControllerMethod(plan []ops.PlannedDrive, storage *inventory.ObservedStorage, policy ops.PinnedCleaningPolicy) string {
+	drive := cleaning.NoControllerMethod(policy.Spec, plan, storage)
+	if drive == nil {
+		return ""
+	}
+	return fmt.Sprintf("cleaning policy %s has no method for drive %s (%s), which is behind a RAID controller", policy.Name, drive.Name, drive.SerialNumber)
 }
 
 // neverClaimed reports whether custody shows that the allocation never held
@@ -649,7 +686,8 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 		return a.stopped(ctx, allocation, custody.ReasonDeviceRecreated, "the Device was deleted and recorded again, so it is not shown to be the server the allocation held", fmt.Errorf("%w: the Device is another incarnation", ErrCustodyLost))
 	}
 	pin := allocation.Spec.CleaningPolicy
-	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, cleaning.StorageOf(device), nil)
+	storage := cleaning.StorageOf(device)
+	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, storage, nil)
 	if err != nil {
 		return fmt.Errorf("plan the wipe: %w", err)
 	}
@@ -663,7 +701,7 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 	if current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning); current != nil {
 		reason = current.Reason
 	}
-	switch blocked := blockedReason(plan); {
+	switch blocked := blockedReason(plan, storage, pin); {
 	case errors.Is(offered, ErrNoWipeMethod):
 		return a.stopped(ctx, allocation, custody.ReasonNoWipeMethod, "the site offers no network boot, the only method a wipe uses", offered)
 	case offered != nil && reason == custody.ReasonNoWipeMethod:
@@ -731,8 +769,8 @@ func (a *Allocator) wipe(ctx context.Context, allocation *fleetv1.MachineAllocat
 }
 
 // blockedReason is the Cleaning condition for a plan with a drive that
-// cannot be cleaned, or nil.
-func blockedReason(plan []ops.PlannedDrive) *metav1.Condition {
+// cannot be cleaned, or nil. storage and policy are what the plan was made from.
+func blockedReason(plan []ops.PlannedDrive, storage *inventory.ObservedStorage, policy ops.PinnedCleaningPolicy) *metav1.Condition {
 	for _, d := range plan {
 		reason := ""
 		switch d.State {
@@ -743,8 +781,11 @@ func blockedReason(plan []ops.PlannedDrive) *metav1.Condition {
 		default:
 			continue
 		}
-		return &metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason,
-			Message: fmt.Sprintf("drive %s (%s) cannot be cleaned", d.Name, d.SerialNumber)}
+		message := fmt.Sprintf("drive %s (%s) cannot be cleaned", d.Name, d.SerialNumber)
+		if why := noControllerMethod(plan, storage, policy); why != "" && reason == custody.ReasonDriveUncovered {
+			message = why
+		}
+		return &metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 	}
 	return nil
 }
