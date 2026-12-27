@@ -193,6 +193,7 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
 | Existing system | "Existing system" | None |
 | Disk changed | "The disk may have been changed." | Install operating system |
 | Waiting | What it waits for, and the time so far | Cancel, until a server job exists |
+| Accepted, no step reported | "Install of … accepted", the time so far, and "Progress is not shown; it may already be running." | None |
 | Installing | The image, and the time so far | None |
 | Installed | The image, the date and the `ssh` command. Without a known address, the user only | Reinstall |
 | Failed | What happened, and whether the disk may have changed | Try again |

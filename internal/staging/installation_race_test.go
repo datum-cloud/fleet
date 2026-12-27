@@ -558,6 +558,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	i.run(t, "refuses-first-boot-data-by-name", i.refusesFirstBootDataByName)
 	i.run(t, "refuses-without-internal-names", i.refusesWithoutInternalNames)
 	i.run(t, "waits-without-internal-names", i.waitsWithoutInternalNames)
+	i.run(t, "installs-only-from-the-first-step", i.installsOnlyFromTheFirstStep)
 	i.run(t, "keeps-its-earlier-status-without-its-machine", i.keepsItsEarlierStatusWithoutItsMachine)
 
 	// Last, because it changes the API server's schema.

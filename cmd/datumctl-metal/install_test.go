@@ -1554,3 +1554,15 @@ func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
 		t.Fatalf("rsa: %v", err)
 	}
 }
+
+// The phase Installing begins at admission, which does not show that the
+// server is installing.
+func TestProgressLineSaysOnlyWhatTheServiceSays(t *testing.T) {
+	for reason, want := range map[string]string{"InstallationAdmitted": "Under way: Synthetic sentence.", "Installing": "Installing: Synthetic sentence."} {
+		i := installation("i", "worker-01", noPredecessor, "debian-12", "Installing", "", t0)
+		i.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: "Synthetic sentence."}}
+		if got := progressLine(i); got != want {
+			t.Errorf("%s: %q, want %q", reason, got, want)
+		}
+	}
+}

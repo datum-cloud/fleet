@@ -430,6 +430,10 @@ export const INSTALL_WORDS = {
   noServer: 'No server assigned',
   waiting: 'Waiting',
   installing: (image: string) => `Installing ${image}`,
+  /** Admitted, with no step reported. The note must hold until the install ends. */
+  admitted: (image: string) => `Install of ${image} accepted`,
+  admittedShort: 'Install accepted',
+  admittedNote: 'Progress is not shown; it may already be running.',
   soFar: (time: string) => `${time} so far`,
   /** A finished install whose record is gone, so its image and date are not known. */
   installed: 'Installed',
@@ -454,8 +458,8 @@ export const INSTALL_WORDS = {
   secondWaiting: 'A second install was also requested. It waits for this one to end.',
   secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
   actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
-  powerOff: 'Not available while an operating system is installing',
-  releaseNote: 'An install is running. The release waits until it ends.',
+  powerOff: 'Not available while an install is under way',
+  releaseNote: 'An install is under way. The release waits until it ends.',
   dialog: {
     title: 'Install an operating system',
     image: 'Image',
