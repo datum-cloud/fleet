@@ -397,6 +397,39 @@ func TestAWipeReadsThePowerWhileItRepeatsTheIdentity(t *testing.T) {
 	}
 }
 
+// A server that is started once it was shown off, while its identity is read,
+// fails the wipe and is left on, also when the BMC answers every request.
+func TestAWipeLeavesAServerStartedAfterItWasShownOff(t *testing.T) {
+	for kind, start := range wipeOutages {
+		for name, another := range map[string]bool{"the recorded server": false, "another server": true} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				r := start(t)
+				var once sync.Once
+				reportsSystem(r.bmc, func(page []byte) []byte {
+					if _, done := r.doneAt(r.finalOff); !done {
+						return page
+					}
+					once.Do(func() { r.turn("On") })
+					if another {
+						return bytes.ReplaceAll(page, []byte(`"SERIAL-001"`), []byte(`"SN-ANOTHER","SKU":"SKU-ANOTHER"`))
+					}
+					return page
+				})
+				got, want := r.run(t), "no longer read off"
+				if another {
+					want = "another serial number"
+				}
+				if got.Phase != ops.PhaseFailed || !strings.Contains(got.Message, want) || !strings.Contains(got.Message, "its power was left as it is") {
+					t.Fatalf("%+v, want %q and the power left", got, want)
+				}
+				if _, sent := r.bmc.counts(); !slices.Equal(sent, []string{"On"}) || r.bmc.power() != "On" {
+					t.Fatalf("resets %v, power %s", sent, r.bmc.power())
+				}
+			})
+		}
+	}
+}
+
 // outageRelease is a release wipe with drives the BMC erases, whose BMC is
 // silent after the erase until back is set.
 func outageRelease(t *testing.T) (r *releaseTest, raid *raidLab, silent chan struct{}, back *atomic.Bool) {

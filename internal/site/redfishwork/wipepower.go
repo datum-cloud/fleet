@@ -270,15 +270,15 @@ func (p *wipePower) showOff(ctx context.Context, wait time.Duration) error {
 // a read that failed or is incomplete at each power poll for up to
 // releaseIdentityWait, which starts again after a gap that was not brief, but
 // never past retry's end.
-// After each failed or repeated read it reads the power, and an identity read
-// before a gap is read again. notOff words the error of a server that is not
+// After each read it reads the power, so the server was still off once its
+// identity was read, and an identity read before a gap is read again. notOff words the error of a server that is not
 // shown off.
 func (p *wipePower) sameServer(ctx context.Context, when string, notOff func(error) error) error {
 	var until time.Time
-	for repeat := false; ; repeat = true {
+	for {
 		gaps, longs := p.gaps, p.longs
 		again, err := p.core.identity(ctx, p.work, when)
-		if (err == nil && !repeat) || (err != nil && (!again || ctx.Err() != nil)) {
+		if err != nil && (!again || ctx.Err() != nil) {
 			return err
 		}
 		if err != nil && redfish.Unrenderable(err) {
@@ -345,10 +345,10 @@ func (k HTTPSInstall) identity(ctx context.Context, work *site.Work, when string
 
 // leave reports whether the undo of a failed wipe must leave the power as it
 // is: the server may have been started since it was wiped, and run for
-// someone else. After a gap only a reading that accounts for it says
-// otherwise.
+// someone else. Once it was shown off, or after a gap, only a reading that
+// accounts for the time since says otherwise.
 func (p *wipePower) leave(ctx context.Context) bool {
-	if p == nil || !p.wiped || (!p.gap && !p.lost) {
+	if p == nil || !p.wiped || (!p.off && !p.gap && !p.lost) {
 		return false
 	}
 	if !p.lost {
