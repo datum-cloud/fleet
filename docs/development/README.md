@@ -714,14 +714,44 @@ for the gates, wipe steps and recovery.
 
 One Installation runs on a Machine at a time. While another has not ended, a
 new one waits (`InstallationInProgress`, or `PredecessorInstalling` when it
-follows that one). One asked for while its Machine is being deleted waits for
-the next Machine of that name (`MachineDeleting`). When Fleet first sees an Installation it records, in status:
+follows that one).
 
-- `machineUID`: the Machine it found under the name in `machineRef`. An
-  Installation may be created before its Machine. If the recorded Machine is
-  deleted and another takes its name, the Installation is refused
-  `MachineReplaced`. A Machine deleted and recreated before Fleet first saw the
-  Installation cannot be told apart from one the Installation was waiting for.
+An Installation needs its Machine first. Fleet refuses one that has not started,
+for good, in these cases. The customer creates the Machine, then a new
+Installation:
+
+- `MachineNotFound`: no Machine has the name. The cache can show an Installation
+  before a Machine created just ahead of it, so Fleet refuses only after a read
+  past the cache finds none.
+- `MachineDeleting`: the Machine is being deleted.
+- `MachineReplaced`: the Machine was created after the Installation, or is not
+  the one recorded for it.
+
+Without the last rule, an Installation that Fleet first sees after its Machine
+was deleted and recreated would run on the new one. It compares the two creation
+times, which one consumer API server sets. Creation times of different API
+servers are never compared, as for
+[an adopted server](../../internal/allocation/installations.go). They have a
+resolution of one second, and equal times are accepted, because one manifest can
+create a Machine and then its Installation. That works only with a tool that
+applies objects in the order the file lists them, such as `kubectl apply -f`.
+`kustomize build`, `kubectl apply -k` and Flux put the Installation first, and it
+can then be refused for good. With those, create the Machine in an earlier step,
+for example in a Flux Kustomization that the Installation's `dependsOn`.
+An Installation, a deletion and a new Machine that all fall in one second cannot
+be told apart. If a consumer project has several API servers whose clocks
+differ, an Installation created within that difference after its Machine can be
+refused.
+
+Earlier versions let an Installation be created before its Machine. When this
+version starts, it refuses every one that is older than its Machine and has not
+started, whatever it waits for, also when an earlier version already recorded
+that Machine for it.
+
+When Fleet first sees an Installation it records, in status:
+
+- `machineUID`: the Machine it found under the name in `machineRef`. The
+  Installation never runs on another Machine that takes the name.
 - `predecessorUID`: the Installation that `expectedPredecessor` named, or
   `None`. Another one created later under that name is not the predecessor,
   and neither is one that failed under the name of the current installation.

@@ -117,8 +117,8 @@ func TestAnotherProjectCannotBindAServerThisProjectHolds(t *testing.T) {
 
 // TestAnotherProjectCannotInstallOnAServerThisProjectHolds binds the only
 // server to one project's Machine. Installations in another project that name
-// that Machine, with or without a twin Machine of the same name and UID, wait
-// and never create an operation, so nothing reaches the server. The owner can
+// that Machine wait with a twin Machine of the same name and UID, are refused
+// without one, and never create an operation, so nothing reaches the server. The owner can
 // still install on it afterwards.
 func TestAnotherProjectCannotInstallOnAServerThisProjectHolds(t *testing.T) {
 	s := startStack(t)
@@ -136,7 +136,7 @@ func TestAnotherProjectCannotInstallOnAServerThisProjectHolds(t *testing.T) {
 	// The other project has no Machine of that name.
 	absent := intruder.ask(held, imageName, "")
 	intruder.reconcile(absent)
-	assertInstallation(t, intruder.current(absent), InstallationPending, "MachineNotFound", "MachineNotFound", metav1.ConditionUnknown)
+	assertInstallation(t, intruder.current(absent), InstallationFailed, "MachineNotFound", "MachineNotFound", metav1.ConditionFalse)
 
 	// A twin Machine resolves to the other project's own allocation, which
 	// does not exist.

@@ -798,7 +798,7 @@ describe('the install dialog', () => {
     });
 
     it.each([
-      // Fleet would keep such an install for the next machine of the name.
+      // Fleet refuses such an install.
       ['is being released', () => machine({}, { deletionTimestamp: ago(0) })],
       ['lost its server', () => withReasons('CustodyLost')],
       ['runs an existing system', () => withReasons('', 'AdoptedUnobserved')],

@@ -207,10 +207,9 @@ logic is in `src/installs.ts`; every word is in `ui/shared/wording.ts`.
   the Machine again just before it sends the request, and sends nothing when
   another Machine has taken the name, when the Machine can't take an install any
   more (it is being released, lost its server or runs an existing system), when
-  the read fails, or when the dialog was closed meanwhile. A release
-  matters here because Fleet keeps an install asked for during one and runs it on
-  the next Machine of the name. A Machine released or recreated between that
-  read and the request is still not noticed.
+  the read fails, or when the dialog was closed meanwhile. Fleet refuses
+  an install asked for during a release or older than its Machine. A Machine
+  recreated between that read and the request is still not noticed.
 - The dialog offers only images that are Available, list `NoCloud` in
   `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
   stays off.
