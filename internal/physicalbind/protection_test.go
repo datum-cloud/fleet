@@ -15,6 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 func TestPhysicalBindJournalProtection(t *testing.T) {
@@ -22,7 +24,7 @@ func TestPhysicalBindJournalProtection(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

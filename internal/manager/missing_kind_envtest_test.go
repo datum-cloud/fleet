@@ -111,6 +111,11 @@ func testManagerBeforeKind(t *testing.T, held, denied bool) {
 	var deny atomic.Bool
 	deny.Store(denied)
 	if !denied {
+		// The API server opens a kind's storage on first use. If the deletion is
+		// the first use, clearing the kind fails until the storage is ready, and
+		// a retry that reads an outdated definition is the last one: the kind
+		// then stays for good. Reading the kind first opens the storage.
+		slow("the kind to be served", func() bool { return east.List(ctx, &fleetv1.MachineManagementSessionList{}) == nil })
 		must(east.Delete(ctx, definition.DeepCopy()))
 	}
 	missing := func() bool {

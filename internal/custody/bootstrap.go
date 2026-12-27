@@ -18,8 +18,9 @@ import (
 // Secret while the coordinator holds no digest key. The Secret is not read.
 const NoDigestKey = "the coordinator holds no bootstrap digest key, so it cannot install from a bootstrap Secret; create the installation without bootstrapSecretRef"
 
-// NoBootstrapSecretYet is the refusal for an installation whose bootstrap
-// Secret resolved while this deployment carries no bootstrap payloads.
+// NoBootstrapSecretYet is the refusal for an installation that names a bootstrap
+// Secret while this deployment carries no bootstrap payloads. The Secret is
+// not read.
 const NoBootstrapSecretYet = "this Fleet deployment does not carry bootstrap data to its sites yet; create the installation without bootstrapSecretRef"
 
 // CustomerBootstrapUnsupported is the refusal for a customer's Installation
@@ -31,6 +32,10 @@ const CustomerBootstrapUnsupported = "Fleet does not take first-boot data from a
 // the admitted bootstrap digest, so the worker did not boot the disk.
 const ReasonBootstrapUnverified = "BootstrapUnverified"
 
+// BootstrapReaderRole is the role that lets the coordinator read the Secret an
+// installation names.
+const BootstrapReaderRole = "fleet.datumapis.com-device-bootstrap-reader"
+
 // bootstrapReasons are the reasons resolving a bootstrap Secret, and
 // installing it, raise.
 var bootstrapReasons = []Reason{{Name: sealed.ReasonBootstrapNotFound, RaisedBy: RaisedByCoordinator}, {Name: sealed.ReasonBootstrapInvalid, RaisedBy: RaisedByCoordinator},
@@ -40,10 +45,15 @@ var bootstrapReasons = []Reason{{Name: sealed.ReasonBootstrapNotFound, RaisedBy:
 // through to the API server, and fixes its content: the object read is the
 // one sealed and recorded. It sets admission.Bootstrap once the content
 // resolves, so the status shows what was found even when a later check
-// refuses. A read that fails for a reason other than not found or
-// forbidden decides nothing: the installation waits.
+// refuses. A read that fails for a reason other than not found decides
+// nothing: the installation waits. A forbidden read waits too, because the
+// binding that permits it can arrive after the installation, and the message
+// names the role that is missing.
 func resolveBootstrapSecret(ctx context.Context, admission *Admission, installation *ops.DeviceInstallation) *Refusal {
 	reference := installation.Spec.BootstrapSecretRef
+	if !admission.AdmitBootstrapSecrets {
+		return refuse(ReasonBootstrapUnsupported, NoBootstrapSecretYet)
+	}
 	if admission.DigestKey == nil {
 		return refuse(ReasonBootstrapUnsupported, NoDigestKey)
 	}
@@ -53,7 +63,7 @@ func resolveBootstrapSecret(ctx context.Context, admission *Admission, installat
 	case apierrors.IsNotFound(err):
 		return refuse(sealed.ReasonBootstrapNotFound, "no Secret %q in namespace %q; create it with type %s and a %s key", reference.Name, installation.Namespace, sealed.CloudInitSecretType, sealed.KeyCloudInitUserData)
 	case apierrors.IsForbidden(err):
-		return refuse(ReasonBootstrapUnavailable, "the coordinator is not permitted to read Secret %q in namespace %q", reference.Name, installation.Namespace)
+		return undecided(ReasonBootstrapUnavailable, "waiting: the coordinator is not permitted to read Secret %q in namespace %q; bind the role %s to its identity in this project", reference.Name, installation.Namespace, BootstrapReaderRole)
 	case err != nil:
 		refusal := refuse(ReasonBootstrapUnavailable, "waiting: Secret %q in namespace %q could not be read (%s)", reference.Name, installation.Namespace, apierrors.ReasonForError(err))
 		refusal.Retry = true
@@ -70,9 +80,6 @@ func resolveBootstrapSecret(ctx context.Context, admission *Admission, installat
 	admission.Bootstrap = resolved
 	if pinned := reference.Digest; pinned != "" && pinned != resolved.Record.Digest {
 		return refuse(sealed.ReasonBootstrapDigestMismatch, "Secret %q is at %s, not the pinned %s", reference.Name, resolved.Record.Digest, pinned)
-	}
-	if !admission.AdmitBootstrapSecrets {
-		return refuse(ReasonBootstrapUnsupported, NoBootstrapSecretYet)
 	}
 	if carriers, ok := admission.Sites.(PayloadCarriers); !ok || !carriers.CarriesPayloads(admission.Device) {
 		return refuse(ReasonBootstrapUnsupported, "a site serving the Device cannot receive bootstrap data")
