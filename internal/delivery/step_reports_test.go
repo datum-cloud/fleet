@@ -9,6 +9,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/site"
 )
 
 type reportingSite struct {
@@ -16,8 +17,8 @@ type reportingSite struct {
 	reports []custody.SiteActivity
 }
 
-func (s *reportingSite) Activities(context.Context) ([]custody.SiteActivity, error) {
-	return s.reports, nil
+func (s *reportingSite) Reports(context.Context) ([]site.Stored, []custody.SiteActivity, error) {
+	return nil, s.reports, nil
 }
 
 func TestADroppedStepReportIsCountedOnce(t *testing.T) {
@@ -31,7 +32,7 @@ func TestADroppedStepReportIsCountedOnce(t *testing.T) {
 	remote.reports = []custody.SiteActivity{report}
 	before := testutil.ToFloat64(droppedSteps)
 	for range 3 {
-		if err := c.collectSteps(ctx, "cell", remote); err != nil {
+		if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -39,7 +40,7 @@ func TestADroppedStepReportIsCountedOnce(t *testing.T) {
 		t.Fatalf("dropped %v for one report sent three times, want 1", got)
 	}
 	remote.reports[0].Sequence = 2
-	if err := c.collectSteps(ctx, "cell", remote); err != nil {
+	if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 		t.Fatal(err)
 	}
 	if got := testutil.ToFloat64(droppedSteps) - before; got != 2 {
@@ -47,7 +48,7 @@ func TestADroppedStepReportIsCountedOnce(t *testing.T) {
 	}
 	// A Device the site no longer reports is forgotten.
 	remote.reports = nil
-	if err := c.collectSteps(ctx, "cell", remote); err != nil {
+	if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.dropped) != 0 {

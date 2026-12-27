@@ -142,7 +142,8 @@ connection, endpoint or polling loop is added.
    writes no more reports.
 3. Karmada copies the handoff status to the hub.
 4. The coordinator reads the report in the pass that already collects
-   results, and copies it to the wipe's status.
+   results, from the same list of the site's open handoffs, and copies it to
+   the wipe's status after it records the results.
 
 The coordinator stays the only writer of operation status, and the site the
 only writer of handoff status. Custody is not written. Every other status field
