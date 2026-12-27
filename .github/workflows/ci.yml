@@ -16,6 +16,29 @@ permissions:
 # saves it, so pull requests restore main's cache rather than fill the quota
 # with their own; a miss restores the newest older cache for the job.
 jobs:
+  # Reads which files a pull request changes and names the jobs it can skip:
+  # hack/ci-skip.sh holds the rules. The checkout is the merge of the pull
+  # request into its base, so its first parent is the base. A push to main
+  # skips nothing.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.skip.outputs.skip }}
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with: {fetch-depth: 2}
+    - id: skip
+      shell: bash
+      run: |
+        skip='[]'
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          git rev-parse --verify --quiet HEAD^2 >/dev/null || { echo 'the checkout is not a merge commit'; exit 1; }
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          printf '%s\n' "$changed"
+          skip=$(./hack/ci-skip.sh jobs <<<"$changed")
+        fi
+        echo "skip=$skip" | tee -a "$GITHUB_OUTPUT"
   # Every Go test runs once, with the race detector. No package is excluded
   # from race runs by a build tag. The shards partition `go list ./...`: the
   # rest shard takes every package the others do not name, so a new package
@@ -31,6 +54,8 @@ jobs:
   # envtest assets.
   go-test:
     name: go-test (${{ matrix.shard }})
+    needs: changes
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'go-test') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -63,6 +88,11 @@ jobs:
         - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    # A change to these files alone skips this job, so nothing here may read
+    # one. A file this job does need belongs in the list in hack/ci-skip.sh.
+    - name: Delete the files whose change skips this job
+      shell: bash
+      run: ./hack/ci-skip.sh unread | xargs -d '\n' rm --
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -148,10 +178,17 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
   checks:
+    needs: changes
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'checks') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    # A change to these files alone skips this job, so nothing here may read
+    # one. A file this job does need belongs in the list in hack/ci-skip.sh.
+    - name: Delete the files whose change skips this job
+      shell: bash
+      run: ./hack/ci-skip.sh unread | xargs -d '\n' rm --
     - uses: datum-cloud/actions/docker-hub-mirror@96e6569acdc4f5c9c94a01cd697d1aa1b979a091 # v1.35.0
     - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with: {go-version-file: go.mod, cache: false}
@@ -237,6 +274,8 @@ jobs:
     - run: ./hack/boot-https/test-check-boot-notices.sh
     - run: shellcheck -S warning hack/validate-workflows.sh hack/test-validate-workflows.sh
     - run: ./hack/test-validate-workflows.sh
+    - run: shellcheck -S warning hack/ci-skip.sh hack/test-ci-skip.sh
+    - run: ./hack/test-ci-skip.sh
     - run: shellcheck -S warning hack/notice-importer-schema.sh hack/test-notice-importer-schema.sh
     - run: ./hack/test-notice-importer-schema.sh
     - run: ./hack/boot-https/check-root-fingerprints
@@ -246,6 +285,8 @@ jobs:
   # builds run at once on separate runners against one root, and
   # boot-https-image compares the digests and files they record.
   boot-https-root:
+    needs: changes
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'boot-https-root') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -256,7 +297,8 @@ jobs:
       run: ./hack/boot-https/fixture-root "$RUNNER_TEMP/fixture-root.pem" && echo "pem=$(base64 -w0 "$RUNNER_TEMP/fixture-root.pem")" >> "$GITHUB_OUTPUT"
   boot-https-build:
     name: boot-https-build (${{ matrix.build }})
-    needs: boot-https-root
+    needs: [changes, boot-https-root]
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'boot-https-build') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -284,8 +326,8 @@ jobs:
         overwrite: true
         retention-days: 7
   boot-https-image:
-    needs: boot-https-build
-    if: ${{ !cancelled() }}
+    needs: [changes, boot-https-build]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && !contains(fromJSON(needs.changes.outputs.skip), 'boot-https-image') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -300,6 +342,8 @@ jobs:
         path: ${{ runner.temp }}/boot-https
     - run: ./hack/boot-https/compare-image-builds "$RUNNER_TEMP/boot-https"
   standalone-smoke:
+    needs: changes
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'standalone-smoke') }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -326,33 +370,41 @@ jobs:
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
     - name: Run disposable standalone smoke
       run: ./hack/run-standalone-smoke.sh
-  # A pull request runs every one of these whatever it changes. A push to main
+  # A pull request runs these unless the changes job skips them. A push to main
   # runs them from their own triggers instead.
   image-build:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'image-build') }}
     uses: ./.github/workflows/image-build.yml
   notice:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'notice') }}
     uses: ./.github/workflows/notice.yml
   pnpm-policy:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'pnpm-policy') }}
     uses: ./.github/workflows/pnpm-policy.yaml
   ui-plugins:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'ui-plugins') }}
     uses: ./.github/workflows/ui-plugins.yml
   activity-policies:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'activity-policies') }}
     uses: ./.github/workflows/activity-policies.yml
   dhcp-isolated:
-    if: github.event_name != 'push'
+    needs: changes
+    if: ${{ github.event_name != 'push' && !contains(fromJSON(needs.changes.outputs.skip), 'dhcp-isolated') }}
     uses: ./.github/workflows/dhcp-isolated.yml
   # The one check a merge requires. It runs whatever the other jobs do, because
   # GitHub counts a skipped required check as passed. Every job above is in its
-  # needs, and hack/validate-workflows.sh fails when one is missing.
+  # needs, and hack/validate-workflows.sh fails when one is missing. A skipped
+  # job passes only when the changes job chose to skip it.
   required:
     name: ci / Build and test
     if: always() && github.event_name != 'push'
     needs:
+    - changes
     - go-test
     - checks
     - harness
@@ -369,6 +421,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
     - env:
         NEEDS: ${{ toJSON(needs) }}
-      run: jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS" && jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS"
+      run: ./hack/ci-skip.sh verdict <<<"$NEEDS"
