@@ -1,6 +1,9 @@
 import { INSTALL_WORDS } from '../../../shared/wording';
 
+// The limits and rules are Fleet's: internal/sshkeys and the Installation CRD.
 export const MAX_SSH_KEYS = 5;
+const MAX_KEY_LENGTH = 4096;
+const MAX_USER_DATA = 8192;
 
 // Each public key type OpenSSH accepts, with how many length-prefixed fields
 // its blob holds. DSA is left out: OpenSSH no longer accepts it.
@@ -23,6 +26,9 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 const MIN_RSA_BITS = 2048;
 const MAX_RSA_BITS = 16384;
 
+// An uncompressed point: the byte 4, then both coordinates.
+const POINT_BYTES: Record<string, number> = { nistp256: 65, nistp384: 97, nistp521: 133 };
+
 const isKeyType = (word: string) =>
   Object.hasOwn(KEY_FIELDS, word) || word === 'ssh-dss' || word.endsWith('-cert-v01@openssh.com');
 
@@ -32,10 +38,23 @@ function bitLength(bytes: Uint8Array): number {
   return first === -1 ? 0 : (bytes.length - first) * 8 - (Math.clz32(bytes[first]) - 24);
 }
 
+/** Whether the fields after the type hold what Fleet's parser takes. Only Fleet checks that a point is on its curve. */
+function fits(type: string, [, first, second]: Uint8Array[]): boolean {
+  const curve = /nistp\d+/.exec(type)?.[0];
+  if (curve) return new TextDecoder().decode(first) === curve && second.length === POINT_BYTES[curve] && second[0] === 4;
+  if (type !== 'ssh-rsa') return first.length === 32;
+  // Both numbers are signed. The exponent is odd, from 3, in at most 24 bits.
+  const exponent = first.reduce((value, byte) => value * 256 + byte, 0);
+  return first[0] < 128 && second[0] < 128 && exponent >= 3 && exponent < 2 ** 24 && exponent % 2 === 1;
+}
+
 /** The blob's fields when they are exactly those its type has, starting with the type itself. */
 function keyFields(type: string, base64: string): Uint8Array[] | undefined {
   if (!base64 || !BASE64.test(base64)) return undefined;
-  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const decoded = atob(base64);
+  // Fleet refuses bits left over after the last byte.
+  if (btoa(decoded) !== base64) return undefined;
+  const bytes = Uint8Array.from(decoded, (c) => c.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   const fields: Uint8Array[] = [];
   let at = 0;
@@ -47,8 +66,16 @@ function keyFields(type: string, base64: string): Uint8Array[] | undefined {
     at = end;
   }
   if (fields.length !== KEY_FIELDS[type] || new TextDecoder().decode(fields[0]) !== type) return undefined;
-  return !type.includes('ed25519') || fields[1].length === 32 ? fields : undefined;
+  return fits(type, fields) ? fields : undefined;
 }
+
+/** The length of the first-boot data Fleet writes for the keys (UserData), which drops their comments. */
+function userDataLength(keys: string[]): number {
+  const lines = keys.map((key) => `    - ${key.split(' ', 2).join(' ')}\n`);
+  return ['#cloud-config\nssh_authorized_keys:\n', ...lines].join('').length;
+}
+
+export const holdsPrivateKey = (text: string): boolean => PRIVATE_KEY.test(text);
 
 /**
  * The public keys in the text, one per line, or what is wrong with them. The
@@ -56,7 +83,7 @@ function keyFields(type: string, base64: string): Uint8Array[] | undefined {
  */
 export function parseSshKeys(text: string): { keys: string[]; error?: undefined } | { keys?: undefined; error: string } {
   const words = INSTALL_WORDS.keys;
-  if (PRIVATE_KEY.test(text)) return { error: words.private };
+  if (holdsPrivateKey(text)) return { error: words.private };
   const keys = new Map<string, string>();
   for (const [index, raw] of text.split(/\r\n|\r|\n/).entries()) {
     const line = raw.trim();
@@ -77,14 +104,19 @@ export function parseSshKeys(text: string): { keys: string[]; error?: undefined 
       const bits = bitLength(fields[2]);
       if (bits < MIN_RSA_BITS || bits > MAX_RSA_BITS) return { error: words.rsaSize(index + 1) };
     }
+    const key = [type, blob, ...comment].join(' ');
+    if ([...key].length > MAX_KEY_LENGTH) return { error: words.tooLong(index + 1) };
     // The same key twice is one key.
-    if (!keys.has(blob)) keys.set(blob, [type, blob, ...comment].join(' '));
+    if (!keys.has(blob)) keys.set(blob, key);
   }
   if (keys.size === 0) return { error: words.none };
   if (keys.size > MAX_SSH_KEYS) return { error: words.tooMany };
-  return { keys: [...keys.values()] };
+  const list = [...keys.values()];
+  return userDataLength(list) > MAX_USER_DATA ? { error: words.tooLongTogether } : { keys: list };
 }
 
-/** The keys of an earlier install that can be offered again; anything else in its spec is left out. */
-export const reusableKeys = (keys: string[]): string[] =>
-  keys.flatMap((key) => parseSshKeys(key).keys ?? []).slice(0, MAX_SSH_KEYS);
+/** The entries that are public keys. Anything else is left out. */
+export const publicKeys = (entries: string[]): string[] => entries.flatMap((entry) => parseSshKeys(entry).keys ?? []);
+
+/** The keys of an earlier install that can be offered again. */
+export const reusableKeys = (keys: string[]): string[] => publicKeys(keys).slice(0, MAX_SSH_KEYS);
