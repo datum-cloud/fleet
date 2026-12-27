@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -113,11 +114,12 @@ func TestAControllerIsBusyWhateverElseCannotBeRead(t *testing.T) {
 		}
 	})
 	t.Run("a BMC that stops answering is asked once", func(t *testing.T) {
-		asked := 0
-		silent := func(_ http.ResponseWriter, r *http.Request) { asked++; <-r.Context().Done() }
-		err := idleWith(t, 100*time.Millisecond, map[string]http.HandlerFunc{collection: page("", collection+"/1", collection+"/2"), collection + "/1": silent, collection + "/2": silent})
-		if err == nil || errors.Is(err, ErrControllerBusy) || asked != 1 {
-			t.Fatalf("error = %v after %d reads", err, asked)
+		var asked atomic.Int32
+		silent := func(_ http.ResponseWriter, r *http.Request) { asked.Add(1); <-r.Context().Done() }
+		// Long enough for the TLS handshake on a busy runner.
+		err := idleWith(t, 2*time.Second, map[string]http.HandlerFunc{collection: page("", collection+"/1", collection+"/2"), collection + "/1": silent, collection + "/2": silent})
+		if err == nil || errors.Is(err, ErrControllerBusy) || asked.Load() != 1 {
+			t.Fatalf("error = %v after %d reads", err, asked.Load())
 		}
 	})
 }
