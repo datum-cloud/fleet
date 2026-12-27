@@ -246,10 +246,20 @@ func TestRemovalAndMissingLedger(t *testing.T) {
 	}
 }
 
-// TestAStateRecordWithAnUnknownFieldIsRefused covers a record that another
-// build wrote. Reading it as a current one would drop the field at the next
-// write.
-func TestAStateRecordWithAnUnknownFieldIsRefused(t *testing.T) {
+// TestAStateRecordWithMoreThanThisBuildReadsIsRefused covers a record that
+// another build wrote, or that was damaged. Reading it as a current one would
+// drop the rest at the next write.
+func TestAStateRecordWithMoreThanThisBuildReadsIsRefused(t *testing.T) {
+	for name, change := range map[string]func(string) string{
+		"an unknown field":    func(body string) string { return `{"unknown":"value",` + strings.TrimPrefix(body, "{") },
+		"a second value":      func(body string) string { return body + "{}" },
+		"a stray brace after": func(body string) string { return body + "}more" },
+	} {
+		t.Run(name, func(t *testing.T) { refuseStateRecord(t, change) })
+	}
+}
+
+func refuseStateRecord(t *testing.T, change func(string) string) {
 	fixture := newFixture(t)
 	fixture.reconcile(t)
 	states, err := fixture.controller.states(context.Background())
@@ -260,14 +270,14 @@ func TestAStateRecordWithAnUnknownFieldIsRefused(t *testing.T) {
 	for _, retained := range states {
 		name := retained.object.GetName()
 		body, _, _ := unstructured.NestedString(retained.object.Object, "data", "state.json")
-		written := `{"unknown":"value",` + strings.TrimPrefix(body, "{")
+		written := change(body)
 		update(t, records, name, func(record *unstructured.Unstructured) {
 			if err := unstructured.SetNestedField(record.Object, written, "data", "state.json"); err != nil {
 				t.Fatal(err)
 			}
 		})
 		if err := fixture.controller.Reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "durable state decode") {
-			t.Fatalf("a record with an unknown field was accepted: %v", err)
+			t.Fatalf("the record was accepted: %v", err)
 		}
 		record, err := records.Get(context.Background(), name, metav1.GetOptions{})
 		if err != nil {

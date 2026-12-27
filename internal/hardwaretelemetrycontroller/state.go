@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"time"
 
@@ -48,7 +49,11 @@ func (controller *Controller) states(ctx context.Context) (map[string]*state, er
 		// next written, so such a record is refused.
 		decoder := json.NewDecoder(strings.NewReader(body))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&retained) != nil || decoder.More() {
+		if decoder.Decode(&retained) != nil {
+			return nil, safeError("durable state decode")
+		}
+		// Anything after the record would be lost too.
+		if _, err := decoder.Token(); err != io.EOF {
 			return nil, safeError("durable state decode")
 		}
 		key := stateKey(retained.Device)
