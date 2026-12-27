@@ -447,7 +447,7 @@ and so does creating its ConfigMap after the Pod started.
 
 ### Removed configuration
 
-Earlier releases took a per-Device enrollment file and an SSH key. Both are
+Earlier builds took a per-Device enrollment file and an SSH key. Both are
 gone, and a site started with either flag stops at startup and names the
 flag, so a Deployment that was not updated cannot run unnoticed. When you
 move a cell to this release, remove:
