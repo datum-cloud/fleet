@@ -248,6 +248,12 @@ var (
 	// it erases any drive, or no site serves it, so its release could never
 	// free it.
 	ErrNoReleaseWipe = errors.New("the site serving the server does not report that it wipes released servers")
+	// ErrReleaseWipeNotReported means a site serving the server has not
+	// reported on it yet, such as right after the Device moved to its cell.
+	// It wraps ErrNoReleaseWipe, because a server is not bound or offered
+	// until its site says that it wipes. A decision that is made only once
+	// tells the two apart, and waits.
+	ErrReleaseWipeNotReported = fmt.Errorf("%w: it has not reported on the server yet", ErrNoReleaseWipe)
 	// ErrDrivesNotErasable means a site serving the server wipes released
 	// servers, but not this server's planned drives.
 	ErrDrivesNotErasable = errors.New("the site serving the server cannot erase its drives")
@@ -271,8 +277,9 @@ const DrivesNotErasablePrefix = "its release would wipe it, and a site serving i
 
 // ReleaseWipeCapabilities returns what each site serving the Device reports
 // its release wipe erases. It wraps ErrNoReleaseWipe when no site serves the
-// Device or one reports that it erases nothing; any other error means a site
-// could not be asked. No Sites at all, as in a deployment whose site runs in
+// Device or one reports that it erases nothing, and
+// ErrReleaseWipeNotReported when one has not reported; any other error means a
+// site could not be asked. No Sites at all, as in a deployment whose site runs in
 // the manager's process, decides nothing and returns none.
 func ReleaseWipeCapabilities(ctx context.Context, sites Sites, device *inventory.Device) ([]WipeCapability, error) {
 	if sites == nil || device == nil {

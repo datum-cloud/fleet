@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"go.datum.net/fleet/internal/allocation"
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
@@ -47,12 +48,14 @@ func (r WipeRequester) Reconcile(ctx context.Context, request reconcile.Request)
 }
 
 // SetupWipeRequests wires the WipeRequester. Requests and wipes are watched
-// on the release controller's cache, custody and allocations on the
+// on the release controller's cache, custody, allocations and Devices on the
 // provider's. It is woken by a request's own changes, by changes of a
 // request's wipes, and by custody and allocation changes of the Device a
-// request names. There is no periodic resync: a decision that waits on a read
-// sets its own requeue. release must be the cache SetupRecovery uses; the
-// caller adds it to the manager once.
+// request names. The Device's own changes wake it too: custody kept for a
+// server that was held does not change when its Device is deleted. There is
+// no periodic resync: a decision that waits on a read sets its own requeue.
+// release must be the cache SetupRecovery uses; the caller adds it to the
+// manager once.
 func SetupWipeRequests(ctx context.Context, mgr ctrl.Manager, provider, release ctrlcluster.Cluster, allocator *allocation.Allocator) error {
 	if mgr == nil || provider == nil || release == nil || allocator == nil || allocator.Namespace == "" {
 		return fmt.Errorf("the wipe requester requires a manager, the provider project, the release controller's cache and an allocator")
@@ -101,6 +104,12 @@ func SetupWipeRequests(ctx context.Context, mgr ctrl.Manager, provider, release 
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: wipe.Spec.WipeRequest.Name}}}
 		}))).
 		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&ops.DeviceCustody{}), handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
+			if object.GetNamespace() != namespace {
+				return nil
+			}
+			return byDevice(ctx, object.GetName())
+		}))).
+		WatchesRawSource(source.Kind(provider.GetCache(), client.Object(&inventory.Device{}), handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
 			if object.GetNamespace() != namespace {
 				return nil
 			}

@@ -317,6 +317,629 @@ func TestAWipeRequestRefusesARetiringDevice(t *testing.T) {
 	e.refuseWipeRequest(newWipeRequest("wipe-retiring", e.device(device.Name)), WipeRequestDeviceNotActive)
 }
 
+// retire moves the Device out of Active, and keeps its discovery current, so
+// only the lifecycle can stop an operation.
+func (e *env) retire(name string) {
+	e.t.Helper()
+	device := e.device(name)
+	device.Spec.Lifecycle = inventory.DeviceDecommissioning
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	for index := range device.Status.Conditions {
+		device.Status.Conditions[index].ObservedGeneration = device.Generation
+	}
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestAWipeRequestWhoseDeviceLeavesActiveSendsNothing moves the Device out of
+// Active after the request was accepted. That moves no fence, so only the
+// coordinator's check refuses the wipe, and the request ends with its reason.
+func TestAWipeRequestWhoseDeviceLeavesActiveSendsNothing(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-retired-after", device)
+	e.create(request)
+	e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestWiping)
+	e.retire(device.Name)
+	got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+	if got.Status.Reason != custody.ReasonDeviceNotActive || len(got.Status.Wipes) != 1 {
+		t.Fatalf("request = %+v, want Failed %s", got.Status, custody.ReasonDeviceNotActive)
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: got.Status.Wipes[0].Name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Status.Reason != custody.ReasonDeviceNotActive || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, want refused with %s", wipe.Status, custody.ReasonDeviceNotActive)
+	}
+}
+
+// TestAReleaseWipesADeviceThatLeftActive releases a customer's server whose
+// Device left Active: the customer's data is wiped all the same.
+func TestAReleaseWipesADeviceThatLeftActive(t *testing.T) {
+	e := startEnv(t)
+	device := e.server(1)
+	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.retire(device.Name)
+	e.release(held, machine(1))
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: custody.WipeName(held.Name, 1)}, wipe); err != nil || wipe.Status.Phase != ops.PhaseSucceeded {
+		t.Fatalf("wipe = %+v, %v", wipe.Status, err)
+	}
+}
+
+// recreate records the deleted Device again under its name, as discovery left
+// it, so it is a new incarnation of the same server.
+func (e *env) recreate(old *inventory.Device) *inventory.Device {
+	e.t.Helper()
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: old.Namespace, Labels: old.Labels}, Spec: old.Spec}
+	e.create(device)
+	device.Status = old.DeepCopyObject().(*inventory.Device).Status
+	for index := range device.Status.Conditions {
+		device.Status.Conditions[index].ObservedGeneration = device.Generation
+	}
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	return device
+}
+
+// wipeFree runs request passes with no coordinator pass between them.
+func (e *env) wipeFree(name string, passes int) *ops.DeviceWipeRequest {
+	e.t.Helper()
+	for range passes {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	return e.readWipeRequest(name)
+}
+
+// TestAWipeRequestWhoseDeviceIsGoneEnds deletes the Device before the
+// request's wipe was created, and before it was admitted, with and without a
+// new Device under its name. The request ends, the coordinator never admits
+// the wipe, and a request for the new Device is accepted.
+func TestAWipeRequestWhoseDeviceIsGoneEnds(t *testing.T) {
+	for name, test := range map[string]struct{ created, recreated bool }{
+		"the wipe was not created":                           {},
+		"the wipe was not created, the Device is recreated":  {recreated: true},
+		"the wipe was not admitted":                          {created: true},
+		"the wipe was not admitted, the Device is recreated": {created: true, recreated: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, device := usedServer(t)
+			e.unwipe(device.Name)
+			request := newWipeRequest("wipe-lost", device)
+			e.create(request)
+			e.wipeFree(request.Name, 1)
+			if test.created {
+				e.wipeFree(request.Name, 1)
+			} else {
+				stopped := *e.allocator
+				stopped.Releaser = failingCreates{e.admin}
+				if _, err := stopped.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err == nil {
+					t.Fatal("the create did not fail")
+				}
+			}
+			if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+				t.Fatal(err)
+			}
+			if test.recreated {
+				e.recreate(device)
+			}
+			got := e.wipeFree(request.Name, 2)
+			if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonDeviceIdentityMismatch || len(got.Status.Wipes) != 1 {
+				t.Fatalf("request = %+v, want Failed %s", got.Status, custody.ReasonDeviceIdentityMismatch)
+			}
+			if !test.recreated {
+				device = e.recreate(device)
+			}
+			device = e.device(device.Name)
+			e.until("custody follows the new Device", func() bool {
+				state := e.custody(device.Name)
+				return state != nil && state.Labels[ops.LabelDeviceUID] == string(device.UID)
+			})
+			for range 3 {
+				if err := e.loop.Pass(e.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wipe := &ops.DeviceWipe{}
+			err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: got.Status.Wipes[0].Name}, wipe)
+			if test.created && (err != nil || !wipe.Status.Phase.Ended() || wipe.Status.Admission != nil) || !test.created && !apierrors.IsNotFound(err) {
+				t.Fatalf("wipe = %+v, %v", wipe.Status, err)
+			}
+			if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
+				t.Fatalf("active = %+v", active)
+			}
+			next := newWipeRequest("wipe-next", device)
+			e.create(next)
+			if got := e.wipeFree(next.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+				t.Fatalf("the new Device's request = %+v", got.Status)
+			}
+		})
+	}
+}
+
+// admitting runs before once, just before the coordinator records a wipe's
+// admission in its status, and named once, after that record and just before
+// custody names the wipe.
+type admitting struct {
+	client.Client
+	before, named func()
+}
+
+func (a *admitting) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
+	if state, ok := object.(*ops.DeviceCustody); ok && state.Spec.ActiveOperation != nil && a.named != nil {
+		named := a.named
+		a.named = nil
+		named()
+	}
+	return a.Client.Update(ctx, object, options...)
+}
+
+func (a *admitting) Status() client.SubResourceWriter {
+	return admittingStatus{a.Client.Status(), a}
+}
+
+type admittingStatus struct {
+	client.SubResourceWriter
+	parent *admitting
+}
+
+func (s admittingStatus) Update(ctx context.Context, object client.Object, options ...client.SubResourceUpdateOption) error {
+	if wipe, ok := object.(*ops.DeviceWipe); ok && wipe.Status.Admission != nil && s.parent.before != nil {
+		before := s.parent.before
+		s.parent.before = nil
+		before()
+	}
+	return s.SubResourceWriter.Update(ctx, object, options...)
+}
+
+// beginDeletion deletes a Device that a finalizer holds, and keeps its
+// discovery current, so only the deletion can stop an operation.
+func (e *env) beginDeletion(name string) {
+	e.t.Helper()
+	device := e.device(name)
+	device.Finalizers = append(device.Finalizers, "example.com/hold")
+	if err := e.admin.Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.admin.Delete(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+	device = e.device(name)
+	if device.DeletionTimestamp.IsZero() || inventory.LifecycleOf(device) != inventory.DeviceActive {
+		e.t.Fatalf("device = %+v, want an Active Device being deleted", device.ObjectMeta)
+	}
+	for index := range device.Status.Conditions {
+		device.Status.Conditions[index].ObservedGeneration = device.Generation
+	}
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// requireNotAdmitted requires that no wipe of the request was admitted.
+func (e *env) requireNotAdmitted(request *ops.DeviceWipeRequest) {
+	e.t.Helper()
+	if state := e.custody(request.Spec.DeviceRef.Name); state.Spec.ActiveOperation != nil || state.Spec.Holder.Type != ops.HolderNone {
+		e.t.Fatalf("custody = %+v, want a free server", state.Spec)
+	}
+	for _, recorded := range request.Status.Wipes {
+		wipe := &ops.DeviceWipe{}
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: recorded.Name}, wipe); err != nil || !wipe.Status.Phase.Ended() || wipe.Status.Admission != nil {
+			e.t.Fatalf("wipe %s = %+v, %v, want ended and not admitted", recorded.Name, wipe.Status, err)
+		}
+	}
+}
+
+// TestAWipeRequestRefusesADeviceBeingDeleted deletes a Device that a
+// finalizer holds, so its lifecycle still reads Active, before each step of a
+// request. No step goes on for a server that is leaving service.
+func TestAWipeRequestRefusesADeviceBeingDeleted(t *testing.T) {
+	start := func(t *testing.T, passes int) (*env, *ops.DeviceWipeRequest) {
+		e, device := usedServer(t)
+		e.unwipe(device.Name)
+		request := newWipeRequest("wipe-deleting", device)
+		if passes == 0 {
+			return e, request
+		}
+		e.create(request)
+		return e, e.wipeFree(request.Name, passes)
+	}
+	requireEnded := func(t *testing.T, got *ops.DeviceWipeRequest, reason string, wipes int) {
+		t.Helper()
+		if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != reason || len(got.Status.Wipes) != wipes {
+			t.Fatalf("request = %+v, want Failed %s with %d wipes", got.Status, reason, wipes)
+		}
+	}
+	t.Run("before the request is accepted", func(t *testing.T) {
+		e, request := start(t, 0)
+		e.beginDeletion(request.Spec.DeviceRef.Name)
+		e.refuseWipeRequest(request, WipeRequestDeviceNotActive)
+	})
+	t.Run("before the wipe is recorded", func(t *testing.T) {
+		e, request := start(t, 1)
+		e.beginDeletion(request.Spec.DeviceRef.Name)
+		requireEnded(t, e.wipeFree(request.Name, 1), custody.ReasonDeviceIdentityMismatch, 0)
+	})
+	t.Run("before the recorded wipe is created", func(t *testing.T) {
+		e, request := start(t, 1)
+		stopped := *e.allocator
+		stopped.Releaser = failingCreates{e.admin}
+		if _, err := stopped.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err == nil {
+			t.Fatal("the create did not fail")
+		}
+		e.beginDeletion(request.Spec.DeviceRef.Name)
+		got := e.wipeFree(request.Name, 1)
+		requireEnded(t, got, custody.ReasonDeviceIdentityMismatch, 1)
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: got.Status.Wipes[0].Name}, &ops.DeviceWipe{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("the wipe was created: %v", err)
+		}
+	})
+	t.Run("before the coordinator admits the wipe", func(t *testing.T) {
+		e, request := start(t, 2)
+		e.beginDeletion(request.Spec.DeviceRef.Name)
+		if _, err := e.loop.Coordinator.Reconcile(e.ctx, request.Spec.DeviceRef.Name); err != nil {
+			t.Fatal(err)
+		}
+		got := e.wipeFree(request.Name, 1)
+		requireEnded(t, got, custody.ReasonDeviceNotActive, 1)
+		e.requireNotAdmitted(got)
+	})
+	t.Run("before the wipe is admitted, with no coordinator pass", func(t *testing.T) {
+		e, request := start(t, 2)
+		e.beginDeletion(request.Spec.DeviceRef.Name)
+		got := e.wipeFree(request.Name, 2)
+		requireEnded(t, got, custody.ReasonDeviceIdentityMismatch, 1)
+		e.requireNotAdmitted(got)
+	})
+}
+
+// TestAWipeThatRunsOutlivesItsDevicesDeletion begins the deletion after the
+// site took the wipe: the wipe is left to end by its result.
+func TestAWipeThatRunsOutlivesItsDevicesDeletion(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.site.mu.Lock()
+	e.site.holdDeliver = true
+	e.site.mu.Unlock()
+	request := newWipeRequest("wipe-kept", device)
+	e.create(request)
+	name := e.wipeFree(request.Name, 2).Status.Wipes[0].Name
+	if err := e.loop.Pass(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.beginDeletion(device.Name)
+	for range 2 {
+		if err := e.loop.Pass(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.wipeFree(request.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+			t.Fatalf("the request ended while its wipe runs: %+v", got.Status)
+		}
+	}
+	if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != name {
+		t.Fatalf("active = %+v, want wipe %s", active, name)
+	}
+}
+
+// refusing runs before once, just before the coordinator ends a wipe in its
+// status.
+type refusing struct {
+	client.Client
+	before func()
+}
+
+func (r *refusing) Status() client.SubResourceWriter {
+	return refusingStatus{r.Client.Status(), r}
+}
+
+type refusingStatus struct {
+	client.SubResourceWriter
+	parent *refusing
+}
+
+func (s refusingStatus) Update(ctx context.Context, object client.Object, options ...client.SubResourceUpdateOption) error {
+	if wipe, ok := object.(*ops.DeviceWipe); ok && wipe.Status.Phase == ops.PhaseFailed && s.parent.before != nil {
+		before := s.parent.before
+		s.parent.before = nil
+		before()
+	}
+	return s.SubResourceWriter.Update(ctx, object, options...)
+}
+
+// TestARefusalThatLosesToAnAdmissionIsTriedAgain records the Device again
+// while the coordinator admits its wipe, and lets the admission write the
+// wipe's status between the refusal's read and its write. The refusal's
+// conflict is reported, so the request tries again, and the wipe for the
+// earlier Device never runs for the new one.
+func TestARefusalThatLosesToAnAdmissionIsTriedAgain(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-refusal-raced", device)
+	e.create(request)
+	name := e.wipeFree(request.Name, 2).Status.Wipes[0].Name
+
+	// The admission stops before its first write until release closes.
+	stopped, release, admitted := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	admission := &custody.Coordinator{Client: &admitting{Client: e.admin, before: func() { close(stopped); <-release }},
+		Registry: e.loop.Coordinator.Registry, Sites: e.loop.Coordinator.Sites, Config: e.loop.Coordinator.Config}
+	go func() {
+		_, err := admission.Reconcile(e.ctx, device.Name)
+		admitted <- err
+	}()
+	<-stopped
+	if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	again := e.recreate(device)
+
+	raced := false
+	e.loop.Coordinator.Client = &refusing{Client: e.admin, before: func() {
+		raced = true
+		close(release)
+		if err := <-admitted; err != nil {
+			t.Fatal(err)
+		}
+	}}
+	_, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request))
+	if !raced {
+		t.Fatal("the refusal wrote nothing")
+	}
+	if !apierrors.IsConflict(err) {
+		t.Errorf("the refusal's lost write = %v, want a conflict that makes the request try again", err)
+	}
+	if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
+		t.Errorf("custody names wipe %s, which is for the earlier Device", active.Name)
+	}
+	got := e.wipeFree(request.Name, 2)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonDeviceIdentityMismatch {
+		t.Errorf("request = %+v, want Failed %s", got.Status, custody.ReasonDeviceIdentityMismatch)
+	}
+	// Any delivery fails from here on, so an error would show one.
+	e.site.mu.Lock()
+	e.site.failDeliver = true
+	e.site.mu.Unlock()
+	for range 3 {
+		if err := e.loop.Pass(e.ctx); err != nil {
+			t.Fatalf("wipe %s was delivered for Device %s: %v", name, again.UID, err)
+		}
+	}
+}
+
+// TestAnAdmissionChecksTheDeviceAgainBeforeCustodyNamesTheWipe changes the
+// Device after the coordinator checked it and before custody names the wipe.
+func TestAnAdmissionChecksTheDeviceAgainBeforeCustodyNamesTheWipe(t *testing.T) {
+	for name, change := range map[string]func(*env, *inventory.Device){
+		"deleted": func(e *env, device *inventory.Device) {
+			if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+		"recorded again": func(e *env, device *inventory.Device) {
+			if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+				e.t.Fatal(err)
+			}
+			e.recreate(device)
+		},
+		"being deleted": func(e *env, device *inventory.Device) { e.beginDeletion(device.Name) },
+		"retired":       func(e *env, device *inventory.Device) { e.retire(device.Name) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, device := usedServer(t)
+			e.unwipe(device.Name)
+			request := newWipeRequest("wipe-rechecked", device)
+			e.create(request)
+			e.wipeFree(request.Name, 2)
+			changed := false
+			e.loop.Coordinator.Client = &admitting{Client: e.admin, before: func() { changed = true; change(e, device) }}
+			if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+				t.Fatal(err)
+			}
+			if active := e.custody(device.Name).Spec.ActiveOperation; !changed || active != nil {
+				t.Fatalf("changed %v, active = %+v, want the wipe not admitted", changed, active)
+			}
+		})
+	}
+}
+
+// TestAnAdmissionThatRacesALostDeviceLoses deletes the Device and ends the
+// request after the coordinator decided to admit the wipe and before it wrote
+// the admission: the admission loses, and nothing runs.
+func TestAnAdmissionThatRacesALostDeviceLoses(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-admission-raced", device)
+	e.create(request)
+	made := e.wipeFree(request.Name, 2)
+	raced := false
+	e.loop.Coordinator.Client = &admitting{Client: e.admin, before: func() {
+		raced = true
+		if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.wipeFree(request.Name, 2); got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonDeviceIdentityMismatch {
+			t.Fatalf("request = %+v", got.Status)
+		}
+	}}
+	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	if !raced {
+		t.Fatal("the coordinator admitted no wipe")
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil || !wipe.Status.Phase.Ended() || wipe.Status.Admission != nil {
+		t.Fatalf("wipe = %+v, %v", wipe.Status, err)
+	}
+	if state := e.custody(device.Name); state.Spec.ActiveOperation != nil {
+		t.Fatalf("custody = %+v", state.Spec)
+	}
+}
+
+// TestAWipeEndedWhileCustodyNamesItNeverRuns deletes the Device and ends the
+// request between an admission's two writes: the wipe's status records the
+// admission, and custody does not name the wipe yet. Custody then names a wipe
+// that ended. It is never delivered, and the next reconcile withdraws it.
+func TestAWipeEndedWhileCustodyNamesItNeverRuns(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-half-admitted", device)
+	e.create(request)
+	name := e.wipeFree(request.Name, 2).Status.Wipes[0].Name
+	wipe := &ops.DeviceWipe{}
+	raced := false
+	e.loop.Coordinator.Client = &admitting{Client: e.admin, named: func() {
+		raced = true
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, wipe); err != nil || wipe.Status.Admission == nil {
+			t.Fatalf("the wipe records no admission: %+v, %v", wipe.Status, err)
+		}
+		if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.wipeFree(request.Name, 2); got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonDeviceIdentityMismatch {
+			t.Fatalf("request = %+v", got.Status)
+		}
+	}}
+	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	if active := e.custody(device.Name).Spec.ActiveOperation; !raced || active == nil || active.Name != name {
+		t.Fatalf("raced %v, active = %+v, want custody to name the ended wipe", raced, active)
+	}
+	// Any delivery fails from here on, so an error would show one.
+	e.site.mu.Lock()
+	e.site.failDeliver = true
+	e.site.mu.Unlock()
+	if err := e.loop.Courier.Deliver(e.ctx, device.Name); err != nil {
+		t.Fatalf("the ended wipe was delivered: %v", err)
+	}
+	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
+	state := e.custody(device.Name)
+	if last := state.Spec.LastResult; state.Spec.ActiveOperation != nil || last == nil || last.Name != name || last.Phase != ops.PhaseCancelled || last.Reason != custody.ReasonWithdrawn {
+		t.Fatalf("custody = %+v, want the wipe withdrawn", state.Spec)
+	}
+}
+
+// TestAnAdmittedWipeKeepsItsRequestUntilItEnds deletes the Device, and in one
+// case the wipe's object too, while the wipe runs. The request stays Wiping
+// until custody ends the wipe at its deadline.
+func TestAnAdmittedWipeKeepsItsRequestUntilItEnds(t *testing.T) {
+	for name, deleted := range map[string]bool{"the wipe exists": false, "the wipe was deleted": true} {
+		t.Run(name, func(t *testing.T) {
+			e, device := usedServer(t)
+			e.unwipe(device.Name)
+			e.site.mu.Lock()
+			e.site.holdDeliver = true
+			e.site.mu.Unlock()
+			request := newWipeRequest("wipe-running", device)
+			e.create(request)
+			made := e.wipeFree(request.Name, 2)
+			// One reconcile admits the wipe in custody, and the next would
+			// copy that to the wipe's status.
+			for range 5 {
+				if e.custody(device.Name).Spec.ActiveOperation != nil {
+					break
+				}
+				if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.wipeFree(request.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+				t.Fatalf("the request ended before the wipe's status was copied: %+v", got.Status)
+			}
+			if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+				t.Fatal(err)
+			}
+			// The site took the wipe, so custody no longer withdraws it.
+			state := e.custody(device.Name)
+			state.Spec.ActiveOperation.Phase = ops.PhaseDispatched
+			if err := e.admin.Update(e.ctx, state); err != nil {
+				t.Fatal(err)
+			}
+			if deleted {
+				if err := e.admin.Delete(e.ctx, &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: made.Status.Wipes[0].Name, Namespace: namespace}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				_ = e.loop.Pass(e.ctx)
+				if got := e.wipeFree(request.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+					t.Fatalf("the request ended while its wipe may run: %+v", got.Status)
+				}
+			}
+			if e.custody(device.Name).Spec.ActiveOperation == nil {
+				t.Fatal("the wipe does not run")
+			}
+			e.loop.Coordinator.Now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+			got := e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestFailed)
+			if got.Status.Reason != custody.ReasonDeviceIdentityMismatch {
+				t.Fatalf("request = %+v", got.Status)
+			}
+		})
+	}
+}
+
+// TestAWipeRequestWhoseDeviceIsGoneAfterItsWipeEnds deletes the Device after
+// the wipe succeeded and before the request read its proof.
+func TestAWipeRequestWhoseDeviceIsGoneAfterItsWipeEnds(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	request := newWipeRequest("wipe-lost-after", device)
+	e.create(request)
+	made := e.wipeFree(request.Name, 2)
+	wipe := &ops.DeviceWipe{}
+	e.until("the wipe succeeds", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+			t.Fatal(err)
+		}
+		return wipe.Status.Phase == ops.PhaseSucceeded
+	})
+	if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	got := e.wipeFree(request.Name, 1)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonWipeUnproven || !strings.Contains(got.Status.Message, "the Device was deleted") {
+		t.Fatalf("request = %+v, want Failed %s", got.Status, custody.ReasonWipeUnproven)
+	}
+}
+
+// TestAWipeRequestOfAnEarlierDeviceBlocksNoOther accepts a request for a
+// Device recorded again while one for its earlier incarnation has not ended.
+func TestAWipeRequestOfAnEarlierDeviceBlocksNoOther(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	earlier := newWipeRequest("wipe-earlier", device)
+	e.create(earlier)
+	e.wipeFree(earlier.Name, 1)
+	if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	again := e.recreate(device)
+	e.until("custody follows the new Device", func() bool { return e.custody(device.Name).Labels[ops.LabelDeviceUID] == string(again.UID) })
+	later := newWipeRequest("wipe-later", again)
+	e.create(later)
+	if got := e.wipeFree(later.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+		t.Fatalf("request = %+v", got.Status)
+	}
+	if got := e.readWipeRequest(earlier.Name); got.Status.Phase != ops.WipeRequestWiping {
+		t.Fatalf("the earlier request ended: %+v", got.Status)
+	}
+}
+
 // TestAWipeRequestWhoseServerChangedSendsNothing moves the fence after the
 // request was accepted and before it made a wipe: another operation ran, so
 // the request fails and makes no wipe.
