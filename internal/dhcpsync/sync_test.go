@@ -108,7 +108,8 @@ type fakeSite struct {
 	feed    bootnet.Feed
 	served  int
 	refuse  bool
-	down    bool // answer no feed request
+	down    bool      // answer no feed request
+	issued  time.Time // when set, the issue time of every feed
 	reports []bootnet.Applied
 }
 
@@ -135,6 +136,9 @@ func (f *fakeSite) handler(t *testing.T) http.Handler {
 			f.served++
 			feed := f.feed
 			feed.Issued = issuedBase.Add(time.Duration(f.served) * time.Second)
+			if !f.issued.IsZero() {
+				feed.Issued = f.issued
+			}
 			_ = json.NewEncoder(w).Encode(feed)
 		case "/dhcp/v1/applied":
 			var a bootnet.Applied
@@ -182,7 +186,7 @@ func newSyncer(t *testing.T) (*Syncer, *fakeKea, *fakeSite) {
 	return &Syncer{Feed: srv.URL, TokenFile: tokenFile, Instance: "kea-0", Socket: kea.serve(t), Base: base, HTTP: srv.Client()}, kea, site
 }
 
-var reservation = bootnet.Reservation{MAC: "52:54:00:77:01:0a", Address: "192.0.2.10", Expires: time.Now().Add(time.Hour)}
+var reservation = bootnet.Reservation{MAC: "52:54:00:77:01:0a", Address: "192.0.2.10", Expires: issuedBase.Add(time.Hour)}
 
 func TestAppliesReservationIntoItsContainingSubnetThenReports(t *testing.T) {
 	s, kea, site := newSyncer(t)
@@ -265,7 +269,7 @@ func TestAnUnchangedFeedIsReportedAgainAfterTheRefreshInterval(t *testing.T) {
 		t.Fatalf("refused report not sent again with the next fetch: %v, %+v", err, site.reported())
 	}
 	// A changed revision is reported at once, inside the interval.
-	site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: reservation.Address, Expires: now.Add(time.Hour)})
+	site.set(t, reservation)
 	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 4 || !site.reported()[3].Feed.Has(reservation.MAC, reservation.Address) {
 		t.Fatalf("changed revision not reported at once: %v", err)
 	}
@@ -334,11 +338,13 @@ func TestForgedFeedIsRejectedBeforeKea(t *testing.T) {
 func TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable(t *testing.T) {
 	s, kea, site := newSyncer(t)
 	ctx := context.Background()
-	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	// The two clocks disagree by decades; only the time left counts. The first
+	// feed is issued one second after issuedBase.
+	start := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 	now := start
 	s.Now = func() time.Time { return now }
-	first := bootnet.Reservation{MAC: reservation.MAC, Address: "192.0.2.10", Expires: start.Add(time.Minute)}
-	second := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: start.Add(time.Hour)}
+	first := bootnet.Reservation{MAC: reservation.MAC, Address: "192.0.2.10", Expires: issuedBase.Add(time.Second + time.Minute)}
+	second := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: issuedBase.Add(time.Hour)}
 	site.set(t, first, second)
 	if err := s.Cycle(ctx); err != nil || kea.serving() != "192.0.2.10 192.0.2.11" || len(site.reported()) != 1 {
 		t.Fatalf("not applied and reported: %v, %q", err, kea.serving())
@@ -346,11 +352,11 @@ func TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable(t *testing.T) {
 	site.mu.Lock()
 	site.down = true
 	site.mu.Unlock()
-	now = first.Expires.Add(-time.Second)
+	now = start.Add(time.Minute - time.Second)
 	if err := s.Cycle(ctx); err == nil || kea.applied() != 1 {
 		t.Fatalf("an unreachable feed changed Kea before any expiry: %v", err)
 	}
-	now = first.Expires
+	now = start.Add(time.Minute)
 	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.11" || len(site.reported()) != 1 {
 		t.Fatalf("expired reservation: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
 	}
@@ -370,21 +376,53 @@ func TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable(t *testing.T) {
 	}
 }
 
-// TestAFeedWithAnExpiredReservationIsNotReported: with a clock ahead of the
-// site's, the feed still carries what this clock says expired. It is not
-// served, and no report claims that it is, or that it was withdrawn.
+// TestAFeedWithAnExpiredReservationIsNotReported: the feed still carries a
+// reservation with no time left. It is not served, and no report claims that
+// it is, or that it was withdrawn.
 func TestAFeedWithAnExpiredReservationIsNotReported(t *testing.T) {
 	s, kea, site := newSyncer(t)
 	ctx := context.Background()
-	other := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: reservation.Expires.Add(time.Hour)}
-	site.set(t, reservation, other)
-	s.Now = func() time.Time { return reservation.Expires.Add(time.Minute) }
+	other := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: reservation.Expires}
+	site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: reservation.Address, Expires: issuedBase.Add(time.Second)}, other)
 	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.11" || len(site.reported()) != 0 {
 		t.Fatalf("expired reservation in the feed: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
 	}
 	site.set(t, other)
 	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 1 {
 		t.Fatalf("the feed without it was not reported: %v", err)
+	}
+}
+
+// TestAnOldFeedNeverExtendsAReservation: a reservation ends when the first
+// feed that carried it said, whatever a late or repeated feed seems to leave.
+func TestAnOldFeedNeverExtendsAReservation(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	start := time.Now()
+	site.set(t, bootnet.Reservation{MAC: reservation.MAC, Address: reservation.Address, Expires: issuedBase.Add(time.Minute)})
+	for _, step := range []struct {
+		name          string
+		after, issued time.Duration
+		serving       string
+		err           string
+	}{
+		{"first feed", 0, 0, reservation.Address, ""},
+		{"issued before the last", 30 * time.Second, -time.Second, reservation.Address, "before the last one"},
+		{"issued later but delivered late", 30 * time.Second, time.Second, reservation.Address, ""},
+		{"at the end", time.Minute, time.Second, "", "has expired"},
+		{"repeated after the end", 2 * time.Minute, time.Second, "", "has expired"},
+	} {
+		s.Now = func() time.Time { return start.Add(step.after) }
+		site.mu.Lock()
+		site.issued = issuedBase.Add(step.issued)
+		site.mu.Unlock()
+		err := s.Cycle(context.Background())
+		if kea.serving() != step.serving || (err == nil) != (step.err == "") || (err != nil && !strings.Contains(err.Error(), step.err)) {
+			t.Fatalf("%s: Kea serves %q, error %v", step.name, kea.serving(), err)
+		}
+	}
+	feed, _ := bootnet.NewFeed(nil)
+	if err := s.setEnds(feed, start); err == nil {
+		t.Fatal("a feed without an issue time was accepted")
 	}
 }
 
@@ -422,6 +460,10 @@ func TestALostConfigSetAnswerIsNotTakenAsUnchanged(t *testing.T) {
 	set(true)
 	// Without a fallback in the same cycle, Kea is left with the reservation.
 	feed, _ := bootnet.NewFeed([]bootnet.Reservation{reservation})
+	feed.Issued = issuedBase.Add(time.Second)
+	if err := s.setEnds(feed, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.apply(feed, 100); err == nil || kea.serving() != reservation.Address {
 		t.Fatalf("lost answer: %v, Kea serves %q", err, kea.serving())
 	}
@@ -445,7 +487,7 @@ func TestARefusedFeedStillLetsTheLastOneExpire(t *testing.T) {
 	if err := s.Cycle(ctx); err == nil || kea.serving() != reservation.Address {
 		t.Fatalf("refused feed: %v, Kea serves %q", err, kea.serving())
 	}
-	s.Now = func() time.Time { return reservation.Expires }
+	s.Now = func() time.Time { return time.Now().Add(time.Hour) }
 	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 1 {
 		t.Fatalf("expired under a refused feed: %v, Kea serves %q", err, kea.serving())
 	}
@@ -492,7 +534,7 @@ func TestAnExpiryIsAppliedOverAChangedBase(t *testing.T) {
 				kea.refuse = func(config string) bool { return strings.Contains(config, c.keaRefuses) }
 				kea.mu.Unlock()
 			}
-			s.Now = func() time.Time { return reservation.Expires }
+			s.Now = func() time.Time { return time.Now().Add(time.Hour) }
 			if err := s.Cycle(ctx); err == nil || kea.serving() != c.serving || len(site.reported()) != 1 {
 				t.Fatalf("Kea serves %q, want %q; %d reports; %v", kea.serving(), c.serving, len(site.reported()), err)
 			}

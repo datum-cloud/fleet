@@ -42,7 +42,11 @@ type Syncer struct {
 	held bootnet.Feed
 	pid  float64
 	// goodBase is the base configuration Kea last accepted.
-	goodBase       []byte
+	goodBase []byte
+	issued   time.Time // the latest issue time fetched
+	// ends is when each reservation held or last fetched ends, by this host's
+	// monotonic clock.
+	ends           map[bootnet.Reservation]time.Time
 	reported       string
 	reportedIssued time.Time
 	reportedAt     time.Time
@@ -86,7 +90,7 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 		return errors.Join(err, s.retain(pid))
 	}
 	if s.held.Revision != feed.Revision {
-		return errors.New("the feed still carries a reservation that has expired by this clock; it is not served, and the feed is not reported: compare this clock with the site's")
+		return errors.New("the feed still carries a reservation that has expired; it is not served, and the feed is not reported")
 	}
 	now := s.now()
 	refresh := s.Refresh
@@ -154,12 +158,41 @@ func (s *Syncer) retain(pid float64) error {
 	return errors.Join(failed...)
 }
 
+// setEnds sets when each reservation of a fetched feed ends. The feed carries the
+// site's clock, so the time left is Expires less Issued, counted from when the
+// fetch began, before the site issued the feed. This host's own idea of the
+// date never matters.
+//
+// An old feed seems to leave more time than there is. So one issued before the
+// latest is refused, and an unchanged reservation never ends later than before.
+func (s *Syncer) setEnds(feed bootnet.Feed, began time.Time) error {
+	if feed.Issued.IsZero() {
+		return errors.New("the reservation feed has no issue time")
+	}
+	if feed.Issued.Before(s.issued) {
+		return fmt.Errorf("the reservation feed was issued at %s, before the last one at %s", feed.Issued.Format(time.RFC3339), s.issued.Format(time.RFC3339))
+	}
+	s.issued = feed.Issued
+	ends := map[bootnet.Reservation]time.Time{}
+	for _, r := range s.held.Reservations {
+		ends[r] = s.ends[r]
+	}
+	for _, r := range feed.Reservations {
+		ends[r] = began.Add(r.Expires.Sub(feed.Issued))
+		if before, ok := s.ends[r]; ok && before.Before(ends[r]) {
+			ends[r] = before
+		}
+	}
+	s.ends = ends
+	return nil
+}
+
 // unexpired is the feed without its expired reservations.
 func (s *Syncer) unexpired(feed bootnet.Feed) (bootnet.Feed, error) {
 	now := s.now()
 	var live []bootnet.Reservation
 	for _, r := range feed.Reservations {
-		if now.Before(r.Expires) {
+		if now.Before(s.ends[r]) {
 			live = append(live, r)
 		}
 	}
@@ -208,6 +241,7 @@ func (s *Syncer) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (s *Syncer) fetch(ctx context.Context) (bootnet.Feed, error) {
+	began := s.now()
 	resp, err := s.request(ctx, http.MethodGet, "/dhcp/v1/reservations", nil)
 	if err != nil {
 		return bootnet.Feed{}, err
@@ -218,6 +252,9 @@ func (s *Syncer) fetch(ctx context.Context) (bootnet.Feed, error) {
 	d.DisallowUnknownFields()
 	if resp.StatusCode != http.StatusOK || d.Decode(&feed) != nil || feed.Verify() != nil {
 		return bootnet.Feed{}, fmt.Errorf("invalid reservation feed (HTTP %d)", resp.StatusCode)
+	}
+	if err := s.setEnds(feed, began); err != nil {
+		return bootnet.Feed{}, err
 	}
 	return feed, nil
 }

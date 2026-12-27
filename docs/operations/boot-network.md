@@ -509,11 +509,15 @@ expires.
 
 ### Expiry, restarts and clocks
 
-- **Expiry.** Every cycle drops each reservation whose `expires` has passed,
-  also while the feed is unreachable or refused. The drop comes at most one
-  cycle late: the poll interval (5 seconds by default) plus up to 15 seconds
-  for a feed request that times out. While Kea's control socket does not
-  answer, nothing can be dropped, and each cycle logs the failure.
+- **Expiry.** Every cycle drops each reservation whose time has run out, also
+  while the feed is unreachable or refused. The drop normally comes within one
+  poll interval (5 seconds by default). At worst, a reservation ends just after
+  a cycle checked it. The drop then waits for that cycle's report (up to 15
+  seconds), the poll interval, and the next feed request (up to 15 seconds):
+  36 seconds, with one for rounding. Every Kea command in between adds its own
+  time, at most 35 seconds each, and a cycle in which Kea or the base refuses a
+  configuration sends several. While Kea's control socket does not answer,
+  nothing can be dropped, and each cycle logs the failure.
 - **Expiry after the base changed.** The base configuration may have been edited
   since Kea accepted the last reservations. When a drop is due and there is no
   feed to apply, each remaining reservation that the base now refuses is
@@ -524,9 +528,10 @@ expires.
   next feed that applies brings back what is still wanted.
 - **Reports.** A drop is not reported by itself, because a report must echo a
   feed the site served. The instance reports the next feed it fetches and
-  applies whole. If a fetched feed still carries a reservation that has expired
-  by the synchronizer's clock, the rest is applied and the feed is not
-  reported, since the report would claim the expired one is served.
+  applies whole. If a fetched feed still carries a reservation whose time has
+  run out, the rest is applied and the feed is not reported, since the report
+  would claim the expired one is served. The site leaves it out within about a
+  second, so one such warning right at an expiry is normal.
 - **Synchronizer restart.** A new synchronizer does not know when the
   reservations already in Kea expire. If its first cycle gets no feed it can
   apply, it removes them all and reports nothing. A boot in progress may then
@@ -535,14 +540,16 @@ expires.
 - **Lost answers.** When a `config-set` fails or its answer is lost, the
   synchronizer treats Kea's reservations as unknown and applies again before it
   reports anything.
-- **Clock.** Expiry is judged by the synchronizer's clock, against times from
-  the site's clock. A clock that is ahead drops reservations early by the
-  skew, and withholds reports until the site drops them too. Operations then
-  wait or fail, and each such cycle logs a warning that names the clock; one
-  such warning right at an expiry is normal. A clock that is behind keeps a
-  reservation too long by the skew, but only while the feed is unreachable,
-  because a served feed withdraws it whatever the clock says. Nothing detects
-  a clock that is behind, so keep the clocks synchronized.
+- **Clock.** The date on the synchronizer's host does not matter. Each feed
+  carries the site's clock as `issued`, so a reservation has `expires` less
+  `issued` left, counted on the host's monotonic clock from when the request
+  for that feed began. That clock stands still while a host is suspended.
+- **Old feeds.** A feed issued before the last one is refused, and a feed that
+  is late or repeated never extends a reservation it already carried. A new
+  synchronizer has seen no feed, so it cannot tell that its first one is old;
+  the feed's TLS certificate is what vouches for that one. If the site's clock
+  is set back, its feeds are refused until it passes the last issue time again.
+  Restart the synchronizer to accept them sooner.
 
 **Known limit:** dropping a reservation, for expiry or withdrawal, does not end
 a lease Kea already gave. The client may use the address until that lease ends,
