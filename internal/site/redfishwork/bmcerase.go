@@ -81,7 +81,9 @@ func (k HTTPSDeviceWipe) bmcEraseWait() time.Duration {
 // volumes, and requires that the BMC run no task: it sends no erase while a
 // controller holds a volume, while the BMC runs a task, or to a drive the
 // controller does not list exactly once by its serial number and size under
-// a path the allowlist names.
+// a path the allowlist names. It checks every drive it has yet to erase
+// before the first erase it sends, so a refusal known up front leaves them
+// all as they were, and each drive again just before its own erase.
 func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan) error {
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return nil
@@ -90,7 +92,8 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		return err
 	}
 	bmc := conn(work).BMC
-	for _, drive := range plan.bmc {
+	checked := false
+	for index, drive := range plan.bmc {
 		if work.Journaled(stepBMCDonePrefix + drive.Name) {
 			continue
 		}
@@ -118,6 +121,18 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		case sentBefore:
 			return k.bmcFailed(work, plan, &site.Cause{Message: "this process began the BMC erase of drive " + drive.Name + " and did not record the task the BMC answered with; its outcome is unknown"})
 		default:
+			if !checked {
+				// The drives are erased in the plan's order, so no drive from
+				// here on has a journaled step. A task an earlier run left on
+				// a drive before this one has ended by now, so it does not
+				// refuse these.
+				for _, unsent := range plan.bmc[index:] {
+					if _, _, err := k.locateBMCDrive(ctx, work, unsent); err != nil {
+						return k.bmcFailed(work, plan, err)
+					}
+				}
+				checked, sent = true, core.now().UTC()
+			}
 			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
