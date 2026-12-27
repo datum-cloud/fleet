@@ -270,6 +270,13 @@ for identity in \
   expect_failure "a manager identified by: $identity" 'argument "$(EXTRA)" takes variable EXTRA,'
 done
 
+# A wrapper's arguments can name the manager.
+reset
+program other other registry.example/other:synthetic
+sed -i.bak 's|args: \["\$(EXTRA)"\]|command: [/bin/wrapper, --], args: [/fleet-manager, "$(EXTRA)"]|' "$fixture_root/config/overlays/program/deployment.yaml"
+rm "$fixture_root/config/overlays/program/deployment.yaml.bak"
+expect_failure "a manager started by a wrapper" 'argument "$(EXTRA)" takes variable EXTRA,'
+
 reset
 program other other registry.example/other:synthetic
 expect_pass "another image's argument"

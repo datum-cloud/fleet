@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -217,7 +218,7 @@ func managerArguments(workload string, container map[string]any) []string {
 	args, argsShown := texts(container["args"])
 	values := environment(container)
 	// A command the output does not show could be the manager.
-	if commandShown && !runsManager(workload, container, command, values) {
+	if commandShown && !runsManager(workload, container, command, args, values) {
 		return nil
 	}
 	name, _ := container["name"].(string)
@@ -228,7 +229,7 @@ func managerArguments(workload string, container map[string]any) []string {
 	if !argsShown {
 		reasons = append(reasons, fmt.Sprintf("container %q args %v is not a list of strings", name, container["args"]))
 	}
-	for _, argument := range append(command, args...) {
+	for _, argument := range append(slices.Clone(command), args...) {
 		expanded := expand(argument, values)
 		// A substitution can hold a line break, so it can add an argument
 		// wherever it stands.
@@ -254,14 +255,17 @@ func managerArguments(workload string, container map[string]any) []string {
 }
 
 // runsManager reports whether a container runs the manager, or could: by its
-// command, or, with none, by its name, its workload's name, or the image whose
+// command and arguments, since a command can be a wrapper that starts the program
+// its arguments name, or, with no command, by its name, its workload's name, or the image whose
 // entrypoint is the manager. A program or an image name the output does not
 // show could be the manager.
-func runsManager(workload string, container map[string]any, command []string, values map[string]string) bool {
+func runsManager(workload string, container map[string]any, command, args []string, values map[string]string) bool {
 	if len(command) != 0 {
 		program := expand(command[0], values)
-		return strings.Contains(strings.Join(command, " "), "fleet-manager") || strings.Contains(program, "fleet-manager") ||
-			strings.Contains(program, unknown) || substitution.MatchString(program)
+		return strings.Contains(program, unknown) || substitution.MatchString(program) ||
+			slices.ContainsFunc(append(slices.Clone(command), args...), func(text string) bool {
+				return strings.Contains(expand(text, values), "fleet-manager")
+			})
 	}
 	name, _ := container["name"].(string)
 	image, _ := container["image"].(string)
