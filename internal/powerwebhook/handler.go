@@ -9,6 +9,9 @@
 // UserInfo is the original caller. The webhook compares status.power on the
 // old and new objects and admits a change only from the configured writer.
 // It reads nothing, keeps no state and holds no credentials.
+//
+// A second webhook keeps the same identity the only writer of an
+// Installation's status, for the same reason.
 package powerwebhook
 
 import (

@@ -1,0 +1,8 @@
+# Opt-in: no root includes this component. First run a fleet-registration
+# that serves the webhook, with --machine-power-writer set, or no Installation
+# status can be written. See
+# docs/development/device-custody.md#the-one-writer-of-installation-status.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - webhook.yaml
