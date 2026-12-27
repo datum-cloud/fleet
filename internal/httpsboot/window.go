@@ -1217,6 +1217,26 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	return Delivery{Route: RouteWindowLoader, Source: from.String(), Bytes: int64(n), Complete: complete}, true
 }
 
+// markerOwner returns the site of the live window that holds the MAC of a
+// marker, and open when none does. While the windows cannot be read the marker
+// is neither open nor a site's, so only a caller with the shared token reads
+// it. The marker is already answered.
+func (i *installs) markerOwner(ctx context.Context, arrived time.Time, from netip.Addr, mac string) (site string, open bool) {
+	ctx, now := WithReadCaller(context.WithoutCancel(ctx), ReadCaller{Source: from}), i.server.now()
+	found, ok, err := confirmed(i, arrived, func(list windowList) (Window, bool, error) {
+		windows, err := list(ctx, WindowSelector{MAC: mac})
+		if err != nil {
+			return Window{}, false, err
+		}
+		at := slices.IndexFunc(windows, func(w Window) bool { return w.Live(now) })
+		if at < 0 {
+			return Window{}, false, nil
+		}
+		return windows[at], true, nil
+	})
+	return found.Site, err == nil && !ok
+}
+
 // next answers the loader's chain request with the window's script. It
 // never pins: it matches only a window already pinned to from whose MACs
 // hold mac, so a caller that only knows or guesses a MAC learns nothing and

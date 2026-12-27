@@ -84,6 +84,11 @@ must read it through them. An open looks past the caller's site, because a
 key has one window. The shared token reaches the windows that record no
 site, and no others.
 
+A delivery record goes to the site whose window answered the request. The
+marker names a server and no window, so its record goes to the site of the
+live window that holds the MAC, and to every caller only when none does.
+While the windows cannot be read, no site is shown the marker.
+
 An open whose store returns the window without its site is undone and
 answered 500. The formats, rotation and the move away from the shared token
 are in the [operations guide](../../docs/operations/https-install.md#evidence-tokens).

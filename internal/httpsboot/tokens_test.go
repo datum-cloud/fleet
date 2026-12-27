@@ -3,6 +3,7 @@ package httpsboot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -241,7 +242,11 @@ func TestDeliveriesOfAWindowGoToItsSite(t *testing.T) {
 	f.pin(request, installSource)
 	f.capability(installSource, request.MACs[0])
 	call(f.boot, http.MethodGet, LoaderPath, installSource, nil, false)
-	for bearer, want := range map[string]string{siteAToken: "window-loader next loader", siteBToken: "loader", token: "loader"} {
+	// The window's loader fetches the marker, and so does the diagnostic, on
+	// a server without a window.
+	f.marker(request.MACs[0])
+	f.marker("02:00:00:00:00:99")
+	for bearer, want := range map[string]string{siteAToken: "window-loader next loader marker " + request.MACs[0] + " marker 02:00:00:00:00:99", siteBToken: "loader marker 02:00:00:00:00:99", token: "loader marker 02:00:00:00:00:99"} {
 		var snapshot Snapshot
 		got := ask(f.evidence, bearer, http.MethodGet, EvidencePath, nil)
 		if err := json.Unmarshal([]byte(got.body), &snapshot); err != nil {
@@ -250,9 +255,48 @@ func TestDeliveriesOfAWindowGoToItsSite(t *testing.T) {
 		var routes []string
 		for _, d := range snapshot.Deliveries {
 			routes = append(routes, d.Route)
+			if d.Route == RouteMarker {
+				routes = append(routes, d.MAC)
+			}
 		}
-		if strings.Join(routes, " ") != want || snapshot.Next != 4 {
+		if strings.Join(routes, " ") != want || snapshot.Next != 6 {
 			t.Errorf("a caller reads the deliveries %q up to %d, want %q", routes, snapshot.Next, want)
+		}
+	}
+}
+
+func (f *installFixture) marker(mac string) {
+	f.t.Helper()
+	if got := call(f.boot, http.MethodGet, MarkerPrefix+strings.ReplaceAll(mac, ":", "-"), installSource, nil, false); got.code != http.StatusOK {
+		f.t.Fatalf("marker: %d", got.code)
+	}
+}
+
+type unlistedStore struct {
+	WindowStore
+	down *bool
+}
+
+func (s unlistedStore) List(ctx context.Context, selector WindowSelector) ([]Window, error) {
+	if *s.down {
+		return nil, errors.New("the windows cannot be read")
+	}
+	return s.WindowStore.List(ctx, selector)
+}
+
+// TestAMarkerOfAnUnknownServerGoesToNoSite: while the windows cannot be read,
+// a marker is still answered, and no site is shown the server.
+func TestAMarkerOfAnUnknownServerGoesToNoSite(t *testing.T) {
+	down := false
+	f := newSitesFixture(t, func(o *InstallOptions) { o.Store = unlistedStore{NewMemoryWindowStore(), &down} })
+	request := f.defaultRequest()
+	f.openAs(siteAToken, request)
+	down = true
+	f.marker(request.MACs[0])
+	down = false
+	for bearer, want := range map[string]bool{siteAToken: false, siteBToken: false, token: true} {
+		if got := ask(f.evidence, bearer, http.MethodGet, EvidencePath, nil); strings.Contains(got.body, request.MACs[0]) != want {
+			t.Errorf("a caller reads %s, want the marker %t", got.body, want)
 		}
 	}
 }

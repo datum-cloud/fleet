@@ -66,8 +66,12 @@ type Delivery struct {
 	MAC      string    `json:"mac,omitempty"`
 	Bytes    int64     `json:"bytes"`
 	Complete bool      `json:"complete"`
-	// site is the site of the window the request was answered from.
+	// site is the site of the window the request was answered from, or, for
+	// a marker, of the live window that holds its MAC.
 	site string
+	// open is true for a marker whose MAC no live window holds, which every
+	// caller may read.
+	open bool
 }
 
 // Snapshot is the evidence listener's answer. Instance changes on every
@@ -201,11 +205,13 @@ func (s *Server) Snapshot() Snapshot {
 }
 
 // snapshotFor is Snapshot without the records of other callers' windows. The
-// diagnostic's records are in every answer: its URL names no window.
+// diagnostic's records are in every answer: its URL names no window. So is a
+// marker, unless a live window holds its MAC: the loader of a window fetches
+// the marker too.
 func (s *Server) snapshotFor(site string) Snapshot {
 	snapshot := s.Snapshot()
 	snapshot.Deliveries = slices.DeleteFunc(snapshot.Deliveries, func(d Delivery) bool {
-		return d.site != site && d.Route != RouteLoaderHead && d.Route != RouteLoader && d.Route != RouteMarker
+		return d.site != site && d.Route != RouteLoaderHead && d.Route != RouteLoader && (d.Route != RouteMarker || !d.open)
 	})
 	return snapshot
 }
@@ -230,6 +236,7 @@ func (s *Server) BootHandler() http.Handler {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		arrived := time.Now()
 		w.Header().Set("Cache-Control", "no-store")
 		clean := r.URL.RawQuery == "" && r.URL.Fragment == "" && !strings.Contains(r.URL.EscapedPath(), "%")
 		switch {
@@ -248,7 +255,11 @@ func (s *Server) BootHandler() http.Handler {
 			w.Header().Set("Content-Type", "text/plain")
 			w.Header().Set("Content-Length", "3")
 			_, err := w.Write([]byte("ok\n"))
-			s.record(Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil})
+			marker := Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil, open: s.installs == nil}
+			if s.installs != nil {
+				marker.site, marker.open = s.installs.markerOwner(r.Context(), arrived, addr, mac)
+			}
+			s.record(marker)
 		default:
 			if clean && s.installs != nil {
 				if d, ok := s.installs.serveBoot(w, r, addr); ok {
