@@ -307,6 +307,11 @@ var stoppedSession = ops.OperationReference{Kind: "DeviceManagementSession", Nam
 // claiming reports a result for the stop, which it was never sent.
 type claiming struct{ *coordination.Hub }
 
+func (c claiming) Reports(ctx context.Context) ([]site.Stored, []custody.SiteActivity, error) {
+	results, err := c.Results(ctx)
+	return results, nil, err
+}
+
 func (claiming) Results(context.Context) ([]site.Stored, error) {
 	return []site.Stored{{Device: "default/server-1", Result: custody.SiteResult{Device: "server-1", Operation: stoppedSession, Fence: 4, Phase: ops.PhaseFailed, Reason: custody.ReasonDeadlineExceeded}}}, nil
 }

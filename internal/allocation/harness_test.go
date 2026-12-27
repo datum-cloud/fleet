@@ -288,6 +288,13 @@ func (e *env) installation(n int, name, predecessor string) *fleetv1.Installatio
 	return installation
 }
 
+// overWorkload makes an Installation say that it may erase a workload Fleet
+// did not install.
+func overWorkload(installation *fleetv1.Installation) *fleetv1.Installation {
+	installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: fleetv1.PredecessorExistingWorkload}
+	return installation
+}
+
 // image is the catalog's resolution of the fixture image.
 func image() catalog.Image {
 	return catalog.Image{Name: imageName, Definition: fleetv1.ImageDefinition{Family: "debian", Version: "12", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest}}

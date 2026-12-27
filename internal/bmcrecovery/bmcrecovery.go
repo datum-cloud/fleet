@@ -13,9 +13,12 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -45,13 +48,17 @@ var (
 		Name: "fleet_device_bmcs_recovery_exhausted",
 		Help: "Devices whose BMC failed and has used every automatic reset the limit allows, so a person must reset it.",
 	})
+	heldBack = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fleet_device_bmcs_reset_held",
+		Help: "Devices whose BMC failed and whose automatic reset waits because the BMC may be in use: a wipe may have left an erase running on it, or its last reset ended BMCBusy.",
+	})
 	ordered = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "fleet_device_bmc_resets_ordered_total",
 		Help: "BMC resets Fleet ordered by itself, by observed server model.",
 	}, []string{"model"})
 )
 
-func init() { metrics.Registry.MustRegister(bmcs, exhausted, ordered) }
+func init() { metrics.Registry.MustRegister(bmcs, exhausted, heldBack, ordered) }
 
 type Policy struct {
 	Model    string   `json:"model"`
@@ -87,6 +94,8 @@ type Recovery struct {
 	Now       func() time.Time
 
 	last time.Time
+	// holds is the wipe that holds each Device's reset back, by Device UID.
+	holds map[types.UID]string
 }
 
 func positive(value, fallback time.Duration) time.Duration {
@@ -116,7 +125,8 @@ func (r *Recovery) Recover(ctx context.Context, devices []inventory.Device) erro
 		return fmt.Errorf("list BMC resets: %w", err)
 	}
 	bmcs.Reset()
-	spent := 0
+	spent, busy := 0, 0
+	holds := map[types.UID]string{}
 	var failed error
 	for index := range devices {
 		device := &devices[index]
@@ -132,20 +142,34 @@ func (r *Recovery) Recover(ctx context.Context, devices []inventory.Device) erro
 		}
 		resets := resetsOf(device, list.Items)
 		order, gaveUp := r.due(device, resets, now)
+		refused := !gaveUp && lastBusy(resets)
 		if gaveUp {
 			spent++
 		}
 		if !order {
+			if refused {
+				busy++
+			}
 			continue
 		}
-		created, err := r.order(ctx, device, state, method(policy, state, resets))
+		created, wipe, err := r.order(ctx, device, state, method(policy, state, resets))
+		if wipe != "" {
+			holds[device.UID] = wipe
+			if r.holds[device.UID] != wipe {
+				log.FromContext(ctx).Info("no automatic BMC reset: the BMC may still run an erase that a wipe started", "device", device.Name, "wipe", wipe)
+			}
+		} else if refused {
+			busy++
+		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: order a BMC reset: %w", device.Name, err))
 		} else if created {
 			ordered.WithLabelValues(model).Inc()
 		}
 	}
+	r.holds = holds
 	exhausted.Set(float64(spent))
+	heldBack.Set(float64(len(holds) + busy))
 	return failed
 }
 
@@ -213,7 +237,15 @@ func latest(resets []ops.DeviceBMCReset) *ops.DeviceBMCReset {
 }
 
 func unsent(status ops.OperationStatus) bool {
-	return status.Phase == ops.PhaseCancelled || status.Reason == custody.ReasonBMCAnswered || status.Reason == custody.ReasonBMCNotHung
+	return status.Phase == ops.PhaseCancelled || status.Reason == custody.ReasonBMCAnswered || status.Reason == custody.ReasonBMCNotHung || status.Reason == custody.ReasonBMCBusy
+}
+
+// lastBusy reports whether the last reset that ended was refused because the
+// BMC was in use. Such refusals never use up the limit, so nothing else shows
+// a BMC that stays in use.
+func lastBusy(resets []ops.DeviceBMCReset) bool {
+	last := latest(slices.DeleteFunc(slices.Clone(resets), func(reset ops.DeviceBMCReset) bool { return !reset.Status.Phase.Ended() }))
+	return last != nil && last.Status.Reason == custody.ReasonBMCBusy
 }
 
 func ipmiFailed(device *inventory.Device, reset *ops.DeviceBMCReset) bool {
@@ -282,17 +314,31 @@ func (r *Recovery) due(device *inventory.Device, resets []ops.DeviceBMCReset, no
 	return true, false
 }
 
-func (r *Recovery) order(ctx context.Context, device *inventory.Device, state string, method ops.BMCResetMethod) (bool, error) {
+// order creates a reset, or returns the wipe that holds it back.
+func (r *Recovery) order(ctx context.Context, device *inventory.Device, state string, method ops.BMCResetMethod) (created bool, wipe string, err error) {
 	reason := hungReason
 	if state == stateStuck {
 		reason = stuckReason
 	}
 	holding := &ops.DeviceCustody{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: device.Name}, holding); err != nil {
-		return false, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return false, "", nil
+		}
+		return false, r.holds[device.UID], err
 	}
 	if holding.Spec.ActiveOperation != nil || holding.Spec.Holder.Type == ops.HolderRetired || holding.Labels[ops.LabelDeviceUID] != string(device.UID) {
-		return false, nil
+		return false, "", nil
+	}
+	// Discovery saw the BMC fail, so the site may not be able to read whether
+	// it still runs an erase. The records say whether Fleet started one. The
+	// site sends a Redfish reset only once it read that nothing is in use.
+	if method != ops.BMCResetRedfish {
+		if wipe, err := custody.BMCEraseMayRun(ctx, r.Reader, device, holding, r.now()); err != nil {
+			return false, r.holds[device.UID], err
+		} else if wipe != "" {
+			return false, wipe, nil
+		}
 	}
 	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: r.Namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
 		Spec: ops.DeviceBMCResetSpec{
@@ -303,7 +349,7 @@ func (r *Recovery) order(ctx context.Context, device *inventory.Device, state st
 			Method:             method,
 		}}
 	if err := r.Writer.Create(ctx, reset); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
+	return true, "", nil
 }

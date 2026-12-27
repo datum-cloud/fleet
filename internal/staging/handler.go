@@ -215,7 +215,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		return h.pending(ctx, &claim, "InsufficientCapacity", fmt.Sprintf("No matching server is currently available in Location %q.", claim.Spec.LocationRef.Name), nil)
 	}
 	if errors.Is(err, allocation.ErrCustodyLost) {
-		return h.pending(ctx, &claim, "CustodyLost", "Device custody no longer names this Machine's allocation; an operator must resolve it.", nil)
+		return h.pending(ctx, &claim, ReasonCustodyLost, "Device custody no longer names this Machine's allocation; an operator must resolve it.", nil)
 	}
 	if err != nil {
 		// ErrNotAccepted included: an allocation that never held its Device
@@ -583,6 +583,10 @@ func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine
 	claim.Status = status
 	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
 }
+
+// ReasonCustodyLost is the Bound and Ready reason of a Machine that Fleet bound
+// to a server and can no longer confirm holds it. "datumctl metal" reads it.
+const ReasonCustodyLost = "CustodyLost"
 
 // ReasonAdopted is the Ready reason of a Machine bound to an adopted server.
 const ReasonAdopted = "Adopted"

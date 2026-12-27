@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/stmcginnis/gofish"
 	"github.com/stmcginnis/gofish/schemas"
 )
 
@@ -108,7 +109,13 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	raw.Actions.Reset.Allowed = doc.Actions.Reset.Allowed
 	target, types, _, err := resetTypes(api, paths[0], raw)
 	if err != nil {
-		return Controller{}, err
+		// The caller can still ask whether this Manager is idle, media
+		// included, before it resets the BMC another way.
+		controller := Controller{Path: paths[0]}
+		if media, bad := cleanPath(doc.VirtualMedia.ID); bad == nil && strings.HasPrefix(media, paths[0]+"/") {
+			controller.media = media
+		}
+		return controller, err
 	}
 	controller := Controller{Path: paths[0], ResetTypes: types, target: target}
 	if doc.VirtualMedia.ID != "" {
@@ -119,17 +126,18 @@ func (c *Client) Controller(ctx context.Context, t Target) (Controller, error) {
 	return controller, nil
 }
 
+// ControllerIdle returns nil only when it read the media of a known Manager,
+// the update service and every task, and none is in use. Something it cannot
+// read does not hide something in use that it can: the error is then
+// ErrControllerBusy too.
 func (c *Client) ControllerIdle(ctx context.Context, controller Controller) error {
 	api, err := c.connect(ctx)
 	if err != nil {
 		return err
 	}
+	var media error
 	if controller.media != "" {
-		paths, err := allMembers(api, controller.media)
-		if err != nil {
-			return err
-		}
-		for _, path := range paths {
+		media = membersIdle(ctx, api, controller.media, func(path string) error {
 			var medium struct{ Inserted bool }
 			if err := getJSON(api, path, &medium); err != nil {
 				return err
@@ -137,36 +145,42 @@ func (c *Client) ControllerIdle(ctx context.Context, controller Controller) erro
 			if medium.Inserted {
 				return fmt.Errorf("%w: virtual media", ErrControllerBusy)
 			}
-		}
+			return nil
+		})
 	}
 	var root struct{ UpdateService, Tasks link }
 	if err := getJSON(api, schemas.DefaultServiceRoot, &root); err != nil {
+		return errors.Join(media, err)
+	}
+	return errors.Join(media, updateIdle(api, root.UpdateService.ID), tasksIdle(ctx, api, root.Tasks.ID))
+}
+
+func updateIdle(api *gofish.APIClient, path string) error {
+	if path == "" {
+		return nil
+	}
+	var update struct{ Status struct{ State string } }
+	if err := getJSON(api, path, &update); err != nil {
 		return err
 	}
-	if root.UpdateService.ID != "" {
-		var update struct{ Status struct{ State string } }
-		if err := getJSON(api, root.UpdateService.ID, &update); err != nil {
-			return err
-		}
-		if !contains([]string{"", "Enabled", "Disabled", "StandbyOffline"}, update.Status.State) {
-			return fmt.Errorf("%w: update service", ErrControllerBusy)
-		}
+	if !contains([]string{"", "Enabled", "Disabled", "StandbyOffline"}, update.Status.State) {
+		return fmt.Errorf("%w: update service", ErrControllerBusy)
 	}
-	if root.Tasks.ID == "" {
+	return nil
+}
+
+func tasksIdle(ctx context.Context, api *gofish.APIClient, path string) error {
+	if path == "" {
 		return nil
 	}
 	var service struct{ Tasks link }
-	if err := getJSON(api, root.Tasks.ID, &service); err != nil {
+	if err := getJSON(api, path, &service); err != nil {
 		return err
 	}
 	if service.Tasks.ID == "" {
 		return nil
 	}
-	paths, err := allMembers(api, service.Tasks.ID)
-	if err != nil {
-		return err
-	}
-	for _, path := range paths {
+	return membersIdle(ctx, api, service.Tasks.ID, func(path string) error {
 		var task struct{ TaskState string }
 		if err := getJSON(api, path, &task); err != nil {
 			return err
@@ -174,8 +188,28 @@ func (c *Client) ControllerIdle(ctx context.Context, controller Controller) erro
 		if !contains([]string{"Completed", "Killed", "Exception", "Cancelled"}, task.TaskState) {
 			return fmt.Errorf("%w: task", ErrControllerBusy)
 		}
+		return nil
+	})
+}
+
+// membersIdle checks every member it can read, also when it cannot list them
+// all. It stops at a request that timed out, since a BMC that does not answer
+// would use up the caller's time.
+func membersIdle(ctx context.Context, api *gofish.APIClient, collection string, idle func(path string) error) error {
+	paths, more, unread := readableMembers(api, collection, maxComponents, maxComponentPages)
+	if unread == nil && (more || len(paths) >= maxComponents) {
+		unread = ErrTooManyMembers
 	}
-	return nil
+	for _, path := range paths {
+		err := idle(path)
+		if errors.Is(err, ErrControllerBusy) || errors.Is(err, ErrPinMismatch) || errors.Is(err, errTimedOut{}) || ctx.Err() != nil {
+			return errors.Join(unread, err)
+		}
+		if unread == nil {
+			unread = err
+		}
+	}
+	return unread
 }
 
 func (c *Client) ResetController(ctx context.Context, controller Controller) error {

@@ -100,7 +100,7 @@ func TestTheHubReadsOnlyThisAssignmentsStepReport(t *testing.T) {
 			status := HubStatus{Reflected: []Reflected{{ClusterName: cellName, Observation: Observation{Cell: cellName, AssignmentDigest: Digest(spec.AssignmentJSON), ObservedAt: now, StepReport: &report, StepSequence: 4}}}}
 			read := func() []custody.SiteActivity {
 				f.reflect(t, assignment, spec, status)
-				reports, err := f.hub.Activities(f.ctx)
+				_, reports, err := f.hub.Reports(f.ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
