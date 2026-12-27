@@ -199,6 +199,10 @@ describe('the login', () => {
 
   it.each([LOGIN, { user: '_svc-1', address: '2001:db8::7' }])('accepts %o', (value) => expect(login(value)).toEqual(value));
 
+  it.each([{ user: 'debian' }, { user: 'debian', address: '' }])('accepts %o, whose address is not known', (value) =>
+    expect(login(value)).toEqual({ user: 'debian' })
+  );
+
   it.each([
     { user: 'debian; rm -rf /', address: '203.0.113.7' },
     { user: '-oProxyCommand=x', address: '203.0.113.7' },
@@ -211,8 +215,10 @@ describe('the login', () => {
     { user: 'debian', address: '203.0.113.7 -oProxyCommand=x' },
     { user: 'debian', address: '2001:db8::7::1' },
     { user: 'debian', address: ':' },
-    { user: 'debian' },
+    { user: 'debian', address: 2 },
     { user: 1, address: 2 },
+    { user: 'Debian' },
+    { address: '203.0.113.7' },
     undefined,
   ])('treats %o as not reported', (value) => expect(login(value)).toBeUndefined());
 });

@@ -1,15 +1,24 @@
-import { MAX_SSH_KEYS, parseSshKeys, reusableKeys } from './ssh-keys';
+import { MAX_SSH_KEYS, parseSshKeys, publicKeys, reusableKeys } from './ssh-keys';
 import { INSTALL_WORDS } from '../../../shared/wording';
 import { describe, expect, it } from 'vitest';
 
 const WORDS = INSTALL_WORDS.keys;
 
-/** A synthetic key: length-prefixed fields filled with one byte. */
-function key(type: string, ...lengths: number[]): string {
-  const fields = [new TextEncoder().encode(type), ...lengths.map((length, i) => new Uint8Array(length).fill(i + 1))];
-  const bytes = fields.flatMap((field) => [0, 0, field.length >> 8, field.length & 255, ...field]);
+const encode = (type: string, ...fields: ArrayLike<number>[]) => {
+  const bytes = [new TextEncoder().encode(type), ...fields].flatMap((field) => [0, 0, field.length >> 8, field.length & 255, ...Array.from(field)]);
   return `${type} ${btoa(String.fromCharCode(...bytes))}`;
-}
+};
+/** A synthetic key: length-prefixed fields filled with one byte. */
+const key = (type: string, ...lengths: number[]) => encode(type, ...lengths.map((length, i) => new Uint8Array(length).fill(i + 1)));
+/** A synthetic ECDSA key, whose point is not on the curve. */
+const ecdsa = (type: string, curve: string, length: number, first = 4, ...rest: number[][]) =>
+  encode(type, new TextEncoder().encode(curve), [first, ...new Uint8Array(length - 1).fill(1)], ...rest);
+/** An RSA key of exactly this size. The modulus starts with its highest bit, after the zero that keeps it positive. */
+const rsa = (bits: number, exponent = [1, 0, 1]) => {
+  const modulus = new Uint8Array(Math.ceil(bits / 8)).fill(1);
+  modulus[0] = 1 << ((bits - 1) % 8);
+  return encode('ssh-rsa', exponent, [0, ...modulus]);
+};
 const ed25519 = (fill: number) => {
   const bytes = [0, 0, 0, 11, ...new TextEncoder().encode('ssh-ed25519'), 0, 0, 0, 32, ...new Uint8Array(32).fill(fill)];
   return `ssh-ed25519 ${btoa(String.fromCharCode(...bytes))}`;
@@ -17,15 +26,14 @@ const ed25519 = (fill: number) => {
 
 describe('parseSshKeys', () => {
   it.each([
-    ['ssh-ed25519', [32]],
-    ['ssh-rsa', [3, 257]],
-    ['ecdsa-sha2-nistp256', [8, 65]],
-    ['ecdsa-sha2-nistp384', [8, 97]],
-    ['ecdsa-sha2-nistp521', [8, 133]],
-    ['sk-ssh-ed25519@openssh.com', [32, 4]],
-    ['sk-ecdsa-sha2-nistp256@openssh.com', [8, 65, 4]],
-  ])('accepts %s, with and without a comment', (type, lengths) => {
-    const line = key(type, ...lengths);
+    key('ssh-ed25519', 32),
+    key('ssh-rsa', 3, 257),
+    ecdsa('ecdsa-sha2-nistp256', 'nistp256', 65),
+    ecdsa('ecdsa-sha2-nistp384', 'nistp384', 97),
+    ecdsa('ecdsa-sha2-nistp521', 'nistp521', 133),
+    key('sk-ssh-ed25519@openssh.com', 32, 4),
+    ecdsa('sk-ecdsa-sha2-nistp256@openssh.com', 'nistp256', 65, 4, [1]),
+  ])('accepts %s, with and without a comment', (line) => {
     expect(parseSshKeys(line)).toEqual({ keys: [line] });
     expect(parseSshKeys(`  ${line}   alice@example.com laptop \r\n`)).toEqual({ keys: [`${line} alice@example.com laptop`] });
   });
@@ -50,6 +58,14 @@ describe('parseSshKeys', () => {
     ['another type inside', ed25519(1).replace('ssh-ed25519', 'ssh-rsa')],
     ['an Ed25519 key of the wrong length', key('ssh-ed25519', 31)],
     ['data after the key', key('ssh-ed25519', 32, 4)],
+    ['base64 with bits left over', key('sk-ssh-ed25519@openssh.com', 32, 4).replace(/I=$/, 'J=')],
+    ['another curve inside', ecdsa('ecdsa-sha2-nistp256', 'nistp384', 65)],
+    ['a point of the wrong length', ecdsa('ecdsa-sha2-nistp256', 'nistp256', 97)],
+    ['a compressed point', ecdsa('ecdsa-sha2-nistp256', 'nistp256', 65, 2)],
+    ['an RSA key with an even exponent', rsa(2048, [2])],
+    ['an RSA key with the exponent 1', rsa(2048, [1])],
+    ['an RSA key with a long exponent', rsa(2048, [1, 0, 0, 1])],
+    ['a negative RSA exponent', rsa(2048, [129])],
     ['a control character in the comment', `${ed25519(1)} a\u0085b`],
     ['a Unicode line break in the comment', `${ed25519(1)} a\u2028b`],
   ])('refuses %s', (_, line) => {
@@ -62,13 +78,31 @@ describe('parseSshKeys', () => {
     [16384, true],
     [16385, false],
   ])('takes an RSA key of %i bits: %s', (bits, taken) => {
-    // The modulus starts with its highest bit, after the zero that keeps it positive.
-    const modulus = new Uint8Array(Math.ceil(bits / 8)).fill(1);
-    modulus[0] = 1 << ((bits - 1) % 8);
-    const field = (bytes: ArrayLike<number>) => [0, 0, bytes.length >> 8, bytes.length & 255, ...Array.from(bytes)];
-    const bytes = [...field(new TextEncoder().encode('ssh-rsa')), ...field([1, 0, 1]), ...field([0, ...modulus])];
-    const line = `ssh-rsa ${btoa(String.fromCharCode(...bytes))}`;
+    const line = rsa(bits);
     expect(parseSshKeys(`${ed25519(1)}\n${line}`)).toEqual(taken ? { keys: [ed25519(1), line] } : { error: WORDS.rsaSize(2) });
+  });
+
+  it('tells the person to put a key broken across lines on one line', () => {
+    const broken = `${ed25519(1).slice(0, 40)}\n${ed25519(1).slice(40)}`;
+    expect(parseSshKeys(broken)).toEqual({ error: WORDS.malformed(1) });
+    expect(WORDS.malformed(1)).toContain('whole key on one line');
+  });
+
+  it('takes an entry of 4096 characters, not bytes, and no longer one', () => {
+    const start = `${ed25519(1)} `;
+    // Two UTF-16 units and four bytes, but one character.
+    const comment = '\u{1F511}'.repeat(4096 - start.length);
+    expect(parseSshKeys(start + comment)).toEqual({ keys: [start + comment] });
+    expect(parseSshKeys(`${start}${comment}x`)).toEqual({ error: WORDS.tooLong(1) });
+  });
+
+  it('refuses keys that are too long together, not counting their comments', () => {
+    const large = [1, 3, 5].map((exponent) => rsa(16384, [exponent, 1]));
+    const comment = 'x'.repeat(1300);
+    expect(parseSshKeys(large.slice(1).map((line) => `${line} ${comment}`).join('\n')).keys).toHaveLength(2);
+    expect(parseSshKeys(large.join('\n'))).toEqual({ error: WORDS.tooLongTogether });
+    const five = [1, 2, 3, 4, 5].map((fill) => `${ed25519(fill)} ${'x'.repeat(4000)}`);
+    expect(parseSshKeys(five.join('\n')).keys).toEqual(five);
   });
 
   it.each([ed25519(2), 'laptop ssh-rsa AAAA', 'ssh-dss AAAA', 'ssh-ed25519-cert-v01@openssh.com AAAA', 'a\u00a0ssh-rsa'])(
@@ -93,5 +127,12 @@ describe('parseSshKeys', () => {
 });
 
 it('offers only valid public keys of an earlier install again', () => {
-  expect(reusableKeys([ed25519(1), 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU', 'nonsense', ed25519(2)])).toEqual([ed25519(1), ed25519(2)]);
+  const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZQ\n-----END OPENSSH PRIVATE KEY-----';
+  const stored = [ed25519(1), 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU', pem, `${ed25519(3)} ${pem.replaceAll('\n', ' ')}`, 'nonsense', ed25519(2)];
+  expect(reusableKeys(stored)).toEqual([ed25519(1), ed25519(2)]);
+});
+
+it('keeps every public key, so none past the fifth is lost without a word', () => {
+  const six = [1, 2, 3, 4, 5, 6].map(ed25519);
+  expect(publicKeys([...six, 'nonsense'])).toEqual(six);
 });
