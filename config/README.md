@@ -56,8 +56,8 @@ The one `fleet-manager` Deployment serves every Milo project that consumes the
 
 The separate `fleet-registration` Deployment serves inert inventory-backed
 capacity admission, the DeviceClaim deletion and hardware model checks, the
-operation creator webhook, the Machine power webhook, and the Machine
-protection webhook. `config/components/machine-power-admission` admits a change to a
+operation creator webhook, the Machine power webhook, the Machine protection
+webhook, and the Installation status webhook. `config/components/machine-power-admission` admits a change to a
 Machine's `status.power` only from the identity named by `fleet-registration`'s
 `--machine-power-writer` flag, the manager's Milo identity; unset, every power
 change is refused. `config/milo` includes it, and `config/standalone` enforces

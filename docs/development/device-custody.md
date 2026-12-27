@@ -1056,10 +1056,15 @@ can still write Installation status. Register it last, in this order:
    the webhook answers.
 5. Check with server-side dry runs, which reach the webhook. A status write by
    a customer is refused with `only the Fleet manager writes Installation
-   status`, and the same write by the manager's identity is admitted. Any other
-   error means that the API server did not get an answer.
+   status`, and the same write by the manager's identity is admitted. If the
+   manager's write gets that refusal too, `--machine-power-writer` is wrong:
+   delete the webhook configuration, fix the flag, and register it again. A
+   failure to call the webhook means that the API server did not get an answer.
 
-To undo it, remove the component before you roll `fleet-registration` back.
+To undo it, remove the component and delete the
+`ValidatingWebhookConfiguration` `fleet-installation-status` from Milo, which an
+apply without pruning leaves behind. Confirm that it is gone before you roll
+`fleet-registration` back.
 
 The webhook fails closed, so while `fleet-registration` is down the manager
 cannot write Installation status either:
@@ -1068,8 +1073,11 @@ cannot write Installation status either:
   the provider project, which this webhook does not cover. The Installation
   keeps its last status until the service returns; then the manager's retry
   reports the result, with the time the operation ended.
-- A new Installation does not start. The manager records which Machine it is
-  for in its status before it creates an operation.
+- An Installation that Fleet has not recorded yet does not start. The manager
+  records which Machine it is for in its status before it creates an operation.
+- One already recorded, such as a reinstall that waited for the install before
+  it, can still start, because that needs no status write. It reads `Pending`
+  while it runs, until the service returns.
 - A Machine whose Installation shows a login is not released, because the
   manager removes the login first. Its release goes on once the service
   returns.
