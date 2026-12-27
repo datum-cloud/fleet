@@ -152,8 +152,11 @@ func TestThePortalKnowsEveryBMCFault(t *testing.T) {
 		t.Fatal("server-status.ts has no BMC_WAIT_STEP")
 	}
 	for reason, fault := range bmcFaults {
-		if waits := regexp.MustCompile(pattern); !waits.MatchString(waitStep("DeviceWipe example-wipe", fault)) || waits.MatchString(fault.next) {
-			t.Errorf("%s: the portal's %s does not tell %q from %q", reason, pattern, waitStep("DeviceWipe example-wipe", fault), fault.next)
+		waits := regexp.MustCompile(pattern)
+		for _, step := range []string{waitStep("DeviceWipe example-wipe", fault), checkStep(fault)} {
+			if !waits.MatchString(step) || waits.MatchString(fault.next) {
+				t.Errorf("%s: the portal's %s does not tell %q from %q", reason, pattern, step, fault.next)
+			}
 		}
 	}
 }

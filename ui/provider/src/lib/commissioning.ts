@@ -326,13 +326,15 @@ export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldB
   const hidden = (reason: string): QualifyUnavailable => ({ kind: 'hidden', reason });
   if (lifecycle === 'Retired' || state.stage === 'Retired' || state.heldBy === 'Retired') return hidden(lifecycle === 'Decommissioning' ? Q.blocked.decommissioning : Q.blocked.retired);
   if (lifecycle === 'Decommissioning') return hidden(Q.blocked.decommissioning);
-  if (state.stage === 'Releasing' || state.heldBy === 'Release') return hidden(Q.blocked.releasing);
+  // The step the page shows beside the action; a release behind a faulty BMC does not finish by itself.
+  const waits = state.waitBMC && `${HEALTH_REASON_WORDS[state.waitBMC]}. ${state.next}.`;
+  if (state.stage === 'Releasing' || state.heldBy === 'Release') return hidden(waits ?? Q.blocked.releasing);
   if (state.stage === 'InUse' || state.heldBy === 'Customer' || machine) return hidden(Q.blocked.held);
   if (state.operation || state.heldBy === 'Service') return { kind: 'busy', reason: state.operation ? Q.busy : Q.blocked.staff };
   if (state.externalWorkload || state.reasonCode === 'ExternalWorkload') return hidden(Q.blocked.externalWorkload);
   // The action agrees with the next step the page shows beside it.
   if (state.resetBMC) return { kind: 'busy', reason: `${HEALTH_REASON_WORDS[state.resetBMC]}.` };
-  if (state.waitBMC) return { kind: 'busy', reason: `${HEALTH_REASON_WORDS[state.waitBMC]}. ${state.next}.` };
+  if (waits) return { kind: 'busy', reason: waits };
   if (state.next?.startsWith('Qualify the server')) return undefined;
   if (state.reasonCode && QUALIFY_REASONS.has(state.reasonCode)) return undefined;
   if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(!state.reasonCode || state.reasonCode === 'DiscoveryPending' ? Q.tooEarly : state.reason ?? Q.tooEarly);

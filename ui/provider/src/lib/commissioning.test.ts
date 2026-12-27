@@ -156,9 +156,13 @@ describe('where it is offered', () => {
       expect(read('Received', reset, 'ExternalWorkload', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.externalWorkload });
       // Fleet may be working on the server: the reason says to wait, not to reset the BMC now.
       const wait = `Wait until Fleet's work on the server has ended, then r${reset.slice(1)}`;
-      for (const codes of [['Available', fault], [fault]]) expect(read('Qualified', wait, ...codes)).toEqual({ kind: 'busy', reason: `${words} ${wait}.` });
+      const check = `Check that no wipe or erase still runs on the BMC, then r${reset.slice(1)}`;
+      for (const step of [wait, check]) {
+        for (const codes of [['Available', fault], [fault]]) expect(read('Qualified', step, ...codes)).toEqual({ kind: 'busy', reason: `${words} ${step}.` });
+        // A release that waits for the reset does not finish by itself.
+        for (const state of ['Releasing', 'Recovering']) expect(read('Releasing', step, state, fault)).toEqual({ kind: 'hidden', reason: `${words} ${step}.` });
+      }
       expect(qualifyUnavailable(stateOf({ stage: 'Qualified', health: 'NeedsAction', next: wait, operation: { kind: 'DeviceWipe', name: 'w-1' }, reasons: [{ reason: fault }] }))).toEqual({ kind: 'busy', reason: Q.busy });
-      expect(read('Releasing', wait, 'Releasing', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.releasing });
       expect(read('InUse', reset, 'InUse', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.held });
     }
   });

@@ -433,32 +433,49 @@ func resetWorks(f finding, in Inputs) bool {
 		!isStatus(apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionPublicKeyUnique), metav1.ConditionFalse)
 }
 
-// workOn is what Fleet does on the server now, and whether it does anything: an
+// activity is what Fleet does on a server now.
+type activity int
+
+const (
+	idle activity = iota
+	// working may run something on the server now, or admit it at any moment.
+	working
+	// queued has a wipe to run that custody admits only after a fresh read.
+	queued
+)
+
+// workOn is what Fleet does on the server now, and its name while it works: an
 // admitted operation, a recovery that has not ended, or a release that has not
 // stopped, which may be between two wipes. Without custody nothing shows that
 // the server is idle, so something may run.
-func workOn(bound binding, in Inputs) (string, bool) {
+func workOn(bound binding, in Inputs) (string, activity) {
 	const work = "Fleet's work on the server"
 	if in.Custody == nil {
-		return work, true
+		return work, working
+	}
+	// The rule and the age are those of admission, so nothing is admitted here
+	// until discovery reads the server again.
+	next := working
+	if !custody.DiscoveryCurrent(in.Device, in.Now, in.DiscoveryMaxAge) {
+		next = queued
 	}
 	if active := in.Custody.ActiveOperation; active != nil {
-		return active.Kind + " " + active.Name, true
+		return active.Kind + " " + active.Name, working
 	}
 	if slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return !r.Status.Phase.Ended() }) {
-		return work, true
+		return work, next
 	}
 	holder, releasing := in.Custody.Holder, bound.allocation
 	if holder.Type != ops.HolderRelease && bound.phase != metal.AllocationReleasing && bound.reclaim != "releasing" {
-		return "", false
+		return "", idle
 	}
 	if _, _, ended := holderEnded(in); ended {
-		return "", false
+		return "", idle
 	}
 	if holder.Recovery != nil && slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool {
 		return r.Name == holder.Recovery.Name && r.Status.Phase == ops.RecoveryFailed
 	}) {
-		return "", false
+		return "", idle
 	}
 	if releasing == nil && holder.AllocationRef != nil {
 		for index := range in.Allocations {
@@ -469,10 +486,10 @@ func workOn(bound binding, in Inputs) (string, bool) {
 	}
 	if releasing != nil {
 		if _, stopped, _ := stopOf(releasing, "", in.Now); stopped {
-			return "", false
+			return "", idle
 		}
 	}
-	return work, true
+	return work, next
 }
 
 // waitStep is the fault's step while something runs on the server: a reset can
@@ -482,21 +499,30 @@ func waitStep(work string, f finding) string {
 	return "Wait until " + work + " has ended, then " + lowerFirst(f.next)
 }
 
+// checkStep is the fault's step while a wipe is queued behind the fault. Nothing
+// Fleet admitted runs, but an erase can go on in the BMC after its wipe ended.
+func checkStep(f finding) string {
+	return "Check that no wipe or erase still runs on the BMC, then " + lowerFirst(f.next)
+}
+
 // withBMCFault adds the BMC's fault to a verdict as its last reason, so it
 // never hides another problem or that problem's next step. When nothing else is
 // wrong, the summary says it too, and its step replaces one that only moves the
 // server forward. While Fleet works on the server its step is to wait, and when
 // the reset would be refused it is what clears the refusal; neither replaces
-// another step.
+// another step. A wipe queued until discovery reads the server again never ends
+// by itself, so there the step is the reset, after a check.
 func withBMCFault(v verdict, bound binding, in Inputs) verdict {
 	f, ok := bmcFault(in)
 	if !ok {
 		return v
 	}
-	work, busy := workOn(bound, in)
-	works := !busy && resetWorks(f, in)
-	if busy {
+	work, doing := workOn(bound, in)
+	works := doing != working && resetWorks(f, in)
+	if doing == working {
 		f.next = waitStep(work, f)
+	} else if works && doing == queued {
+		f.next = checkStep(f)
 	} else if !works {
 		blocker, found := discoveryProblem(in.Device, in)
 		if !found {

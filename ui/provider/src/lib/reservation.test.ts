@@ -158,7 +158,7 @@ describe('capacityActions', () => {
 
   it('keeps Reserve disabled on a server for sale whose BMC hangs, and says why', () => {
     // It names the fault only, so it never says to reset a BMC that Fleet may be using.
-    for (const next of ['Reset the BMC', "Wait until Fleet's work on the server has ended, then reset the BMC"]) {
+    for (const next of ['Reset the BMC', "Wait until Fleet's work on the server has ended, then reset the BMC", 'Check that no wipe or erase still runs on the BMC, then reset the BMC']) {
       const hung = stateOf({ stage: 'Offered', health: 'NeedsAction', next, reasons: [{ reason: 'Available' }, { reason: 'BMCSystemUnanswered' }] });
       expect(actions(ready, hung).reserve?.reason).toBe('Offered · Needs action: BMC not answering for the server');
     }

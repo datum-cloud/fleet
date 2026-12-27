@@ -331,6 +331,11 @@ func TestEveryHealthReason(t *testing.T) {
 	// reset the BMC now.
 	wait := "Wait until Fleet's work on the server has ended, then reset the BMC"
 	onHung("recovering", recovering, want{stage: ops.StageReleasing, next: "Watch recovery example-recovery"}, "Recovering", "Releasing", fault)
+	// A queued wipe is admitted only after a fresh read, which the fault prevents.
+	// With a current read it can be admitted at any moment.
+	checked := "Check that no wipe or erase still runs on the BMC, then reset the BMC"
+	queuedStep := map[string]string{"current": wait, "old": checked}
+	recoveryStep := map[string]string{"current": "Watch recovery example-recovery", "old": checked}
 	working := func(holder ops.HolderType, kind string) *ops.DeviceCustodySpec {
 		spec := holding(holder)
 		spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: kind, Name: "example-operation"}, Phase: ops.PhaseDispatched, AdmittedAt: metav1.NewTime(now)}
@@ -347,7 +352,13 @@ func TestEveryHealthReason(t *testing.T) {
 		"old":     stale(hung, threeHours),
 	} {
 		onHung("wipe admitted, "+age, heldBy(base, working(ops.HolderRelease, "DeviceWipe"), betweenWipes), want{stage: ops.StageReleasing, next: waitFor("DeviceWipe")}, "Releasing", fault)
-		onHung("between two wipes, "+age, heldBy(base, holding(ops.HolderRelease), betweenWipes), want{stage: ops.StageReleasing, next: wait}, "Releasing", fault)
+		onHung("between two wipes, "+age, heldBy(base, holding(ops.HolderRelease), betweenWipes), want{stage: ops.StageReleasing, next: queuedStep[age]}, "Releasing", fault)
+		queuedRecovery := heldBy(base, holding(ops.HolderRelease))
+		queuedRecovery.Recoveries = recovering.Recoveries
+		reasons := map[string][]string{"current": {"Recovering", "Releasing", fault}, "old": {"Recovering", fault}}[age]
+		onHung("recovery queued, "+age, queuedRecovery, want{stage: ops.StageReleasing, next: recoveryStep[age]}, reasons...)
+		queuedRecovery.Custody = working(ops.HolderRelease, "DeviceWipe")
+		onHung("recovery wiping, "+age, queuedRecovery, want{stage: ops.StageReleasing, next: "Watch recovery example-recovery"}, reasons...)
 		onHung("operation in use, "+age, heldBy(base, working(ops.HolderAllocation, "DeviceInstallation"), newAllocation(metal.AllocationActive)), want{stage: ops.StageInUse, next: waitFor("DeviceInstallation")}, "InUse", fault)
 		onHung("release stopped with a step, "+age, heldBy(base, holding(ops.HolderRelease), stoppedWipe), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
 		onHung("release stopped without a step, "+age, heldBy(base, holding(ops.HolderRelease), noStep), want{stage: ops.StageReleasing, next: reset}, "CleaningStopped", fault)
@@ -362,7 +373,7 @@ func TestEveryHealthReason(t *testing.T) {
 	failedRecovery.Custody = holding(ops.HolderRelease)
 	failedRecovery.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery"}
 	failedRecovery.Recoveries = []ops.DeviceReleaseRecovery{{ObjectMeta: metav1.ObjectMeta{Name: "example-recovery"}, Status: ops.DeviceReleaseRecoveryStatus{Phase: ops.RecoveryFailed}}}
-	if work, busy := workOn(binding{}, failedRecovery); busy {
+	if work, doing := workOn(binding{}, failedRecovery); doing != idle {
 		t.Errorf("a failed recovery reads as running: %q", work)
 	}
 	// Fleet refuses the reset of a BMC it never read the server on, or whose key
@@ -409,7 +420,7 @@ func TestEveryHealthReason(t *testing.T) {
 	} {
 		onHung("in use, "+age, heldBy(base, holding(ops.HolderAllocation), newAllocation(metal.AllocationActive)), want{stage: ops.StageInUse, next: reset}, "InUse", fault)
 		reclaimed := newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionTrue, "Releasing", ""))
-		onHung("reclaiming, "+age, heldBy(base, holding(ops.HolderAllocation), reclaimed), want{stage: ops.StageReleasing, next: wait}, "Reclaiming", fault)
+		onHung("reclaiming, "+age, heldBy(base, holding(ops.HolderAllocation), reclaimed), want{stage: ops.StageReleasing, next: queuedStep[age]}, "Reclaiming", fault)
 		orphaned := heldBy(base, holding(ops.HolderRelease), newAllocation(metal.AllocationReleasing))
 		orphaned.Gone = map[string]bool{"example-project": true}
 		onHung("releasing, project gone, "+age, orphaned, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "Releasing", "NotACustomer", fault)
@@ -456,6 +467,10 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	onStuck := heldBy(inputs(newDevice(stuckRedfish), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease))), working(ops.HolderRelease, "DeviceWipe"), betweenWipes)
 	run(t, "Redfish stuck, wipe admitted", onStuck, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: waitFor("DeviceWipe") + " out of band, for example with an IPMI cold reset"})
+	onStuck = heldBy(stale(stuckRedfish, threeHours), holding(ops.HolderRelease), betweenWipes)
+	run(t, "Redfish stuck, wipe queued", onStuck, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: checked + " out of band, for example with an IPMI cold reset"})
+	// Fleet refuses the reset here, so the step is what lets it read the server.
+	onHung("wipe queued, the server never read", heldBy(stale(hung, neverRead), holding(ops.HolderRelease), betweenWipes), want{stage: ops.StageReleasing, next: "Retry discovery"}, "Releasing", "IdentityNotChecked", fault)
 	// A failed connection is no such fault, a good read ends it, and a fault
 	// read for an older version of the record does not count.
 	for name, mod := range map[string]func(*inventory.Device){

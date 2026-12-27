@@ -195,10 +195,24 @@ Fleet to be working on the server while:
 
 The fault is still the last reason then, and health still needs action. A step the
 verdict already has stays. Without one, the step is "Wait until … has ended, then
-reset the BMC", which names the operation when there is one. A release that has
-stopped runs nothing, so its own step stays, or the reset if it has none. A
-custody list that fails writes no summary at all, and the portal reads the old one
-as out of date. Read the summary again just before you reset a BMC out of band.
+reset the BMC", which names the operation when there is one. A custody list that
+fails writes no summary at all, and the portal reads the old one as out of date.
+
+One such wait never ends by itself. Fleet admits a wipe only when discovery read
+the server within the discovery age, which a faulty BMC prevents. Once the last
+read is older than that, a release, a take-back or a recovery with no active
+operation keeps its wipe `Pending` with `DiscoveryNotCurrent` until the BMC is
+reset. The step is then "Check that no wipe or erase still runs on the BMC, then
+reset the BMC", also in place of "Watch recovery …". While the read is current the
+wipe can be admitted at any moment, so the step stays to wait. Where Fleet would
+refuse the reset, the step is what clears the refusal.
+
+A release that has stopped keeps its own step, or gets the reset if it has none.
+That does not show the BMC idle: an erase that the BMC runs itself can go on after
+its wipe ended as failed or timed out, and the summary cannot see it. Before any
+reset of a BMC, read the summary again and check the BMC's own tasks, under
+`/redfish/v1/TaskService/Tasks/`. If the BMC does not answer there, wait for as
+long as an erase of its drives can take.
 
 Fleet refuses to qualify an adopted server while an allocation holds it. Until
 its release the summary therefore leaves `Prepared=False` with reason `Adopted`

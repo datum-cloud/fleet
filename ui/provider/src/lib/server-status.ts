@@ -163,7 +163,7 @@ export interface ServerStateView {
   externalWorkload?: boolean;
   /** The BMC fault whose reset is the next step. */
   resetBMC?: string;
-  /** The BMC fault whose reset has to wait, as Fleet may be working on the server. */
+  /** The BMC fault whose reset has to wait, or needs a check first, as Fleet may be working on the server. */
   waitBMC?: string;
   /** When the summary was computed. */
   computedAt?: string;
@@ -275,8 +275,12 @@ export const BMC_FAULT_STEPS: Record<string, string> = {
   BMCSystemUnanswered: 'Reset the BMC',
   BMCRedfishStuck: 'Reset the BMC out of band, for example with an IPMI cold reset',
 };
-/** The step of such a fault while Fleet may be working on the server: Go's waitStep, held to it by the same test. */
-export const BMC_WAIT_STEP = /^Wait until .+ has ended, then reset the BMC/;
+/**
+ * The step of such a fault while Fleet may be working on the server, or has a
+ * wipe queued behind the fault: Go's waitStep and checkStep, held to them by the
+ * same test.
+ */
+export const BMC_WAIT_STEP = /^(Wait until .+ has ended|Check that no wipe or erase still runs on the BMC), then reset the BMC/;
 
 /**
  * The reason codes of a release that has stopped, so its server stays held:
