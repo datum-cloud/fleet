@@ -452,8 +452,8 @@ cycle it:
 1. fetches and verifies the feed over HTTPS, with the token read from
    `-token-file` for that request, so a rotated token needs no restart here;
 2. reads Kea's PID with `status-get`;
-3. leaves out each expired reservation. When what remains changed or Kea
-   restarted, adds each reservation to the one base subnet that contains its
+3. leaves out each expired reservation. When what remains changed or Kea's
+   PID did, adds each reservation to the one base subnet that contains its
    address and sends `config-set` over Kea's control socket;
 4. reports the feed, unchanged, only after Kea accepted all of it: at once when
    the revision changed, and otherwise again once the refresh interval has
@@ -468,7 +468,9 @@ cycle that does not depend on the feed.
 The base configuration supplies each subnet's prefix, gateway (`routers`) and
 boot options. A reservation that no base subnet contains, or that two contain,
 fails the cycle; it is never dropped. A restarted Kea loses its reservations
-and fails closed until the next cycle re-applies them. To remove an instance,
+and answers no server until the next cycle re-applies them. A Kea that restarts
+with the same PID, as the main process of a container does, is not noticed:
+reservations are applied again only when the feed changes. To remove an instance,
 see [Retiring a DHCP instance](#retiring-a-dhcp-instance).
 
 ### Addresses a reservation may use
