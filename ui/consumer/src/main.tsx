@@ -14,8 +14,8 @@ createRoot(document.getElementById('root')!).render(
         <p style={{ opacity: 0.6 }}>
           Standalone preview. The portal loads this plugin through
           <code> /plugin-manifest.json</code> and <code>/remoteEntry.js</code>, not this page.
-          Without the portal proxy the list shows its error state unless
-          <code> VITE_FLEET_FIXTURES=true</code>.
+          Without the portal proxy the list shows its error state. Run
+          <code> pnpm build:fixtures</code> to preview it with synthetic data.
         </p>
         <MemoryRouter initialEntries={['/project/demo-project/services/fleet']}>
           <Routes>

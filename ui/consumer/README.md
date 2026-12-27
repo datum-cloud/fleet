@@ -317,8 +317,10 @@ Fleet's Go API types and CRDs; `src/types.ts` maps them to the list's view.
 
 ## Fixture mode
 
-The Fleet CRDs are on staging, but reading them needs a Bare Metal role. Setting
-`VITE_FLEET_FIXTURES=true` at build time makes `useMachines` return the
+The Fleet CRDs are on staging, but reading them needs a Bare Metal role.
+`pnpm build:fixtures` sets `VITE_FLEET_FIXTURES=true` and builds with
+`--mode fixtures`; any other build or dev server with the variable set fails.
+In such a build `useMachines` returns the
 synthetic Machines in `src/lib/fixtures.ts` instead of calling the project
 control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running
