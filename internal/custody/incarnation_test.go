@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -205,6 +206,62 @@ func TestAnUndeliveredOperationIsWithdrawnWithItsDevice(t *testing.T) {
 	}
 	if last := custody.Spec.LastResult; last == nil || last.Reason != ReasonWithdrawn || last.Message != withdrawnForAnother {
 		t.Fatalf("last result = %+v", last)
+	}
+}
+
+// TestAnOperationAdmittedAgainIsNotWithdrawn loses custody after an operation's
+// status showed its admission, and admits it again at a higher fence. The
+// Device is then recorded again, or the status ends, before the second
+// admission is copied. The first may have been delivered, so the operation
+// stays active until its deadline, and its end says that it may have run.
+func TestAnOperationAdmittedAgainIsNotWithdrawn(t *testing.T) {
+	e := startEnv(t)
+	for n, name := range []string{"the Device is recorded again", "the status ends"} {
+		t.Run(name, func(t *testing.T) {
+			e := e.sub(t)
+			device := e.verified(fmt.Sprintf("server-example-%d", 863+n), uid(863+n), fmt.Sprintf("%064x", 863+n))
+			operation := e.staffOp(device, "example")
+			e.settle(device.Name)
+			first := e.statusOf(operation)
+			if first.Phase != ops.PhaseAdmitted || first.AdmittedAt == nil {
+				t.Fatalf("status = %+v, want its admission", first)
+			}
+			e.sites.report(device.Name, first.Fence)
+			e.lose(device.Name)
+			// The first reconcile makes custody again.
+			if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+				t.Fatal(err)
+			}
+			again := e.admitOnly(device.Name)
+			if status := e.statusOf(operation); again.Fence <= first.Fence || status.Fence != first.Fence {
+				t.Fatalf("admitted again at fence %d, status = %+v", again.Fence, status)
+			}
+			if n == 0 {
+				e.recordAgain(device)
+			} else {
+				// As a refusal by another coordinator ends it.
+				if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+					t.Fatal(err)
+				}
+				finished := metav1.NewTime(e.clock.Now())
+				operation.Status = ops.OperationStatus{Phase: ops.PhaseCancelled, Reason: ReasonExpired, FinishedAt: &finished, Admission: operation.Status.Admission, AdmittedAt: operation.Status.AdmittedAt}
+				if err := e.admin.Status().Update(e.ctx, operation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.settle(device.Name)
+			if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Fence != again.Fence {
+				t.Fatalf("active = %+v, status = %+v, want the operation still active", active, e.statusOf(operation))
+			}
+			e.clock.Advance(24 * time.Hour)
+			e.settle(device.Name)
+			if last := e.custody(device.Name).Spec.LastResult; last == nil || last.Fence != again.Fence || last.Reason != ReasonDeadlineExceeded {
+				t.Fatalf("last result = %+v, want its deadline", last)
+			}
+			if status := e.statusOf(operation); !status.Phase.Ended() || !MayHaveRun(status) {
+				t.Fatalf("status = %+v, want one that may have run", status)
+			}
+		})
 	}
 }
 

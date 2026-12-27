@@ -499,8 +499,9 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	}
 	// An operation refused by a racing coordinator, or deleted, before its
 	// admission was copied has been delivered nowhere: delivery waits for
-	// the Admitted status. Withdraw it.
-	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended()) {
+	// the Admitted status. Withdraw it. A status with admittedAt shows this
+	// admission, or an earlier one whose custody was lost, and stays active.
+	if active.Phase == ops.PhaseAdmitted && (operation == nil || operation.OperationStatus().Phase.Ended() && operation.OperationStatus().AdmittedAt == nil) {
 		message := "the operation ended or was deleted before its admission was recorded"
 		if operation != nil && operation.OperationStatus().Reason == ReasonWithdrawn {
 			message = operation.OperationStatus().Message
@@ -510,15 +511,17 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
-	if operation == nil {
+	// An ended status is final, so nothing more is copied to it.
+	if operation == nil || operation.OperationStatus().Phase.Ended() {
 		return false, nil
 	}
 	another := device != nil && active.Stop == nil && AdmittedForAnother(custody, operation, device)
-	// Delivery waits for the Admitted status, so an operation without it was
+	// Delivery waits for the Admitted status, so an operation that never had
+	// it, for this admission or an earlier one whose custody was lost, was
 	// delivered nowhere. Its status ends first, on the resourceVersion just
 	// read, so no other coordinator can still copy the admission and deliver
 	// it. The next reconcile then withdraws it above.
-	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && status.Fence != active.Fence {
+	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && status.Fence != active.Fence && status.AdmittedAt == nil {
 		finished := metav1.NewTime(c.now())
 		return c.writeStatus(ctx, operation, ops.OperationStatus{Admission: status.Admission, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: withdrawnForAnother, FinishedAt: &finished})
 	}
