@@ -233,4 +233,29 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 			t.Fatalf("a report after the end = %v, want dropped", err)
 		}
 	})
+
+	// A racing refusal can end an operation that custody still holds, so
+	// the status alone has to refuse the report.
+	t.Run("a report for an ended wipe that custody still holds is dropped", func(t *testing.T) {
+		e, wipe, state := admit(t, 807, "alloc-progress-ended")
+		series := e.clock.Now()
+		status := e.status(wipe)
+		status.Phase = ops.PhaseFailed
+		wipe.Status = status
+		if err := e.admin.Status().Update(e.ctx, wipe); err != nil {
+			t.Fatal(err)
+		}
+		if active := e.custody(state.Name).Spec.ActiveOperation; active == nil || active.Name != wipe.Name {
+			t.Fatalf("active = %+v, want custody still holding the wipe", active)
+		}
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, series, 1)); !errors.Is(err, ErrActivityRefused) {
+			t.Fatalf("a report after the end = %v, want dropped", err)
+		}
+		if progress := e.status(wipe).Progress; progress != nil {
+			t.Fatalf("progress = %+v, want none", progress)
+		}
+		if got := events(e, wipe.Name); len(got) != 0 {
+			t.Fatalf("Events = %+v, want none", got)
+		}
+	})
 }
