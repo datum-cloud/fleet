@@ -795,8 +795,8 @@ func TestAReleaseWipeSendsNoBMCEraseOnceTheInstallerNoLongerHoldsTheServer(t *te
 			}
 			result := r.finish(t)
 			r.requireHeld(t, result, test.says)
-			if posts, _ := raid.sent(); len(posts) != 1 || len(r.authorizations()) != 0 {
-				t.Fatalf("posts %v, authorized %v", posts, r.authorizations())
+			if posts, _ := raid.sent(); len(posts) != 1 || len(r.authorizations()) != 0 || r.bmc.power() != "Off" {
+				t.Fatalf("posts %v, authorized %v, power %s", posts, r.authorizations(), r.bmc.power())
 			}
 			if len(result.Evidence) != 0 {
 				t.Fatalf("the evidence names an erase: %s", result.Evidence)
@@ -828,6 +828,7 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 		"one the BMC does not list":                 {false, "Running", "On"},
 		"a failed task beside one that still runs":  {true, "Exception", "On"},
 		"a failed task and none that has not ended": {false, "Exception", "Off"},
+		"a task with no state Fleet can read":       {false, "", "On"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
@@ -845,4 +846,48 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 			}
 		})
 	}
+	// The BMC lists no task in any of these.
+	unlisted := func(t *testing.T, r *releaseTest, result custody.SiteResult) {
+		t.Helper()
+		r.requireHeld(t, result, "may still be erasing")
+		if _, resets := r.bmc.counts(); r.bmc.power() != "On" || slices.Contains(resets, "ForceOff") {
+			t.Fatalf("power %s, resets %v, want the server left on", r.bmc.power(), resets)
+		}
+	}
+	for name, answer := range map[string]func(int, string) (int, http.Header, string){
+		"an erase whose request failed": func(int, string) (int, http.Header, string) {
+			return http.StatusInternalServerError, nil, `{"error":{}}`
+		},
+		"an erase that names no task": func(int, string) (int, http.Header, string) { return http.StatusAccepted, nil, `{}` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, raid := newBMCReleaseTest(t)
+			raid.answer = answer
+			unlisted(t, r, r.finish(t))
+		})
+	}
+	t.Run("a deadline that passes during an erase", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		raid.task = func(string, int) (int, string) { return http.StatusOK, `{"TaskState":"Running"}` }
+		r.stopInTask(t, raid)
+		r.work.AdmittedAt, r.work.Deadline = time.Now().Add(-time.Hour), time.Now().Add(-time.Second)
+		unlisted(t, r, r.finish(t))
+	})
+	t.Run("a process stopped before it recorded the task", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		raid.answer = func(int, string) (int, http.Header, string) {
+			stop()
+			return http.StatusAccepted, nil, `{}`
+		}
+		if result, err := r.start(ctx); err == nil {
+			t.Fatalf("the stopped site process stored %+v", result)
+		}
+		result := r.finish(t)
+		unlisted(t, r, result)
+		if posts, _ := raid.sent(); len(posts) != 1 {
+			t.Fatalf("posts %v", posts)
+		}
+	})
 }

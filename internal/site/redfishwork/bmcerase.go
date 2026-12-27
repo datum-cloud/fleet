@@ -120,14 +120,30 @@ func bmcBegun(work *site.Work, plan releasePlan) bool {
 	})
 }
 
+// errBMCEraseEnded marks a failure that comes after the BMC reported the task
+// of the erase ended.
+var errBMCEraseEnded = errors.New("the BMC reported the erase ended")
+
 // bmcMayErase reports whether the BMC may still run an erase this wipe sent,
-// which a power off could cut off.
+// which a power off could cut off. An erase this process began counts as
+// running until its end is shown, also when the BMC lists no task: the BMC may
+// have taken one whose answer was lost, or list none. A process that took the
+// wipe over from one whose journal is lost has only the BMC's tasks to go by,
+// so on a BMC without a TaskService it cannot tell.
 func bmcMayErase(ctx context.Context, work *site.Work, plan releasePlan, adopted bool, cause error) bool {
-	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) || (!adopted && !bmcBegun(work, plan)) {
+	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return false
 	}
-	if errors.Is(cause, errTaskWait) {
+	begun := slices.ContainsFunc(plan.bmc, func(drive ops.PlannedDrive) bool {
+		_, begun, err := journalEntry(work, stepBMCErasePrefix+drive.Name)
+		return (begun || err != nil) && !work.Journaled(stepBMCDonePrefix+drive.Name)
+	})
+	ended := errors.Is(cause, redfish.ErrTaskFailed) || errors.Is(cause, redfish.ErrEraseRefused) || errors.Is(cause, errBMCEraseEnded)
+	switch {
+	case begun && !ended:
 		return true
+	case !adopted && !bmcBegun(work, plan):
+		return false
 	}
 	running, err := conn(work).BMC.RunningTask(ctx)
 	return err != nil || running != ""
@@ -236,7 +252,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		}
 		// Check the hold again before the erase counts.
 		if _, err := k.held(ctx, work, core, plan, secret); err != nil {
-			return k.bmcFailed(work, plan, &site.Cause{Message: "the installer is not shown to hold the server after the BMC erase of drive " + drive.Name + ": " + causeMessage(err), Err: err})
+			return k.bmcFailed(work, plan, &site.Cause{Message: "the installer is not shown to hold the server after the BMC erase of drive " + drive.Name + ": " + causeMessage(err), Err: errors.Join(errBMCEraseEnded, err)})
 		}
 		evidence := ops.BMCTaskEvidence{Drive: path, SerialNumber: at.SerialNumber, CapacityBytes: at.CapacityBytes, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
 		if err := work.Step(ctx, site.Step{Name: stepBMCDonePrefix + drive.Name, Payload: evidence, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
