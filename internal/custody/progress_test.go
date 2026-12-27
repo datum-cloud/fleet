@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
@@ -256,6 +258,42 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		}
 		if got := events(e, wipe.Name); len(got) != 0 {
 			t.Fatalf("Events = %+v, want none", got)
+		}
+	})
+
+	t.Run("an Event that cannot be written does not hold back the status", func(t *testing.T) {
+		e, wipe, state := admit(t, 808, "alloc-progress-noevent")
+		base, err := client.NewWithWatch(e.config, client.Options{Scheme: e.scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refused int
+		e.coord = e.coordinator(interceptor.NewClient(base, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, object client.Object, options ...client.CreateOption) error {
+				if _, ok := object.(*corev1.Event); ok {
+					refused++
+					return errors.New("the Events API is unavailable")
+				}
+				return c.Create(ctx, object, options...)
+			},
+		}))
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, e.clock.Now(), 1)); err != nil {
+			t.Fatal(err)
+		}
+		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.WipeStepErasing {
+			t.Fatalf("progress = %+v, want the report", progress)
+		}
+		// One for the operation and one for its Device.
+		if refused != 2 {
+			t.Fatalf("%d step Events refused, want 2", refused)
+		}
+		if err := e.result(state.Name, ops.PhaseFailed, ""); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(state.Name)
+		e.requirePhase(wipe, ops.PhaseFailed, "")
+		if refused != 4 {
+			t.Fatalf("%d Events refused, want the 2 end Events as well", refused)
 		}
 	})
 }
