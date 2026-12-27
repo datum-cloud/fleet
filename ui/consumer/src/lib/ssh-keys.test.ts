@@ -128,6 +128,17 @@ describe('parseSshKeys', () => {
     expect(parseSshKeys(`${line}\n${ed25519(2)}`)).toEqual({ keys: [line, ed25519(2)] });
   });
 
+  it.each(['RSA PRIVATE KEY\nc2VjcmV0', 'c2VjcmV0\n\u2014END RSA PRIVATE KEY'])('refuses the words alone on a line with no public key: %j', (secret) => {
+    for (const paste of [secret, `${ed25519(1)}\n${secret}`, `${secret}\n${ed25519(1)}`]) {
+      expect(holdsPrivateKey(paste), paste).toBe(true);
+      expect(parseSshKeys(paste)).toEqual({ error: WORDS.private });
+    }
+  });
+
+  it('does not take the words after a public key with options for a private key', () => {
+    expect(holdsPrivateKey(`no-pty ${ed25519(1)} private key laptop`)).toBe(false);
+  });
+
   const pem = (label: string) => `-----BEGIN ${label}-----\nc2VjcmV0\n-----END ${label}-----`;
   const PEM_LABELS = ['PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'DSA PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK'];
 

@@ -17,8 +17,8 @@ const KEY_FIELDS: Record<string, number> = {
   'sk-ecdsa-sha2-nistp256@openssh.com': 4,
 };
 
-// What only a private key holds. The words alone are not enough: a public key's
-// comment may say "private key laptop".
+// What only a private key holds. On a public key line the words alone are not
+// enough: its comment may say "private key laptop".
 const PRIVATE_KEY = new RegExp(
   [
     // The first or last line of a PEM or SSH2 key, cut off at either end or
@@ -28,8 +28,10 @@ const PRIVATE_KEY = new RegExp(
     'PuTTY-User-Key-File',
     // How the body of every OpenSSH private key starts.
     'b3BlbnNzaC1rZXktdjE',
+    // The words alone, on a line that holds no public key.
+    String.raw`^(?!.*(?:ssh|ecdsa|sk)-\S+[ \t]+AAAA).*PRIVATE KEY`,
   ].join('|'),
-  'iu',
+  'imu',
 );
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
