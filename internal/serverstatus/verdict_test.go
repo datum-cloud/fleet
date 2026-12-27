@@ -429,7 +429,7 @@ func TestEveryHealthReason(t *testing.T) {
 		onHung("reclaiming, "+age, heldBy(base, holding(ops.HolderAllocation), reclaimed), want{stage: ops.StageReleasing, next: queuedStep[age]}, "Reclaiming", fault)
 		orphaned := heldBy(base, holding(ops.HolderRelease), newAllocation(metal.AllocationReleasing))
 		orphaned.Gone = map[string]bool{"example-project": true}
-		onHung("releasing, project gone, "+age, orphaned, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "Releasing", "NotACustomer", fault)
+		onHung("releasing, project gone, "+age, orphaned, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "NotACustomer", fault)
 		failedWipe := cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonWipeFailed, "")
 		onHung("release stopped, "+age, heldBy(base, holding(ops.HolderRelease), newAllocation(metal.AllocationReleasing, failedWipe)), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
 		// Verdicts that return before the evidence is read.
@@ -491,7 +491,7 @@ func TestEveryHealthReason(t *testing.T) {
 	onHung("wipe queued, BMCKeyShared", releasingWith(*newDevice(hung, threeHours, sharedKey), preparedTrue, health("DiscoveryNotCurrent"), notHealthy), want{stage: ops.StageReleasing, next: "Resolve the duplicate BMC key"}, "Releasing", "BMCKeyShared", fault)
 	left := releasingWith(*newDevice(hung, threeHours), prep("PlanChanged"), notPrepared, notHealthy)
 	left.Gone = map[string]bool{"example-project": true}
-	onHung("wipe queued, plan changed, project gone", left, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "Releasing", "PlanChanged", "NotACustomer", fault)
+	onHung("wipe queued, plan changed, project gone", left, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "NotACustomer", "PlanChanged", fault)
 	// A stuck BMC is reset from outside Fleet, so there only the reasons decide.
 	stuckRelease := releasingWith(*newDevice(stuckRedfish, threeHours, failing(inventory.ConditionIdentityMatched, "SerialDiffers")), preparedTrue, health("DiscoveryNotCurrent"), notHealthy)
 	run(t, "Redfish stuck, wipe queued, IdentityMismatch", stuckRelease, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "Releasing", next: "Correct the record or check the hardware"})
@@ -1114,5 +1114,107 @@ func TestARecoveryDecidesWhetherItsReleaseIsBlocked(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestHowAReleaseStands reads a release by what custody, its recoveries, the
+// allocation and the project say. unusable custody is being deleted or is for
+// another incarnation: it still says how the release stands.
+func TestHowAReleaseStands(t *testing.T) {
+	recovery := func(name string, phase ops.RecoveryPhase, age time.Duration) ops.DeviceReleaseRecovery {
+		return ops.DeviceReleaseRecovery{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(now.Add(-age))}, Status: ops.DeviceReleaseRecoveryStatus{Phase: phase, Message: "synthetic failure."}}
+	}
+	release := func(recovery string, operation bool, gates ...ops.ReleaseGate) *ops.DeviceCustodySpec {
+		spec := &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderRelease, AllocationRef: &ops.LocalReference{Name: "example-allocation"}, OpenGates: gates}}
+		if recovery != "" {
+			spec.Holder.Recovery = &ops.LocalReference{Name: recovery}
+		}
+		if operation {
+			spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: "example-wipe"}, Phase: ops.PhaseDispatched}
+		}
+		return spec
+	}
+	claimed := &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "example-allocation"}}}
+	stop := cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonNoWipeMethod, "")
+	waits := cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonDriveMissing, "")
+	waits.LastTransitionTime = metav1.NewTime(now)
+	reclaimed := cond("Reclaimed", metav1.ConditionTrue, "ReservationReleased", "")
+	recovered := cond("Recovered", metav1.ConditionTrue, "StaffRecovery", "")
+	const (
+		prefix   = "Taking the server back from example-machine in example-project has stopped: "
+		deleted  = prefix + "staff recovery example-recovery-1 was deleted before the server was clean."
+		noBoot   = prefix + "its site cannot boot the wipe."
+		departed = prefix + "its project is gone or is no longer a customer, so nothing releases the server."
+		ask      = "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"
+		finished = "Released by example-project, finishing the release after example-machine was deleted."
+		giveBoot = "Give the site network boot; the release then goes on"
+	)
+	open := ops.GateCleaning
+	for name, test := range map[string]struct {
+		custody, unusable *ops.DeviceCustodySpec
+		conditions        []metav1.Condition
+		recoveries        []ops.DeviceReleaseRecovery
+		gone, problem     bool
+		reasons           []string
+		summary, next     string
+	}{
+		"recovery deleted, a later one failed": {custody: release("example-recovery-1", false, open), recoveries: []ops.DeviceReleaseRecovery{recovery("example-recovery-2", ops.RecoveryFailed, time.Minute)},
+			reasons: []string{"RecoveryFailed"}, summary: deleted + " The latest recovery example-recovery-2 failed: synthetic failure.", next: "Read why recovery example-recovery-2 failed, then create a new one"},
+		"recovery deleted, a later one is deciding": {custody: release("example-recovery-1", false, open), recoveries: []ops.DeviceReleaseRecovery{recovery("example-recovery-2", ops.RecoveryAccepted, time.Minute)},
+			reasons: []string{"Recovering", "RecoveryFailed"}, summary: "Staff recovery example-recovery-2 is wiping and releasing the server.", next: "Watch recovery example-recovery-2"},
+
+		"wiping":                       {custody: release("", false, open), reasons: []string{"Releasing"}, summary: "Released by example-project, wiping after example-machine was deleted."},
+		"clean":                        {custody: release("", false, ops.GateQuota), reasons: []string{"Releasing"}, summary: finished},
+		"custody returned":             {custody: &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}}, reasons: []string{"Releasing"}, summary: finished},
+		"not begun in custody":         {custody: claimed, reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},
+		"taken by a recovery":          {custody: release("", false, open), conditions: []metav1.Condition{recovered}, reasons: []string{"Releasing"}, summary: "Released by example-project, wiping."},
+		"reclaimed after a refusal":    {custody: release("", false, open), conditions: []metav1.Condition{cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", "")}, reasons: []string{"Releasing", "ReclaimRefused"}, summary: "Released by example-project, wiping. Taking it back was refused: Fleet cannot show that nothing ran on it."},
+		"recovered, project gone":      {custody: release("", false, open), conditions: []metav1.Condition{recovered}, gone: true, reasons: []string{"Releasing"}, summary: "Released by example-project, wiping."},
+		"project gone":                 {custody: release("", false, open), gone: true, reasons: []string{"NotACustomer"}, summary: departed, next: ask},
+		"project gone, and a problem":  {custody: release("", false, open), gone: true, problem: true, reasons: []string{"NotACustomer", "IdentityChanged"}, summary: departed, next: ask},
+		"project gone, and a stop":     {custody: release("", false, open), conditions: []metav1.Condition{stop}, gone: true, problem: true, reasons: []string{"NoWipeMethod", "NotACustomer", "IdentityChanged"}, summary: noBoot, next: giveBoot},
+		"project gone, and a drive":    {custody: release("", false, open), conditions: []metav1.Condition{waits}, gone: true, reasons: []string{"NotACustomer", "WaitingForDrive"}, summary: departed, next: ask},
+		"a reclaim that has stopped":   {custody: release("", false, open), conditions: []metav1.Condition{stop, reclaimed}, reasons: []string{"NoWipeMethod", "Reclaiming"}, summary: noBoot, next: giveBoot},
+		"a reclaim waits for a drive":  {custody: release("", false, open), conditions: []metav1.Condition{waits, reclaimed}, reasons: []string{"WaitingForDrive", "Reclaiming"}},
+		"no custody, an old stop":      {conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},
+		"unusable custody, stopped":    {unusable: release("", false, open), conditions: []metav1.Condition{stop}, reasons: []string{"NoWipeMethod"}, summary: noBoot, next: giveBoot},
+		"unusable custody, clean":      {unusable: release("", false, ops.GateQuota), conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: finished},
+		"unusable custody, recovering": {unusable: release("example-recovery-1", false, open), conditions: []metav1.Condition{stop}, recoveries: []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryWiping, time.Hour)}, reasons: []string{"Recovering", "Releasing"}, next: "Watch recovery example-recovery-1"},
+		"unusable custody, returned":   {unusable: &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}}, conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: finished},
+
+		"recovery deleted, its wipe runs": {custody: release("example-recovery-1", true, open), reasons: []string{"RecoveryFailed"}, summary: deleted,
+			next: "Wait until DeviceWipe example-wipe has ended, then create a DeviceReleaseRecovery to wipe and release it"},
+		"recovery deleted, a later one failed, a wipe runs": {custody: release("example-recovery-1", true, open), recoveries: []ops.DeviceReleaseRecovery{recovery("example-recovery-2", ops.RecoveryFailed, time.Minute)}, reasons: []string{"RecoveryFailed"},
+			next: "Wait until DeviceWipe example-wipe has ended, then read why recovery example-recovery-2 failed, then create a new one"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+			if test.problem {
+				in.Capacities[0].Status.Conditions[1] = health("IdentityChanged")
+			}
+			in.Custody, in.UnusableCustody, in.Recoveries = test.custody, test.unusable, test.recoveries
+			in.Allocations = []metal.MachineAllocation{newAllocation(metal.AllocationReleasing, test.conditions...)}
+			in.Gone = map[string]bool{"example-project": test.gone}
+			got := Derive(in)
+			var reasons []string
+			for _, r := range got.Reasons {
+				reasons = append(reasons, r.Reason)
+			}
+			if !slices.Equal(reasons, test.reasons) || test.summary != "" && got.Summary != test.summary || got.Next != test.next {
+				t.Errorf("got %v, %q, next %q", reasons, got.Summary, got.Next)
+			}
+		})
+	}
+	// A reclaim whose custody is lost still says that it is one.
+	lost := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderNone)))
+	lost.Allocations = []metal.MachineAllocation{newAllocation(metal.AllocationActive, reclaimed)}
+	if got := Derive(lost); got.Reasons[0].Reason != custody.ReasonCustodyLost || got.Reasons[1].Reason != "Reclaiming" {
+		t.Errorf("a reclaim with lost custody: %+v", got.Reasons)
+	}
+	// The same for a recovery that held the server for an allocation that is over.
+	over := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+	over.Custody = release("example-recovery-1", true, open)
+	if got := Derive(over); got.Reasons[0].Reason != "HolderEnded" || got.Next != "Wait until DeviceWipe example-wipe has ended, then "+lowerFirst(recoverMaybeNext) {
+		t.Errorf("an ended allocation: %+v, next %q", got.Reasons, got.Next)
 	}
 }

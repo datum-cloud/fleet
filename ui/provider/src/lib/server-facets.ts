@@ -27,7 +27,7 @@ import {
 } from '../../../shared/wording';
 import type { PlannedStateKey } from './capacity-state';
 import type { ServerPlacement } from './server-placement';
-import type { ServerHealth, ServerHolderType, ServerStage, ServerStateView } from './server-status';
+import { STOPPED_RELEASE_REASONS, type ServerHealth, type ServerHolderType, type ServerStage, type ServerStateView } from './server-status';
 
 // ---- Stage and health ----
 
@@ -64,6 +64,11 @@ const HEALTH_KEY: Record<ServerHealth, HealthKey> = { OK: 'ok', NeedsAction: 'ne
 const HOLDER_KEY: Record<ServerHolderType, HeldByKey> = { None: 'none', Customer: 'customer', Release: 'release', Service: 'service', Retired: 'retired' };
 
 function operationOf(state: VerdictInput['state']): OperationKey | undefined {
+  // A release that has stopped does nothing on the server; only an operation custody records runs there.
+  if (state.heldBy === 'Release' && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '')) {
+    if (state.operationKind === 'DeviceWipe') return 'wiping';
+    return state.operationKind === 'DevicePowerOperation' ? 'power' : state.operationKind ? 'running' : undefined;
+  }
   if (state.reclaiming || state.reasonCode === 'Reclaiming') return 'reclaiming';
   if (state.allocationPhase === 'Pending') return 'allocating';
   if (state.heldBy === 'Release') return 'wiping';

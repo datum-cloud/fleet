@@ -373,7 +373,7 @@ describe('CapacityList', () => {
     expect(health('central1-baremetal-05')).toHaveAttribute('data-tone', 'attention');
     expect(read('central1-baremetal-06')).toEqual(['Reachable', 'Needs action: The server has not been qualified. Next: Qualify the server']);
     expect(read('central1-baremetal-07')).toEqual(['Qualified', 'OK: The server is not for sale. Next: Put up for sale']);
-    expect(read('central1-baremetal-08')).toEqual(['Releasing', 'OK: Released by example-project-alpha, wiping after old-01 was deleted.']);
+    expect(read('central1-baremetal-08')).toEqual(['Releasing', 'OK: Released by example-project-alpha after old-01 was deleted.']);
     expect(read('central1-baremetal-13')).toEqual(['Qualified', 'Needs action: It has no Location, so no Machine can be given it. Next: Set its Location']);
     expect(within(row(table, 'central1-baremetal-14')).getByText('example-location-2')).toBeInTheDocument();
     expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed

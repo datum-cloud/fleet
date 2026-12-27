@@ -30,10 +30,12 @@ describe('whoFacts', () => {
 
   it('names the project a releasing server comes from, and no customer', () => {
     const heldBy = { type: 'Release' as const, summary: 'Release', project: 'example-project-alpha', allocationPhase: 'Releasing' };
-    const read = (reason: string) => { const status = summary({ name: 'cap' }, { stage: 'Releasing', heldBy, reasons: [{ reason }] }); return whoFacts(status, serverState(status), label); };
+    const read = (...reasons: string[]) => { const status = summary({ name: 'cap' }, { stage: 'Releasing', heldBy, reasons: reasons.map((reason) => ({ reason })) }); return whoFacts(status, serverState(status), label); };
     expect(read('Releasing')).toMatchObject({ holder: 'Being released', releasedFrom: 'Released by', project: { name: 'example-project-alpha', label: 'Example Org / Alpha' } });
     expect(read('Releasing').customer).toBeUndefined();
     expect(read('Reclaiming').releasedFrom).toBe('Taken back from');
+    // Also once the reclaim has stopped, or waits for a drive.
+    for (const reason of ['WipeFailed', 'RecoveryFailed', 'WaitingForDrive']) expect(read(reason, 'Reclaiming').releasedFrom).toBe('Taken back from');
   });
 
   it('says the holder is unknown, never No one, for a missing or stale summary', () => {

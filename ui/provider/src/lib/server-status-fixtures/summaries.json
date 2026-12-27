@@ -882,10 +882,10 @@
     "reasons": [
      {
       "reason": "Releasing",
-      "message": "Released by example-project-alpha, wiping after old-01 was deleted."
+      "message": "Released by example-project-alpha after old-01 was deleted."
      }
     ],
-    "summary": "Released by example-project-alpha, wiping after old-01 was deleted.",
+    "summary": "Released by example-project-alpha after old-01 was deleted.",
     "forSale": true,
     "heldBy": {
      "type": "Release",
