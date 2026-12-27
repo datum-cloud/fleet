@@ -710,7 +710,7 @@ hardware.
 | First install whose System page always fails while the setting applies | 44 | 6% | 50 |
 | Wipe of 16 minutes | 68 | 9% | 78 |
 | Release wipe of 16 TiB, 94 hours in all | 43 | 6% | 48 |
-| Release wipe whose System page always fails after the erase | 72 | 9% | 78 |
+| Release wipe whose System page always fails after the erase | 69 | 9% | 78 |
 | Burn-in of 30 minutes, 35 in all | 107 | 14% | 117 |
 | `On`, `ForceOff` or `ForceRestart` that takes about 5 seconds | 6 | 1% | 8 |
 | `PowerCycle` that takes 11 seconds | 9 | 1% | 11 |
@@ -1132,12 +1132,12 @@ create a [recovery](#recovering-a-stranded-server) instead.
 
 | Reason | Meaning | Command | What staff can do today |
 | --- | --- | --- | --- |
-| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server) |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server). If the message says that the cleaning policy has no method for a drive behind a RAID controller, a recovery is refused too. Keep the server out of use until that drive is in a bay that the host reaches directly, then recover it |
 | `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what kept the evidence short, then [recover it](#recovering-a-stranded-server) |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
 | `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
 | `DriveMissing` | The ten minutes are over and the drive is still missing. Fleet now makes wipes, which fail | 2, then `kubectl get device <server> -o yaml` | Put the same drive back before the third wipe fails. After that the reason is `WipeFailed` |
-| `DriveUncovered` | The same, for a drive that no method covers | 2 | Correct the drive, or what discovery reads from it, in the same time |
+| `DriveUncovered` | The same, for a drive that no method covers | 2 | Correct the drive, or what discovery reads from it, in the same time. Move a drive behind a RAID controller that the policy has no method for to a bay that the host reaches directly |
 | `NoDriveToWipe` | The plan covers no drive | 2 | Check the drives. The release goes on once discovery reports one |
 | `CustodyLost` | Custody does not name the allocation of a live Machine, or of one being deleted | 1 and 3 | In use: leave it, Fleet normally corrects this. Machine being deleted, or its project departed: [recover it](#recovering-a-stranded-server) |
 | `DeviceRecreated` | The Device was recorded again during the release | 2 | Keep it out of use. Do not delete a Device that is held |
@@ -1150,7 +1150,7 @@ create a [recovery](#recovering-a-stranded-server) instead.
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
 | `DrivesNotErasable` | Its release would wipe it, and its site would refuse one of its drives. The message names the drive | 1 | Replace the drive, or change the cleaning policy; see [release wipes](#release-wipes) |
 | `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
-| `RecoveryFailed` | The last staff recovery of the server failed | 1, then the recovery | Read its reason and message, fix the cause, and create a new recovery |
+| `RecoveryFailed` | The last staff recovery of the server failed, or the one that holds the server was deleted before the server was clean | 1, then the recovery | Read its reason and message when it still exists, fix the cause, and create a new recovery |
 
 #### Recovering a stranded server
 
@@ -1191,6 +1191,7 @@ It refuses, and changes nothing, when:
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) first |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
 | `Expired` | The release controller did not accept it within five minutes |
 
@@ -1236,7 +1237,8 @@ kubectl get devicereleaserecovery node7-recovery-1 -o custom-columns='PHASE:.sta
 
 It goes `Pending`, `Accepted`, `Wiping`, `Releasing` and ends `Succeeded`,
 `Failed` or `Cancelled`. A `Pending` recovery with the reason `Undecided` waits
-for a second read of the customers. A failed recovery that still holds the
+for a read, such as a second read of the customers or what the server's site
+can erase; its message says which. A failed recovery that still holds the
 server keeps it out of use; create a new one once its cause is fixed.
 
 Creating a recovery needs the `fleet.datumapis.com-device-release-recovery-operator`
@@ -1299,16 +1301,18 @@ refuses, and sends nothing, when:
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) once the server has left it |
 | `AlreadyWiped` | The server's current result already proves it clean |
 | `OperationInProgress` | An operation runs on the server |
-| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, or the request names another server |
+| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring or being deleted, also when that began after the request was accepted and before its wipe was admitted; or the request names another server, or its Device was deleted, even if a finalizer still holds it, or recorded again before the wipe was admitted. Create a new request for the Device as it is recorded now |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
+| `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
-| `WipeRequestInProgress` | Another request for the server has not ended |
+| `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |
 | `ServerChanged` | An operation ran, or the capacity's policy, boot interface or drives changed, since the request looked |
-| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial |
+| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, its Device was deleted since, or the records that show it could not be read for five minutes |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
 | `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
+| `TargetUnsupported` | The site does not support this wipe, and the message says why. `a release wipe names the allocation it cleans up after` comes from a site older than v0.1.13: roll out the site first |
 | `Expired` | It was not accepted within five minutes, or its wipe was not admitted in that time |
 
 A failed request leaves the server as it was. Fix the cause and create a new
@@ -1470,6 +1474,10 @@ sent a termination signal and drains:
   install or a burn-in is running.
 - A [release wipe](#release-wipes) that is erasing drives is left running, and
   the drain does not wait for it. The next site process follows it to its end.
+  Once the drives are erased, the drain does wait. That takes a minute or two,
+  and as long as the drain limit when the
+  [BMC stops answering](../development/device-custody.md#a-bmc-that-stops-answering-after-a-wipe).
+  A disk wipe's wait for such a BMC holds the drain as long.
 - A stop assignment delivered during the drain is started. It sends
   nothing, and it ends a worker that could serve until its deadline, such
   as a management session, which can last up to an hour.

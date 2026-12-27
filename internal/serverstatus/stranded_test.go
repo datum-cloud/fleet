@@ -23,7 +23,7 @@ import (
 // at a time. Every reason a release stops for has a state.
 func TestTheGaugeCountsEachReasonAsItsOwnState(t *testing.T) {
 	want := map[string]string{"WipeFailed": "wipe_failed", "WipeUnproven": "wipe_unproven", "NoWipeMethod": "no_wipe_method", "DriveMissing": "drive_missing", "DriveUncovered": "drive_uncovered",
-		"NoDriveToWipe": "no_drive_to_wipe", "CustodyLost": "custody_lost", "DeviceRecreated": "device_recreated", "HolderEnded": "holder_ended", "NotACustomer": "not_a_customer",
+		"NoDriveToWipe": "no_drive_to_wipe", "CustodyLost": "custody_lost", "DeviceRecreated": "device_recreated", "ReleaseUnproven": "release_unproven", "HolderEnded": "holder_ended", "NotACustomer": "not_a_customer",
 		"WipeProofEnded": "wipe_proof_ended", "WipeRequired": "wipe_required", "NoReleaseWipe": "no_release_wipe", "DrivesNotErasable": "drives_not_erasable",
 		"Recovering": "recovering", "RecoveryFailed": "recovery_failed"}
 	for reason := range stops {
@@ -152,6 +152,53 @@ func TestAProjectIsGoneOnlyAfterTwoGoodReads(t *testing.T) {
 			if gone := slices.ContainsFunc(got.Reasons, func(r ops.ServerHealthReason) bool { return r.Reason == reasonNotACustomer }); gone != next.gone {
 				t.Errorf("%s, pass %d: gone = %v, want %v", name, step+1, gone, next.gone)
 			}
+		}
+	}
+}
+
+// TestCustodyThatCannotBeUsedIsNotNoCustody reads custody that is stored under
+// the Device's name. Only custody of this incarnation that stays is used.
+func TestCustodyThatCannotBeUsedIsNotNoCustody(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{inventory.AddToScheme, ops.AddToScheme, metal.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func(uid string, ending bool) *ops.DeviceCustody {
+		state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: deviceName, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: uid}}}
+		state.Spec.Holder = ops.Holder{Type: ops.HolderNone}
+		if ending {
+			at := metav1.NewTime(now)
+			state.DeletionTimestamp, state.Finalizers = &at, []string{"example.com/finalizer"}
+		}
+		return state
+	}
+	for name, test := range map[string]struct {
+		state            *ops.DeviceCustody
+		noDevice         bool
+		usable, unusable bool
+	}{
+		"none":                {},
+		"usable":              {state: stored("example-uid-1", false), usable: true},
+		"ending":              {state: stored("example-uid-1", true), unusable: true},
+		"another incarnation": {state: stored("example-uid-0", false), unusable: true},
+		"no Device":           {state: stored("example-uid-1", false), noDevice: true, unusable: true},
+	} {
+		capacity := ready()
+		objects := []client.Object{&capacity}
+		if !test.noDevice {
+			objects = append(objects, newDevice())
+		}
+		if test.state != nil {
+			objects = append(objects, test.state)
+		}
+		inputs, err := (&Projector{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Namespace: namespace}).Inputs(context.Background())
+		if err != nil || len(inputs) != 1 {
+			t.Fatalf("%s: %d servers, %v", name, len(inputs), err)
+		}
+		if in := inputs[0]; (in.Custody != nil) != test.usable || (in.UnusableCustody != nil) != test.unusable {
+			t.Errorf("%s: custody %v, unusable %v", name, in.Custody, in.UnusableCustody)
 		}
 	}
 }

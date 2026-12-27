@@ -7,6 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -25,8 +26,9 @@ const ReasonWipeRequestMismatch = "WipeRequestMismatch"
 // the wipe, for the same Device incarnation, and only if its plan is exactly
 // what the shared planner makes from the request's pin and the drives
 // discovery reports now, and only at the custody fence the request made it
-// at. The row admits it from holder None only; it is also refused while any
-// record shows the server in a customer's use, which custody with no holder
+// at. The row admits it from holder None only; it is also refused for a
+// Device that left Active or is being deleted since the request was accepted,
+// and while any record shows the server in a customer's use, which custody with no holder
 // does not rule out.
 func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	wipe := admission.Operation.(*ops.DeviceWipe)
@@ -65,11 +67,19 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	if expected := request.Status.Wipes[index].Fence; admission.Custody.Spec.Fence != expected {
 		return refuse(ReasonWipeRequestMismatch, "custody's fence is %d, and wipe request %s made the wipe at fence %d: an operation ran since", admission.Custody.Spec.Fence, quoteBounded(name), expected)
 	}
+	// The fence alone does not show an operation that already had the fence
+	// when the request recorded the wipe.
+	if ran := RanSince(request, request.Status.Wipes[:index], &admission.Custody.Spec); ran != "" {
+		return refuse(ReasonWipeRequestMismatch, "%s", ran)
+	}
 	if digest, err := SpecDigest(request.Spec); err != nil || digest != accepted.InputDigest {
 		return refuse(ReasonWipeRequestMismatch, "wipe request %s changed since it was accepted", quoteBounded(name))
 	}
 	if request.Spec.DeviceRef != wipe.Spec.DeviceRef || request.Labels[ops.LabelDeviceUID] != wipe.Labels[ops.LabelDeviceUID] || wipe.Labels[ops.LabelDeviceUID] != string(admission.Device.UID) {
 		return refuse(ReasonWipeRequestMismatch, "the wipe is for another Device than wipe request %s", quoteBounded(name))
+	}
+	if state := NotActive(admission.Device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
@@ -91,6 +101,102 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its request and current discovery give")
 	}
 	return nil
+}
+
+// RanSince returns what ran on the server since the request was accepted, or
+// "". wipes are the request's wipes made so far. Custody runs nothing, and its
+// fence is the one the request accepted, or was last raised by the admission
+// and end of the last of those wipes that was admitted. That wipe is then
+// custody's last result, and no BMC operation has a later one.
+//
+// The end of a wipe raises the fence only when custody ended it without a
+// result it could accept. Any other rise is an operation's.
+func RanSince(request *ops.DeviceWipeRequest, wipes []ops.RequestWipe, spec *ops.DeviceCustodySpec) string {
+	if active := spec.ActiveOperation; active != nil {
+		return fmt.Sprintf("%s %s is running on the server", active.Kind, active.Name)
+	}
+	// A wipe refused before it was admitted left the fence it was made at.
+	for len(wipes) != 0 && wipes[len(wipes)-1].Fence == spec.Fence {
+		wipes = wipes[:len(wipes)-1]
+	}
+	if len(wipes) == 0 {
+		if accepted := request.Status.Acceptance.Fence; spec.Fence != accepted {
+			return fmt.Sprintf("custody's fence is %d, not the %d the request accepted: an operation ran on the server since", spec.Fence, accepted)
+		}
+		return ""
+	}
+	previous, last := wipes[len(wipes)-1], spec.LastResult
+	if last == nil || last.Kind != "DeviceWipe" || last.Name != previous.Name || last.Fence <= previous.Fence ||
+		(spec.Fence != last.Fence && !(spec.Fence == last.Fence+1 && endRaisedFence(last))) {
+		return fmt.Sprintf("an operation other than wipe %s ran on the server since the request made it", previous.Name)
+	}
+	if bmc := spec.LastBMCResult; bmc != nil && bmc.Fence > last.Fence {
+		return fmt.Sprintf("%s %s ran on the server after wipe %s", bmc.Kind, bmc.Name, previous.Name)
+	}
+	return ""
+}
+
+// endRaisedFence reports whether the result is one failActive records, which
+// raises the fence. A site can report these reasons too, without a rise.
+func endRaisedFence(result *ops.OperationResult) bool {
+	return result.Phase == ops.PhaseFailed && (result.Reason == ReasonDeadlineExceeded || result.Reason == ReasonInvalidEvidence)
+}
+
+// NotActive says why the Device's server is not in service, or "". A Device
+// that is being deleted leaves service whatever its lifecycle reads: a
+// finalizer can hold it for any time.
+func NotActive(device *inventory.Device) string {
+	if !device.DeletionTimestamp.IsZero() {
+		return "being deleted"
+	}
+	if lifecycle := inventory.LifecycleOf(device); lifecycle != inventory.DeviceActive {
+		return string(lifecycle)
+	}
+	return ""
+}
+
+// RefuseLostWipe ends a free server's wipe that was not admitted and whose
+// Device is gone, being deleted or recorded again, with
+// DeviceIdentityMismatch. The coordinator decides no operation of a Device
+// that is gone, so nothing else ends such a wipe.
+//
+// Once the refusal is written, the wipe never runs, also when an admission is
+// in flight. An admission records itself in the wipe's status before custody
+// names the wipe, and both writes to the status carry its resourceVersion, so
+// one of them loses. An admission that loses admits nothing. A refusal that
+// loses returns the conflict, and the caller tries again: the next call
+// refuses the wipe, unless custody names it by then. An admission recorded
+// before the refusal's read may still make custody name the ended wipe: the
+// courier delivers no ended operation, and copyStatus withdraws it. admitOne
+// reads the Device again before custody names the wipe, so an admission
+// recorded for a Device that is already lost goes no further.
+//
+// A wipe that custody names is left to end by its result or its deadline.
+func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
+	wipe := &ops.DeviceWipe{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.config().Namespace, Name: name}, wipe); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if phase := wipe.Status.Phase; phase != "" && phase != ops.PhasePending {
+		return nil
+	}
+	device, err := c.device(ctx, wipe.Spec.DeviceRef.Name)
+	if err != nil || (device != nil && device.DeletionTimestamp.IsZero() && string(device.UID) == wipe.Labels[ops.LabelDeviceUID]) {
+		return err
+	}
+	// Custody may name the wipe before the wipe's status says so.
+	custody := &ops.DeviceCustody{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: wipe.Spec.DeviceRef.Name}, custody); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if active := custody.Spec.ActiveOperation; active != nil && active.Kind == "DeviceWipe" && active.Name == wipe.Name {
+		return nil
+	}
+	// Not writeStatus: it reports a conflict as done, and nothing else would
+	// refuse the wipe then.
+	finished := metav1.NewTime(c.now())
+	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished}
+	return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))
 }
 
 // CurrentProof reports why custody does not show the named wipe as the

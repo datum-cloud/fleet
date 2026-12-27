@@ -1,3 +1,4 @@
+import { HEALTH_REASON_WORDS } from '../../../shared/wording';
 import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
@@ -209,8 +210,16 @@ export function bindingPhase(record: Pick<AllocationRecord, 'status'>): BindingP
   return undefined;
 }
 
-/** What the allocation's Reclaimed condition says: True while the server is taken back, False with ReleaseUnproven when that was refused. */
+/**
+ * Whether Fleet takes the server back, or was refused. The Reclaimed condition
+ * is True while it does, and False with ReleaseUnproven when it was refused; the
+ * Cleaning condition of an Active allocation says the same of a deleted
+ * Machine. bindingOf in internal/serverstatus/verdict.go has the same rule, and
+ * server-status-fixtures/reclaim-parity.json holds both to it.
+ */
 export function allocationReclaim(record: Pick<AllocationRecord, 'status'>): MachineReclaim | undefined {
+  const cleaning = record.status?.conditions?.find((c) => c.type === 'Cleaning');
+  if (bindingPhase(record) === 'Active' && cleaning?.status === 'False' && cleaning.reason === 'ReleaseUnproven') return 'refused';
   const reclaimed = record.status?.conditions?.find((c) => c.type === 'Reclaimed');
   if (reclaimed?.status === 'True') return 'releasing';
   if (reclaimed?.status === 'False' && reclaimed.reason === 'ReleaseUnproven') return 'refused';
@@ -307,11 +316,13 @@ export function capacityActions(
 ): CapacityActions {
   // Only the clause that blocks the action: the summary's own reason is in its popover.
   const why = serverBadgeLabel(state);
+  // A server for sale can still have a problem, such as a BMC an install would fail on: name it.
+  const problem = state.stage === 'Offered' && state.health === 'NeedsAction' && state.reasonCode ? HEALTH_REASON_WORDS[state.reasonCode] : undefined;
   const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
   const actions: CapacityActions = reserved
     ? { change: {}, release: {} }
     // A planned server is reserved before it is delivered, whatever its delivery says.
-    : { reserve: (state.stage === 'Offered' && state.health === 'OK') || (capacity.planned && !capacity.deleting) ? {} : { reason: why } };
+    : { reserve: (state.stage === 'Offered' && state.health === 'OK') || (capacity.planned && !capacity.deleting) ? {} : { reason: problem ? `${why}: ${problem}` : why } };
   if (capacity.planned && !capacity.deleting) {
     if (planned?.key === 'arrived') actions.attach = {};
     else if (planned?.key === 'mismatch') actions.attach = { reason: planned.reason };

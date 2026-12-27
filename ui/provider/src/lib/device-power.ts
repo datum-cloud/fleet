@@ -15,6 +15,7 @@ import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import type { InventoryOperation } from './inventory-operation';
 import { useInventoryRead } from './inventory-read';
+import { wasAdmitted } from './operation-admission';
 
 const fixtures = import.meta.env.VITE_FLEET_FIXTURES === 'true';
 const OPERATIONS = `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/devicepoweroperations`;
@@ -134,17 +135,17 @@ export interface PowerOutcome {
 }
 
 /**
- * The phase as a word, with its tone. A Failed operation that never sent a
- * command reads "Refused"; one that did reads "Failed".
+ * The phase as a word, with its tone. A Failed operation that custody never
+ * admitted reads "Refused"; one it admitted may have sent a command, and
+ * reads "Failed".
  */
 export function powerOutcome(operation: DevicePowerOperation): PowerOutcome {
   const status = operation.status ?? {};
   const phase = status.phase ?? 'Pending';
   const reason = [status.reason, status.message].filter(Boolean).join(' · ') || undefined;
-  const sent = !!status.evidence?.requestSentAt;
   switch (phase) {
     case 'Succeeded': return { label: 'Succeeded', tone: undefined, reason };
-    case 'Failed': return { label: sent ? 'Failed' : 'Refused', tone: 'danger', reason };
+    case 'Failed': return { label: wasAdmitted(status) ? 'Failed' : 'Refused', tone: 'danger', reason };
     case 'Cancelled': return { label: status.reason === 'Expired' ? 'Expired' : 'Cancelled', tone: 'warning', reason };
     default: return { label: PHASE_WORDS[phase] ?? phase, tone: 'progress', reason };
   }

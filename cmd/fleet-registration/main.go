@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/projectdiscovery"
@@ -113,7 +114,7 @@ func run(ctx context.Context, o *options) error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: ":9443", Handler: http.MaxBytesHandler(handler.Transport(&creatorwebhook.Handler{Projects: projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{Writer: o.powerWriter}, &machineadmission.Protector{Remover: o.powerWriter}), 2<<20), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, TLSConfig: tlsConfig}
+	server := webhookServer(handler.Transport(&creatorwebhook.Handler{Projects: projects, Resources: creatorwebhook.Resources, Reviewer: handler}, &powerwebhook.Handler{Writer: o.powerWriter}, &machineadmission.Protector{Remover: o.powerWriter}), tlsConfig, ctrl.Log.WithName("registration"))
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -125,6 +126,10 @@ func run(ctx context.Context, o *options) error {
 		return nil
 	}
 	return err
+}
+
+func webhookServer(handler http.Handler, tlsConfig *tls.Config, logger logr.Logger) *http.Server {
+	return &http.Server{Addr: ":9443", Handler: http.MaxBytesHandler(handler, 2<<20), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, TLSConfig: tlsConfig, ErrorLog: serverErrorLog(logger)}
 }
 
 func separateCompleter(completer, powerWriter string, projectors []string) error {

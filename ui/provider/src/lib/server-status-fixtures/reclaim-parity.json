@@ -1,0 +1,9 @@
+[
+  { "name": "no conditions", "phase": "Active", "conditions": [], "want": "" },
+  { "name": "being taken back", "phase": "Active", "conditions": [{ "type": "Reclaimed", "status": "True", "reason": "ReservationReleased" }], "want": "releasing" },
+  { "name": "a refused reclaim", "phase": "Active", "conditions": [{ "type": "Reclaimed", "status": "False", "reason": "ReleaseUnproven" }], "want": "refused" },
+  { "name": "a refused release of a deleted Machine", "phase": "Active", "conditions": [{ "type": "Cleaning", "status": "False", "reason": "ReleaseUnproven" }], "want": "refused" },
+  { "name": "a refused release under a reclaim", "phase": "Active", "conditions": [{ "type": "Reclaimed", "status": "True", "reason": "ReservationReleased" }, { "type": "Cleaning", "status": "False", "reason": "ReleaseUnproven" }], "want": "refused" },
+  { "name": "a release that stopped later", "phase": "Releasing", "conditions": [{ "type": "Cleaning", "status": "False", "reason": "ReleaseUnproven" }], "want": "" },
+  { "name": "a release that stopped for another reason", "phase": "Active", "conditions": [{ "type": "Cleaning", "status": "False", "reason": "CustodyLost" }], "want": "" }
+]

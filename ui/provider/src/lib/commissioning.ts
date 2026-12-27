@@ -9,7 +9,7 @@
 // docs/development/staff-inventory-ui.md.
 import { useQuery } from '@tanstack/react-query';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type LabelSelector, type List, type ObjectMeta, type OperationCreator } from '../../../shared/fleet-api';
-import { QUALIFY_WORDS as Q } from '../../../shared/wording';
+import { HEALTH_REASON_WORDS, QUALIFY_WORDS as Q } from '../../../shared/wording';
 import { selectorMatches, type RawMachineCapacity } from '../types';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, listAllProvider, proxyFetch } from './api';
 import { fetchCustody, type Caller } from './device-power';
@@ -312,7 +312,7 @@ export const planDuration = (plan: CommissioningPlan) => durationWords((planSeco
 const QUALIFY_REASONS = new Set(['NotCommissioned', 'CommissioningFailed', 'PlanChanged', 'Adopted', 'IdentityChanged', 'NotRegistered', 'NoCurrentPlan', 'PlanAmbiguous', 'DiscoveryStale', 'SummaryStale']);
 
 export interface QualifyUnavailable {
-  /** A held, retired or unread server is not offered the action; one that is only busy lists it disabled. */
+  /** A held, retired or unread server is not offered the action; one that is only busy, or whose BMC needs a reset first, lists it disabled. */
   kind: 'hidden' | 'busy';
   reason: string;
 }
@@ -322,14 +322,20 @@ export interface QualifyUnavailable {
  * undefined when it is. It only rules out what the summary settles: with no
  * current summary the action stays, as the dialog reads the live records.
  */
-export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode'> & { reason?: string }, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
+export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode' | 'externalWorkload' | 'resetBMC' | 'waitBMC' | 'next'> & { reason?: string }, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
   const hidden = (reason: string): QualifyUnavailable => ({ kind: 'hidden', reason });
   if (lifecycle === 'Retired' || state.stage === 'Retired' || state.heldBy === 'Retired') return hidden(lifecycle === 'Decommissioning' ? Q.blocked.decommissioning : Q.blocked.retired);
   if (lifecycle === 'Decommissioning') return hidden(Q.blocked.decommissioning);
-  if (state.stage === 'Releasing' || state.heldBy === 'Release') return hidden(Q.blocked.releasing);
+  // The step the page shows beside the action; a release behind a faulty BMC does not finish by itself.
+  const waits = state.waitBMC && `${HEALTH_REASON_WORDS[state.waitBMC]}. ${state.next}.`;
+  if (state.stage === 'Releasing' || state.heldBy === 'Release') return hidden(waits ?? Q.blocked.releasing);
   if (state.stage === 'InUse' || state.heldBy === 'Customer' || machine) return hidden(Q.blocked.held);
   if (state.operation || state.heldBy === 'Service') return { kind: 'busy', reason: state.operation ? Q.busy : Q.blocked.staff };
-  if (state.reasonCode === 'ExternalWorkload') return hidden(Q.blocked.externalWorkload);
+  if (state.externalWorkload || state.reasonCode === 'ExternalWorkload') return hidden(Q.blocked.externalWorkload);
+  // The action agrees with the next step the page shows beside it.
+  if (state.resetBMC) return { kind: 'busy', reason: `${HEALTH_REASON_WORDS[state.resetBMC]}.` };
+  if (waits) return { kind: 'busy', reason: waits };
+  if (state.next?.startsWith('Qualify the server')) return undefined;
   if (state.reasonCode && QUALIFY_REASONS.has(state.reasonCode)) return undefined;
   if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(!state.reasonCode || state.reasonCode === 'DiscoveryPending' ? Q.tooEarly : state.reason ?? Q.tooEarly);
   return undefined;

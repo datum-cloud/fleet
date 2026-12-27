@@ -389,7 +389,7 @@ func DeviceWipeKind() Kind {
 			return checkWipeTime(wipe)
 		},
 		SnapshotExtra: wipeSnapshot,
-		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonRecoveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeRequestMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
+		Reasons:       append(append([]Reason{{Name: ReasonPlanMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonRecoveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeRequestMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeviceNotActive, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveMissing, RaisedBy: RaisedByCoordinator}, {Name: ReasonDriveUncovered, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryMismatch, RaisedBy: RaisedByCoordinator}, {Name: ReasonDeliveryNotOffered, RaisedBy: RaisedByCoordinator}, {Name: ReasonWipeTooLong, RaisedBy: RaisedByCoordinator}, {Name: ReasonMediaWindowRefused, RaisedBy: RaisedByWorker}}, networkBootReasons...), workerReasons...),
 		Evidence:      StrictEvidence(wipeEvidenceLimit, validateWipeEvidence),
 		// A wipe's success frees its server for the next holder, so it
 		// counts only with proof for each drive the wipe was admitted to

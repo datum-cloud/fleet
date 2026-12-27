@@ -31,10 +31,10 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
-  client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
+  client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], allocations);
   client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
   client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
   client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
@@ -86,6 +86,23 @@ describe('Server page: header and cards', () => {
     expect(fact(card('health'), C.health.health)).toHaveTextContent('Used by web-01 in Example Org / Alpha');
   });
 
+  it('names the project a releasing server comes from, not a customer that holds it', () => {
+    const releasing = (current: boolean) => withoutSummary(NO_SUMMARY).filter(status => current || status.metadata.name !== IN_USE).map(status => status.metadata.name !== IN_USE ? status
+      : { ...status, status: { ...status.status!, stage: 'Releasing' as const, heldBy: { ...status.status!.heldBy, type: 'Release' as const, summary: 'Release', allocationPhase: 'Releasing' } } });
+    const allocations = FIXTURE_ALLOCATIONS.map(item => item.spec.deviceRef.name === IN_USE ? { ...item, status: { ...item.status, phase: 'Releasing' } } : item);
+    // The records say the same while there is no summary.
+    for (const current of [true, false]) {
+      const { unmount } = show(IN_USE, { summaries: releasing(current), allocations });
+      const lifecycle = card('lifecycle');
+      expect(fact(lifecycle, W.who.holder)).toHaveTextContent(/^Being released/);
+      expect(lifecycle.queryByText(W.who.customer, { selector: 'dt' })).toBeNull();
+      expect(lifecycle.queryByText(W.who.project, { selector: 'dt' })).toBeNull();
+      expect(within(fact(lifecycle, 'Released by')).getByRole('link', { name: 'Example Org / Alpha' })).toBeInTheDocument();
+      expect(fact(lifecycle, 'Machine')).toHaveTextContent('web-01 · released by Example Org / Alpha');
+      unmount();
+    }
+  });
+
   it('fills Identity, Location, Power and health, Network, Hardware and Firmware from the Device and its discovery', () => {
     show(IN_USE);
     const identity = card('identity');
@@ -126,7 +143,7 @@ describe('Server page: header and cards', () => {
     expect(card('operations').getByRole('link', { name: C.operations.all })).toHaveAttribute('href', '/plugins/metal/operations');
   });
 
-  it('shows a qualification as Passed, Failed with why, or Refused, and leaves other kinds as they were', () => {
+  it('shows a qualification as Passed, Failed with why, or Refused, and another kind as Refused only if it never ran', () => {
     const at = { createdAt: '2026-12-10T10:00:00Z', admittedAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z' };
     show(HEALTHY, { operations: [
       { kind: 'DeviceCommissioning', name: 'passed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Passed' } },
@@ -137,6 +154,20 @@ describe('Server page: header and cards', () => {
     ] });
     const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
     for (const pattern of [/^QualificationPassed/, /^QualificationFailed.*Failed the hardware inspection: memory 384Gi$/, /^QualificationRefused.*no current plan$/, /^QualifyingDispatched/, /^WipeSucceeded/]) expect(rows.filter(row => pattern.test(row))).toHaveLength(1);
+  });
+
+  it('shows an install, wipe or power operation that was never admitted as Refused, and one that ran as Failed', () => {
+    const at = { createdAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z', phase: 'Failed' as const, device: HEALTHY };
+    show(HEALTHY, { operations: [
+      { kind: 'DeviceInstallation', name: 'install', ...at, message: 'the server is held' },
+      { kind: 'DeviceWipe', name: 'wipe', ...at },
+      { kind: 'DevicePowerOperation', name: 'power', ...at, reason: 'NotPoweredOn' },
+      { kind: 'DeviceWipe', name: 'ran', ...at, admittedAt: at.createdAt },
+    ] });
+    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
+    expect(rows.filter(row => row.includes('Refused'))).toHaveLength(3);
+    expect(rows.filter(row => row.includes('Failed'))).toHaveLength(1);
+    expect(rows.some(row => row.includes('Refused') && row.endsWith('the server is held'))).toBe(true);
   });
 
   it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {

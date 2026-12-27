@@ -5,8 +5,9 @@
 // check them without rendering.
 
 import type { Device, ObservedNetworkInterface, PhysicalComponent, PhysicalRecord } from '../../../shared/fleet-api';
-import { HOLDER_WORDS, SERVER_PAGE, STAGES, type StageKey, type StageWords } from '../../../shared/wording';
+import { HOLDER_WORDS, RELEASED_FROM_WORDS, SERVER_PAGE, STAGES, type StageKey, type StageWords } from '../../../shared/wording';
 import type { Inventory } from '../inventory';
+import type { BindingPhase, MachineReclaim } from './capacity-state';
 import { cableName, deviceConnections, interfaceAddresses, linkStateWords, peerName, type ConnectionLink } from './device-connections';
 import { hostNics, linkState, speedWords, staleReason } from './device-discovery';
 import { feedCapacity, ratingWords } from './power-capacity';
@@ -64,6 +65,8 @@ export interface WhoFacts {
   /** The organization, when the project's host label names one. */
   customer?: string;
   project?: { name: string; label: string };
+  /** Set while a release holds the server: what stands before the project it comes from, which is then no holder. */
+  releasedFrom?: string;
   machine?: { namespace: string; name: string; project?: string };
   allocation?: string;
   reservedFor?: { name: string; label: string };
@@ -91,8 +94,9 @@ export function whoFacts(status: RawServerStatus | undefined, state: ServerState
   const reserved = summary.reservedFor?.kind === 'Project' ? summary.reservedFor.name : undefined;
   return {
     holder: HOLDER_WORDS[held.type]?.staff ?? held.type,
-    ...(projectWords?.customer && { customer: projectWords.customer }),
-    ...(project && projectWords && { project: { name: project, label: projectWords.label } }),
+    ...(project && projectWords && (held.type === 'Release'
+      ? { project: { name: project, label: projectLabel(project) }, releasedFrom: state.reclaiming ? RELEASED_FROM_WORDS.reclaimed : RELEASED_FROM_WORDS.released }
+      : { ...(projectWords.customer && { customer: projectWords.customer }), project: { name: project, label: projectWords.label } })),
     ...(held.machine && { machine: { ...held.machine, ...(project && { project }) } }),
     ...(held.allocationPhase && { allocation: held.allocationPhase }),
     ...(reserved && { reservedFor: { name: reserved, label: projectLabel(reserved) } }),
@@ -281,9 +285,18 @@ export interface RecordView {
   sale?: { name?: string; forSale: boolean; pool?: string; location?: string; reservedFor?: string };
   /** Absent when allocations could not be read. */
   holder?: 'None' | 'Customer' | 'Release' | 'Retired';
-  machine?: { namespace?: string; name: string; project?: string };
+  /** The bound Machine, and what stands before its project while a release holds the server (releasedFrom). */
+  machine?: { namespace?: string; name: string; project?: string; releasedFrom?: string };
   qualification?: 'passed' | 'failed' | 'not-qualified';
 }
+
+/**
+ * What stands before the project of a server's Machine while Fleet releases the
+ * server or takes it back, as the summary reads it (holderOf in
+ * internal/serverstatus/verdict.go). Undefined while the Machine still holds it.
+ */
+export const releasedFrom = (capacity: { machinePhase?: BindingPhase; machineReclaim?: MachineReclaim }): string | undefined =>
+  capacity.machineReclaim === 'releasing' ? RELEASED_FROM_WORDS.reclaimed : capacity.machinePhase === 'Releasing' ? RELEASED_FROM_WORDS.released : undefined;
 
 /** The sale record fields the record view reads (MachineCapacity, bound to its allocation). */
 export interface CapacityRecord {
@@ -296,6 +309,7 @@ export interface CapacityRecord {
   machineNamespace?: string;
   machineProject?: string;
   machinePhase?: 'Pending' | 'Active' | 'Releasing';
+  machineReclaim?: MachineReclaim;
   bindingUnknown?: boolean;
   prepared?: { state: string; reason?: string };
 }
@@ -313,11 +327,11 @@ export function recordView(device: Device, capacity?: CapacityRecord): RecordVie
   const holder = !capacity ? (lifecycle === 'Retired' ? 'Retired' as const : 'None' as const)
     : capacity.bindingUnknown ? undefined
     : lifecycle === 'Retired' ? 'Retired' as const
-      : capacity.machinePhase === 'Releasing' ? 'Release' as const
+      : releasedFrom(capacity) ? 'Release' as const
         : capacity.machine ? 'Customer' as const : 'None' as const;
   const forSale = capacity?.allocationPolicy === 'Enabled';
   const stage: ServerStage = lifecycle && lifecycle !== 'Active' ? 'Retired'
-    : capacity?.machinePhase === 'Releasing' ? 'Releasing'
+    : capacity && releasedFrom(capacity) ? 'Releasing'
       : capacity?.machine ? 'InUse'
         : qualification === 'passed' && forSale && capacity?.location ? 'Offered'
           : qualification === 'passed' ? 'Qualified'
@@ -328,7 +342,7 @@ export function recordView(device: Device, capacity?: CapacityRecord): RecordVie
     stage,
     ...(capacity && { sale: { ...(capacity.name && { name: capacity.name }), forSale, ...(capacity.pool && { pool: capacity.pool }), ...(capacity.location && { location: capacity.location }), ...(capacity.reservedFor && { reservedFor: capacity.reservedFor }) } }),
     ...(holder && { holder }),
-    ...(capacity?.machine && { machine: { namespace: capacity.machineNamespace, name: capacity.machine, project: capacity.machineProject } }),
+    ...(capacity?.machine && { machine: { namespace: capacity.machineNamespace, name: capacity.machine, project: capacity.machineProject, ...(releasedFrom(capacity) && { releasedFrom: releasedFrom(capacity) }) } }),
     ...(qualification && { qualification }),
   };
 }

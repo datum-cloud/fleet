@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { summary } from '../test/server-status';
 import { fixtureServerStatuses, FIXTURE_NOW } from './server-status-fixtures';
-import { indexServerStatuses, serverState, STAGE_ORDER, SUMMARY_MAX_AGE_MS, summaryForCapacity, summaryForDevice, withContestedSlot } from './server-status';
+import { serverVerdict } from './server-facets';
+import { indexServerStatuses, releaseStopped, serverState, STAGE_ORDER, SUMMARY_MAX_AGE_MS, summaryForCapacity, summaryForDevice, withContestedSlot } from './server-status';
 
 const NOW = Date.parse('2026-12-08T12:00:00Z');
 const labels = (name: string) => ({ 'example-project': 'Example Org / Example Project' })[name] ?? name;
@@ -27,6 +28,29 @@ describe('serverState', () => {
     const old = summary({ name: 'a' }, { stage: 'Offered', summary: 'Free for any project with an offering for its pool.' }, NOW - SUMMARY_MAX_AGE_MS - 60_000);
     expect(serverState(old, { now: NOW })).toMatchObject({ stage: 'Offered', health: 'Unknown', tone: 'neutral', reason: 'Fleet last summarised this server 3 min ago, so its state now is not known.', raw: ['Last summary: Free for any project with an offering for its pool.'] });
     expect(serverState(old, { now: NOW }).next).toBeUndefined();
+  });
+
+  it('files a server under its problem, not under the state that comes first', () => {
+    const fault = { reason: 'BMCSystemUnanswered', message: 'The management controller answers, but not for the server itself.' };
+    const read = (health: 'OK' | 'NeedsAction', ...reasons: { reason: string; message: string }[]) => serverState(summary({ name: 'a' }, { stage: 'Qualified', health, reasons }, NOW), { now: NOW });
+    const say = (reason: string) => ({ reason, message: 'Its state.' });
+    for (const state of ['Available', 'AllocationDisabled', 'NotRegistered', 'Adopted', 'ExternalWorkload', 'WaitingForDrive', 'Recovering']) expect(read('NeedsAction', say(state), fault).reasonCode).toBe('BMCSystemUnanswered');
+    expect(read('OK', say('AllocationDisabled')).reasonCode).toBe('AllocationDisabled');
+    // The fault comes last, so a release that stopped still reads as stopped.
+    expect(releaseStopped(read('NeedsAction', say('Releasing'), say('NotACustomer'), fault))).toBe(true);
+    // So does one whose staff recovery failed or was deleted.
+    expect(releaseStopped(read('NeedsAction', say('RecoveryFailed'), say('IdentityChanged')))).toBe(true);
+    // While Fleet may be working on the server its BMC is not to be reset yet.
+    const next = (step: string) => serverState(summary({ name: 'a' }, { stage: 'Offered', health: 'NeedsAction', next: step, reasons: [say('Available'), fault] }, NOW), { now: NOW });
+    expect(next('Reset the BMC')).toMatchObject({ resetBMC: 'BMCSystemUnanswered' });
+    for (const step of ['Wait until DeviceWipe w-1 has ended, then reset the BMC', 'Check that no wipe or erase still runs on the BMC, then reset the BMC']) {
+      const waits = next(step);
+      expect([waits.resetBMC, waits.waitBMC]).toEqual([undefined, 'BMCSystemUnanswered']);
+    }
+    // A recovery deals with what stopped the release, so that no longer counts.
+    const recovering = read('NeedsAction', say('Recovering'), say('WipeFailed'), fault);
+    expect([recovering.reasonCode, releaseStopped(recovering)]).toEqual(['BMCSystemUnanswered', false]);
+    expect(serverVerdict({ state: read('NeedsAction', say('Reclaiming'), fault) })).toMatchObject({ operation: 'reclaiming', reason: 'BMCSystemUnanswered' });
   });
 
   it('says why there is no summary, never reading a server as fine without one', () => {

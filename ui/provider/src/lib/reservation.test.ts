@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
+import { activeCustomers, allocationReclaim, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
 import { reasonLabel } from './server-facets';
 import { ApiError } from './api';
 import { stateOf, summary } from '../test/server-status';
+import reclaimParity from './server-status-fixtures/reclaim-parity.json';
 import { serverState, STOPPED_RELEASE_REASONS } from './server-status';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
@@ -100,6 +101,10 @@ describe('capacity reservation view', () => {
     expect(withBinding(capacity, [{ ...through, status: { phase: 'Released' } }])).not.toHaveProperty('machineOffering');
   });
 
+  it('reads a take-back as the server status does', () => {
+    for (const { name, phase, conditions, want } of reclaimParity) expect(allocationReclaim({ status: { phase, conditions } }) ?? '', name).toBe(want);
+  });
+
   it('refuses a fixture write made against an older version with 409', () => {
     const [raw] = FIXTURE_CAPACITIES;
     const current = fixtureCapacities.get(raw.metadata.namespace!, raw.metadata.name);
@@ -154,6 +159,14 @@ describe('capacityActions', () => {
     expect(actions(held, stateOf({ stage: 'InUse', heldBy: { type: 'Customer', allocationPhase: 'Pending' } })).delete?.reason).toBe('Being allocated');
     expect(actions(held, stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } })).delete?.reason).toBe('Fleet is working on it');
     expect(actions(held, stateOf({ stage: 'Qualified', operation: { kind: 'DeviceCommissioning', name: 'c-1' } })).delete?.reason).toBe('Fleet is working on it');
+  });
+
+  it('keeps Reserve disabled on a server for sale whose BMC hangs, and says why', () => {
+    // It names the fault only, so it never says to reset a BMC that Fleet may be using.
+    for (const next of ['Reset the BMC', "Wait until Fleet's work on the server has ended, then reset the BMC", 'Check that no wipe or erase still runs on the BMC, then reset the BMC']) {
+      const hung = stateOf({ stage: 'Offered', health: 'NeedsAction', next, reasons: [{ reason: 'Available' }, { reason: 'BMCSystemUnanswered' }] });
+      expect(actions(ready, hung).reserve?.reason).toBe('Offered · Needs action: BMC not answering for the server');
+    }
   });
 
   it('says that a release has stopped, not that the server is being wiped', () => {

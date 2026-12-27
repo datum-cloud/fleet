@@ -33,7 +33,8 @@ import (
 // whose journal is lost finds no done step for these drives, and erases them
 // again once the installer has erased the others, but only while the BMC
 // lists no task that has not ended: a task an earlier process left running
-// stops the wipe instead.
+// stops the wipe instead. A process that finds the installer already done
+// erases nothing, and the wipe fails.
 
 const (
 	stepBMCErasePrefix = "devicewipe-bmc-erase-"
@@ -88,7 +89,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return nil
 	}
-	if err := k.sameServer(ctx, work, core, "before the BMC erases", 0); err != nil {
+	if _, err := core.identity(ctx, work, "before the BMC erases"); err != nil {
 		return err
 	}
 	bmc := conn(work).BMC
@@ -235,6 +236,11 @@ func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core
 	until := core.now().Add(k.bmcEraseWait())
 	for {
 		outcome, err := conn(work).BMC.EraseTaskState(ctx, task)
+		if redfish.Unrenderable(err) {
+			k.power.missed(err)
+		} else {
+			k.power.answer()
+		}
 		switch {
 		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable)):
 			return outcome, err

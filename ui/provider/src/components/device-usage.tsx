@@ -19,7 +19,7 @@ import { SetLocationDialog } from './set-location-dialog';
 import { labelWithModel } from '../lib/display-names';
 import { useTabHref } from './inventory-record-layout';
 import { ServerStateBadge, StatePopover } from './state-popover';
-import { recordView } from '../lib/server-page';
+import { recordView, releasedFrom } from '../lib/server-page';
 import { STAGE_LABEL } from '../lib/server-status';
 import { INSTALL_SETTINGS_WORDS as I, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
 import { targetProblem } from '../lib/install-settings';
@@ -99,7 +99,8 @@ function InstallFact({ capacity, device, server, onWritten }: { capacity: Machin
 function CapacityFacts({ capacity, device, read, base, server }: { capacity: MachineCapacity; device: Device; read: DeviceCapacityRead; base: string; server: string }) {
   const label = useProjectLabels([capacity.reservedFor, capacity.machineProject]);
   const offerings = read.offerings && offeringsFor(capacity, read.offerings);
-  const machineProject = capacity.machineProject && capacity.machineProject !== capacity.reservedFor ? label(capacity.machineProject) : undefined;
+  const from = releasedFrom(capacity)?.toLowerCase();
+  const machineProject = capacity.machineProject && (from || capacity.machineProject !== capacity.reservedFor) ? label(capacity.machineProject) : undefined;
   return <>
     <Fact label="Pool">{capacity.pool
       ? <Link to={capacityHref(base, capacity.pool)}>{capacity.pool}</Link>
@@ -115,7 +116,7 @@ function CapacityFacts({ capacity, device, read, base, server }: { capacity: Mac
         {capacity.machineProject
           ? <Link to={machineHref(base, capacity.machineProject, capacity.machineNamespace ?? '', capacity.machine)}>{capacity.machine}</Link>
           : <span>{capacity.machine}</span>}
-        {machineProject && <> · <Link to={projectHref(base, capacity.machineProject!)}>{machineProject}</Link></>}
+        {machineProject && <> · {from && `${from} `}<Link to={projectHref(base, capacity.machineProject!)}>{machineProject}</Link></>}
       </Fact>}
     {read.offeringsError
       ? <Fact label="Offerings"><Reasoned className="inventory-muted" text="Unreadable" reason={`Offerings: ${read.offeringsError.status === 403 ? 'permission denied' : 'read failed'} (${read.offeringsError.status})`} /></Fact>

@@ -40,7 +40,8 @@ type Sites interface {
 	// a current declaration: the coordinator then decides nothing on it.
 	DeliveryMethods(ctx context.Context, site string, device *inventory.Device) ([]OfferedMethod, bool, error)
 	// ReleaseWipe returns what the site says its release wipe erases for
-	// the Device. A site that has not said erases nothing: the zero value.
+	// the Device. The zero value erases nothing. A site that has not
+	// reported on the Device yet is ErrReleaseWipeNotReported.
 	ReleaseWipe(ctx context.Context, site string, device *inventory.Device) (WipeCapability, error)
 	// PublicUserData reports whether the site says its installs carry an
 	// installation's public user-data to the Device. A site that has not
@@ -930,6 +931,15 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 	if d.phase.Ended() {
 		finished := metav1.NewTime(c.now())
 		want.FinishedAt = &finished
+		// An operation whose custody was lost while it ran is a candidate
+		// again, and it may have run. admittedAt shows that: it is copied from
+		// custody, and nothing is delivered before that. Admission alone does
+		// not, because it is written before the custody update that admits,
+		// which can fail. It is dropped, so such a refusal never counts as a
+		// run.
+		if current.AdmittedAt != nil {
+			want.Admission, want.AdmittedAt = current.Admission, current.AdmittedAt
+		}
 		if d.bootstrap != nil {
 			record := d.bootstrap.Record
 			record.ResolvedAt = finished
@@ -1287,6 +1297,16 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	// authorizes, hold a free server for the run, so no allocation claims it.
 	if (d.row.Creator == CreatorStaff || d.row.Authority == AuthorityService || kind.BMCOnly) && spec.Holder.Type == ops.HolderNone {
 		spec.Holder = ops.Holder{Type: ops.HolderService}
+	}
+	// A wipe a request made is not admitted for a Device that changed, was
+	// deleted or was recorded again since the read above, such as one that is
+	// being deleted now. The next pass decides it again.
+	if wipe, ok := operation.(*ops.DeviceWipe); ok && wipe.Spec.WipeRequest != nil {
+		if latest, err := c.device(ctx, device.Name); err != nil {
+			return Outcome{}, err
+		} else if latest == nil || latest.ResourceVersion != device.ResourceVersion {
+			return Outcome{Changed: true}, nil
+		}
 	}
 	outcome, err := c.writeCustody(ctx, custody)
 	outcome.RequeueAfter = 0

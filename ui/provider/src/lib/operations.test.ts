@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FIXTURE_QUALIFICATION, fixtureOperations } from './operation-fixtures';
-import { durationWords, goDurationMs, operationOutcome, operationRecord, operationView, recentOperations, runningFor, type OperationKind, type RawOperation } from './operations';
+import type { DeviceCustody } from '../../../shared/fleet-api';
+import { OPERATION_KINDS, custodyOperation, durationWords, goDurationMs, operationOutcome, operationRecord, operationView, recentOperations, runningFor, type OperationKind, type RawOperation } from './operations';
 
 const MIN = 60_000;
 
@@ -131,8 +132,28 @@ describe('how a qualification ended', () => {
     expect(diagnostic('Failed')).toEqual({ label: 'Boot not delivered', tone: 'fault', detail: 'why' });
     expect(diagnostic()).toMatchObject({ label: 'Failed', detail: 'Failed the hardware inspection: why' });
   });
+  it('reads an operation refused at admission as Refused, and one the site refused later as Failed', () => {
+    for (const kind of ['DeviceInstallation', 'DeviceWipe', 'DevicePowerOperation'] as const) {
+      const refused = ended(kind, { phase: 'Failed', reason: 'HolderMismatch', message: 'the server is not free' });
+      expect(operationOutcome(refused)).toEqual({ label: 'Refused', tone: 'attention', detail: 'the server is not free' });
+      expect(operationView(refused, 0).phaseLabel).toBe('Refused');
+      expect(operationOutcome(ended(kind, { phase: 'Failed', admittedAt, reason: 'MediaWindowRefused' }))).toMatchObject({ label: 'Failed', tone: 'fault' });
+    }
+  });
+  it('never reads an operation custody admitted as Refused, even without the time', () => {
+    const ran = ended('DeviceInstallation', { phase: 'Failed', admission: { fence: 3 }, reason: 'DeadlineExceeded' });
+    expect(operationOutcome(ran)).toEqual({ label: 'Failed', tone: 'fault', detail: 'DeadlineExceeded' });
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Failed', admission: { fence: 3 }, reason: 'DeadlineExceeded' }))?.label).toBe('No result');
+  });
+  it('makes no record of a release recovery or a management session', () => {
+    for (const kind of ['DeviceReleaseRecovery', 'DeviceManagementSession']) {
+      expect(OPERATION_KINDS).not.toContain(kind);
+      const custody = { metadata: { name: 'd' }, spec: { deviceRef: { name: 'd' }, activeOperation: { kind, name: 'x', phase: 'Dispatched' } } } as unknown as DeviceCustody;
+      expect(custodyOperation(custody)).toBeUndefined();
+    }
+  });
   it('leaves other kinds and running operations as they were', () => {
-    expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
+    expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', admittedAt, reason: 'X' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'X' });
     expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Dispatched' }))).toBeUndefined();
   });
 });

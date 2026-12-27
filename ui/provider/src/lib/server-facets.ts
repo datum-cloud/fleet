@@ -27,7 +27,7 @@ import {
 } from '../../../shared/wording';
 import type { PlannedStateKey } from './capacity-state';
 import type { ServerPlacement } from './server-placement';
-import type { ServerHealth, ServerHolderType, ServerStage, ServerStateView } from './server-status';
+import { STOPPED_RELEASE_REASONS, type ServerHealth, type ServerHolderType, type ServerStage, type ServerStateView } from './server-status';
 
 // ---- Stage and health ----
 
@@ -51,7 +51,7 @@ export interface ServerVerdict {
 
 /** What serverVerdict reads from a Servers row: Fleet's summary as the page shows it (serverState). */
 export interface VerdictInput {
-  state: Pick<ServerStateView, 'stage' | 'health' | 'next' | 'heldBy' | 'allocationPhase' | 'operationKind' | 'reasonCode'> & { current?: boolean };
+  state: Pick<ServerStateView, 'stage' | 'health' | 'next' | 'heldBy' | 'allocationPhase' | 'operationKind' | 'reasonCode' | 'reclaiming'> & { current?: boolean };
   /** What the records imply (recordView in server-page.ts), used while the summary is not current. */
   records?: { stage: ServerStage; holder?: ServerHolderType };
 }
@@ -64,7 +64,12 @@ const HEALTH_KEY: Record<ServerHealth, HealthKey> = { OK: 'ok', NeedsAction: 'ne
 const HOLDER_KEY: Record<ServerHolderType, HeldByKey> = { None: 'none', Customer: 'customer', Release: 'release', Service: 'service', Retired: 'retired' };
 
 function operationOf(state: VerdictInput['state']): OperationKey | undefined {
-  if (state.reasonCode === 'Reclaiming') return 'reclaiming';
+  // A release that has stopped does nothing on the server; only an operation custody records runs there.
+  if (state.heldBy === 'Release' && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '')) {
+    if (state.operationKind === 'DeviceWipe') return 'wiping';
+    return state.operationKind === 'DevicePowerOperation' ? 'power' : state.operationKind ? 'running' : undefined;
+  }
+  if (state.reclaiming || state.reasonCode === 'Reclaiming') return 'reclaiming';
   if (state.allocationPhase === 'Pending') return 'allocating';
   if (state.heldBy === 'Release') return 'wiping';
   if (state.operationKind === 'DevicePowerOperation') return 'power';

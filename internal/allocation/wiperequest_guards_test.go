@@ -1,0 +1,719 @@
+package allocation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/bootaddress"
+	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site/fixture"
+)
+
+// These tests check each guard of a wipe request on its own, on stored
+// objects alone. The tests with a real API server and a site run whole
+// requests.
+
+// wipingSite is one site that network-boots and overwrites NVMe drives.
+type wipingSite struct {
+	custody.Sites
+	methods []custody.OfferedMethod
+	unknown bool
+}
+
+func (wipingSite) Serving(*inventory.Device) []string { return []string{siteName} }
+
+func (s wipingSite) DeliveryMethods(context.Context, string, *inventory.Device) ([]custody.OfferedMethod, bool, error) {
+	return s.methods, !s.unknown, nil
+}
+
+func (wipingSite) ReleaseWipe(context.Context, string, *inventory.Device) (custody.WipeCapability, error) {
+	return custody.WipeCapability{Protocols: []ops.DriveProtocol{ops.ProtocolNVMe}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}, MaxDrives: httpsboot.MaxEraseDisks}, nil
+}
+
+// storedWipe is a free server and a wipe request for it, as stored objects.
+// Tests change the objects before they build the allocator.
+type storedWipe struct {
+	t        *testing.T
+	device   *inventory.Device
+	custody  *ops.DeviceCustody
+	capacity *fleetv1.MachineCapacity
+	policy   *ops.CleaningPolicy
+	request  *ops.DeviceWipeRequest
+	others   []client.Object
+	// absent is an object that is not stored.
+	absent client.Object
+	// unread names a kind of read, as "<verb> <type>". One such read fails,
+	// after readable of them worked, so only the guard on that read sees it.
+	unread    string
+	readable  int
+	configure func(*Allocator)
+	api       client.Client
+	allocator *Allocator
+}
+
+func newStoredWipe(t *testing.T) *storedWipe {
+	key := namespace + "/server-example-001"
+	device := &inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: "server-example-001", Namespace: namespace, UID: types.UID(uid(1))}, Spec: inventory.DeviceSpec{
+		Identity: inventory.DeviceIdentity{Model: "example", Serial: "serial-example-001", SystemUUID: uid(101)}, Interfaces: []inventory.Interface{{Name: "primary", MACAddress: "02:00:00:00:00:01"}}}}
+	device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{UUID: uid(101), Storage: fixture.Drives(key, fixture.Target{Disks: []string{"disk-0"}})}}}}
+	s := &storedWipe{t: t, device: device, policy: examplePolicy(namespace), request: newWipeRequest("wipe-a", device),
+		custody: &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+			Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: ops.Holder{Type: ops.HolderNone}, Fence: 4}},
+		capacity: &fleetv1.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity-" + device.Name, Namespace: namespace},
+			Spec: fleetv1.MachineCapacitySpec{DeviceClaimRef: fleetv1.LocalReference{Name: device.Name}, DeviceRef: &fleetv1.LocalReference{Name: device.Name}, CleaningPolicyRef: fleetv1.LocalReference{Name: "example-cleaning"}}}}
+	s.request.UID, s.request.CreationTimestamp = types.UID(uid(2)), metav1.Now()
+	return s
+}
+
+// reads fails one of the reads unread names, after readable of them worked.
+func (s *storedWipe) reads(verb string, object any) error {
+	if s.unread != verb+" "+strings.TrimPrefix(fmt.Sprintf("%T", object), "*v1alpha1.") {
+		return nil
+	}
+	if s.readable > 0 {
+		s.readable--
+		return nil
+	}
+	s.unread = ""
+	return errors.New("synthetic: not readable")
+}
+
+func (s *storedWipe) build() {
+	s.t.Helper()
+	var objects []client.Object
+	for _, object := range append([]client.Object{s.device, s.custody, s.capacity, s.policy, s.request}, s.others...) {
+		if object != s.absent {
+			objects = append(objects, object)
+		}
+	}
+	s.api = fake.NewClientBuilder().WithScheme(scheme(s.t)).WithObjects(objects...).WithStatusSubresource(&ops.DeviceWipeRequest{}, &ops.DeviceWipe{}).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, api client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if err := s.reads("get", object); err != nil {
+				return err
+			}
+			return api.Get(ctx, key, object, options...)
+		},
+		List: func(ctx context.Context, api client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			if err := s.reads("list", list); err != nil {
+				return err
+			}
+			return api.List(ctx, list, options...)
+		},
+	}).Build()
+	principals := custody.Principals{custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}}}
+	s.allocator = &Allocator{Provider: s.api, Releaser: s.api, ReleaseCreator: ops.Creator{Username: releaseUser, UID: uid(802)}, Namespace: namespace, BootInterface: "primary",
+		Sites:   wipingSite{methods: custody.NetworkBootOnly},
+		Custody: &custody.Coordinator{Client: s.api, Config: custody.Config{Namespace: namespace, Principals: principals}}}
+	if s.configure != nil {
+		s.configure(s.allocator)
+	}
+}
+
+// pass runs one pass over the request and returns it as stored.
+func (s *storedWipe) pass() (*ops.DeviceWipeRequest, error) {
+	s.t.Helper()
+	_, err := s.allocator.WipeFreeServer(context.Background(), client.ObjectKeyFromObject(s.request))
+	got := &ops.DeviceWipeRequest{}
+	if err := s.api.Get(context.Background(), client.ObjectKeyFromObject(s.request), got); err != nil {
+		s.t.Fatal(err)
+	}
+	return got, err
+}
+
+// wipes counts the stored wipes.
+func (s *storedWipe) wipes() int {
+	s.t.Helper()
+	var list ops.DeviceWipeList
+	if err := s.api.List(context.Background(), &list); err != nil {
+		s.t.Fatal(err)
+	}
+	return len(list.Items)
+}
+
+// accepted runs the request's acceptance, so change can then change what was
+// accepted.
+func (s *storedWipe) accepted() {
+	s.t.Helper()
+	s.build()
+	got, err := s.pass()
+	if err != nil || got.Status.Phase != ops.WipeRequestWiping || got.Status.Acceptance == nil {
+		s.t.Fatalf("request = %+v, %v, want it accepted", got.Status, err)
+	}
+	s.request = got
+}
+
+// rebuild stores the objects again, as the test left them.
+func (s *storedWipe) rebuild() {
+	s.t.Helper()
+	for _, object := range append([]client.Object{s.device, s.custody, s.capacity, s.policy, s.request}, s.others...) {
+		object.SetResourceVersion("")
+	}
+	s.build()
+}
+
+// TestAWipeRequestIsAcceptedOnlyForAServerItShowsFree changes one thing about
+// a server whose request is otherwise accepted. The request then fails with
+// nothing accepted, or stays Pending where a record cannot be read.
+func TestAWipeRequestIsAcceptedOnlyForAServerItShowsFree(t *testing.T) {
+	another := func(s *storedWipe, change func(*ops.DeviceWipeRequest)) {
+		other := newWipeRequest("wipe-b", s.device)
+		other.Status = ops.DeviceWipeRequestStatus{Phase: ops.WipeRequestWiping, Acceptance: &ops.WipeRequestAcceptance{}}
+		if change != nil {
+			change(other)
+		}
+		s.others = append(s.others, other)
+	}
+	occupant := func(phase string) client.Object {
+		return &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-a", Namespace: namespace, Labels: map[string]string{fleetv1.LabelDeviceUID: uid(1)}},
+			Spec: fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: "server-example-001"}}, Status: fleetv1.MachineAllocationStatus{Phase: phase}}
+	}
+	const accept, wait = "", RecoveryUndecided
+	for name, test := range map[string]struct {
+		change func(*storedWipe)
+		want   string
+		says   string
+	}{
+		"nothing":                        {func(*storedWipe) {}, accept, ""},
+		"no service request":             {func(s *storedWipe) { s.request.Spec.Authority.ServiceRequest = nil }, RecoveryAuthorityInvalid, ""},
+		"a blank reason":                 {func(s *storedWipe) { s.request.Spec.Authority.ServiceRequest.Reason = " " }, RecoveryAuthorityInvalid, ""},
+		"an allocation as its authority": {func(s *storedWipe) { s.request.Spec.Authority.AllocationRef = &ops.LocalReference{Name: "alloc-a"} }, RecoveryAuthorityInvalid, ""},
+		"no Device":                      {func(s *storedWipe) { s.absent = s.device }, custody.ReasonDeviceIdentityMismatch, "does not exist"},
+		"a Device that cannot be read":   {func(s *storedWipe) { s.unread = "get Device" }, wait, "the Device could not be read"},
+		"no recorded system UUID":        {func(s *storedWipe) { s.device.Spec.Identity.SystemUUID, s.request.Spec.ExpectedSystemUUID = "", "" }, RecoverySystemUUIDMismatch, ""},
+		"no custody":                     {func(s *storedWipe) { s.absent = s.custody }, WipeRequestNotFree, "has no custody"},
+		"custody that cannot be read":    {func(s *storedWipe) { s.unread = "get DeviceCustody" }, wait, "custody could not be read"},
+		"custody of an earlier Device":   {func(s *storedWipe) { s.custody.Labels[ops.LabelDeviceUID] = uid(9) }, custody.ReasonDeviceIdentityMismatch, "earlier incarnation"},
+		"custody that is being deleted": {func(s *storedWipe) {
+			now := metav1.Now()
+			s.custody.DeletionTimestamp, s.custody.Finalizers = &now, []string{ops.CustodyFinalizer}
+		}, WipeRequestNotFree, "being deleted"},
+		"a holder": {func(s *storedWipe) { s.custody.Spec.Holder = ops.Holder{Type: ops.HolderService} }, WipeRequestNotFree, "the holder is Service"},
+		"an operation that runs": {func(s *storedWipe) {
+			s.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: 4}
+		}, custody.ReasonOperationInProgress, "reset-a"},
+		"an active allocation":              {func(s *storedWipe) { s.others = append(s.others, occupant(fleetv1.AllocationActive)) }, WipeRequestNotFree, "alloc-a still names the server"},
+		"a pending allocation":              {func(s *storedWipe) { s.others = append(s.others, occupant("")) }, WipeRequestNotFree, "alloc-a shows"},
+		"allocations that cannot be read":   {func(s *storedWipe) { s.unread = "list MachineAllocationList" }, wait, "the allocations that name the Device"},
+		"an adoption that cannot be read":   {func(s *storedWipe) { s.unread = "list MachineCapacityList" }, wait, "may adopt the Device"},
+		"other custody that cannot be read": {func(s *storedWipe) { s.unread = "list DeviceCustodyList" }, wait, "whether a customer uses the server"},
+		"requests that cannot be read":      {func(s *storedWipe) { s.unread = "list DeviceWipeRequestList" }, wait, "the other wipe requests"},
+		"wipes that cannot be read":         {func(s *storedWipe) { s.unread = "get DeviceWipe" }, wait, "the wipes the request would make"},
+		"capacities that cannot be counted": {func(s *storedWipe) { s.unread, s.readable = "list MachineCapacityList", 1 }, wait, "the server's capacity"},
+		"a policy that cannot be read":      {func(s *storedWipe) { s.unread = "get CleaningPolicy" }, wait, "the server's capacity"},
+		"another request that runs":         {func(s *storedWipe) { another(s, nil) }, WipeRequestInProgress, "wipe-b"},
+		"another request that ended": {func(s *storedWipe) {
+			another(s, func(r *ops.DeviceWipeRequest) { r.Status.Phase = ops.WipeRequestFailed })
+		}, accept, ""},
+		"another request, not accepted": {func(s *storedWipe) {
+			another(s, func(r *ops.DeviceWipeRequest) { r.Status = ops.DeviceWipeRequestStatus{} })
+		}, accept, ""},
+		"a request for another server": {func(s *storedWipe) {
+			another(s, func(r *ops.DeviceWipeRequest) { r.Spec.DeviceRef.Name = "server-example-002" })
+		}, accept, ""},
+		"two capacities": {func(s *storedWipe) {
+			second := s.capacity.DeepCopyObject().(*fleetv1.MachineCapacity)
+			second.Name = "capacity-second"
+			s.others = append(s.others, second)
+		}, RecoveryNoCleaningPolicy, "2 capacities"},
+		"no capacity":        {func(s *storedWipe) { s.absent = s.capacity }, RecoveryNoCleaningPolicy, "no capacity names"},
+		"no cleaning policy": {func(s *storedWipe) { s.absent = s.policy }, RecoveryNoCleaningPolicy, "does not exist"},
+		"an allocation-only server": {func(s *storedWipe) {
+			s.configure = func(a *Allocator) { a.AllocationOnly = func(string) bool { return true } }
+		}, RecoveryNothingCanWipe, "allocation-only"},
+		"no boot interface": {func(s *storedWipe) { s.configure = func(a *Allocator) { a.BootInterface = "" } }, RecoveryNothingCanWipe, "no boot interface"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			test.change(s)
+			s.build()
+			got, err := s.pass()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ops.WipeRequestFailed
+			switch test.want {
+			case accept:
+				want = ops.WipeRequestWiping
+			case wait:
+				want = ops.WipeRequestPending
+			}
+			if got.Status.Phase != want || got.Status.Reason != test.want || !strings.Contains(got.Status.Message, test.says) || (got.Status.Acceptance != nil) != (test.want == accept) {
+				t.Fatalf("request = %+v, want %s %s that says %q", got.Status, want, test.want, test.says)
+			}
+		})
+	}
+}
+
+// TestAnAcceptedWipeRequestMakesNoWipeForAServerThatChanged changes one thing
+// after the acceptance. The request fails and makes no wipe, or tries again
+// where a record cannot be read.
+func TestAnAcceptedWipeRequestMakesNoWipeForAServerThatChanged(t *testing.T) {
+	const retry = "retry"
+	unread := func(what string, readable int) func(*storedWipe) {
+		return func(s *storedWipe) { s.unread, s.readable = what, readable }
+	}
+	for name, test := range map[string]struct {
+		change func(*storedWipe)
+		want   string
+	}{
+		"nothing":                       {func(*storedWipe) {}, ""},
+		"no acceptance":                 {func(s *storedWipe) { s.request.Status.Acceptance = nil }, custody.ReasonWipeRequestMismatch},
+		"the Device is gone":            {func(s *storedWipe) { s.absent = s.device }, custody.ReasonDeviceIdentityMismatch},
+		"the Device was recorded again": {func(s *storedWipe) { s.device.UID = types.UID(uid(9)) }, custody.ReasonDeviceIdentityMismatch},
+		"the Device cannot be read":     {unread("get Device", 0), retry},
+		"custody is gone":               {func(s *storedWipe) { s.absent = s.custody }, WipeRequestNotFree},
+		"custody cannot be read":        {unread("get DeviceCustody", 0), retry},
+		"an operation ran":              {func(s *storedWipe) { s.custody.Spec.Fence++ }, WipeRequestServerChanged},
+		"boot addresses come from claims": {func(s *storedWipe) {
+			s.configure = func(a *Allocator) { a.BootAddresses = &bootaddress.Claimer{Class: "provisioning"} }
+		}, WipeRequestBootAddressClaims},
+		"the capacity is gone": {func(s *storedWipe) { s.absent = s.capacity }, WipeRequestServerChanged},
+		"a second capacity names the Device": {func(s *storedWipe) {
+			second := s.capacity.DeepCopyObject().(*fleetv1.MachineCapacity)
+			second.Name = "capacity-second"
+			s.others = append(s.others, second)
+		}, WipeRequestServerChanged},
+		"the capacities cannot be counted":  {unread("list MachineCapacityList", 0), retry},
+		"the capacity cannot be read again": {unread("list MachineCapacityList", 1), retry},
+		"the server is allocation-only": {func(s *storedWipe) {
+			s.configure = func(a *Allocator) { a.AllocationOnly = func(string) bool { return true } }
+		}, WipeRequestServerChanged},
+		"the cleaning policy changed":         {func(s *storedWipe) { s.policy.Spec.Rules[0].TimePerTiB.Duration *= 2 }, WipeRequestServerChanged},
+		"the boot interface changed":          {func(s *storedWipe) { s.configure = func(a *Allocator) { a.BootInterface = "secondary" } }, WipeRequestServerChanged},
+		"a drive was replaced":                {func(s *storedWipe) { cleaning.StorageOf(s.device).Drives[0].SerialNumber = "EXAMPLE-REPLACED" }, WipeRequestServerChanged},
+		"the accepted policy cleans no drive": {func(s *storedWipe) { s.request.Status.Acceptance.Pin.CleaningPolicy.Spec.Rules = nil }, custody.ReasonDriveUncovered},
+		"the site offers no network boot": {func(s *storedWipe) {
+			s.configure = func(a *Allocator) {
+				a.Sites = wipingSite{methods: []custody.OfferedMethod{{Method: ops.DeliveryVirtualMedia}}}
+			}
+		}, custody.ReasonNoWipeMethod},
+		"the site's methods are not known": {func(s *storedWipe) { s.configure = func(a *Allocator) { a.Sites = wipingSite{unknown: true} } }, retry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			s.accepted()
+			test.change(s)
+			s.rebuild()
+			got, err := s.pass()
+			if test.want == "" {
+				if err != nil || got.Status.Phase != ops.WipeRequestWiping || len(got.Status.Wipes) != 1 || got.Status.Wipes[0].Fence != 4 || s.wipes() != 1 {
+					t.Fatalf("request = %+v, %v, want one wipe at custody's fence", got.Status, err)
+				}
+				return
+			}
+			if len(got.Status.Wipes) != 0 || s.wipes() != 0 {
+				t.Fatalf("request = %+v, want no wipe", got.Status)
+			}
+			if test.want == retry {
+				if err == nil || got.Status.Phase != ops.WipeRequestWiping {
+					t.Fatalf("request = %+v, %v, want another try", got.Status, err)
+				}
+				return
+			}
+			if err != nil || got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != test.want {
+				t.Fatalf("request = %+v, %v, want Failed %s", got.Status, err, test.want)
+			}
+		})
+	}
+}
+
+// TestNothingElseRanSinceTheRequestLooked is each change of custody that
+// shows another operation ran, and each that the request's own wipe makes.
+func TestNothingElseRanSinceTheRequestLooked(t *testing.T) {
+	result := func(kind, name string, fence int64) *ops.OperationResult {
+		return &ops.OperationResult{OperationReference: ops.OperationReference{Kind: kind, Name: name}, Fence: fence, Phase: ops.PhaseFailed}
+	}
+	own := func(fence int64) *ops.OperationResult { return result("DeviceWipe", "wipe-a-wipe-1", fence) }
+	late := own(5)
+	late.Reason = custody.ReasonDeadlineExceeded
+	made := []ops.RequestWipe{{Name: "wipe-a-wipe-1", Step: 1, Fence: 4}}
+	for name, test := range map[string]struct {
+		wipes []ops.RequestWipe
+		spec  ops.DeviceCustodySpec
+		ran   bool
+	}{
+		"nothing since the acceptance":         {nil, ops.DeviceCustodySpec{Fence: 4}, false},
+		"an operation since the acceptance":    {nil, ops.DeviceCustodySpec{Fence: 5}, true},
+		"the wipe was not admitted":            {made, ops.DeviceCustodySpec{Fence: 4}, false},
+		"the wipe ended":                       {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5)}, false},
+		"the wipe passed its deadline":         {made, ops.DeviceCustodySpec{Fence: 6, LastResult: late}, false},
+		"no result":                            {made, ops.DeviceCustodySpec{Fence: 5}, true},
+		"the result of another wipe":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceWipe", "wipe-b-wipe-1", 5)}, true},
+		"the result of another kind":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceInstallation", "wipe-a-wipe-1", 5)}, true},
+		"a result from before the wipe":        {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(4)}, true},
+		"operations after the wipe":            {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5)}, true},
+		"a BMC operation after the wipe":       {made, ops.DeviceCustodySpec{Fence: 6, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 6)}, true},
+		"a BMC operation from before the wipe": {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 3)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := &ops.DeviceWipeRequest{Status: ops.DeviceWipeRequestStatus{Acceptance: &ops.WipeRequestAcceptance{Fence: 4}, Wipes: test.wipes}}
+			if got := custody.RanSince(request, request.Status.Wipes, &test.spec); (got != "") != test.ran {
+				t.Fatalf("RanSince = %q, want a change %v", got, test.ran)
+			}
+		})
+	}
+}
+
+// TestAWipeRequestEndsOnlyAsItsWipeShows ends the request's wipe in each way,
+// or changes what its proof rests on. Only a wipe that is the request's own
+// and is custody's current proof frees the server. The manager serves
+// physical customers, so the proof must also be one the allocator takes.
+func TestAWipeRequestEndsOnlyAsItsWipeShows(t *testing.T) {
+	const retry, next = "retry", "next"
+	refused := func(reason string) func(*storedWipe, *ops.DeviceWipe) {
+		return func(s *storedWipe, wipe *ops.DeviceWipe) {
+			wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: reason}
+			s.custody.Spec.Fence, s.custody.Spec.LastResult = 4, nil
+		}
+	}
+	failed := func(reason string, evidence *runtime.RawExtension) func(*storedWipe, *ops.DeviceWipe) {
+		return func(s *storedWipe, wipe *ops.DeviceWipe) {
+			wipe.Status.Phase, wipe.Status.Reason, wipe.Status.Evidence = ops.PhaseFailed, reason, evidence
+			s.custody.Spec.LastResult.Phase, s.custody.Spec.LastResult.Evidence = ops.PhaseFailed, evidence
+		}
+	}
+	proves := func(change func(*ops.WipeEvidence)) func(*storedWipe, *ops.DeviceWipe) {
+		return func(s *storedWipe, wipe *ops.DeviceWipe) {
+			var evidence ops.WipeEvidence
+			if err := json.Unmarshal(wipe.Status.Evidence.Raw, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			change(&evidence)
+			raw, err := json.Marshal(evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wipe.Status.Evidence.Raw, s.custody.Spec.LastResult.Evidence = raw, &runtime.RawExtension{Raw: raw}
+		}
+	}
+	proofEnded := func(s *storedWipe, wipe *ops.DeviceWipe) {
+		s.custody.Spec.WipeProof = &ops.WipeProof{Wipe: wipe.Name, Fence: wipe.Status.Fence, Ended: "synthetic: a drive of the server was read in another server"}
+	}
+	unread := func(what string) func(*storedWipe, *ops.DeviceWipe) {
+		return func(s *storedWipe, _ *ops.DeviceWipe) { s.unread = what }
+	}
+	for name, test := range map[string]struct {
+		change func(*storedWipe, *ops.DeviceWipe)
+		// want is the reason the request fails with, or retry, next for
+		// another wipe, or empty for a success.
+		want string
+		// simulated is a manager that serves no physical customers.
+		simulated bool
+	}{
+		"it proves the server clean":                         {func(*storedWipe, *ops.DeviceWipe) {}, "", false},
+		"it names no request":                                {func(_ *storedWipe, wipe *ops.DeviceWipe) { wipe.Spec.WipeRequest = nil }, WipeRequestNameTaken, false},
+		"it names another request":                           {func(_ *storedWipe, wipe *ops.DeviceWipe) { wipe.Spec.WipeRequest.Name = "wipe-b" }, WipeRequestNameTaken, false},
+		"it is an earlier request's":                         {func(_ *storedWipe, wipe *ops.DeviceWipe) { wipe.Labels[ops.LabelWipeRequestUID] = uid(9) }, WipeRequestNameTaken, false},
+		"its evidence names no drive":                        {proves(func(e *ops.WipeEvidence) { e.Drives = nil }), custody.ReasonWipeUnproven, false},
+		"its proof ended":                                    {proofEnded, next, false},
+		"its evidence names no drive, on a simulated server": {change: proves(func(e *ops.WipeEvidence) { e.Drives = nil }), want: custody.ReasonWipeUnproven, simulated: true},
+		"it missed a part of a drive, and its proof ended": {func(s *storedWipe, wipe *ops.DeviceWipe) {
+			proves(func(e *ops.WipeEvidence) { e.Drives[0].OverwrittenBytes-- })(s, wipe)
+			proofEnded(s, wipe)
+		}, custody.ReasonWipeUnproven, false},
+		"it missed a part of a drive":    {proves(func(e *ops.WipeEvidence) { e.Drives[0].OverwrittenBytes-- }), custody.ReasonWipeUnproven, false},
+		"custody is gone":                {func(s *storedWipe, _ *ops.DeviceWipe) { s.absent = s.custody }, custody.ReasonWipeUnproven, false},
+		"custody cannot be read":         {unread("get DeviceCustody"), retry, false},
+		"an operation ran after it":      {func(s *storedWipe, _ *ops.DeviceWipe) { s.custody.Spec.Fence += 2 }, WipeRequestServerChanged, false},
+		"the Device is gone":             {func(s *storedWipe, _ *ops.DeviceWipe) { s.absent = s.device }, custody.ReasonWipeUnproven, false},
+		"the Device cannot be read":      {unread("get Device"), retry, false},
+		"the cleaning policy is gone":    {func(s *storedWipe, _ *ops.DeviceWipe) { s.absent = s.policy }, custody.ReasonWipeUnproven, false},
+		"the cleaning policy changed":    {func(s *storedWipe, _ *ops.DeviceWipe) { s.policy.Spec.Rules[0].TimePerTiB.Duration *= 2 }, custody.ReasonWipeUnproven, false},
+		"it was refused":                 {refused(custody.ReasonAdoptedDevice), custody.ReasonAdoptedDevice, false},
+		"it was refused for its plan":    {refused(custody.ReasonPlanMismatch), next, false},
+		"no worker of the site takes it": {failed(custody.ReasonUnsupportedKind, nil), custody.ReasonUnsupportedKind, false},
+		"an older site refuses it":       {failed(custody.ReasonTargetUnsupported, nil), custody.ReasonTargetUnsupported, false},
+		"a worker refused it midway":     {failed(custody.ReasonTargetUnsupported, &runtime.RawExtension{Raw: []byte(`{"steps":[]}`)}), next, false},
+		"a worker started it and failed": {failed(custody.ReasonUnsupportedKind, &runtime.RawExtension{Raw: []byte(`{"steps":[]}`)}), next, false},
+		"it failed":                      {failed("Synthetic", nil), next, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			cleaning.StorageOf(s.device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+			s.capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: "primary", TargetDiskSerial: cleaning.StorageOf(s.device).Drives[0].SerialNumber}
+			s.configure = func(a *Allocator) { a.PhysicalHTTPS = !test.simulated }
+			s.accepted()
+			made, err := s.pass()
+			if err != nil || len(made.Status.Wipes) != 1 {
+				t.Fatalf("request = %+v, %v, want one wipe", made.Status, err)
+			}
+			s.request = made
+			wipe := &ops.DeviceWipe{}
+			if err := s.api.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+				t.Fatal(err)
+			}
+			s.succeed(wipe)
+			test.change(s, wipe)
+			s.others = append(s.others, wipe)
+			s.rebuild()
+			got, err := s.pass()
+			switch test.want {
+			case "":
+				if err != nil || got.Status.Phase != ops.WipeRequestSucceeded {
+					t.Fatalf("request = %+v, %v, want Succeeded", got.Status, err)
+				}
+			case retry:
+				if err == nil || got.Status.Phase != ops.WipeRequestWiping || len(got.Status.Wipes) != 1 {
+					t.Fatalf("request = %+v, %v, want another try", got.Status, err)
+				}
+			case next:
+				if err != nil || got.Status.Phase != ops.WipeRequestWiping || len(got.Status.Wipes) != 2 || s.wipes() != 2 {
+					t.Fatalf("request = %+v, %v, want a second wipe", got.Status, err)
+				}
+			default:
+				if err != nil || got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != test.want || len(got.Status.Wipes) != 1 || s.wipes() != 1 {
+					t.Fatalf("request = %+v, %v, want Failed %s after one wipe", got.Status, err, test.want)
+				}
+			}
+		})
+	}
+}
+
+// succeed records on the wipe and on custody that the wipe ran and proved
+// each drive.
+func (s *storedWipe) succeed(wipe *ops.DeviceWipe) {
+	s.t.Helper()
+	digest, err := custody.SpecDigest(wipe.Spec)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "erased", CompletedAt: now}}, PolicyDigest: wipe.Spec.Policy.Digest}
+	for _, drive := range wipe.Spec.Drives {
+		evidence.WipedDisks = append(evidence.WipedDisks, drive.Name)
+		evidence.Drives = append(evidence.Drives, ops.DriveWipeEvidence{Name: drive.Name, SerialNumber: drive.SerialNumber, CapacityBytes: drive.CapacityBytes,
+			Method: ops.MethodOverwrite, Verify: ops.VerifyFull, OverwrittenBytes: drive.CapacityBytes, VerifiedBytes: drive.CapacityBytes})
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	fence := s.custody.Spec.Fence + 1
+	wipe.Status = ops.OperationStatus{Phase: ops.PhaseSucceeded, Fence: fence, Admission: &ops.OperationAdmission{Fence: fence}, AdmittedAt: &now, FinishedAt: &now, InputDigest: digest, Evidence: &runtime.RawExtension{Raw: raw}}
+	s.custody.Spec.Fence = fence
+	s.custody.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: wipe.Name}, Fence: fence, Phase: ops.PhaseSucceeded, FinishedAt: now, Evidence: &runtime.RawExtension{Raw: raw}}
+}
+
+// TestAWipeRequestMakesNoMoreWipesThanItsBound records the last wipe a
+// request may make. Neither its failure nor a direct call makes another.
+func TestAWipeRequestMakesNoMoreWipesThanItsBound(t *testing.T) {
+	s := newStoredWipe(t)
+	s.accepted()
+	for step := int32(1); step <= ops.MaxRequestWipes; step++ {
+		s.request.Status.Wipes = append(s.request.Status.Wipes, ops.RequestWipe{Name: custody.WipeName(s.request.Name, step), Step: step, Fence: 4})
+	}
+	last := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: custody.WipeName(s.request.Name, ops.MaxRequestWipes), Namespace: namespace, Labels: map[string]string{ops.LabelWipeRequestUID: string(s.request.UID)}},
+		Spec: ops.DeviceWipeSpec{WipeRequest: &ops.LocalReference{Name: s.request.Name}}, Status: ops.OperationStatus{Phase: ops.PhaseFailed, Reason: custody.ReasonPlanMismatch}}
+	s.others = append(s.others, last)
+	full := s.request.DeepCopy()
+	for name, test := range map[string]struct {
+		step func() error
+		says string
+	}{
+		"its last wipe failed": {func() error { _, err := s.pass(); return err }, "the last of 3"},
+		"a direct call": {func() error {
+			return s.allocator.startRequestWipe(context.Background(), s.request, ops.MaxRequestWipes+1)
+		}, "made its last wipe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.request = full.DeepCopy()
+			s.rebuild()
+			if err := s.api.Get(context.Background(), client.ObjectKeyFromObject(s.request), s.request); err != nil {
+				t.Fatal(err)
+			}
+			if err := test.step(); err != nil {
+				t.Fatal(err)
+			}
+			got := &ops.DeviceWipeRequest{}
+			if err := s.api.Get(context.Background(), client.ObjectKeyFromObject(s.request), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonWipeFailed || !strings.Contains(got.Status.Message, test.says) || len(got.Status.Wipes) != ops.MaxRequestWipes || s.wipes() != 1 {
+				t.Fatalf("request = %+v, want Failed %s and no other wipe", got.Status, custody.ReasonWipeFailed)
+			}
+		})
+	}
+}
+
+// TestARecordedWipeWaitsForAnUnreadableDevice records a wipe whose create was
+// lost. A Device that cannot be read is not one that is gone, so the request
+// does not end.
+func TestARecordedWipeWaitsForAnUnreadableDevice(t *testing.T) {
+	s := newStoredWipe(t)
+	s.accepted()
+	s.request.Status.Wipes = []ops.RequestWipe{{Name: custody.WipeName(s.request.Name, 1), Step: 1, Fence: 4}}
+	s.unread = "get Device"
+	s.rebuild()
+	if got, err := s.pass(); err == nil || got.Status.Phase != ops.WipeRequestWiping || s.wipes() != 0 {
+		t.Fatalf("request = %+v, %v, want another try", got.Status, err)
+	}
+	if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestWiping || s.wipes() != 1 {
+		t.Fatalf("request = %+v, %v, want the recorded wipe", got.Status, err)
+	}
+}
+
+// TestALostWipeEndsItsRequestUnlessItRuns deletes the Device of a recorded
+// wipe that does not exist. Only that wipe, still running in custody, keeps
+// the request from ending.
+func TestALostWipeEndsItsRequestUnlessItRuns(t *testing.T) {
+	for name, want := range map[string]ops.WipeRequestPhase{"wipe-a-wipe-1": ops.WipeRequestWiping, "wipe-b-wipe-1": ops.WipeRequestFailed} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			s.accepted()
+			s.request.Status.Wipes = []ops.RequestWipe{{Name: "wipe-a-wipe-1", Step: 1, Fence: 4}}
+			s.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: name}, Fence: 5}
+			s.absent = s.device
+			s.rebuild()
+			if got, err := s.pass(); err != nil || got.Status.Phase != want || s.wipes() != 0 {
+				t.Fatalf("request = %+v, %v, want %s", got.Status, err, want)
+			}
+		})
+	}
+}
+
+// ranWipe makes the request's first wipe, and records that it ran and proved
+// each drive.
+func (s *storedWipe) ranWipe() *ops.DeviceWipe {
+	s.t.Helper()
+	s.accepted()
+	made, err := s.pass()
+	if err != nil || len(made.Status.Wipes) != 1 {
+		s.t.Fatalf("request = %+v, %v, want one wipe", made.Status, err)
+	}
+	s.request = made
+	wipe := &ops.DeviceWipe{}
+	if err := s.api.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: made.Status.Wipes[0].Name}, wipe); err != nil {
+		s.t.Fatal(err)
+	}
+	s.succeed(wipe)
+	s.others = append(s.others, wipe)
+	return wipe
+}
+
+// TestAWipeRequestStopsForAnotherOperation fails the request's first wipe.
+// The request makes its next one only if nothing else ran, or runs, since.
+func TestAWipeRequestStopsForAnotherOperation(t *testing.T) {
+	type spec = ops.DeviceCustodySpec
+	operation := func(kind string) ops.OperationReference { return ops.OperationReference{Kind: kind, Name: "other-a"} }
+	// The site can report a deadline too, and then the fence did not rise.
+	running := func(kind string) func(*spec) {
+		return func(c *spec) {
+			c.Fence++
+			c.LastResult.Reason = custody.ReasonDeadlineExceeded
+			c.Holder = ops.Holder{Type: ops.HolderService}
+			c.ActiveOperation = &ops.ActiveOperation{OperationReference: operation(kind), Fence: c.Fence, Phase: ops.PhaseDispatched}
+		}
+	}
+	ended := func(kind string) func(*spec) {
+		return func(c *spec) {
+			c.Fence++
+			result := &ops.OperationResult{OperationReference: operation(kind), Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.Now()}
+			if kind == "DeviceBMCReset" {
+				c.LastBMCResult, c.LastResult.Reason = result, custody.ReasonDeadlineExceeded
+			} else {
+				c.LastResult = result
+			}
+		}
+	}
+	unaccepted := func(reason string) func(*spec) {
+		return func(c *spec) { c.Fence, c.LastResult.Reason = c.Fence+1, reason }
+	}
+	for name, test := range map[string]struct {
+		change func(*spec)
+		wipes  int
+		ended  bool
+	}{
+		"nothing ran":                        {func(*spec) {}, 2, false},
+		"the wipe passed its deadline":       {unaccepted(custody.ReasonDeadlineExceeded), 2, false},
+		"the wipe's evidence was refused":    {unaccepted(custody.ReasonInvalidEvidence), 2, false},
+		"the fence rose and nothing says so": {func(c *spec) { c.Fence++ }, 1, true},
+		"an installation runs":               {running("DeviceInstallation"), 1, true},
+		"a disk wipe runs":                   {running("DeviceDiskWipe"), 1, true},
+		"a BMC reset runs":                   {running("DeviceBMCReset"), 1, true},
+		"another release wipe runs":          {running("DeviceWipe"), 1, true},
+		"an installation ended":              {ended("DeviceInstallation"), 1, true},
+		"a disk wipe ended":                  {ended("DeviceDiskWipe"), 1, true},
+		"a BMC reset ended":                  {ended("DeviceBMCReset"), 1, true},
+		"custody still names the wipe": {func(c *spec) {
+			c.ActiveOperation, c.LastResult = &ops.ActiveOperation{OperationReference: c.LastResult.OperationReference, Fence: c.Fence, Phase: ops.PhaseAdmitted}, nil
+		}, 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			wipe := s.ranWipe()
+			wipe.Status.Phase, wipe.Status.Evidence = ops.PhaseFailed, nil
+			s.custody.Spec.LastResult.Phase, s.custody.Spec.LastResult.Evidence = ops.PhaseFailed, nil
+			test.change(&s.custody.Spec)
+			s.rebuild()
+			got, err := s.pass()
+			if err != nil || len(got.Status.Wipes) != test.wipes || s.wipes() != test.wipes || got.Status.Phase.Ended() != test.ended || (test.ended && got.Status.Reason != WipeRequestServerChanged) {
+				t.Fatalf("request = %+v, %v, want %d wipes, ended %v", got.Status, err, test.wipes, test.ended)
+			}
+		})
+	}
+}
+
+// TestAProvenWipeOutlivesAFailedRead cannot read the capacity after the wipe
+// proved the server clean. The request reads it again until the staff expiry,
+// and then ends. A capacity that gives no pin ends it at once.
+func TestAProvenWipeOutlivesAFailedRead(t *testing.T) {
+	stored := func(t *testing.T, change func(*Allocator)) *storedWipe {
+		s := newStoredWipe(t)
+		cleaning.StorageOf(s.device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
+		s.capacity.Spec.HTTPSInstall = &fleetv1.HTTPSInstallTarget{BootInterface: "primary", TargetDiskSerial: cleaning.StorageOf(s.device).Drives[0].SerialNumber}
+		s.configure = func(a *Allocator) { a.PhysicalHTTPS = true }
+		s.ranWipe()
+		s.configure = func(a *Allocator) {
+			a.PhysicalHTTPS = true
+			change(a)
+		}
+		return s
+	}
+	for _, unread := range []string{"list MachineCapacityList", "get CleaningPolicy"} {
+		t.Run(unread, func(t *testing.T) {
+			s := stored(t, func(*Allocator) {})
+			s.unread = unread
+			s.rebuild()
+			if got, err := s.pass(); err == nil || got.Status.Phase != ops.WipeRequestWiping || len(got.Status.Wipes) != 1 {
+				t.Fatalf("request = %+v, %v, want another try", got.Status, err)
+			}
+			if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestSucceeded {
+				t.Fatalf("request = %+v, %v, want Succeeded", got.Status, err)
+			}
+		})
+	}
+	for name, test := range map[string]struct {
+		change func(*Allocator)
+		unread string
+		says   string
+	}{
+		"still unreadable after the expiry": {func(a *Allocator) { a.Now = func() time.Time { return time.Now().Add(time.Hour) } }, "list MachineCapacityList", "could not be read within"},
+		"the server is allocation-only":     {func(a *Allocator) { a.AllocationOnly = func(string) bool { return true } }, "", "cannot be read as the allocator reads it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := stored(t, test.change)
+			s.unread = test.unread
+			s.rebuild()
+			if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonWipeUnproven || !strings.Contains(got.Status.Message, test.says) || s.wipes() != 1 {
+				t.Fatalf("request = %+v, %v, want Failed that says %q", got.Status, err, test.says)
+			}
+		})
+	}
+}

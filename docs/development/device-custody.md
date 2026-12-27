@@ -412,6 +412,33 @@ update). A retry finds the same allocation by its name.
   | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
   | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
   | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
+  | `ReleaseUnproven` | An operation was admitted on a server bound allocation-only, which no wipe cleans | Staff resolve the server |
+
+  A release never uses a cleaning method that its pinned policy does not name.
+  When a drive is behind a RAID controller and the pinned policy has a method
+  for it only where the host reaches it, as with a policy from before such
+  rules, the message of `DriveUncovered`, and then of `WipeFailed`, names the
+  drive and the policy.
+  A [staff recovery](#staff-recovery-of-a-stranded-server) wipes with the same
+  policy, so it is refused for that cause. Once the drive is in a bay that the
+  host reaches directly, the policy's rules apply to it again, and a recovery
+  can free the server.
+
+  Once the stop is recorded, the manager does not retry it as an error. While
+  the release only waits out the ten minutes, it is retried as before. What
+  tries a stopped release again:
+
+  | What changes | How the release notices |
+  | --- | --- |
+  | Custody, which a staff recovery changes when it takes the server; the allocation; its capacity | A watch, for a deleted Machine and for a reclaim |
+  | The Device, such as a drive that is reported again | A watch for a deleted Machine. A reclaim notices at its next recheck |
+  | Which boot methods the site offers, a boot address claim that its owner releases, or a `DeviceWipe` that is deleted | No watch. The next recheck |
+
+  The recheck is ten minutes after the last one. The release of a Machine that
+  is already gone is woken by custody and the allocation. For the rest it keeps
+  a retry, not logged as an error, that waits longer each time, up to about 17
+  minutes. An allocation keeps the policy it was bound with, so neither a new
+  `CleaningPolicy` nor another one named by the capacity moves its release.
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
@@ -497,7 +524,9 @@ simulator site. No run at a site exercises it yet.
   interface. The release is refused before anything changes: the allocation
   stays `Active`, custody keeps naming it, the quota and the Machine's
   finalizer stay, and the deleting Machine reports `Ready` false with reason
-  `ReleaseUnproven`. Staff resolve the server.
+  `ReleaseUnproven`. The allocation's `Cleaning` condition says the same, with
+  the operation, and the server status says that taking the server back was
+  refused. Staff resolve the server.
 - **Synthetic staging.** The manager's allocator treats every Device the
   synthetic site does not enroll as allocation-only. Such a Device is bound
   only after a provider reserves its capacity for the project.
@@ -528,7 +557,7 @@ simulator site. Only synthetic staging runs the reclaimer.
 - **Reclaimer.** One controller in the manager, under its leader lease,
   evaluates the rule. It watches the provider project's MachineAllocations,
   MachineCapacity spec changes and DeviceCustody, and retries an unfinished
-  release with backoff. It reads only those provider objects, through to
+  release with backoff, and a stopped one every ten minutes. It reads only those provider objects, through to
   the API server, so nothing a consumer writes can cause or block a reclaim.
 - **Release.** The reclaimer records the condition `Reclaimed` (`True`,
   reason `ReservationReleased`) on the allocation, then runs the same
@@ -1846,7 +1875,11 @@ person.
   optional `allocation-uid` label the allocation's. No spec names an object
   UID. The release controller decides it from live reads, and refuses a
   server a customer's live Machine uses, one whose release goes on, and one
-  only a replaced drive or a Device recorded again can free. For a server
+  only a replaced drive or a Device recorded again can free. It also refuses,
+  with `NoReleaseWipe` or `DrivesNotErasable`, a server whose site reports that it
+  would not erase the drives the recovery's pin plans, as a bind does. It waits
+  while the site cannot be read or has not reported on the Device yet, such as
+  right after the Device moved to its cell. For a server
   whose custody was lost it reads the Machine live from the consumer's
   project, through the project incarnation the allocation records: the
   allocation's `CustodyLost` condition says only that a release ran once. The
@@ -2154,7 +2187,8 @@ inputs, and nothing else writes them.
     it does not report that it runs release wipes, so the release could never
     free it. Every release wipes but an allocation-only one, so this covers
     every adopted server and every server with an install target. A site that
-    has not reported does not wipe. The allocator skips such a server and says
+    has not reported does not wipe here, though a staff recovery and a wipe
+    request wait for its report. The allocator skips such a server and says
     why; a Machine waiting for an adopted one waits with that reason. A server
     already bound keeps its Machine. A site that cannot be asked leaves
     `Available` `Unknown` with `ReleaseWipeUnknown`.
@@ -3086,21 +3120,22 @@ System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see
 It gives up when the installer has posted nothing for 35 minutes.
 
 **The end.** On `erased` the worker shows the server off, reads its identity
-once more, closes the window and records each drive. While the BMC does not
-answer that identity read, the worker repeats it every 30 seconds for up to 10
-minutes, because a failure there throws away a finished erase. It also repeats
-an answer with no system UUID or no serial number, and one with the right system
-UUID, another serial number and no SKU, because the recorded serial number can be
-the SKU. An identity
-other than the admitted one fails the wipe at once. Any failure closes the
+once more, closes the window and records each drive. It repeats an identity read
+that the BMC refuses, one with no system UUID or no serial number, and one with
+the right system UUID, another serial number and no SKU, because the recorded
+serial number can be the SKU. It does so every 30 seconds for up to 10 minutes,
+and reads the power each time. An identity
+other than the admitted one fails the wipe at once. A BMC that does not answer
+is waited for as [below](#a-bmc-that-stops-answering-after-a-wipe). Any failure closes the
 window first, which stops an installer that is still writing, then clears the
-boot override and forces the server off. There are three exceptions. When the
+boot override and forces the server off. There are four exceptions. When the
 erase window was requested and never shown open, nothing was sent to the server,
 so its power is left as it is. When a newer
 operation holds the Device, the worker closes only its own window and sends the
 server nothing. When a site process that takes over a begun wipe refuses it,
 because the setting is off or the BMC's key differs, it also closes only the
-window.
+window. When the server may have been started since it was wiped, its power is
+left as it is.
 The result is `Failed`, its message says how many drives were finished and
 names the others by serial number, and the server stays held.
 
@@ -3124,6 +3159,66 @@ on each read after, the worker requires each reported method to be one the
 drive's plan lists and the admission accepts, and a worker that opened the
 window requires the method it asked for. A site process that takes over a wipe
 an earlier build began records what that build asked for.
+
+### A BMC that stops answering after a wipe
+
+A release wipe and a [disk wipe](#the-disk-wipe-worker) are recorded only once
+the server is shown off and its identity is read. A BMC that stops answering in
+between does not lose the result at once, but a result is kept only when the
+readings show that the server was not started in the gap:
+
+- After a brief gap the worker asks again after 15 seconds, then at doubling
+  intervals of up to 4 minutes. The site process that saw the erase end stops 30
+  minutes after the first request the BMC did not answer, and always 4 minutes
+  before the deadline. The wipe holds the Device until then, so a
+  [BMC reset](#bmc-resets) of the silent BMC waits too. A site process that
+  takes over from another has no such limit while it cannot reach the BMC; see
+  [#1021](https://github.com/datum-cloud/fleet/issues/1021).
+- A brief gap counts for nothing, because a server cannot boot and run anything
+  in it. A gap is brief when the BMC answers again within 60 seconds of its last
+  answer, or of the installer's report when that is later. Once the server
+  should be off, a disk wipe allows 35 seconds from the first failed read, and
+  either wipe allows 35 seconds from its own `ForceOff`. The worker reads the
+  power every 5 seconds meanwhile.
+- After a longer gap, `LastResetTime` must equal the one read before it. When it
+  changed, or the BMC reports none, the wipe fails. **So a longer outage is
+  survived only on a BMC that reports `LastResetTime`.** A BMC that reported none
+  before the gap is not waited for any longer.
+- A server that was shown off and then reads anything else fails the wipe, with
+  a gap or without.
+- The worker sends `ForceOff` only to a server that these rules show was not
+  started again, never while the BMC is silent, and never once a newer operation
+  holds the Device. The undo of a failed wipe follows the same rules, so it can
+  leave a server on.
+
+These rules refuse some good wipes. DMTF defines `LastResetTime` as the time the
+system last came out of a reset, and Fleet's lab BMC moves it at a power on or
+restart and not at `ForceOff`. No recording in this repository shows what a real
+BMC does. One that reports no `LastResetTime`, moves it when the server turns
+off, or changes it when the BMC itself restarts loses each wipe that has a gap
+longer than a brief one.
+
+While a release wipe waits, its `PoweringOff` or `CheckingEvidence` step has a
+deadline, the end of the wait. The step does not name the BMC; the message of a
+wipe that fails does. A disk wipe reports no steps.
+
+A site process asked to stop does not leave a wipe at this point: the next one
+has no reading from before the gap, and no proof of the drives the BMC erased.
+The wait can therefore hold a rollout until the drain limit, for either kind.
+
+A release wipe closes its erase window as soon as it sees that the erase is
+done. A site process that takes over then goes by what it finds:
+
+- The window closed: the wipe fails, because the earlier process left no result.
+- The erase done, the window open, and drives the BMC erased: the wipe fails.
+  Those drives are not erased a second time.
+- The erase done, the window open, and no such drives: the wipe is recorded if
+  the server reads off, or turns itself off within 30 seconds. A server that
+  stays on is sent nothing, and the wipe fails.
+- The erase still running: the process follows it to its end, as above.
+
+An outage that begins while a disk wipe clears the boot override, after the
+server turned off, still fails the wipe at once.
 
 ### Wipe progress
 
@@ -3207,19 +3302,19 @@ and why, and the release controller writes the plan.
 | --- | --- |
 | Request | `spec.creator`, which the creator webhook checks is the caller; `spec.deviceRef`; `spec.authority.serviceRequest.reason`; and `spec.expectedSystemUUID`, the Device's recorded system UUID. The `fleet.datumapis.com/device-uid` label pins the Device's incarnation. CEL requires the service request and refuses an `allocationRef`. The spec cannot change. No spec names an object UID. |
 | Who | Only staff. A request whose creator is a configured Fleet identity is refused with `CreatorNotPermitted`. The **device wipe request operator** role creates requests and inherits the device operations viewer. |
-| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. |
+| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active` and not being deleted, and exactly one capacity names it. Its site must report that it erases the drives the wipe would plan, or the request is refused with `NoReleaseWipe` or `DrivesNotErasable`, as a bind is; while the site cannot be read, or has not reported on the Device yet, the request waits. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
 | Never | A server a customer holds, one a release or a recovery holds, one held for a staff operation, one whose capacity adopts a server that may run a workload, and one bound allocation-only. Custody with no holder does not rule out a customer, so the request is also refused while any record shows one: an allocation that has not ended and names the Device, in this or an earlier incarnation, or pins one of its drive serials, or another Device's custody that holds or runs an operation on a server with the same identity. Each is refused with a reason, and nothing is sent. |
 | Plan | The release controller accepts the request from live reads and records, before any effect, what it accepted: the input digest, custody's fence, and the pin: the cleaning policy the server's capacity names, the manifest of the drives discovery reports now under that policy, and the boot interface the allocator would pin. Each wipe is planned from that pin and the drives discovery reports when it is made. Before each wipe the release controller reads the capacity again. If its policy, boot interface or drives no longer match the pin, the request ends `Failed` with `ServerChanged`, so the wipe always proves what the allocator will compare against. |
 | Wipe | `<request>-wipe-<step>`, so a request whose name leaves no room for that is refused with `NameTooLong`. Created by the release controller, with `authority.serviceRequest` (the request's reason), `spec.wipeRequest` naming the request, and a label with the request's UID, so a wipe left by an earlier request of the same name is never taken as this one's. The request records each wipe, with custody's fence, before it creates it. A wipe of that name that is not the request's own ends the request with `NameTaken`. |
-| Steps | Step 1 first, up to step 3. A wipe that was admitted and failed, or that succeeded and does not prove the server clean, gets the next step. A wipe the coordinator refused before admission sent nothing: one refused for its plan, which discovery can change between the request and the coordinator, gets the next step, and any other ends the request with the wipe's reason. Before the next step the release controller checks that nothing but the request's own wipe ran since: custody's last result is that wipe, at a higher fence than it was made at, and no BMC operation ran after it. Otherwise the request ends with `ServerChanged`. |
-| Admission | A row for the release controller with a service request, from holder `None` only. The wipe is admitted only while its request is accepted, unchanged and `Wiping`, lists the wipe by name and step, carries the request's UID, is for the same Device incarnation, and custody's fence is still the fence the request recorded for the wipe. Its plan and boot interface must be exactly those the request's pin and current discovery give. It is refused while any record above shows a customer, and the [adoption fence](#adopted-capacity) refuses it as it refuses a staff operation. A wipe not admitted within the staff expiry is cancelled with `Expired`, as a staff operation is. Custody moves to holder `Service` for the run and back to `None` at its end, as for a staff operation, so no allocation can claim the server while it is wiped. |
+| Steps | Step 1 first, up to step 3. A wipe that was admitted and failed, or that succeeded and does not prove the server clean, gets the next step. A wipe the coordinator refused before admission sent nothing: one refused for its plan, which discovery can change between the request and the coordinator, gets the next step, and any other ends the request with the wipe's reason. Before the next step the release controller checks that nothing but the request's own wipe ran since: custody runs no operation, its last result is that wipe, at a higher fence than it was made at, and no BMC operation ran after it. Custody's fence is that result's, or one higher when custody ended the wipe at its deadline or for evidence it could not accept. Otherwise the request ends with `ServerChanged`, except that it waits while custody still names its own last wipe. The coordinator checks the same again at admission. |
+| Admission | A row for the release controller with a service request, from holder `None` only. The wipe is admitted only while its request is accepted, unchanged and `Wiping`, lists the wipe by name and step, carries the request's UID, is for the same Device incarnation, the Device is still `Active` and not being deleted, and custody's fence is still the fence the request recorded for the wipe. Its plan and boot interface must be exactly those the request's pin and current discovery give. It is refused while any record above shows a customer, and the [adoption fence](#adopted-capacity) refuses it as it refuses a staff operation. A wipe not admitted within the staff expiry is cancelled with `Expired`, as a staff operation is. Custody moves to holder `Service` for the run and back to `None` at its end, as for a staff operation, so no allocation can claim the server while it is wiped. |
 | Proof | The wipe is a `DeviceWipe` with the same evidence, the same strict decoding, and the same drive-serial proof. Its success is custody's last result, so the capacity's `wiped` check and the allocator's clean handoff accept it as they accept a release's: the allocator compares the wipe's plan with the plan its own pinned policy and manifest give, and a wipe made from the capacity's current policy and drives matches it. A later wipe's success replaces an ended proof, as a release's does, so it also clears `WipeProofEnded`. |
-| Result | The request ends `Succeeded` with `Wiped` only when custody shows its wipe as the current proof: the wipe is custody's current result, it succeeded with drive-serial evidence, and no proof ended since. Where the manager serves physical customers, the evidence must also prove each planned drive, and the wipe must prove the handoff the allocator checks against the capacity as it reads then. A wipe that succeeded and proves nothing for a reason another wipe would share, such as evidence without serials or a capacity that changed, ends the request at once with `WipeUnproven`. Otherwise it ends `Failed` with `WipeFailed` or `WipeUnproven` after its last step, or with the reason that refused it, and `Cancelled` with `Expired` when it is not accepted within the coordinator's staff expiry. A failed request leaves the server as it was: out of use if it was. |
-| Site | The release wipe worker takes a wipe with a service request and a `wipeRequest` as it takes a release's. A site from before this refuses it with `UnsupportedKind` before it sends anything, and the request ends with that reason instead of trying again. Roll out the sites before staff use it. |
+| Result | The request ends `Succeeded` with `Wiped` only when custody shows its wipe as the current proof: the wipe is custody's current result, it succeeded with drive-serial evidence, and no proof ended since. Where the manager serves physical customers, the evidence must also prove each planned drive, and the wipe must prove the handoff the allocator checks against the capacity as it reads then. A wipe that succeeded and proves nothing for a reason another wipe would share, such as evidence without serials or a capacity that changed, ends the request at once with `WipeUnproven`. A record that cannot be read decides nothing: the request reads it again, and ends with `WipeUnproven` if it still cannot at the first try after the staff expiry, counted from the wipe's end. Custody keeps the proof all the same. Otherwise it ends `Failed` with `WipeFailed` or `WipeUnproven` after its last step, or with the reason that refused it, and `Cancelled` with `Expired` when it is not accepted within the coordinator's staff expiry. A failed request leaves the server as it was: out of use if it was. |
+| Site | The release wipe worker takes a wipe with a service request and a `wipeRequest` as it takes a release's. A site from before this refuses it with `TargetUnsupported`, or with `UnsupportedKind` if it runs no wipe worker, before it sends anything. The request ends with that reason instead of trying again. Roll out the sites before staff use it. |
 | Server status | The next step for `WipeRequired` and `WipeProofEnded` is **Wipe the server**. While its wipe runs the server reads as busy with that `DeviceWipe`, as for any operation. |
 | Portal | The staff portal lists requests and their wipes with the other operations, in the server's history, and on the server page. The server page offers **Wipe** to a person whose role may create a request, as it offers power and qualification, and shows why when custody makes it unavailable. It asks for a reason and a confirmation that names the server. The controller makes the other checks, and the page shows its refusal reason. |
 | Boot addresses | Not supported where the manager gives out boot addresses from claims. Such a claim is made for an allocation, so a free server has none to name. The request is refused with `BootAddressClaims`. Hardware sites boot the installer by HTTPS and make no such claim. |
-| Controller | The release controller runs it under the manager's leader lease, on the same cache as recoveries. A request is woken by its own changes, by changes of its wipes, and by custody and allocation changes of its Device. A decision that waits on a read sets its own requeue; there is no periodic resync. |
+| Controller | The release controller runs it under the manager's leader lease, on the same cache as recoveries. A request is woken by its own changes, by changes of its wipes, and by custody and allocation changes of its Device and the Device's own changes. A decision that waits on a read sets its own requeue; there is no periodic resync. |
 
 **Races.** The request decides nothing that a later read could make unsafe:
 
@@ -3242,6 +3337,16 @@ and why, and the release controller writes the plan.
   makes its next step.
 - A manager that stops between recording a wipe and creating it creates the
   same wipe when it starts again, with the plan it was recorded with.
+- A Device deleted, or deleted and recorded again, before the request's wipe
+  was admitted ends the request `Failed` with `DeviceIdentityMismatch`. A wipe
+  that already exists is ended first, with the same reason, and a wipe ended
+  this way never runs, for this Device or a later one. An admission records
+  itself in the wipe's status before custody names the wipe. If the wipe ends
+  before that record, the admission is refused. If it ends after the record,
+  custody may still name the ended wipe, but the courier delivers only an
+  operation whose status says it is admitted at custody's fence, and the
+  coordinator's next reconcile withdraws it. A wipe that custody names and
+  that has not ended keeps the request `Wiping` until its result or its deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
   a failed wipe. A server nobody held may be claimed, and the next wipe is then
