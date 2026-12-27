@@ -392,6 +392,14 @@ describe('header power fact', () => {
     expect(screen.getByRole('definition').querySelector('time')).toHaveAttribute('title', expect.stringMatching(/^Observed \d{4}-/));
   });
 
+  it('marks a reading over two hours old as stale', async () => {
+    stub();
+    const device = named(SERVER);
+    device.status!.discovery!.inventory!.observedAt = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    show(device, 'fact');
+    expect(screen.getByRole('definition')).toHaveTextContent(/^On · Stale\. Check: Power was last read 3 h ago, .* · 3 h ago$/);
+  });
+
   it('drops an operation that ended over an hour ago', async () => {
     stub({ operations: [{ ...fixturePowerOperations[0], status: { phase: 'Succeeded', finishedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } }] });
     show(named(SERVER), 'fact');

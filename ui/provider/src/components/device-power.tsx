@@ -13,7 +13,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type F
 import type { Device, DevicePowerOperation, PowerAction } from '../../../shared/fleet-api';
 import { REFUSED_WORDS } from '../../../shared/wording';
 import { ApiError } from '../lib/api';
-import { comparedSystem, powerWord, staleReason } from '../lib/device-discovery';
+import { comparedSystem, powerReadOld, powerWord, staleReason } from '../lib/device-discovery';
 import {
   ACTION_WORDS, createPowerOperation, destructive, evidenceNote, offeredActions, powerBlock, powerChange, powerOutcome, POWER_QUERY_KEY,
   useCaller, useCustody, usePowerOperations, usePowerPermission, type PowerOutcome,
@@ -21,6 +21,7 @@ import {
 import { labelWithModel } from '../lib/display-names';
 import { fleetRefusal } from '../lib/failure';
 import { InventoryOperationContext, InventoryOperationGenerationContext, InventoryOperationInvalidated, InventoryOperationReadyContext, InventoryOperationScope } from '../lib/inventory-operation';
+import { useSummaryClock } from '../lib/server-status';
 import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
 import { InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
@@ -42,25 +43,39 @@ export function PowerOutcomeBadge({ outcome, prefix }: { outcome: PowerOutcome; 
 }
 
 /**
+ * The System's power state as BMC discovery last read it, then the read's
+ * age: "On · 3 min ago". A read past the manager's limit is amber and says
+ * "Stale"; one from another endpoint is amber. Nothing when no state was read.
+ */
+export function PowerReading({ device }: { device: Device }) {
+  const now = useSummaryClock();
+  const inventory = device.status?.discovery?.inventory;
+  const state = powerWord(comparedSystem(device)?.powerState);
+  if (!state) return null;
+  const old = powerReadOld(device, now);
+  const check = [staleReason(inventory, device), old].filter(Boolean).join('. ') || undefined;
+  const observedAt = inventory?.observedAt;
+  const observed = observedAt ? Date.parse(observedAt) : NaN;
+  return <span>
+    <span className={check ? 'inventory-discovery-mark' : undefined} data-tone={check ? 'warning' : undefined} title={check ?? `Observed ${observedAt ?? ''}`}>{state}{old && ' · Stale'}{check && <span className="inventory-visually-hidden">. Check: {check}</span>}</span>
+    {Number.isFinite(observed) && <span className="inventory-muted"> · <time dateTime={observedAt} title={`Observed ${observedAt}`}>{formatAge((now - observed) / 1000)}</time></span>}
+  </span>;
+}
+
+/**
  * The header's power fact: the observed state, then the latest operation
  * while it runs and for an hour after it ends.
  */
 export function DevicePowerFact({ device }: { device: Device }) {
   const operations = usePowerOperations(device);
-  const system = comparedSystem(device);
-  const stale = staleReason(device.status?.discovery?.inventory, device);
-  const state = powerWord(system?.powerState);
+  const state = powerWord(comparedSystem(device)?.powerState);
   const latest = operations.data?.[0];
   const outcome = latest && powerOutcome(latest);
   const finished = latest?.status?.finishedAt ? Date.parse(latest.status.finishedAt) : NaN;
   const recent = outcome && (outcome.tone === 'progress' || !(Date.now() - finished > HOUR));
   if (!state && !recent) return null;
-  // The state is the System's as BMC discovery last read it; the read's time follows it.
-  const observedAt = device.status?.discovery?.inventory?.observedAt;
-  const observed = observedAt ? Date.parse(observedAt) : NaN;
   return <div className="inventory-power-fact"><dt>Power state</dt><dd>
-    {state && <span className={stale ? 'inventory-discovery-mark' : undefined} data-tone={stale ? 'warning' : undefined} title={stale ?? `Observed ${observedAt ?? ''}`}>{state}{stale && <span className="inventory-visually-hidden">. Check: {stale}</span>}</span>}
-    {state && Number.isFinite(observed) && <span className="inventory-muted"> · <time dateTime={observedAt} title={`Observed ${observedAt}`}>{formatAge((Date.now() - observed) / 1000)}</time></span>}
+    <PowerReading device={device} />
     {recent && latest && <> <PowerOutcomeBadge outcome={outcome} prefix={ACTION_WORDS[latest.spec.action] ?? latest.spec.action} /></>}
   </dd></div>;
 }

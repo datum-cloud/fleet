@@ -998,7 +998,9 @@ discovery interval.
 - **Header.** The identity strip shows **Power state** with the observed state
   of the System discovery compares (amber when read from another endpoint),
   then how long ago discovery read it (`status.discovery.inventory.observedAt`;
-  the full time is the tooltip). The latest power operation follows it as a
+  the full time is the tooltip). A read over two hours old is amber and says
+  "Stale": it is the age past which the manager reports a Machine's power as
+  `Unknown` (`DISCOVERY_MAX_AGE_MS`). The latest power operation follows it as a
   badge while it runs and for an hour after it ends. "Power state" is the
   server's own state; the Devices list's **Power feed** column is the feed its
   PSUs reach in the Cable records.
@@ -1257,8 +1259,9 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   [Server test and Device function](#server-test-and-device-function).
 - **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
-  line of model, facility › rack › units and power state, as the site page's
-  header. The actions are **Power ▾** (the existing power control as a menu
+  line of model, facility › rack › units and power state with its age, as the
+  site page's header. The age, and the mark on an old read, are those of
+  [Device page: power](#device-page-power-implemented-in-the-ui). The actions are **Power ▾** (the existing power control as a menu
   of the actions the BMC offers), **Qualify**
   ([below](#server-page-qualify)) and **Wipe**
   ([below](#server-page-wipe)). The sale button, Edit record, refresh and
@@ -1493,7 +1496,7 @@ the Server page (`components/server-cards.tsx`).
   Active, and a health badge. Fleet reads health for these Devices only from
   the BMC discovery conditions (Reachable, Authenticated, IdentityMatched),
   so a Device without a BMC reads Unknown. Below, one muted line of model,
-  facility › rack › units and power state or draw. The one action is
+  facility › rack › units and power state with its age, or draw. The one action is
   **Power ▾**, shown only when the Device has a BMC.
 - **Cards by function.** The function is the Device's own, else its hardware
   model's class (`effectiveFunction`). An unclassified Device gets every card

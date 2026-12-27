@@ -1086,7 +1086,6 @@ export const SERVER_PAGE = {
     health: {
       title: 'Power and health',
       power: 'Power state',
-      observed: (age: string) => `observed ${age} ago`,
       bmc: 'BMC',
       health: 'Health',
       why: 'Why',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Device, ObservedSystem } from '../../../shared/fleet-api';
-import { bmcChip, comparedSystem, discoveryStale, conditionChips, identityRows, keyApproval, linkState, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
+import { bmcChip, comparedSystem, discoveryStale, conditionChips, identityRows, keyApproval, linkState, powerReadOld, powerWord, shortFingerprint, specNamesFor, staleReason, tlsExpiry, unobservedMacs } from './device-discovery';
 
 const NOW = Date.parse('2026-06-01T00:00:00Z');
 const DAY = 86_400_000;
@@ -110,6 +110,12 @@ describe('identity rows', () => {
     const many = device(inventory([{ ...system, uuid: undefined }, { ...system, id: 'System.2', uuid: undefined }]), { identity: { model: 'X1' } });
     expect(comparedSystem(many)).toBeUndefined();
     expect(identityRows(many)).toEqual([]);
+  });
+
+  it('calls a power reading old once it is past two hours, not at two hours', () => {
+    expect(powerReadOld(device(current('2026-05-31T22:00:00Z')), Date.parse('2026-06-01T00:00:00Z'))).toBeUndefined();
+    expect(powerReadOld(device(current('2026-05-31T22:00:00Z')), Date.parse('2026-06-01T00:00:01Z'))).toBe('Power was last read 2 h ago, over the 2 h limit, so it may have changed');
+    expect(powerReadOld(device({}), Date.now())).toBeUndefined();
   });
 
   it('shows power state as a short word', () => {
