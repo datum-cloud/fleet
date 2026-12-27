@@ -20,7 +20,7 @@ data:
       "subnet4": [{
         "id": 1,
         "subnet": "192.168.77.0/24",
-        "user-context": {"fleet-reservation-pools": ["192.168.77.100-192.168.77.199"]},
+        "user-context": {"fleet-reservation-ranges": ["192.168.77.100-192.168.77.199"]},
         "option-data": [{"name": "routers", "data": "192.168.77.1"}],
         "boot-file-name": "http://${FLEET_BOOT_SERVICE_IP}:8080/pxe/boot.ipxe"
       }]

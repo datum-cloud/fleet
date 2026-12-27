@@ -42,7 +42,7 @@ cat > "$state/kea.json" <<'EOF'
   "lease-database": {"type": "memfile", "persist": false},
   "host-reservation-identifiers": ["hw-address"],
   "valid-lifetime": 120,
-  "subnet4": [{"id": 1, "subnet": "198.51.100.0/24", "user-context": {"fleet-reservation-pools": ["198.51.100.200-198.51.100.209"]}, "option-data": [{"name": "routers", "data": "198.51.100.1"}]}]
+  "subnet4": [{"id": 1, "subnet": "198.51.100.0/24", "user-context": {"fleet-reservation-ranges": ["198.51.100.200-198.51.100.209"]}, "option-data": [{"name": "routers", "data": "198.51.100.1"}]}]
 }}
 EOF
 

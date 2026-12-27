@@ -29,7 +29,7 @@ data:
       "subnet4": [{
         "id": 1,
         "subnet": "198.51.100.0/24",
-        "user-context": {"fleet-reservation-pools": ["198.51.100.100-198.51.100.199"]},
+        "user-context": {"fleet-reservation-ranges": ["198.51.100.100-198.51.100.199"]},
         "relay": {"ip-addresses": ["198.51.100.1"]},
         "option-data": [{"name": "routers", "data": "198.51.100.1"}],
         "boot-file-name": "http://192.0.2.80:8080/pxe/boot.ipxe"

@@ -40,7 +40,7 @@ socket = next(a for a in sync if a.startswith("-kea-socket=")).split("=", 1)[1]
 base = json.loads(one("ConfigMap", "fleet-site-dhcp-base")["data"]["kea-dhcp4.conf"])["Dhcp4"]
 assert base["control-socket"]["socket-name"] == socket and socket.startswith("/var/run/kea/"), "Kea and the synchronizer share one socket under /var/run/kea"
 assert all("pools" not in s for s in base["subnet4"]), "the base configuration has no pools"
-assert all(s.get("user-context", {}).get("fleet-reservation-pools") for s in base["subnet4"]), "each subnet declares the addresses Fleet may reserve"
+assert all(s.get("user-context", {}).get("fleet-reservation-ranges") for s in base["subnet4"]), "each subnet declares the addresses Fleet may reserve"
 assert base["interfaces-config"]["dhcp-socket-type"] == "udp", "Kea answers relayed requests on a UDP socket"
 assert base.get("authoritative") is False, "an instance without the reservation stays silent instead of refusing"
 assert all("next-server" not in s for s in base["subnet4"]), "no TFTP server"

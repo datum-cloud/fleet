@@ -191,7 +191,7 @@ func (s *Syncer) report(ctx context.Context, feed bootnet.Feed) error {
 // config adds each reservation to the one base subnet that contains its
 // address. The base subnet supplies the prefix, gateway and boot options. A
 // reservation with no such subnet, or with two, is an error: it is never
-// dropped silently. So is one outside the pools that subnet declares for Fleet,
+// dropped silently. So is one outside the ranges that subnet declares for Fleet,
 // or at an address the base configuration or this server already uses.
 func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 	b, err := os.ReadFile(s.Base)
@@ -243,7 +243,7 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 		if subnet == nil {
 			return nil, fmt.Errorf("no base subnet contains reservation %s", r.MAC)
 		}
-		if err := inPool(subnet, address); err != nil {
+		if err := inRange(subnet, address); err != nil {
 			return nil, fmt.Errorf("reservation %s: %w", r.MAC, err)
 		}
 		if by := used[address]; by != "" {
@@ -255,33 +255,33 @@ func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
 	return cfg, nil
 }
 
-// PoolsKey is the member of a base subnet's user-context that lists the
+// RangesKey is the member of a base subnet's user-context that lists the
 // address ranges its reservations may use, each "first-last". They are not
 // Kea pools: Kea gives an address from its own pools to any client.
-const PoolsKey = "fleet-reservation-pools"
+const RangesKey = "fleet-reservation-ranges"
 
-// inPool refuses an address outside every range the subnet declares.
-func inPool(subnet map[string]any, address netip.Addr) error {
+// inRange refuses an address outside every range the subnet declares.
+func inRange(subnet map[string]any, address netip.Addr) error {
 	declared, _ := subnet["user-context"].(map[string]any)
-	pools, _ := declared[PoolsKey].([]any)
-	if len(pools) == 0 {
-		return fmt.Errorf("base subnet %v accepts no reservation: its user-context has no %s list", subnet["subnet"], PoolsKey)
+	ranges, _ := declared[RangesKey].([]any)
+	if len(ranges) == 0 {
+		return fmt.Errorf("base subnet %v accepts no reservation: its user-context has no %s list", subnet["subnet"], RangesKey)
 	}
 	inside := false
-	for _, v := range pools {
+	for _, v := range ranges {
 		text, _ := v.(string)
 		from, to, _ := strings.Cut(text, "-")
 		first, err1 := netip.ParseAddr(strings.TrimSpace(from))
 		last, err2 := netip.ParseAddr(strings.TrimSpace(to))
 		if err1 != nil || err2 != nil || !first.Is4() || !last.Is4() || last.Less(first) {
-			return fmt.Errorf("base subnet %v: %s entry %v is not an IPv4 range \"first-last\"", subnet["subnet"], PoolsKey, v)
+			return fmt.Errorf("base subnet %v: %s entry %v is not an IPv4 range \"first-last\"", subnet["subnet"], RangesKey, v)
 		}
 		if !address.Less(first) && !last.Less(address) {
 			inside = true
 		}
 	}
 	if !inside {
-		return fmt.Errorf("%s is outside the %s of base subnet %v", address, PoolsKey, subnet["subnet"])
+		return fmt.Errorf("%s is outside the %s of base subnet %v", address, RangesKey, subnet["subnet"])
 	}
 	return nil
 }

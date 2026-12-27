@@ -479,7 +479,7 @@ Each base subnet must list the address ranges that reservations may use, in its
 ```json
 {
   "subnet": "198.51.100.0/24",
-  "user-context": {"fleet-reservation-pools": ["198.51.100.100-198.51.100.199"]}
+  "user-context": {"fleet-reservation-ranges": ["198.51.100.100-198.51.100.199"]}
 }
 ```
 
@@ -488,9 +488,10 @@ the base configuration must not have: Kea gives an address from its pools to
 any client. Kea ignores the `user-context`.
 
 **Breaking change:** a base subnet without this list accepts no reservation.
-Add it before you update the synchronizer. Until then every feed with a
-reservation in that subnet fails the cycle, with an error that names the subnet
-and the missing list. An empty feed still applies.
+Add the list before you update the synchronizer: an older synchronizer ignores
+it. Without the list, the updated one refuses every feed with
+a reservation in that subnet, and logs an error that names the subnet and the
+missing list. An empty feed still applies.
 
 A reservation is also refused, even inside a listed range, when its address
 is:

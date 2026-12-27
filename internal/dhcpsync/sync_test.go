@@ -172,7 +172,7 @@ func newSyncer(t *testing.T) (*Syncer, *fakeKea, *fakeSite) {
 	srv := httptest.NewTLSServer(site.handler(t))
 	t.Cleanup(srv.Close)
 	base := filepath.Join(t.TempDir(), "kea-dhcp4.conf")
-	os.WriteFile(base, []byte(`{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","relay":{"ip-addresses":["192.0.2.1"]},"user-context":{"fleet-reservation-pools":["192.0.2.10-192.0.2.19"]}},{"id":2,"subnet":"198.51.100.0/24"}]}}`), 0600)
+	os.WriteFile(base, []byte(`{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","relay":{"ip-addresses":["192.0.2.1"]},"user-context":{"fleet-reservation-ranges":["192.0.2.10-192.0.2.19"]}},{"id":2,"subnet":"198.51.100.0/24"}]}}`), 0600)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	os.WriteFile(tokenFile, []byte(token+"\n"), 0600)
 	return &Syncer{Feed: srv.URL, TokenFile: tokenFile, Instance: "kea-0", Socket: kea.serve(t), Base: base, HTTP: srv.Client()}, kea, site
@@ -447,24 +447,24 @@ func TestARefusedFeedStillLetsTheLastOneExpire(t *testing.T) {
 	}
 }
 
-func TestAReservationMustBeFreeInADeclaredPool(t *testing.T) {
-	const pools = `"user-context":{"fleet-reservation-pools":["192.0.2.10 - 192.0.2.19","192.0.2.30-192.0.2.39"]}`
+func TestAReservationMustBeFreeInADeclaredRange(t *testing.T) {
+	const ranges = `"user-context":{"fleet-reservation-ranges":["192.0.2.10 - 192.0.2.19","192.0.2.30-192.0.2.39"]}`
 	for name, c := range map[string]struct{ base, address, want string }{
-		"in the first pool":     {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.19", ""},
-		"in the second pool":    {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.30", ""},
-		"between the pools":     {`{"subnet":"192.0.2.0/24",` + pools + `}`, "192.0.2.20", "outside"},
+		"in the first range":    {`{"subnet":"192.0.2.0/24",` + ranges + `}`, "192.0.2.19", ""},
+		"in the second range":   {`{"subnet":"192.0.2.0/24",` + ranges + `}`, "192.0.2.30", ""},
+		"between the ranges":    {`{"subnet":"192.0.2.0/24",` + ranges + `}`, "192.0.2.20", "outside"},
 		"no declaration":        {`{"subnet":"192.0.2.0/24"}`, "192.0.2.10", "accepts no reservation"},
 		"Kea pool only":         {`{"subnet":"192.0.2.0/24","pools":[{"pool":"192.0.2.10-192.0.2.19"}]}`, "192.0.2.10", "accepts no reservation"},
-		"unreadable pool":       {`{"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-pools":["192.0.2.0/24"]}}`, "192.0.2.10", "is not an IPv4 range"},
-		"fixed host":            {`{"subnet":"192.0.2.0/24",` + pools + `,"reservations":[{"hw-address":"52:54:00:77:01:ff","ip-address":"192.0.2.10"}]}`, "192.0.2.10", "fixed host"},
-		"gateway":               {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"routers","data":"192.0.2.1, 192.0.2.10"}]}`, "192.0.2.10", "gateway"},
-		"gateway by code":       {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"code":3,"data":"192.0.2.10"}]}`, "192.0.2.10", "gateway"},
-		"unreadable gateway":    {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"routers","csv-format":false,"data":"C000020A"}]}`, "192.0.2.10", "cannot read"},
-		"relay":                 {`{"subnet":"192.0.2.0/24",` + pools + `,"relay":{"ip-addresses":["192.0.2.10"]}}`, "192.0.2.10", "relay"},
-		"boot server":           {`{"subnet":"192.0.2.0/24",` + pools + `,"next-server":"192.0.2.10"}`, "192.0.2.10", "a server"},
-		"server identifier":     {`{"subnet":"192.0.2.0/24",` + pools + `,"option-data":[{"name":"dhcp-server-identifier","data":"192.0.2.10"}]}`, "192.0.2.10", "this server"},
-		"address Kea listens":   {`{"subnet":"192.0.2.0/24",` + pools + `}],"interfaces-config":{"interfaces":["eth0/192.0.2.10"]},"option-data":[{"name":"domain-name","data":"example.test"}`, "192.0.2.10", "this server"},
-		"own interface address": {`{"subnet":"127.0.0.0/8","user-context":{"fleet-reservation-pools":["127.0.0.1-127.0.0.9"]}}`, "127.0.0.1", "this server"},
+		"unreadable range":      {`{"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-ranges":["192.0.2.0/24"]}}`, "192.0.2.10", "is not an IPv4 range"},
+		"fixed host":            {`{"subnet":"192.0.2.0/24",` + ranges + `,"reservations":[{"hw-address":"52:54:00:77:01:ff","ip-address":"192.0.2.10"}]}`, "192.0.2.10", "fixed host"},
+		"gateway":               {`{"subnet":"192.0.2.0/24",` + ranges + `,"option-data":[{"name":"routers","data":"192.0.2.1, 192.0.2.10"}]}`, "192.0.2.10", "gateway"},
+		"gateway by code":       {`{"subnet":"192.0.2.0/24",` + ranges + `,"option-data":[{"code":3,"data":"192.0.2.10"}]}`, "192.0.2.10", "gateway"},
+		"unreadable gateway":    {`{"subnet":"192.0.2.0/24",` + ranges + `,"option-data":[{"name":"routers","csv-format":false,"data":"C000020A"}]}`, "192.0.2.10", "cannot read"},
+		"relay":                 {`{"subnet":"192.0.2.0/24",` + ranges + `,"relay":{"ip-addresses":["192.0.2.10"]}}`, "192.0.2.10", "relay"},
+		"boot server":           {`{"subnet":"192.0.2.0/24",` + ranges + `,"next-server":"192.0.2.10"}`, "192.0.2.10", "a server"},
+		"server identifier":     {`{"subnet":"192.0.2.0/24",` + ranges + `,"option-data":[{"name":"dhcp-server-identifier","data":"192.0.2.10"}]}`, "192.0.2.10", "this server"},
+		"address Kea listens":   {`{"subnet":"192.0.2.0/24",` + ranges + `}],"interfaces-config":{"interfaces":["eth0/192.0.2.10"]},"option-data":[{"name":"domain-name","data":"example.test"}`, "192.0.2.10", "this server"},
+		"own interface address": {`{"subnet":"127.0.0.0/8","user-context":{"fleet-reservation-ranges":["127.0.0.1-127.0.0.9"]}}`, "127.0.0.1", "this server"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, kea, site := newSyncer(t)
