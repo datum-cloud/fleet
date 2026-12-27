@@ -47,6 +47,17 @@ func (i *installations) run(t *testing.T, name string, test func(t *testing.T, m
 	})
 }
 
+// machineLater creates a Machine with a server, created after from now.
+func (i *installations) machineLater(name string, after time.Duration) *fleetv1.Machine {
+	i.servers++
+	i.server(i.servers)
+	machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, CreationTimestamp: metav1.NewTime(time.Now().Add(after))}, Spec: fleetv1.MachineSpec{
+		MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
+	i.createIn(i.public, machine)
+	drive(i.t, i.ctx, i.handlerFor(i.public, i.project), i.project, machine, 2)
+	return i.getIn(i.public, machine)
+}
+
 func (i *installer) request(installation *fleetv1.Installation) manager.ProjectRequest {
 	return manager.ProjectRequest{AuthorityID: consumerProject.AuthorityID, ProjectUID: consumerProject.UID, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID}
 }
@@ -548,16 +559,6 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	// Fleet looks at the requests again only once the new Machine exists.
 	i.run(t, "a-machine-used-again-unseen", func(t *testing.T, machine *fleetv1.Machine) { usedAgain(t, machine, true) })
 
-	// created is a Machine with a server, created after from now.
-	created := func(name string, after time.Duration) *fleetv1.Machine {
-		i.servers++
-		i.server(i.servers)
-		machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, CreationTimestamp: metav1.NewTime(time.Now().Add(after))}, Spec: fleetv1.MachineSpec{
-			MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
-		i.createIn(i.public, machine)
-		drive(i.t, i.ctx, i.handlerFor(i.public, i.project), i.project, machine, 2)
-		return i.getIn(i.public, machine)
-	}
 	// never requires that the request stays refused for the reason, and that
 	// the customer's own request runs on the Machine.
 	never := func(refused *fleetv1.Installation, reason string, machine *fleetv1.Machine) {
@@ -573,7 +574,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		ahead := i.make("ahead", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "awaited"}}, imageName, "", 0)
 		i.refusedFor(ahead, "MachineNotFound")
 		i.says(ahead, "Create the Machine, then create a new Installation.")
-		never(ahead, "MachineNotFound", created("awaited", time.Hour))
+		never(ahead, "MachineNotFound", i.machineLater("awaited", time.Hour))
 	})
 	i.run(t, "asked-for-during-the-release", func(t *testing.T, machine *fleetv1.Machine) {
 		// Fleet recorded this one's Machine before the release.
@@ -590,7 +591,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 			}
 		}
 		i.released(machine)
-		never(during, "MachineDeleting", created(machine.Name, time.Hour))
+		never(during, "MachineDeleting", i.machineLater(machine.Name, time.Hour))
 	})
 	i.run(t, "first-seen-after-the-next-machine", func(t *testing.T, machine *fleetv1.Machine) {
 		before := i.make("unseen-before-the-release", machine, imageName, "", 0)
@@ -598,7 +599,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		during := i.make("unseen-during-the-release", machine, imageName, "", time.Minute)
 		i.released(machine)
 		between := i.make("unseen-between-machines", machine, imageName, "", 2*time.Minute)
-		next := created(machine.Name, time.Hour)
+		next := i.machineLater(machine.Name, time.Hour)
 		i.refusedFor(before, "MachineReplaced")
 		never(between, "MachineReplaced", next)
 		// Seen only after the customer's own install on the new Machine.
@@ -606,7 +607,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	})
 	i.run(t, "recorded-on-a-later-machine-by-an-earlier-fleet", func(t *testing.T, machine *fleetv1.Machine) {
 		early := i.make("early", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "later"}}, imageName, "", 0)
-		later := created("later", time.Hour)
+		later := i.machineLater("later", time.Hour)
 		status := i.current(early)
 		status.Status = fleetv1.InstallationStatus{Phase: InstallationPending, MachineUID: string(later.UID), PredecessorUID: custody.NoPredecessor, LastRunUID: custody.NoPredecessor}
 		if err := i.public.Status().Update(i.ctx, status); err != nil {
@@ -614,10 +615,15 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		}
 		never(early, "MachineReplaced", later)
 	})
+}
 
+// TestAnInstallationReadsItsMachinePastTheCache covers a cache that shows an
+// Installation before its Machine or its operation.
+func TestAnInstallationReadsItsMachinePastTheCache(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "asked-for-at-once-after-its-machine", func(t *testing.T, machine *fleetv1.Machine) {
 		now := time.Now().Truncate(time.Second)
-		fresh := created("fresh", time.Until(now))
+		fresh := i.machineLater("fresh", time.Until(now))
 		installation := i.make("at-once", fresh, imageName, "", 0)
 		installation.CreationTimestamp = fresh.CreationTimestamp
 		if err := i.public.Update(i.ctx, installation); err != nil {
@@ -660,7 +666,12 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		i.reconcile(installation)
 		assertInstallation(t, i.current(installation), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
 	})
+}
 
+// TestAnInstallationsStatusKeepsToItsMachine covers what an Installation's
+// status says and records of its Machine.
+func TestAnInstallationsStatusKeepsToItsMachine(t *testing.T) {
+	i := startInstallations(t)
 	i.run(t, "says-why-fleet-tries-again", i.saysWhyFleetTriesAgain)
 	i.run(t, "keeps-its-status-without-its-machine", i.keepsItsStatusWithoutItsMachine)
 	i.run(t, "refuses-first-boot-data-by-name", i.refusesFirstBootDataByName)
