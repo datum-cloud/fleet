@@ -19,6 +19,13 @@ type HTTPSWipe struct {
 	Boot         *HTTPSInstall
 	OffObserve   time.Duration
 	WindowLookup time.Duration
+	// OffRetry is the first delay between reads of a BMC that does not
+	// answer once every disk is wiped. It defaults to burnInOffRetry.
+	OffRetry time.Duration
+	// BriefGap is the longest gap in the BMC's answers after that which
+	// counts for nothing. It defaults to wipeBriefGap.
+	BriefGap time.Duration
+	power    *wipePower
 }
 
 var (
@@ -180,6 +187,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, refusal
 	}
 	core := k.core()
+	k.power = core.newWipePower(work, k.offObserve(), k.OffRetry, k.BriefGap)
 	var run wipeRun
 	defer func() {
 		if err == nil {
@@ -261,12 +269,8 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if err := k.finalOff(ctx, work, core); err != nil {
 		return nil, err
 	}
-	after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
-	if err != nil {
-		return nil, &site.Cause{Message: "the server's identity could not be read after the disk wipe", Err: err}
-	}
-	if !strings.EqualFold(strings.TrimSpace(after.SerialNumber), strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])) || !strings.EqualFold(after.UUID, work.Snapshot.SystemUUID) {
-		return nil, &site.Cause{Message: "the BMC reports another serial number or system UUID after the disk wipe than the Device records"}
+	if err := k.power.sameServer(ctx, "after the disk wipe", k.notShownOff); err != nil {
+		return nil, err
 	}
 	root, err := k.earlierRoots(ctx, work, core)
 	if err != nil && ctx.Err() != nil && !site.DeadlinePassed(ctx) {
@@ -333,11 +337,25 @@ func (k HTTPSWipe) window(ctx context.Context, work *site.Work, core HTTPSInstal
 
 func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSInstall, plan wipePlan, window installWindow) (wipeWritten, error) {
 	watch, written := core.watchPower(work), false
-	var offSince time.Time
+	k.power.start()
+	// readAt is when the installer's status was last read.
+	var offSince, readAt time.Time
 	for {
 		power, powerErr := watch.read(ctx, written)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
 			return wipeWritten{}, &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+		}
+		if !k.power.wiped {
+			k.power.before(power, powerErr)
+		} else if powerErr != nil && redfish.Unrenderable(powerErr) {
+			if err := k.power.unanswered(ctx, powerErr, core.now().Add(k.power.brief)); err != nil {
+				return wipeWritten{}, k.notShownOff(err)
+			}
+			continue
+		} else if powerErr != nil {
+			k.power.missed(powerErr)
+		} else if err := k.power.note(power); err != nil {
+			return wipeWritten{}, k.notShownOff(err)
 		}
 		status, read, err := core.readWindow(ctx, work, plan.boot, window)
 		if err != nil {
@@ -369,10 +387,24 @@ func (k HTTPSWipe) awaitWiped(ctx context.Context, work *site.Work, core HTTPSIn
 				}
 			}
 		}
+		if powerErr == nil && !k.power.gap {
+			// The reading may be one watch kept.
+			k.power.answered = watch.at
+		}
 		written = read && status.Installer.State == httpsboot.InstallerWritten
+		if written && !k.power.wiped {
+			k.power.wiped = true
+			k.power.ranUntil(readAt)
+		}
+		if read {
+			readAt = core.now()
+		}
 		if read && powerErr == nil {
 			if power.State == "Off" {
 				if written {
+					if err := k.power.note(power); err != nil {
+						return wipeWritten{}, k.notShownOff(err)
+					}
 					return wipeWritten{Disks: status.Installer.Wiped, Source: status.Source, CompletedAt: core.now().UTC()}, nil
 				}
 				if offSince.IsZero() {
@@ -480,11 +512,16 @@ func (k HTTPSInstall) forceOff(ctx context.Context, work *site.Work, first, with
 	return errors.Join(sent, err)
 }
 
+func (k HTTPSWipe) notShownOff(err error) error {
+	return &site.Cause{Message: "the installer reported the wipe, but the server could not be shown powered off, so the wipe is not recorded" + k.power.why(), Err: err}
+}
+
 func (k HTTPSWipe) finalOff(ctx context.Context, work *site.Work, core HTTPSInstall) error {
+	k.power.start()
 	err := work.Step(ctx, site.Step{Name: stepWipeFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
-		Send: func(ctx context.Context) error { return k.forceOff(ctx, work, core) }})
+		Send: func(ctx context.Context) error { return k.power.showOff(ctx, 0) }})
 	if err != nil {
-		return &site.Cause{Message: "the installer reported the wipe, but the server could not be shown powered off, so the wipe is not recorded", Err: err}
+		return k.notShownOff(err)
 	}
 	return nil
 }
@@ -522,6 +559,8 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 		notes = append(notes, "nothing was sent to the server")
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case k.power.leave(ctx):
+		notes = append(notes, k.power.left())
 	case k.forceOff(ctx, work, core) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

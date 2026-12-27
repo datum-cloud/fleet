@@ -3120,21 +3120,22 @@ System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see
 It gives up when the installer has posted nothing for 35 minutes.
 
 **The end.** On `erased` the worker shows the server off, reads its identity
-once more, closes the window and records each drive. While the BMC does not
-answer that identity read, the worker repeats it every 30 seconds for up to 10
-minutes, because a failure there throws away a finished erase. It also repeats
-an answer with no system UUID or no serial number, and one with the right system
-UUID, another serial number and no SKU, because the recorded serial number can be
-the SKU. An identity
-other than the admitted one fails the wipe at once. Any failure closes the
+once more, closes the window and records each drive. It repeats an identity read
+that the BMC refuses, one with no system UUID or no serial number, and one with
+the right system UUID, another serial number and no SKU, because the recorded
+serial number can be the SKU. It does so every 30 seconds for up to 10 minutes,
+and reads the power each time. An identity
+other than the admitted one fails the wipe at once. A BMC that does not answer
+is waited for as [below](#a-bmc-that-stops-answering-after-a-wipe). Any failure closes the
 window first, which stops an installer that is still writing, then clears the
-boot override and forces the server off. There are three exceptions. When the
+boot override and forces the server off. There are four exceptions. When the
 erase window was requested and never shown open, nothing was sent to the server,
 so its power is left as it is. When a newer
 operation holds the Device, the worker closes only its own window and sends the
 server nothing. When a site process that takes over a begun wipe refuses it,
 because the setting is off or the BMC's key differs, it also closes only the
-window.
+window. When the server may have been started since it was wiped, its power is
+left as it is.
 The result is `Failed`, its message says how many drives were finished and
 names the others by serial number, and the server stays held.
 
@@ -3158,6 +3159,66 @@ on each read after, the worker requires each reported method to be one the
 drive's plan lists and the admission accepts, and a worker that opened the
 window requires the method it asked for. A site process that takes over a wipe
 an earlier build began records what that build asked for.
+
+### A BMC that stops answering after a wipe
+
+A release wipe and a [disk wipe](#the-disk-wipe-worker) are recorded only once
+the server is shown off and its identity is read. A BMC that stops answering in
+between does not lose the result at once, but a result is kept only when the
+readings show that the server was not started in the gap:
+
+- After a brief gap the worker asks again after 15 seconds, then at doubling
+  intervals of up to 4 minutes. The site process that saw the erase end stops 30
+  minutes after the first request the BMC did not answer, and always 4 minutes
+  before the deadline. The wipe holds the Device until then, so a
+  [BMC reset](#bmc-resets) of the silent BMC waits too. A site process that
+  takes over from another has no such limit while it cannot reach the BMC; see
+  [#1021](https://github.com/datum-cloud/fleet/issues/1021).
+- A brief gap counts for nothing, because a server cannot boot and run anything
+  in it. A gap is brief when the BMC answers again within 60 seconds of its last
+  answer, or of the installer's report when that is later. Once the server
+  should be off, a disk wipe allows 35 seconds from the first failed read, and
+  either wipe allows 35 seconds from its own `ForceOff`. The worker reads the
+  power every 5 seconds meanwhile.
+- After a longer gap, `LastResetTime` must equal the one read before it. When it
+  changed, or the BMC reports none, the wipe fails. **So a longer outage is
+  survived only on a BMC that reports `LastResetTime`.** A BMC that reported none
+  before the gap is not waited for any longer.
+- A server that was shown off and then reads anything else fails the wipe, with
+  a gap or without.
+- The worker sends `ForceOff` only to a server that these rules show was not
+  started again, never while the BMC is silent, and never once a newer operation
+  holds the Device. The undo of a failed wipe follows the same rules, so it can
+  leave a server on.
+
+These rules refuse some good wipes. DMTF defines `LastResetTime` as the time the
+system last came out of a reset, and Fleet's lab BMC moves it at a power on or
+restart and not at `ForceOff`. No recording in this repository shows what a real
+BMC does. One that reports no `LastResetTime`, moves it when the server turns
+off, or changes it when the BMC itself restarts loses each wipe that has a gap
+longer than a brief one.
+
+While a release wipe waits, its `PoweringOff` or `CheckingEvidence` step has a
+deadline, the end of the wait. The step does not name the BMC; the message of a
+wipe that fails does. A disk wipe reports no steps.
+
+A site process asked to stop does not leave a wipe at this point: the next one
+has no reading from before the gap, and no proof of the drives the BMC erased.
+The wait can therefore hold a rollout until the drain limit, for either kind.
+
+A release wipe closes its erase window as soon as it sees that the erase is
+done. A site process that takes over then goes by what it finds:
+
+- The window closed: the wipe fails, because the earlier process left no result.
+- The erase done, the window open, and drives the BMC erased: the wipe fails.
+  Those drives are not erased a second time.
+- The erase done, the window open, and no such drives: the wipe is recorded if
+  the server reads off, or turns itself off within 30 seconds. A server that
+  stays on is sent nothing, and the wipe fails.
+- The erase still running: the process follows it to its end, as above.
+
+An outage that begins while a disk wipe clears the boot override, after the
+server turned off, still fails the wipe at once.
 
 ### Wipe progress
 

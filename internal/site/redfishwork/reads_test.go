@@ -132,7 +132,7 @@ func timedWipe(t *testing.T) timedOperation {
 func timedReleaseWipe(t *testing.T) timedOperation {
 	r := newReleaseTest(t)
 	productionIntervals(r.worker.Boot)
-	r.worker.OffObserve, r.worker.WindowLookup, r.worker.Follow, r.worker.Silence = 0, 0, 0, 0
+	r.worker.OffObserve, r.worker.WindowLookup, r.worker.Follow, r.worker.Silence, r.worker.OffRetry = 0, 0, 0, 0, 0
 	spec := releaseSpec()
 	for index := range spec.Drives {
 		spec.Drives[index].CapacityBytes = 4 << 40
@@ -159,6 +159,7 @@ func timedReleaseWipe(t *testing.T) timedOperation {
 
 func timedUnidentifiedReleaseWipe(t *testing.T) timedOperation {
 	operation := timedReleaseWipe(t)
+	withResetClock(operation.lab)
 	operation.lab.unrendered = func() bool {
 		entries, _ := operation.runner.Store.Journal(device)
 		return slices.ContainsFunc(entries, func(entry site.Entry) bool { return entry.Step == stepReleaseFinalOff && entry.State == site.StepDone })

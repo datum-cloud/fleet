@@ -173,7 +173,7 @@ func newReleaseTest(t *testing.T) *releaseTest {
 	bmc.restoring = func() bool { return false }
 	r.worker = HTTPSDeviceWipe{Boot: &HTTPSInstall{BootURL: installBootURL, LoaderDigest: diagLoader, InstallerDigest: installInstaller, RootPEM: diag.rootPEM, RootSHA256: rootFingerprint(t, diag.rootPEM),
 		Endpoint: endpoint, Poll: 5 * time.Millisecond, Settle: 20 * time.Millisecond, OffGrace: 200 * time.Millisecond, ShutdownWait: 300 * time.Millisecond},
-		OffObserve: 200 * time.Millisecond, WindowLookup: 50 * time.Millisecond, Follow: 2 * time.Millisecond, Silence: 5 * time.Second}
+		OffObserve: 200 * time.Millisecond, WindowLookup: 50 * time.Millisecond, Follow: 2 * time.Millisecond, Silence: 5 * time.Second, OffRetry: 5 * time.Millisecond}
 	r.assign(releaseSpec())
 	for _, drive := range r.spec.Drives {
 		r.eraser.disks = append(r.eraser.disks, httpsboot.ErasedDisk{Serial: drive.SerialNumber, SizeBytes: drive.CapacityBytes})
@@ -613,16 +613,19 @@ func (r *releaseTest) stopAt(t *testing.T, reached func(*httpsboot.EraseStatus) 
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r.endpoint.onRead = func(int) {
-		if r.eraseIs(reached) {
+	// The worker must not get a status that says reached before it is stopped.
+	r.endpoint.mu.Lock()
+	r.endpoint.onAnswer = func(status httpsboot.WindowStatus) {
+		if status.Erase != nil && reached(status.Erase) {
 			stop()
 		}
 	}
+	r.endpoint.mu.Unlock()
 	if result, err := r.start(ctx); err == nil {
 		t.Fatalf("the stopped site process stored %+v", result)
 	}
 	r.endpoint.mu.Lock()
-	r.endpoint.onRead = nil
+	r.endpoint.onAnswer = nil
 	r.endpoint.mu.Unlock()
 	r.restart()
 }
@@ -953,8 +956,10 @@ func (r *releaseTest) journaled(step string) bool {
 	return slices.ContainsFunc(entries, func(entry site.Entry) bool { return entry.Step == step && entry.State == site.StepDone })
 }
 
-func (r *releaseTest) reportsSystem(change func(page []byte) []byte) {
-	config := r.bmc.lab.server.Config
+func (r *releaseTest) reportsSystem(change func(page []byte) []byte) { reportsSystem(r.bmc, change) }
+
+func reportsSystem(bmc *installLab, change func(page []byte) []byte) {
+	config := bmc.lab.server.Config
 	server := config.Handler
 	config.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || strings.TrimSuffix(request.URL.Path, "/") != systemPath {
@@ -1012,6 +1017,7 @@ func TestAReleaseWipeRechecksTheServerAfterTheErase(t *testing.T) {
 func TestAReleaseWipeReadsTheServersIdentityAgainAfterTheErase(t *testing.T) {
 	r := newReleaseTest(t)
 	var asked atomic.Int64
+	withResetClock(r.bmc)
 	r.bmc.unrendered = func() bool { return r.journaled(stepReleaseFinalOff) && asked.Add(1) <= 3 }
 	r.requireProven(t, r.finish(t))
 	if asked.Load() <= 3 {

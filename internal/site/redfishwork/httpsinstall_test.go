@@ -124,6 +124,9 @@ type fakeEndpoint struct {
 	// reads counts window reads, and onRead runs before each is answered.
 	reads  int
 	onRead func(read int)
+	// onAnswer runs with each window status before the caller gets it, under
+	// the lock.
+	onAnswer func(httpsboot.WindowStatus)
 	// closeFailures is how many closes fail before one applies.
 	closeFailures     int
 	lostDiskBootReply bool
@@ -333,7 +336,7 @@ func (e *fakeEndpoint) open(key string, request httpsboot.OpenRequest) (httpsboo
 	return answer(), true, nil
 }
 
-func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowStatus, bool, error) {
+func (e *fakeEndpoint) Window(_ context.Context, key string) (answer httpsboot.WindowStatus, found bool, _ error) {
 	e.mu.Lock()
 	e.reads++
 	read, onRead := e.reads, e.onRead
@@ -343,6 +346,13 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (httpsboot.WindowSt
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.onAnswer != nil {
+		defer func() {
+			if found {
+				e.onAnswer(answer)
+			}
+		}()
+	}
 	if e.unreachable {
 		return httpsboot.WindowStatus{}, false, errors.New("unreachable")
 	}
