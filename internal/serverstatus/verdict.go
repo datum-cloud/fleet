@@ -25,6 +25,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -173,14 +174,20 @@ const (
 	recoverMaybeNext = recoverNext + ", unless the server is bound allocation-only"
 	unwipeableNext   = "Keep it out of use; no wipe cleans a server bound allocation-only"
 	noPolicyNext     = "Set a cleaning policy that exists, then create a DeviceReleaseRecovery"
+	// A drive behind a RAID controller that the allocation's policy has no
+	// method for: a release and a recovery both wipe with that policy.
+	moveDriveNext        = "Keep it out of use until the drive behind its RAID controller is in a bay that the host reaches directly"
+	moveDriveRecoverNext = moveDriveNext + ", then create a DeviceReleaseRecovery"
 )
 
 // recoveryNext is the step to create a recovery of the server, from the
 // allocation the recovery would name when it exists, or else the capacity.
-func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity) string {
+func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity, device *inventory.Device) string {
 	switch {
 	case allocation != nil && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted():
 		return unwipeableNext
+	case allocation != nil && noErasePath(allocation, device):
+		return moveDriveRecoverNext
 	case allocation != nil:
 		return recoverNext
 	case capacity == nil:
@@ -197,6 +204,19 @@ func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCa
 	return recoverMaybeNext
 }
 
+// noErasePath reports whether the allocation's cleaning policy has no method for
+// a drive only because it is behind a RAID controller. A recovery is refused
+// for that in any phase of an allocation of this incarnation of the Device: it
+// wipes with the allocation's policy, and otherwise with the capacity's.
+func noErasePath(allocation *metal.MachineAllocation, device *inventory.Device) bool {
+	if device == nil || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[deviceUIDLabel] != string(device.UID) {
+		return false
+	}
+	policy, storage := allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device)
+	plan, err := cleaning.Plan(policy, allocation.Spec.Drives, storage, nil)
+	return err == nil && cleaning.NoControllerMethod(policy, plan, storage) != nil
+}
+
 // Why a release cannot go on, from the allocation's Cleaning condition. The
 // condition's own message follows.
 var stops = map[string]finding{
@@ -208,12 +228,13 @@ var stops = map[string]finding{
 	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
 	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: recoverNext},
 	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonReleaseUnproven: {message: "an operation may have run on it, and Fleet cannot show that nothing did", next: unwipeableNext},
 }
 
 // stopOf is why the allocation's release cannot go on, if it says so, and
 // whether it has stopped rather than waits for a drive. who is the Machine it
 // was made for.
-func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f finding, stopped, ok bool) {
+func stopOf(allocation *metal.MachineAllocation, device *inventory.Device, who string, now time.Time) (f finding, stopped, ok bool) {
 	cleaning := apiMeta.FindStatusCondition(allocation.Status.Conditions, custody.ConditionCleaning)
 	if cleaning == nil || cleaning.Status != metav1.ConditionFalse {
 		return finding{}, false, false
@@ -229,8 +250,11 @@ func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f f
 	if !known {
 		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
 	}
-	if f.next == recoverNext {
-		f.next = recoveryNext(allocation, nil)
+	switch {
+	case f.next == recoverNext:
+		f.next = recoveryNext(allocation, nil, device)
+	case cleaning.Reason == custody.ReasonDriveUncovered && noErasePath(allocation, device):
+		f.next = moveDriveNext
 	}
 	f.state = stateReleasing
 	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
@@ -265,7 +289,7 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 	if len(in.Capacities) == 1 {
 		capacity = &in.Capacities[0]
 	}
-	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity)}
+	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity, in.Device)}
 	// A claim whose fence has not moved, with nothing running, shows that
 	// nothing ran since the server was free: Fleet undoes it by itself.
 	if holder := in.Custody.Holder; holder.Type == ops.HolderAllocation && holder.ClaimFence != nil && *holder.ClaimFence == in.Custody.Fence && in.Custody.ActiveOperation == nil {
@@ -279,7 +303,7 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 // is no longer a customer: leaving the customer set releases nothing. A release
 // that a Machine's deletion started needs that project to go on. A reclaim does
 // not, so one that is under way or due is left out.
-func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, gone map[string]bool) verdict {
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, device *inventory.Device, gone map[string]bool) verdict {
 	if bound.allocation == nil {
 		return v
 	}
@@ -292,7 +316,7 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 		return v
 	}
 	// A recovery of an allocation no wipe cleans is refused.
-	recoverable := recoveryNext(bound.allocation, capacity) == recoverNext
+	recoverable := recoveryNext(bound.allocation, capacity, device) == recoverNext
 	next := "Make the project a customer again"
 	if recoverable {
 		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
@@ -485,7 +509,7 @@ func workOn(bound binding, in Inputs) (string, activity) {
 		}
 	}
 	if releasing != nil {
-		if _, stopped, _ := stopOf(releasing, "", in.Now); stopped {
+		if _, stopped, _ := stopOf(releasing, in.Device, "", in.Now); stopped {
 			return "", idle
 		}
 	}
@@ -672,6 +696,10 @@ func bindingOf(capacity *metal.MachineCapacity, device *inventory.Device, alloca
 			out.reclaim = "refused"
 		}
 	}
+	// The release of a deleted Machine's allocation-only server was refused.
+	if stopped := apiMeta.FindStatusCondition(bound[0].Status.Conditions, custody.ConditionCleaning); out.phase == metal.AllocationActive && stopped != nil && stopped.Status == metav1.ConditionFalse && stopped.Reason == custody.ReasonReleaseUnproven {
+		out.reclaim = "refused"
+	}
 	return out
 }
 
@@ -794,7 +822,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			}
 			return refused(v)
 		}
-		stop, stopped, said := stopOf(bound.allocation, machine, in.Now)
+		stop, stopped, said := stopOf(bound.allocation, device, machine, in.Now)
 		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
 		case stopped && (lost || bound.phase == metal.AllocationReleasing):
@@ -821,7 +849,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			return verdict{findings: []finding{ended}, warning: true}
 		}
 		if allocation != nil && holder == ops.HolderRelease {
-			if stop, stopped, ok := stopOf(allocation, "its Machine", in.Now); ok {
+			if stop, stopped, ok := stopOf(allocation, device, "its Machine", in.Now); ok {
 				return verdict{findings: []finding{stop}, warning: stopped}
 			}
 		}
@@ -1095,7 +1123,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Gone)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, device, in.Gone)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {

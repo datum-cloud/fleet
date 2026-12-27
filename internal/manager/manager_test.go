@@ -348,9 +348,11 @@ var guardedSources = []string{".", "../../cmd/fleet-manager", "../staging"}
 // timedRetries are the only values RequeueAfter may be set to, by path from
 // here. The opt-in hardware telemetry reconciler refreshes on an interval; it
 // is off unless --hardware-telemetry-config is set. A recovery and a requested
-// wipe pass on the wait their allocator step asks for.
+// wipe pass on the wait their allocator step asks for. A reclaim tries a stopped
+// release again every releaseRecheck, because nothing watches all that can free it.
 var timedRetries = map[string]string{
 	"hardware_telemetry.go":     "reconciler.interval",
+	"../staging/reclaim.go":     "releaseRecheck",
 	"../staging/recovery.go":    "result.RequeueAfter",
 	"../staging/wiperequest.go": "result.RequeueAfter",
 }

@@ -197,6 +197,41 @@ func Plan(policy ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *
 	return out, nil
 }
 
+// NoControllerMethod returns the first planned drive that is Uncovered only
+// because it is behind a RAID controller, or nil: the policy has a method for
+// the same drive where the host reaches it. policy and storage are what the
+// plan was made from. A drive that backs a volume, changed since it was pinned,
+// or cannot be told from another is Uncovered wherever it is.
+func NoControllerMethod(policy ops.CleaningPolicySpec, plan []ops.PlannedDrive, storage *inventory.ObservedStorage) *ops.PlannedDrive {
+	if storage == nil {
+		return nil
+	}
+	for i, p := range plan {
+		if p.State != ops.DriveUncovered || p.SerialNumber == "" {
+			continue
+		}
+		var found []inventory.ObservedDrive
+		for _, d := range storage.Drives {
+			if d.SerialNumber == p.SerialNumber {
+				found = append(found, d)
+			}
+		}
+		if len(found) != 1 {
+			continue
+		}
+		d := found[0]
+		if !d.BehindRAIDController || d.InVolume || d.Absent || d.CapacityBytes <= 0 || d.CapacityBytes != p.CapacityBytes ||
+			d.Model != p.Model || ops.DriveProtocol(d.Protocol) != p.Protocol || ops.MediaType(d.MediaType) != p.MediaType {
+			continue
+		}
+		d.BehindRAIDController = false
+		if rule := Match(policy, driveOf(d)); rule != nil && len(Methods(policy, *rule, driveOf(d))) != 0 {
+			return &plan[i]
+		}
+	}
+	return nil
+}
+
 // BindPlan is the plan a release would hold for a server bound now: its
 // manifest under the policy, planned against the same drives. It returns
 // Manifest's error for a server the policy does not cover.
