@@ -1409,7 +1409,7 @@ offers no install. All of them are optional objects in the Deployment.
 | | `FLEET_HTTPS_BOOT_EARLIER_ROOTS_FILE`, optional | `/etc/fleet-https-boot/earlier-roots.pem` |
 | ConfigMap `fleet-site-https-boot-root` | `root.pem` | The boot root, mounted at `/etc/fleet-https-boot/root.pem` |
 | | `earlier-roots.pem`, optional | The boot roots of earlier builds, PEM certificates only and at most 16, mounted at `/etc/fleet-https-boot/earlier-roots.pem` |
-| Secret `fleet-site-https-boot-token` | `token` | The endpoint's evidence token, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
+| Secret `fleet-site-https-boot-token` | `token` | The site's own evidence token, or the shared one, 32 to 4096 non-space characters, mounted at `/var/run/fleet/https-boot/token` with mode `0400` |
 | ConfigMap `fleet-site-delivery` | `methods` | `[{"method":"NetworkBoot"}]` |
 
 The four required `FLEET_HTTPS_*` keys are all or none. With
@@ -1452,8 +1452,8 @@ A hardware site also refuses
 [diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
 no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
 a variable, so that ConfigMap holds the four settings and nothing else. The
-site reads the root and the token once at start. Both come from optional
-volumes, so a file that is not there does not stop the site: it runs power
+site reads the root once at start and the token on every request. Both come
+from optional volumes, so a file that is not there does not stop the site: it runs power
 operations and refuses every install and burn-in before it reads a
 credential, with `this site's evidence token is unreadable, so the site
 runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE
@@ -1514,15 +1514,16 @@ are removed, and it refuses to start with either.
 | `-root` | | The PEM root built into the loader |
 | `-tls-cert`, `-tls-key` | | The serving pair, which must chain to the root and name the boot address |
 | `-listen`, `-evidence-listen` | | The public boot listener and the evidence listener |
-| `-evidence-token-file` | | The evidence bearer token |
+| `-evidence-token-file` | | The evidence bearer token shared by the sites that have none of their own, `/run/boot-evidence/token` by default. An absent file accepts no shared token. See [evidence tokens](#evidence-tokens) |
+| `-site-tokens-file` | | The sites' own evidence bearer tokens, `/run/boot-evidence/sites` by default. An absent file gives no site its own |
 | `-windows-namespace` | `FLEET_BOOT_WINDOWS_NAMESPACE` | The namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets: `fleet-boot-windows` by default |
 | `-image-buckets` | `FLEET_BOOT_IMAGE_BUCKETS` | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty by default, which refuses every window whose image is `gs://`. It needs an installer. See [private OS images](#private-os-images) |
 | `-fresh-reads-per-second`, `-fresh-reads-burst` | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | The budget of API reads for requests on the boot port that prove they belong to a window: 10 a second and 20 at once by default. See [what a 503 means](#what-a-503-means) |
 | `-probe-reads-per-second`, `-probe-reads-burst` | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | The smaller budget of API reads for every other request on the boot port: 2 a second and 4 at once by default |
-| `-worker-reads-per-second`, `-worker-reads-burst` | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | The budget of API reads for requests that carry the evidence bearer token: 10 a second and 20 at once by default. Nothing on the boot port can spend it |
+| `-worker-reads-per-second`, `-worker-reads-burst` | `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | The budget of API reads for requests that carry an evidence bearer token: 10 a second and 20 at once by default. Nothing on the boot port can spend it |
 | `-api-timeout` | `FLEET_BOOT_API_TIMEOUT` | How long one request to the cluster's API may take before the endpoint gives it up and answers 503: 3 seconds by default, at most 30 |
 | `-load-timeout` | `FLEET_BOOT_LOAD_TIMEOUT` | The longest one try at loading every window may take: 2 minutes by default, 10 seconds to 30 minutes. See [redeploying the endpoint](#redeploying-the-endpoint) |
-| `-health-file`, `-health-interval` | | The endpoint's health, for the readiness and liveness probes |
+| `-health-file`, `-health-interval` | | The endpoint's health, for the readiness and liveness probes, and how often the certificate and the evidence tokens are read again: every 10 seconds by default |
 | `-shutdown-delay` | `FLEET_BOOT_SHUTDOWN_DELAY` | How long a stopping endpoint, already unready, keeps accepting and serving requests: 75 seconds by default, at most 10 minutes |
 | `-shutdown-timeout` | `FLEET_BOOT_SHUTDOWN_TIMEOUT` | How long the requests in flight then get to finish: 2 minutes by default, at most 20. The Pod's termination grace period must cover both; see [redeploying the endpoint](#redeploying-the-endpoint) |
 
@@ -1588,7 +1589,9 @@ What protects an install, now that no address is configured:
 - **The installer's system-UUID check.** The installer writes nothing unless
   the machine's DMI UUID is the admitted one.
 - **The evidence bearer token.** Opening, reading and closing windows needs
-  it. A request without it gets 401 whether or not the window exists.
+  one. A request without one gets 401 whether or not the window exists, and
+  a site with its own token reaches only the windows it opened. See
+  [evidence tokens](#evidence-tokens).
 - **The pinned installer and loader digests**, and TLS to a certificate
   that chains to the root built into the loader.
 
@@ -1612,6 +1615,153 @@ Upgrade the endpoint and the site workers together. A worker and an
 endpoint on different sides of this change refuse each other at the window
 step with "the install window was requested and its outcome is unknown",
 before anything is sent to a BMC.
+
+### Evidence tokens
+
+A site worker presents a bearer token to open, read, confirm and close its
+windows. The endpoint takes two kinds:
+
+| File | Key in Secret `fleet-boot-https-evidence-token` | Content |
+| --- | --- | --- |
+| `/run/boot-evidence/sites` | `sites` | Each site's own token, one `<site> <token>` on each line |
+| `/run/boot-evidence/token` | `token` | One token shared by every site that has none of its own |
+
+Either may be absent, but not both. A token is at least 32 characters
+without a space. A site's name is lowercase letters, digits and `-`, at most
+63 characters. Use the site's cell name, the one its operations record as
+`status.site`, and don't change it later: a renamed site no longer reaches the
+windows it opened before. The name is not a secret, and it appears in events
+and on windows. Blank lines and lines that start with `#` are
+skipped:
+
+```text
+# site   token
+site-a   <token of site-a>
+site-b   <token of site-b>
+```
+
+A window records the site whose token opened it, in `spec.site`. A window
+opened with the shared token, or by an endpoint from before this, records
+none. Each window answers only the callers it belongs to:
+
+| Token presented | Reaches |
+| --- | --- |
+| A site's own | The windows that site opened |
+| The shared one | The windows that record no site |
+
+Any other window is answered as one that does not exist. The records of what
+a window served go to the same callers as the window. The endpoint keeps up
+to 64 ended windows for each site.
+
+A live window holds its MACs against every site: two sites that both record
+one server cannot both have a window open for it, and the second open is
+refused with 409. It holds its Device's name only against windows of the
+same site and windows that record no site.
+
+**Keep a site's name when its token changes.** The name is what its windows
+record, so a site that is renamed no longer reaches them.
+
+The endpoint reads both files again every 10 seconds and needs no restart. A
+change it accepts is logged by each replica, with the names and never a
+token:
+
+```json
+{"event":"evidence-tokens-loaded","evidenceSites":"site-a,site-b","sharedEvidenceToken":"true"}
+```
+
+The `serving` event carries the same two fields. A file that does not
+validate, such as one with a short token, a malformed line or one token on
+two lines, is refused whole. The replica logs `evidence-tokens-rejected` with the
+line number, keeps accepting the tokens it had, and refuses to start if it
+is restarted. So a token you remove is still accepted until a file without
+it is accepted: check for `evidence-tokens-loaded`.
+
+Two changes that look like a removal are refused in the same way, and the
+old token stays accepted:
+
+| Change | Why it is refused | Do this instead |
+| --- | --- | --- |
+| Taking away the last token there is | The endpoint must have at least one | Add the new token first, then remove the old one |
+| Leaving key `token` in the Secret with an empty value | An empty token is a short one | Delete the key `token` while key `sites` holds a valid token |
+
+After any removal, check that every replica logged
+`evidence-tokens-loaded`, with `sharedEvidenceToken` and `evidenceSites` as
+you expect. Until it does, the removed token still works.
+
+#### Replacing one site's token
+
+No other site is affected, and the site's windows stay reachable.
+
+1. Add a second line with the same site name and the new token. Keep the
+   old line.
+2. Wait until every replica has logged `evidence-tokens-loaded`. A Secret
+   takes up to a minute or two to reach a Pod.
+3. Put the new token in the site's `fleet-site-https-boot-token`. The worker
+   reads the file for each request and needs no restart.
+4. Once the site's Pod has the new token, remove the old line, and wait for
+   the event again.
+
+When a token has leaked, replace its line with one for the new token at
+once instead. The site's requests are answered 401 until it has the new
+token.
+
+#### Moving from the shared token to one for each site
+
+Existing sites need no change when the endpoint is upgraded: the shared
+token keeps working while key `token` is in the Secret.
+
+**Sites are kept apart fully only once key `token` is removed.** Until then,
+a window that records no site holds its Device's name, and not only its MACs,
+against every site. MACs stay shared after that, as above.
+
+Move in this order:
+
+1. **Upgrade the endpoint**, with the `BootWindow` CRD from the same bundle,
+   and wait until every replica runs the new version. A replica from before
+   it knows only the shared token and answers a site's own with 401. An
+   environment that patches the `evidence-token` volume with `items` must
+   list the key `sites` too, or drop the patch.
+2. **Add key `sites`** to the Secret with a new token for each site. Keep
+   key `token`. Wait for `evidence-tokens-loaded` from every replica.
+3. **Move the sites one at a time.** Wait until the site has no install,
+   burn-in, wipe or erase in progress: its windows from before the move
+   record no site, so its own token does not reach them, and an operation in
+   flight would find its window missing. Then put the site's own token in
+   its `fleet-site-https-boot-token`, and check that its next window names
+   the site. The token takes a minute or two to reach the site's Pod. Start no
+   new operation at the site from the first check until it has.
+4. **Remove key `token`** once every site has moved and no live window is
+   left without a site. This lists those that are:
+
+   ```sh
+   kubectl get bootwindows -n fleet-boot-windows -o json | jq -r '
+     .items[]
+     | select(.spec.site == null and .status.closed != true
+         and (.spec.reportExpires | fromdateiso8601) > now)
+     | .metadata.name'
+   ```
+
+   Windows without a site that have ended may stay. Nothing needs them.
+
+With an older CRD the API server drops `spec.site`. The endpoint then
+removes the window again and refuses the open with 500 and `the window store
+dropped the window's site`, so nothing is installed through a window that
+does not record its site. Apply the CRD and send the operation again.
+
+To go back to an endpoint from before site tokens, first put the shared
+token back in the Secret and in every site, with no operation in progress.
+**Do not go back to the older CRD while a window opened with a site's own
+token is live.** The older CRD drops `spec.site`, so the window then records
+no site: its own site no longer reaches it, and the shared token does. This
+lists the live windows that name a site:
+
+```sh
+kubectl get bootwindows -n fleet-boot-windows -o json | jq -r '
+  .items[]
+  | select(.spec.site != null and .status.closed != true
+      and (.spec.reportExpires | fromdateiso8601) > now)
+  | [.metadata.name, .spec.site] | @tsv'
+```
 
 ### Boot windows in the API
 
@@ -1737,6 +1887,7 @@ deletion until its Secret is deleted.
 | `purpose` | `Install` or `BurnIn` |
 | `deviceRef` | The Device as `{apiGroup, kind, namespace, name}`. It holds no object UID |
 | `operation`, `fence` | The site's key for the admitted operation, and its fence |
+| `site` | The site whose own token opened the window. Absent for one opened with the shared token. See [evidence tokens](#evidence-tokens) |
 | `macs` | One to eight boot NIC MACs, lowercase colon form |
 | `loaderDigest` | `sha256:<hex>` of the loader the worker asked for. The window's loader address serves it from a replica that holds it; see [the loader a window is served](#the-loader-a-window-is-served) |
 | `bootRootSHA256`, `bootAddress` | The boot root, as the lowercase hex SHA-256 of its PEM, and the boot address the opening replica was built for. Only a replica built for both answers the window's loader address |
@@ -1878,7 +2029,7 @@ request and may be a moment behind another process's write.
 
   | Budget | Who draws on it | Default |
   | --- | --- | --- |
-  | Worker | A request that carries the evidence bearer token | 10 a second, 20 at once |
+  | Worker | A request that carries an evidence bearer token | 10 a second, 20 at once |
   | Window | A request on the boot port that presents the boot secret or the capability of a window, or that names a MAC from the address the window is pinned to | 10 a second, 20 at once |
   | Guess | Every other request on the boot port | 2 a second, 4 at once |
 
@@ -2083,7 +2234,7 @@ environment supplies the rest:
 | Namespace `fleet-boot-https` | Created before the bundle path is applied. The bundle creates the window namespace, `fleet-boot-windows`, itself |
 | ConfigMap `fleet-boot-https`, key `boot-address` | The IPv4 address firmware is armed with |
 | Secret `fleet-boot-https-serving`, keys `tls.crt` and `tls.key` | A leaf for the boot address that chains to the boot root the image was built with |
-| Secret `fleet-boot-https-evidence-token`, key `token` | The bearer token site workers present |
+| Secret `fleet-boot-https-evidence-token`, keys `sites` and `token` | The bearer tokens site workers present: each site's own, and the one that sites without their own share. Either key may be absent. See [evidence tokens](#evidence-tokens) |
 | A load balancer in front of port `boot` | It must keep the client address, see above, and spread new connections over the ready replicas |
 | A Service that sends only to ready Pods | The default. See [redeploying the endpoint](#redeploying-the-endpoint) |
 | At least two nodes the endpoint can be scheduled on | With one, both replicas share it and a node drain or loss stops the endpoint |

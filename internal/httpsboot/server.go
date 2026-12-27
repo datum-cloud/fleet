@@ -9,15 +9,14 @@
 package httpsboot
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -52,6 +51,9 @@ const (
 	RouteOther      = "other"
 
 	maxRecords = 512
+	// markerLookback is how old a marker may be for its window to be looked up
+	// again. A store forgets ended windows only after many later ones.
+	markerLookback = 10 * time.Minute
 	// MinTokenLength is the shortest evidence bearer accepted.
 	MinTokenLength = 32
 )
@@ -68,6 +70,15 @@ type Delivery struct {
 	MAC      string    `json:"mac,omitempty"`
 	Bytes    int64     `json:"bytes"`
 	Complete bool      `json:"complete"`
+	// site is the site of the window the request was answered from, or, for
+	// a marker, of the live window that holds its MAC.
+	site string
+	// open is true for a marker whose MAC no live window holds, which every
+	// caller may read.
+	open bool
+	// unknown is true for a marker whose window could not be looked up when it
+	// was fetched. The next reads of the evidence look again.
+	unknown bool
 }
 
 // Snapshot is the evidence listener's answer. Instance changes on every
@@ -200,6 +211,57 @@ func (s *Server) Snapshot() Snapshot {
 	return snapshot
 }
 
+// snapshotFor is Snapshot without the records of other callers' windows. The
+// diagnostic's records are in every answer: its URL names no window. So is a
+// marker, unless a live window holds its MAC: the loader of a window fetches
+// the marker too.
+func (s *Server) snapshotFor(ctx context.Context, site string) Snapshot {
+	s.resolveMarkers(ctx, site)
+	snapshot := s.Snapshot()
+	snapshot.Deliveries = slices.DeleteFunc(snapshot.Deliveries, func(d Delivery) bool {
+		return d.site != site && d.Route != RouteLoaderHead && d.Route != RouteLoader && (d.Route != RouteMarker || !d.open)
+	})
+	return snapshot
+}
+
+// resolveMarkers looks up the windows of the markers that could not be looked
+// up when they were fetched. Anyone may fetch a marker, and those lookups share
+// a small budget, so anyone can make one fail. This read draws on the worker's
+// budget, which only a caller with a token can spend. A marker older than
+// markerLookback stays unknown, because its window may be forgotten.
+func (s *Server) resolveMarkers(ctx context.Context, site string) {
+	if s.installs == nil {
+		return
+	}
+	oldest := s.now().Add(-markerLookback)
+	pending := func(d Delivery) bool { return d.unknown && d.At.After(oldest) }
+	s.mu.Lock()
+	next, found := s.next, slices.ContainsFunc(s.records, pending)
+	s.mu.Unlock()
+	if !found {
+		return
+	}
+	ctx = WithReadCaller(ctx, ReadCaller{Worker: true, Site: site})
+	windows, err := s.installs.store.FreshList(ctx, WindowSelector{}, time.Now())
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.records {
+		// The read may not show the window of a marker fetched since.
+		d := &s.records[index]
+		if d.Seq >= next || !pending(*d) {
+			continue
+		}
+		d.unknown = false
+		at := slices.IndexFunc(windows, func(w Window) bool { return slices.Contains(w.MACs, d.MAC) && w.liveAt(d.At) })
+		if d.open = at < 0; !d.open {
+			d.site = windows[at].Site
+		}
+	}
+}
+
 func source(r *http.Request) (netip.Addr, bool) {
 	addrPort, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
@@ -220,6 +282,7 @@ func (s *Server) BootHandler() http.Handler {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		arrived := time.Now()
 		w.Header().Set("Cache-Control", "no-store")
 		clean := r.URL.RawQuery == "" && r.URL.Fragment == "" && !strings.Contains(r.URL.EscapedPath(), "%")
 		switch {
@@ -238,7 +301,11 @@ func (s *Server) BootHandler() http.Handler {
 			w.Header().Set("Content-Type", "text/plain")
 			w.Header().Set("Content-Length", "3")
 			_, err := w.Write([]byte("ok\n"))
-			s.record(Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil})
+			marker := Delivery{Route: RouteMarker, Source: addr.String(), MAC: mac, Bytes: 3, Complete: err == nil, open: s.installs == nil}
+			if s.installs != nil {
+				marker.site, marker.open, marker.unknown = s.installs.markerOwner(r.Context(), arrived, addr, mac)
+			}
+			s.record(marker)
 		default:
 			if clean && s.installs != nil {
 				if d, ok := s.installs.serveBoot(w, r, addr); ok {
@@ -271,19 +338,32 @@ func (s *Server) PublicHandler(evidence http.Handler) (http.Handler, error) {
 }
 
 // EvidenceHandler serves the records, the loader bytes and, with installs
-// on, the window routes to a caller with the bearer token. With installs
+// on, the window routes to a caller with the shared token. With installs
 // off the window routes answer 501, so a worker cannot read a misconfigured
 // endpoint as one without its window. It records nothing about its own
 // callers. A request without the token gets 401 before its path, method or
 // body is looked at, so it learns nothing about windows and changes none.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
-	if len(token) < MinTokenLength || strings.ContainsAny(string(token), " \t\r\n") {
-		return nil, fmt.Errorf("httpsboot: the evidence token must be at least %d non-space characters", MinTokenLength)
+	shared, err := newCallerToken("", token)
+	if err != nil {
+		return nil, err
 	}
-	want := []byte("Bearer " + string(token))
+	return s.evidenceHandler(callerTokens{shared}.identify), nil
+}
+
+// SiteEvidenceHandler is EvidenceHandler for the callers tokens names. A
+// caller with a site's own token reaches the windows that site opened, and a
+// caller with the shared token those that record no site. Any other window is
+// answered as one that does not exist.
+func (s *Server) SiteEvidenceHandler(tokens *EvidenceTokens) http.Handler {
+	return s.evidenceHandler(tokens.identify)
+}
+
+func (s *Server) evidenceHandler(identify func(authorization string) (site string, ok bool)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+		site, ok := identify(r.Header.Get("Authorization"))
+		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -296,7 +376,7 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 				w.WriteHeader(http.StatusNotImplemented)
 				return
 			}
-			s.installs.serveEvidence(w, r)
+			s.installs.serveEvidence(w, r, site)
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -320,14 +400,14 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 		switch r.URL.Path {
 		case EvidencePath:
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(s.Snapshot())
+			json.NewEncoder(w).Encode(s.snapshotFor(r.Context(), site))
 		case EvidenceLoaderPath:
 			w.Header().Set("Content-Type", "application/efi")
 			w.Write(s.loader)
 		default:
 			http.NotFound(w, r)
 		}
-	}), nil
+	})
 }
 
 // TLSConfig serves the certificate the reloader holds, TLS 1.2 or 1.3 only,

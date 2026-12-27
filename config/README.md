@@ -169,7 +169,7 @@ Two paths under them are roots for a cell cluster of physical servers:
 | `config/boot-https` | The cluster behind the boot address | The `fleet-boot-https` Deployment of two replicas, with its image stamped by the publish run, its PodDisruptionBudget, and the `config/components/boot-windows` component: the `BootWindow` CRD, the `fleet-boot-windows` Namespace, the endpoint's ServiceAccount, its Role and RoleBinding in that namespace, and the window writer policy. It ships no Service, NetworkPolicy, ConfigMap or Secret, and not the endpoint's own namespace |
 
 The environment supplies the endpoint's namespace, boot address, serving
-certificate, evidence token and everything that exposes it. See
+certificate, evidence tokens and everything that exposes it. See
 [deploying the endpoint](../docs/operations/https-install.md#deploying-the-endpoint);
 `hack/validate-boot-https-render.sh` checks the render.
 
@@ -193,7 +193,7 @@ the variable:
 | `FLEET_BOOT_IMAGE_BUCKETS` | empty | Comma-separated Cloud Storage buckets the endpoint reads private OS images from. Empty refuses every window whose image is `gs://`. See [private OS images](../docs/operations/https-install.md#private-os-images) |
 | `FLEET_BOOT_FRESH_READS_PER_SECOND`, `FLEET_BOOT_FRESH_READS_BURST` | `10`, `20` | The budget of API reads for requests on the boot port that present a window's boot secret or capability, or name a MAC from the address the window is pinned to |
 | `FLEET_BOOT_PROBE_READS_PER_SECOND`, `FLEET_BOOT_PROBE_READS_BURST` | `2`, `4` | The smaller budget of API reads for every other request on the boot port |
-| `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry the evidence bearer token |
+| `FLEET_BOOT_WORKER_READS_PER_SECOND`, `FLEET_BOOT_WORKER_READS_BURST` | `10`, `20` | The budget of API reads for requests that carry an evidence bearer token |
 | `FLEET_BOOT_API_TIMEOUT` | `3s` | How long one request to the cluster's API may take before the endpoint answers 503 |
 | `FLEET_BOOT_LOAD_TIMEOUT` | `2m0s` | The longest one try at loading every window may take, 10 seconds to 30 minutes. The first try gets 10 seconds, and each that runs out of time doubles the next one's up to this |
 | `FLEET_BOOT_SHUTDOWN_DELAY` | `1m15s` | How long a stopping replica, already unready, keeps accepting and serving. At least the time the load balancer takes to stop sending to it |

@@ -15,8 +15,8 @@
 // to the root built into the loader. It takes no source address list: the loader is public, each
 // install window pins itself to the source that fetches the window's loader
 // URL, which carries a boot secret only the worker, the BMC and this
-// endpoint hold, and the evidence and window routes are guarded by the
-// bearer token. The pin needs the client's real source address, so nothing
+// endpoint hold, and the evidence and window routes are guarded by bearer
+// tokens, each site's own or one that sites share. The pin needs the client's real source address, so nothing
 // in front of the boot port may rewrite it.
 //
 // It keeps its windows in the Kubernetes API of the cluster it runs in, in
@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -89,6 +90,7 @@ type config struct {
 	freshPerSecond, freshBurst, probePerSecond, probeBurst                                  int
 	workerPerSecond, workerBurst                                                            int
 	healthEvery, shutdownDelay, shutdownTimeout, apiTimeout, loadTimeout                    time.Duration
+	siteTokensFile                                                                          string
 	bind                                                                                    func(network, address string) (net.Listener, error)
 	// fromEnv names, per flag, the environment variable its value came from.
 	fromEnv map[string]string
@@ -178,7 +180,8 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&c.key, "tls-key", "/run/boot-tls/tls.key", "serving key")
 	fs.StringVar(&c.listen, "listen", ":8443", "boot listener")
 	fs.StringVar(&c.evidenceListen, "evidence-listen", ":9443", "evidence listener")
-	fs.StringVar(&c.tokenFile, "evidence-token-file", "/run/boot-evidence/token", "evidence bearer token file")
+	fs.StringVar(&c.tokenFile, "evidence-token-file", "/run/boot-evidence/token", "the file of the evidence bearer token that sites without a token of their own share; the shared token is refused when it is absent")
+	fs.StringVar(&c.siteTokensFile, "site-tokens-file", "/run/boot-evidence/sites", "the file of the sites' own evidence bearer tokens, one \"<site> <token>\" on each line; no site has one when it is absent")
 	fs.StringVar(&c.healthFile, "health-file", "/run/health/state", "where the serving certificate's health is written for the probe")
 	fs.StringVar(&c.installerDir, "installer-dir", "/boot/installer", "the directory holding the installer's vmlinuz, installer.cpio.gz and SHA256SUMS; installs are off when the default is absent, or when this is empty")
 	fs.StringVar(&c.installerDigest, "installer-digest", "", "asserts the installer SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
@@ -186,7 +189,7 @@ func parseFlags(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&c.burnInDigest, "burnin-digest", "", "asserts the burn-in SHA256SUMS's digest, sha256:<hex>: the endpoint refuses to start on another")
 	fs.StringVar(&c.previousDir, "previous-dir", "/boot/previous", "the directory holding the boot files of earlier generations as loader/<hex>/ipxe.efi, installer/<hex>/ and burnin/<hex>/, each named by the hex of its digest; none are held when the default is absent, or when this is empty")
 	fs.IntVar(&c.maxWindows, "max-windows", httpsboot.DefaultMaxWindows, "the most windows, install and burn-in together, open at once")
-	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked")
+	fs.DurationVar(&c.healthEvery, "health-interval", 10*time.Second, "how often the serving certificate is re-checked and the evidence tokens are read again")
 	fs.StringVar(&c.windowsNamespace, "windows-namespace", defaultWindowsNamespace, "the namespace, in the cluster the endpoint runs in, that holds the windows and their Secrets and nothing else")
 	fs.StringVar(&c.imageBuckets, "image-buckets", "", "comma-separated Cloud Storage buckets the endpoint reads private OS images from, with the credentials of the GKE metadata server; empty refuses every window whose image is gs://")
 	fs.IntVar(&c.freshPerSecond, "fresh-reads-per-second", defaultFreshPerSecond, "the most reads of the API a second that a refusal to a window's own server may rest on: a request that names the window's boot secret or capability, or comes from the address the window is pinned to")
@@ -335,12 +338,12 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	if err != nil {
 		return errors.New("the root is unreadable")
 	}
-	token, err := os.ReadFile(c.tokenFile)
-	if err != nil {
-		return errors.New("the evidence token is unreadable")
-	}
 	encoder := &lockedEncoder{encoder: json.NewEncoder(stdout)}
 	event := func(event map[string]string) { encoder.Encode(event) }
+	tokens, err := httpsboot.NewEvidenceTokens(c.tokenFile, c.siteTokensFile, event)
+	if err != nil {
+		return err
+	}
 	if c.healthEvery <= 0 || c.healthEvery > time.Minute {
 		return errors.New("-health-interval must be positive and at most a minute")
 	}
@@ -383,10 +386,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	if err != nil {
 		return err
 	}
-	evidence, err := server.EvidenceHandler([]byte(strings.TrimSpace(string(token))))
-	if err != nil {
-		return err
-	}
+	evidence := server.SiteEvidenceHandler(tokens)
 	public, err := server.PublicHandler(evidence)
 	if err != nil {
 		return err
@@ -421,6 +421,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		return strings.Join(digests, ",")
 	}
 	serving := map[string]string{"event": "serving", "loaderSHA256": loaderDigest, "loadersHeld": strings.Join(server.LoaderDigests(), ","), "rootSHA256": fingerprint, "bootAddress": address.String(), "instance": server.Instance(), "notAfter": certificate.NotAfter.UTC().Format(time.RFC3339)}
+	maps.Copy(serving, tokens.Describe())
 	if installer != nil {
 		serving["installerSHA256SUMS"] = installer.Digest
 		serving["installersHeld"] = held(append([]*httpsboot.Installer{installer}, content.earlierInstallers...))
@@ -441,6 +442,7 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	go func() { errs <- boot.Serve(tls.NewListener(bootListener, httpsboot.BootTLSConfig(reloader))) }()
 	go func() { errs <- ev.Serve(tls.NewListener(evidenceListener, httpsboot.EvidenceTLSConfig(reloader))) }()
 	go func() { errs <- watch(running, reloader, state, c.healthEvery) }()
+	go watchTokens(running, tokens, c.healthEvery)
 	if store != nil {
 		go func() {
 			if err := store.Start(running); err != nil {
@@ -688,6 +690,21 @@ func watch(ctx context.Context, reloader *httpsboot.Reloader, state *health, eve
 		}
 		if health.Invalid {
 			return errors.New("the served certificate no longer verifies: " + health.Reason)
+		}
+	}
+}
+
+// watchTokens reads the evidence tokens again on every tick, so a token that
+// is added, replaced or removed needs no restart.
+func watchTokens(ctx context.Context, tokens *httpsboot.EvidenceTokens, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tokens.Refresh()
 		}
 	}
 }

@@ -24,6 +24,7 @@ spec:
     additionalPrinterColumns:
     - {name: Purpose, type: string, jsonPath: .spec.purpose}
     - {name: Device, type: string, jsonPath: .spec.deviceRef.name}
+    - {name: Site, type: string, jsonPath: .spec.site}
     - {name: Report-Expires, type: date, jsonPath: .spec.reportExpires}
     - {name: Closed, type: boolean, jsonPath: .status.closed}
     schema:
@@ -71,6 +72,9 @@ spec:
               # The site's key for the admitted operation, and its fence.
               operation: {type: string, minLength: 1, maxLength: 253}
               fence: {type: integer, format: int64, minimum: 1}
+              # The site whose evidence token opened the window. Absent for a
+              # window opened with the token sites share.
+              site: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
               macs:
                 type: array
                 minItems: 1
