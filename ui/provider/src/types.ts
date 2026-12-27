@@ -88,6 +88,8 @@ export interface MachineCapacity {
   reservedForRef?: ConsumerRef;
   /** `spec.reservationReleasePolicy` is Reclaim: removing or moving the reservation takes the server back from the Machine bound through it. Absent reads as Retain. */
   reclaimOnRelease?: boolean;
+  /** The object read, so a delete never removes another one recreated under the same name. */
+  uid?: string;
   /** The version read, so a write can be refused when someone else changed it first. */
   resourceVersion?: string;
   deleting?: boolean;
@@ -169,6 +171,7 @@ export function toMachineCapacity(raw: RawMachineCapacity): MachineCapacity {
     ...(raw.spec.reservationReleasePolicy === 'Reclaim' && { reclaimOnRelease: true }),
     ...(raw.spec.httpsInstall && { installTarget: raw.spec.httpsInstall }),
     ...(raw.spec.adoption && { adopted: true }),
+    uid: raw.metadata.uid,
     resourceVersion: raw.metadata.resourceVersion,
     ...(raw.metadata.deletionTimestamp && { deleting: true }),
     cpu: cpuSummary(hw?.cpu),
@@ -187,6 +190,9 @@ export { formatConstraint };
 
 export interface MachineProfile extends ProfileSummary {
   name: string;
+  /** The object and version read, which a delete applies to. */
+  uid?: string;
+  resourceVersion?: string;
   /** The profile as written, which capacity hardware must fit. */
   spec: RawMachineProfile['spec'];
   createdAt?: string;
@@ -195,6 +201,8 @@ export interface MachineProfile extends ProfileSummary {
 export function toMachineProfile(raw: RawMachineProfile): MachineProfile {
   return {
     name: raw.metadata.name,
+    uid: raw.metadata.uid,
+    resourceVersion: raw.metadata.resourceVersion,
     ...summarizeProfile(raw.spec),
     spec: raw.spec,
     createdAt: raw.metadata.creationTimestamp,

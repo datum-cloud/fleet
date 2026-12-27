@@ -204,6 +204,20 @@ describe('the Operating system slot', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('does not say that an admitted install has started, and still keeps Power and Restart off', async () => {
+    server.installs = [install('a', 30, STATUS.admitted(ago(12)))];
+    const os = await card();
+    expect(os).toHaveTextContent('Install of Debian 12 accepted');
+    expect(os).toHaveTextContent('12 min so far');
+    expect(os).toHaveTextContent(INSTALL_WORDS.admittedNote);
+    expect(document.body).not.toHaveTextContent('Installing');
+    expect(screen.getByText(INSTALL_WORDS.admittedShort)).toBeInTheDocument();
+    expect(buttons(os)).toEqual([]);
+    // It may be running, and a power change would stop it.
+    expect(await menuItem('power', 'Power off')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('fleet-plugin-restart-button')).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it.each(['Power off', 'Restart'])('closes an open %s dialog when an install starts to run', async (action) => {
     const client = await open();
     fireEvent.click(await menuItem('power', action));
@@ -798,7 +812,7 @@ describe('the install dialog', () => {
     });
 
     it.each([
-      // Fleet would keep such an install for the next machine of the name.
+      // Fleet refuses such an install.
       ['is being released', () => machine({}, { deletionTimestamp: ago(0) })],
       ['lost its server', () => withReasons('CustodyLost')],
       ['runs an existing system', () => withReasons('', 'AdoptedUnobserved')],

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -58,7 +59,7 @@ const maxStepLength = 64
 // status. site is the site the report came from. The report must be for
 // custody's active operation at its current fence, from the site it was
 // admitted at, name a step its kind declares, and carry a higher sequence
-// than the report the status holds. The report the status already holds
+// than the report the status holds from the same fence. The report the status already holds
 // changes nothing and returns nil. Any other report changes nothing and
 // returns ErrActivityRefused. A report with a new step records an Event on
 // the operation and its Device before the status is written.
@@ -91,7 +92,16 @@ func (c *Coordinator) AcceptActivity(ctx context.Context, site string, activity 
 		return err
 	}
 	status := operation.OperationStatus()
-	held := status.Progress
+	if status.Reason == ReasonStopping && active.Stop == nil {
+		return fmt.Errorf("%w: the operation was stopped after custody was read", ErrActivityRefused)
+	}
+	want := *status
+	if !copiedAtFence(status, *active) {
+		// The status still describes an earlier fence. Its step has no place
+		// in this fence's order, and this fence's step is not shown beside it.
+		want = activeStatus(*active)
+	}
+	held := want.Progress
 	if held != nil && held.Series.Equal(&progress.Series) && held.Sequence == progress.Sequence {
 		// The report the status holds, read again on a later pass.
 		return nil
@@ -102,7 +112,6 @@ func (c *Coordinator) AcceptActivity(ctx context.Context, site string, activity 
 	if held == nil || held.Step != progress.Step || !held.StepStartedAt.Equal(&progress.StepStartedAt) {
 		c.stepEvent(ctx, operation, state, active.CurrentFence(), progress)
 	}
-	want := *status
 	want.Progress = progress
 	_, err = c.writeStatus(ctx, operation, want)
 	return err
@@ -154,6 +163,47 @@ const (
 	EventCancelled = "Cancelled"
 )
 
+// defaultEventTimeout is how long the Events of one delivery pass may take
+// together, or of one change outside a pass. A healthy API server answers a
+// create in milliseconds, so two seconds covers a busy one. It is short because
+// a pass writes Events before the status they announce, passes start a second
+// apart, and an Event is only a best-effort record: losing one costs less than
+// late status.
+const defaultEventTimeout = 2 * time.Second
+
+type eventBudgetKey struct{}
+
+// eventBudget is the time Events have taken under one context, and whether
+// their skip was logged.
+type eventBudget struct {
+	mu      sync.Mutex
+	spent   time.Duration
+	skipped bool
+}
+
+// WithEventBudget returns a context under which all Events share one time
+// limit. A delivery pass takes a new one, so what one pass spent does not
+// carry to the next.
+func WithEventBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, eventBudgetKey{}, &eventBudget{})
+}
+
+// left is how much of limit remains. first is set the first time none does.
+func (b *eventBudget) left(limit time.Duration) (remaining time.Duration, first bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if remaining = limit - b.spent; remaining <= 0 {
+		first, b.skipped = !b.skipped, true
+	}
+	return remaining, first
+}
+
+func (b *eventBudget) spend(took time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.spent += took
+}
+
 // stepEvent records that the operation began a step.
 func (c *Coordinator) stepEvent(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, fence int64, progress *ops.OperationProgress) {
 	message := fmt.Sprintf("%s %s: %s", c.gvkOf(operation).Kind, operation.GetName(), stepSentence(progress.Step))
@@ -186,6 +236,8 @@ func (c *Coordinator) endEvent(ctx context.Context, operation ops.Operation, sta
 // Event's name is derived from the operation, the regarded object and key,
 // so a second write of the same Event finds it and changes nothing. An
 // Event that cannot be written is logged and does not hold back the caller.
+// All Events under one WithEventBudget share defaultEventTimeout. Once it is
+// spent, the rest are skipped, which is logged once.
 func (c *Coordinator) events(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, key, eventType, reason, message string, at time.Time) {
 	gvk := c.gvkOf(operation)
 	regarding := []corev1.ObjectReference{{APIVersion: gvk.GroupVersion().String(), Kind: gvk.Kind, Namespace: operation.GetNamespace(), Name: operation.GetName(), UID: operation.GetUID()}}
@@ -198,6 +250,25 @@ func (c *Coordinator) events(ctx context.Context, operation ops.Operation, state
 	if at.IsZero() {
 		at = c.now()
 	}
+	limit := c.eventTimeout
+	if limit == 0 {
+		limit = defaultEventTimeout
+	}
+	budget, ok := ctx.Value(eventBudgetKey{}).(*eventBudget)
+	if !ok {
+		budget = &eventBudget{}
+	}
+	remaining, first := budget.left(limit)
+	if remaining <= 0 {
+		if first {
+			log.FromContext(ctx).Info("Events took too long; the rest of this pass records none", "limit", limit.String(), "kind", gvk.Kind, "operation", operation.GetName(), "reason", reason)
+		}
+		return
+	}
+	began := time.Now()
+	defer func() { budget.spend(time.Since(began)) }()
+	ctx, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
 	for _, object := range regarding {
 		event := &corev1.Event{
 			ObjectMeta:          metav1.ObjectMeta{Namespace: operation.GetNamespace(), Name: eventName(gvk.Kind, operation.GetName(), object.Kind, key)},

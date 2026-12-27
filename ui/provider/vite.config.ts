@@ -40,6 +40,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
         name: 'metal.staff-portal.datumapis.com',
         filename: 'remoteEntry.js',
         manifest: true,
+        // No portal reads a plugin's types: both load it at run time only. They would
+        // also publish the fixture modules' declarations, since dist/ is served whole.
+        dts: false,
         // Keys map 1:1 to the manifest's `exposedModules` keys / $codeRefs.
         exposes: {
           './CapacityList': './src/pages/capacity-list.tsx',

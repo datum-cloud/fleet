@@ -285,6 +285,7 @@ func TestCapacityProjection(t *testing.T) {
 		"custody missing":         {func(in *CapacityInputs) { in.Custody = nil }, 2, "CustodyMissing", metav1.ConditionFalse},
 		"allocated":               {func(in *CapacityInputs) { c := *free; c.Holder.Type = ops.HolderAllocation; in.Custody = &c }, 2, "Held", metav1.ConditionFalse},
 		"disabled":                {func(in *CapacityInputs) { in.AllocationPolicyEnabled = false }, 2, "AllocationDisabled", metav1.ConditionFalse},
+		"external workload":       {func(in *CapacityInputs) { in.ExternalWorkload = true }, 2, ReasonExternalWorkload, metav1.ConditionFalse},
 		"not active":              {func(in *CapacityInputs) { in.DeviceActive = false }, 2, "DeviceNotActive", metav1.ConditionFalse},
 		"duplicate":               {func(in *CapacityInputs) { in.Duplicate = true }, 2, "IdentityConflict", metav1.ConditionFalse},
 		"cleaning unresolved":     {func(in *CapacityInputs) { in.Cleaning = CleaningUnresolved }, 2, "CleaningPolicyUnresolved", metav1.ConditionFalse},

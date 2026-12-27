@@ -577,6 +577,9 @@ Restore these where the saved record has them:
   selects Devices by label, so a Device without them has no current plan.
 - **Device `spec.reportedPlacement`**, with its Facility and Rack names
   translated.
+- **Device `spec.externalWorkload`**, before step 8 and before any staff role
+  binding returns. Without it Fleet would let staff wipe a server that runs a
+  workload. Keep `state`, `reason` and `reference`, and set `revision` to 1.
 - **Display names on records the portal created.** Devices get none.
 - **Any other field someone set outside the importer**, such as a
   DeviceType's `spec.class`. This lists each saved record with a manager
@@ -641,8 +644,9 @@ Device changes.
 
 3. Rename the Device's keys in each cell's `fleet-site-bmc` Secret, where the
    environment keeps its source: `default_<old>.username`, `.password` and
-   `.tlsPublicKeySHA256` become `default_<new>.*`, and the older
-   `<old>.*` form becomes `<new>.*`. The site reads the keys on every use and
+   `.tlsPublicKeySHA256` become `default_<new>.*`. The older
+   `<old>.*` form, with no prefix, is deprecated: rename it to
+   `default_<new>.*` too. The site reads the keys on every use and
    needs no restart. See [credential names](site-execution.md#credential-names).
    A Redfish-mode site instead reads a Secret named `bmc-` and the first 20 hex
    digits of the SHA-256 of `default/<name>`. Create it under the new Device's

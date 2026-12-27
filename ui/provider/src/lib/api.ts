@@ -1,4 +1,3 @@
-import { fixtureAssignments, fixtureCapacities, fixtureOfferings, fixtureProfiles } from './fixtures';
 import { toInventory, inventoryResources, type InventoryKind, type Inventory, type RawDeviceClaimList, type RawDeviceList } from '../inventory';
 import { useInventoryRead } from './inventory-read';
 import { INVENTORY_NAMESPACE, inInventoryNamespace } from './inventory-namespace';
@@ -109,7 +108,7 @@ export const listAllProvider = <T,>(path: string): Promise<T[]> => listAllPages<
 
 // MachineCapacities are namespaced; the list spans every namespace in the project.
 export async function fetchMachineCapacities(): Promise<MachineCapacity[]> {
-  if (USE_FIXTURES) return (await fleetScale())?.capacities.map(toMachineCapacity) ?? fixtureCapacities.list().map(toMachineCapacity);
+  if (USE_FIXTURES) return (await fleetScale())?.capacities.map(toMachineCapacity) ?? (await import('./fixtures')).fixtureCapacities.list().map(toMachineCapacity);
   return (await listAllProvider<RawMachineCapacity>(`${METAL_API}/machinecapacities`)).map(toMachineCapacity);
 }
 
@@ -122,26 +121,43 @@ export function useMachineCapacities(): UseQueryResult<MachineCapacity[], ApiErr
   });
 }
 
-export async function deleteMachineCapacity(capacity: { namespace?: string; name: string }): Promise<void> {
-  if (USE_FIXTURES) return fixtureCapacities.delete(capacity.namespace ?? '', capacity.name);
+/**
+ * The options that delete exactly the object a person saw. When it changed or
+ * was recreated under the same name since then, the API answers 409 and
+ * deletes nothing. A missing value would drop out of the request and leave
+ * the delete unconditional, so it is refused here instead.
+ */
+function deleteOnlyAsSeen({ uid, resourceVersion }: { uid?: string; resourceVersion?: string }) {
+  if (!uid || !resourceVersion) throw new Error('The record was read without its identity or version, so nothing was deleted.');
+  return { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } };
+}
+
+/** The capacity as the page read it: the delete applies to exactly that version. */
+export type DeleteCapacityInput = Pick<MachineCapacity, 'namespace' | 'name' | 'uid' | 'resourceVersion'>;
+
+export async function deleteMachineCapacity(capacity: DeleteCapacityInput): Promise<void> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureCapacities.delete(capacity.namespace ?? '', capacity.name);
   const namespace = encodeURIComponent(capacity.namespace ?? '');
   await proxyFetch<unknown>(
     PROVIDER_PROJECT,
     `${METAL_API}/namespaces/${namespace}/machinecapacities/${encodeURIComponent(capacity.name)}`,
-    { method: 'DELETE' }
+    { method: 'DELETE', body: deleteOnlyAsSeen(capacity) }
   );
 }
 
 export function useDeleteMachineCapacity(): UseMutationResult<
   void,
   ApiError,
-  { namespace?: string; name: string }
+  DeleteCapacityInput
 > {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: deleteMachineCapacity,
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+    // Also after a failure, so a refused delete shows the record as it is now.
+    // Not awaited: the dialog would stay on "Deleting..." until the whole list is read.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] });
+    },
   });
 }
 
@@ -153,7 +169,7 @@ export function useDeleteMachineCapacity(): UseMutationResult<
 export async function setCapacityLocation({ capacity, location }: { capacity: Pick<MachineCapacity, 'name' | 'namespace' | 'resourceVersion'>; location: string }): Promise<void> {
   const patch = { metadata: { resourceVersion: capacity.resourceVersion }, spec: { locationRef: { name: location } } };
   if (USE_FIXTURES) {
-    fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);
+    (await import('./fixtures')).fixtureCapacities.patch(capacity.namespace ?? '', capacity.name, patch);
     return;
   }
   const namespace = encodeURIComponent(capacity.namespace ?? '');
@@ -180,7 +196,7 @@ export function useSetCapacityLocation(): UseMutationResult<void, ApiError, Para
 // MachineProfiles are cluster-scoped in the provider project's control plane.
 
 export async function fetchMachineProfiles(): Promise<MachineProfile[]> {
-  if (USE_FIXTURES) return fixtureProfiles.list().map(toMachineProfile);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProfiles.list().map(toMachineProfile);
   return (await listAllProvider<RawMachineProfile>(`${METAL_API}/machineprofiles`)).map(toMachineProfile);
 }
 
@@ -194,7 +210,7 @@ export function useMachineProfiles(): UseQueryResult<MachineProfile[], ApiError>
 }
 
 export async function createMachineProfile(profile: RawMachineProfile): Promise<RawMachineProfile> {
-  if (USE_FIXTURES) return fixtureProfiles.create(profile);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProfiles.create(profile);
   return proxyFetch<RawMachineProfile>(PROVIDER_PROJECT, `${METAL_API}/machineprofiles`, {
     method: 'POST',
     body: { apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'MachineProfile', ...profile },
@@ -214,21 +230,26 @@ export function useCreateMachineProfile(): UseMutationResult<
   });
 }
 
-export async function deleteMachineProfile(name: string): Promise<void> {
-  if (USE_FIXTURES) return fixtureProfiles.delete(name);
+/** The profile as the page read it: the delete applies to exactly that version. */
+export type DeleteProfileInput = Pick<MachineProfile, 'name' | 'uid' | 'resourceVersion'>;
+
+export async function deleteMachineProfile(profile: DeleteProfileInput): Promise<void> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProfiles.delete(profile.name);
   await proxyFetch<unknown>(
     PROVIDER_PROJECT,
-    `${METAL_API}/machineprofiles/${encodeURIComponent(name)}`,
-    { method: 'DELETE' }
+    `${METAL_API}/machineprofiles/${encodeURIComponent(profile.name)}`,
+    { method: 'DELETE', body: deleteOnlyAsSeen(profile) }
   );
 }
 
-export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, string> {
+export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, DeleteProfileInput> {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: deleteMachineProfile,
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT] }),
+    // As for a capacity: also after a failure, and not awaited.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT] });
+    },
   });
 }
 
@@ -240,7 +261,7 @@ const OFFERINGS_KEY = [PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT];
 const ASSIGNMENTS_KEY = [PLUGIN_ID, 'machineofferingassignments', PROVIDER_PROJECT];
 
 export async function fetchMachineOfferings(): Promise<MachineOffering[]> {
-  if (USE_FIXTURES) return (await fleetScale())?.offerings.map(toMachineOffering) ?? fixtureOfferings.list().map(toMachineOffering);
+  if (USE_FIXTURES) return (await fleetScale())?.offerings.map(toMachineOffering) ?? (await import('./fixtures')).fixtureOfferings.list().map(toMachineOffering);
   return (await listAllProvider<RawMachineOffering>(`${PROVIDER_API}/machineofferings`)).map(toMachineOffering);
 }
 
@@ -250,12 +271,12 @@ export function useMachineOfferings(): UseQueryResult<MachineOffering[], ApiErro
 
 /** One offering as written now. */
 export async function fetchMachineOffering(name: string): Promise<RawMachineOffering> {
-  if (USE_FIXTURES) return fixtureOfferings.get(name);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureOfferings.get(name);
   return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`);
 }
 
 export async function createMachineOffering(offering: RawMachineOffering): Promise<RawMachineOffering> {
-  if (USE_FIXTURES) return fixtureOfferings.create(offering);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureOfferings.create(offering);
   return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings`, {
     method: 'POST',
     body: { apiVersion: `${PROVIDER_METAL_API_GROUP}/v1alpha1`, kind: 'MachineOffering', ...offering },
@@ -263,7 +284,7 @@ export async function createMachineOffering(offering: RawMachineOffering): Promi
 }
 
 export async function patchMachineOffering({ name, patch }: { name: string; patch: object }): Promise<RawMachineOffering> {
-  if (USE_FIXTURES) return fixtureOfferings.patch(name, patch);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureOfferings.patch(name, patch);
   return proxyFetch<RawMachineOffering>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`, {
     method: 'PATCH',
     contentType: 'application/merge-patch+json',
@@ -286,12 +307,12 @@ export async function deleteMachineOffering(name: string): Promise<void> {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     }
   }
-  if (USE_FIXTURES) return fixtureOfferings.delete(name);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureOfferings.delete(name);
   await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferings/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
 export async function fetchOfferingAssignments(): Promise<OfferingAssignment[]> {
-  if (USE_FIXTURES) return (await fleetScale()) ? [] : fixtureAssignments.list().map(toOfferingAssignment);
+  if (USE_FIXTURES) return (await fleetScale()) ? [] : (await import('./fixtures')).fixtureAssignments.list().map(toOfferingAssignment);
   return (await listAllProvider<RawMachineOfferingAssignment>(`${PROVIDER_API}/machineofferingassignments`)).map(toOfferingAssignment);
 }
 
@@ -300,7 +321,7 @@ export function useOfferingAssignments(): UseQueryResult<OfferingAssignment[], A
 }
 
 export async function createOfferingAssignment(assignment: RawMachineOfferingAssignment): Promise<RawMachineOfferingAssignment> {
-  if (USE_FIXTURES) return fixtureAssignments.create(assignment);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureAssignments.create(assignment);
   return proxyFetch<RawMachineOfferingAssignment>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments`, {
     method: 'POST',
     body: { apiVersion: `${PROVIDER_METAL_API_GROUP}/v1alpha1`, kind: 'MachineOfferingAssignment', ...assignment },
@@ -308,7 +329,7 @@ export async function createOfferingAssignment(assignment: RawMachineOfferingAss
 }
 
 export async function patchOfferingAssignment({ name, patch }: { name: string; patch: object }): Promise<RawMachineOfferingAssignment> {
-  if (USE_FIXTURES) return fixtureAssignments.patch(name, patch);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureAssignments.patch(name, patch);
   return proxyFetch<RawMachineOfferingAssignment>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments/${encodeURIComponent(name)}`, {
     method: 'PATCH',
     contentType: 'application/merge-patch+json',
@@ -317,7 +338,7 @@ export async function patchOfferingAssignment({ name, patch }: { name: string; p
 }
 
 export async function deleteOfferingAssignment(name: string): Promise<void> {
-  if (USE_FIXTURES) return fixtureAssignments.delete(name);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureAssignments.delete(name);
   await proxyFetch<unknown>(PROVIDER_PROJECT, `${PROVIDER_API}/machineofferingassignments/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 

@@ -54,7 +54,7 @@ func newMove(t *testing.T, hubA, hubB dynamic.Interface, active *ops.ActiveOpera
 	device := placedDevice("server-1", "slot-1")
 	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1"}, Spec: ops.DeviceCustodySpec{Fence: 3, ActiveOperation: active}}
 	wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: runningWipe.Name}, Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseAdmitted, Admission: &ops.OperationAdmission{Fence: 3}}}
-	api := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&ops.DeviceWipe{}).WithObjects(&device, state, wipe, facility("facility-a"), facility("facility-b")).Build()
+	api := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&ops.DeviceWipe{}, &ops.DeviceManagementSession{}).WithObjects(&device, state, wipe, facility("facility-a"), facility("facility-b")).Build()
 	sites := NewSites()
 	if err := sites.AttachDefault("cell-a", &coordination.Hub{API: hubA, Namespace: hubNamespace, Cell: "cell-a"}); err != nil {
 		t.Fatal(err)
@@ -299,5 +299,81 @@ func TestAStopIsNotSentToTheServingSiteWhileAnotherCannotBeRead(t *testing.T) {
 	}
 	if b := m.assignments("cell-b"); len(b) != 0 {
 		t.Fatalf("cell-b holds %v", b)
+	}
+}
+
+var stoppedSession = ops.OperationReference{Kind: "DeviceManagementSession", Name: "alloc-example-session-1"}
+
+// claiming reports a result for the stop, which it was never sent.
+type claiming struct{ *coordination.Hub }
+
+func (c claiming) Reports(ctx context.Context) ([]site.Stored, []custody.SiteActivity, error) {
+	results, err := c.Results(ctx)
+	return results, nil, err
+}
+
+func (claiming) Results(context.Context) ([]site.Stored, error) {
+	return []site.Stored{{Device: "default/server-1", Result: custody.SiteResult{Device: "server-1", Operation: stoppedSession, Fence: 4, Phase: ops.PhaseFailed, Reason: custody.ReasonDeadlineExceeded}}}, nil
+}
+
+// TestAStopWaitsForARemovedSite: a stop whose recorded site is not configured
+// goes to no other site, and no other site's result ends the operation, which
+// would free a server the recorded site may still work on.
+func TestAStopWaitsForARemovedSite(t *testing.T) {
+	active := activeWipe("cell-a")
+	active.OperationReference = stoppedSession
+	active.Stop = &ops.OperationStop{Fence: 4, Reason: ops.StopRequested}
+	m := newMove(t, hubAPI(), hubAPI(), active)
+	if err := m.courier.Coordinator.Client.Create(m.ctx, &ops.DeviceManagementSession{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: stoppedSession.Name},
+		Spec:   ops.DeviceManagementSessionSpec{Sequence: 1, Profile: ops.ProfilePower, TTL: metav1.Duration{Duration: time.Hour}, StopRequested: true},
+		Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseAdmitted, Admission: &ops.OperationAdmission{Fence: 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	m.to("facility-b")
+	message := func() string {
+		t.Helper()
+		if _, err := m.courier.Coordinator.Reconcile(m.ctx, "server-1"); err != nil {
+			t.Fatal(err)
+		}
+		session := &ops.DeviceManagementSession{}
+		if err := m.courier.Client.Get(m.ctx, client.ObjectKey{Namespace: "default", Name: stoppedSession.Name}, session); err != nil {
+			t.Fatal(err)
+		}
+		if session.Status.Reason != custody.ReasonStopping {
+			t.Fatalf("status = %+v, want %s", session.Status, custody.ReasonStopping)
+		}
+		return session.Status.Message
+	}
+	sites := m.courier.Sites.Sites
+	removed, serving := sites["cell-a"], sites["cell-b"]
+	delete(sites, "cell-a")
+	sites["cell-b"] = claiming{serving.(*coordination.Hub)}
+
+	// The wait fails the pass, so the last-pass metric goes stale and alerts.
+	if err := m.courier.Deliver(m.ctx, "server-1"); err == nil || !strings.Contains(err.Error(), "cell-a, which is not configured") {
+		t.Fatalf("delivery = %v, want an error naming cell-a", err)
+	}
+	if a, b := m.assignments("cell-a"), m.assignments("cell-b"); len(a) != 0 || len(b) != 0 {
+		t.Fatalf("cell-a holds %v and cell-b %v, want no stop delivered", a, b)
+	}
+	if err := m.courier.Collect(m.ctx); err == nil || !strings.Contains(err.Error(), "cell-b") {
+		t.Fatalf("collect = %v, want cell-b's result refused", err)
+	}
+	if m.active() == nil {
+		t.Fatal("a site that does not run the operation ended it")
+	}
+	if got := message(); !strings.Contains(got, "site cell-a, where the operation was admitted, is not configured") || !strings.Contains(got, "deadline") {
+		t.Fatalf("message = %q, want why the stop waits", got)
+	}
+
+	sites["cell-a"], sites["cell-b"] = removed, serving
+	if err := m.courier.Deliver(m.ctx, "server-1"); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := m.assignments("cell-a"), m.assignments("cell-b"); len(a) != 1 || len(b) != 0 {
+		t.Fatalf("cell-a holds %v and cell-b %v, want the stop at cell-a", a, b)
+	}
+	if got := message(); strings.Contains(got, "not configured") {
+		t.Fatalf("message = %q after the site was configured again", got)
 	}
 }

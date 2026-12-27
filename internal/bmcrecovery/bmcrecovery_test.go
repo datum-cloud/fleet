@@ -3,9 +3,11 @@ package bmcrecovery
 import (
 	"context"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -288,5 +291,90 @@ func TestPolicies(t *testing.T) {
 		if err := Validate(c.policies); (err == nil) != c.valid {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func (f *fixture) wipe(change func(*ops.DeviceWipe)) {
+	f.t.Helper()
+	finished := metav1.NewTime(f.now)
+	wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: "wipe-example", Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: "device-uid"}},
+		Spec: ops.DeviceWipeSpec{Drives: []ops.PlannedDrive{{ManifestDrive: ops.ManifestDrive{Name: "disk-0", SerialNumber: "EXAMPLE-RAID-A", CapacityBytes: 8 << 40},
+			Methods: []ops.CleaningMethod{ops.MethodBMCSecureErase}, Verify: &ops.VerifySpec{Mode: ops.VerifyBMCTask}, TimePerTiB: &metav1.Duration{Duration: time.Hour}, Attachment: ops.AttachmentRAIDController}}},
+		Status: ops.OperationStatus{Admission: &ops.OperationAdmission{Fence: 1}, Fence: 1, Phase: ops.PhaseFailed, Reason: custody.ReasonStepFailed, FinishedAt: &finished}}
+	if change != nil {
+		change(wipe)
+	}
+	if err := f.client.Create(context.Background(), wipe); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestNoResetIsOrderedWhileAnEraseMayRun(t *testing.T) {
+	for _, fault := range []string{custody.ReasonBMCSystemUnanswered, custody.ReasonBMCRedfishStuck} {
+		f := setup(t)
+		f.recovery.Policies[0].IPMI = true
+		f.wipe(nil)
+		var lines []string
+		ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
+		f.hang(fault)
+		for range 3 {
+			f.now = f.now.Add(DefaultInterval)
+			if err := f.recovery.Recover(ctx, []inventory.Device{f.device}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(f.resets()) != 0 || testutil.ToFloat64(heldBack) != 1 || len(lines) != 1 || !strings.Contains(lines[0], "wipe-example") {
+			t.Fatalf("%d resets, %v held back, logged %q", len(f.resets()), testutil.ToFloat64(heldBack), lines)
+		}
+		f.now = f.now.Add(8*time.Hour - 5*DefaultInterval)
+		f.hang(fault)
+		f.pass(0)
+		f.now = f.now.Add(3 * DefaultInterval)
+		f.hang(fault)
+		f.pass(1)
+		if testutil.ToFloat64(heldBack) != 0 {
+			t.Fatal("an ordered reset is counted as held back")
+		}
+	}
+}
+
+func TestARedfishResetIsNotHeldBackForAnErase(t *testing.T) {
+	f := setup(t)
+	f.wipe(nil)
+	f.pass(1)
+	if reset := f.resets()[0]; reset.Spec.Method != ops.BMCResetRedfish {
+		t.Fatalf("method = %q", reset.Spec.Method)
+	}
+}
+
+func TestABusyBMCDoesNotUseTheLimitAndIsCounted(t *testing.T) {
+	f := setup(t)
+	for count := 1; count <= DefaultAttempts+1; count++ {
+		f.hang(custody.ReasonBMCSystemUnanswered)
+		f.pass(count)
+		f.end(ops.PhaseFailed, custody.ReasonBMCBusy)
+		f.pass(count)
+		if testutil.ToFloat64(heldBack) != 1 || testutil.ToFloat64(exhausted) != 0 {
+			t.Fatalf("after %d refusals: %v held back, %v exhausted", count, testutil.ToFloat64(heldBack), testutil.ToFloat64(exhausted))
+		}
+		f.now = f.now.Add(2 * DefaultSpacing)
+	}
+}
+
+func TestAWipeThatStartedNoBMCEraseDelaysNoReset(t *testing.T) {
+	for name, change := range map[string]func(*ops.DeviceWipe){
+		"the BMC did not answer the wipe": func(w *ops.DeviceWipe) { w.Status.Reason = custody.ReasonBMCSystemUnanswered },
+		"it was never admitted":           func(w *ops.DeviceWipe) { w.Status = ops.OperationStatus{Phase: ops.PhasePending} },
+		"it plans no BMC erase": func(w *ops.DeviceWipe) {
+			w.Spec.Drives[0].Attachment, w.Spec.Drives[0].Verify = "", &ops.VerifySpec{Mode: ops.VerifyFull}
+		},
+		"it is another server's": func(w *ops.DeviceWipe) { w.Labels[ops.LabelDeviceUID] = "other-uid" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.recovery.Policies[0].IPMI = true
+			f.wipe(change)
+			f.pass(1)
+		})
 	}
 }

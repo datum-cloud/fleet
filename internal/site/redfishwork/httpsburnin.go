@@ -34,6 +34,9 @@ type HTTPSBurnIn struct {
 	// OffObserve bounds how long a ForceOff is read back before the server
 	// counts as not shown off. It defaults to powerOffObserve.
 	OffObserve time.Duration
+	// OffRetry is the first delay between reads of a BMC that does not
+	// answer once the verdict is in. It defaults to burnInOffRetry.
+	OffRetry time.Duration
 	// WindowLookup bounds how long a late start keeps asking an unreachable
 	// endpoint for the operation's window. It defaults to burnInUndoTimeout.
 	WindowLookup time.Duration
@@ -78,6 +81,26 @@ const burnInStatusStale = 5 * time.Minute
 // burnInUndoTimeout bounds the undo of a run that failed or was stopped.
 const burnInUndoTimeout = 2 * time.Minute
 
+// burnInOffRetry is the first delay between reads of a BMC that does not
+// answer once the verdict is in, at the final power off or the identity read
+// after it. Each delay is twice the last, up to burnInOffRetryGrowth times
+// the first: 15 and 30 seconds, then 1, 2 and 4 minutes. Some BMCs hang after
+// many reads: these delays keep the retries of a run to at most 13 after the
+// 2 minute wait for the image's own power off, and 21 when the image refused
+// to run and nothing is waited for.
+const (
+	burnInOffRetry       = 15 * time.Second
+	burnInOffRetryGrowth = 16
+)
+
+// burnInCleanupAllowance is what those retries leave of the deadline. A last
+// read that times out, the undo after it and the runner's diagnosis of the
+// failure take up to site.BMCRequestTimeout, burnInUndoTimeout and 1 minute,
+// 3 minutes 30 seconds, so the run still ends before its deadline. A BMC that
+// answers the last read leaves the same time to force the server off, read
+// its identity and close the window.
+const burnInCleanupAllowance = 4 * time.Minute
+
 func (k HTTPSBurnIn) statusStale() time.Duration {
 	if k.StatusStale > 0 {
 		return k.StatusStale
@@ -90,6 +113,13 @@ func (k HTTPSBurnIn) offObserve() time.Duration {
 		return k.OffObserve
 	}
 	return powerOffObserve
+}
+
+func (k HTTPSBurnIn) offRetry() time.Duration {
+	if k.OffRetry > 0 {
+		return k.OffRetry
+	}
+	return burnInOffRetry
 }
 
 // core is the install worker's boot steps under the burn-in's names.
@@ -397,14 +427,15 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	if verdict.Refused {
 		wait = 0
 	}
-	if err := k.finalOff(ctx, work, core, wait); err != nil {
+	retry := k.newOffRetry(work, core)
+	if err := k.finalOff(ctx, work, core, wait, retry); err != nil {
 		return nil, err
 	}
 	// The verdict is about the admitted server only if the BMC still
 	// reports it.
-	after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
+	after, err := k.hardwareAfter(ctx, work, core, retry)
 	if err != nil {
-		return nil, &site.Cause{Message: "the server's identity could not be read after the burn-in", Err: err}
+		return nil, err
 	}
 	if !strings.EqualFold(strings.TrimSpace(after.SerialNumber), strings.TrimSpace(work.Snapshot.Extra[custody.SnapshotSerialNumber])) || !strings.EqualFold(after.UUID, work.Snapshot.SystemUUID) {
 		return nil, &site.Cause{Message: "the BMC reports another serial number or system UUID after the burn-in than the Device records"}
@@ -721,32 +752,103 @@ func (k HTTPSBurnIn) verified(status httpsboot.WindowStatus, plan burnInPlan, wi
 	return verdict, nil
 }
 
-// forceOff shows the server off: it waits up to wait for the image's own
-// power off, then sends ForceOff and reads the power state back.
-func (k HTTPSBurnIn) forceOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration) error {
-	if off, err := core.awaitOff(ctx, work, wait); off || ctx.Err() != nil || errors.Is(err, redfish.ErrIdentity) {
-		return err
+// offRetry spaces the reads of a BMC that does not answer once the verdict is
+// in. One run has one, so a BMC that comes and goes is not read more often
+// than one that stays away.
+type offRetry struct {
+	now            func() time.Time
+	until          time.Time
+	delay, longest time.Duration
+}
+
+func (k HTTPSBurnIn) newOffRetry(work *site.Work, core HTTPSInstall) *offRetry {
+	first := k.offRetry()
+	return &offRetry{now: core.now, until: work.Deadline.Add(-burnInCleanupAllowance), delay: first, longest: burnInOffRetryGrowth * first}
+}
+
+// again waits before one more read, and reports false when the time for
+// retries is over.
+func (r *offRetry) again(ctx context.Context) (bool, error) {
+	left := r.until.Sub(r.now())
+	if left <= 0 {
+		return false, nil
 	}
-	sent := conn(work).Reset(ctx, "ForceOff")
-	off, err := core.awaitOff(ctx, work, k.offObserve())
-	switch {
-	case off:
-		return nil
-	case err == nil:
-		err = errors.New("power off not observed")
+	err := sleep(ctx, min(r.delay, left))
+	r.delay = min(2*r.delay, r.longest)
+	return err == nil, err
+}
+
+// showOff shows the server off: it waits up to wait for the image's own
+// power off, then sends ForceOff and reads the power state back. A BMC that
+// does not answer is read again as retry allows. ForceOff is never sent while
+// the BMC does not answer, nor to a server that reads Off or that a newer
+// operation holds.
+func (k HTTPSBurnIn) showOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration, retry *offRetry) error {
+	for {
+		var sent error
+		off, err := core.awaitOff(ctx, work, wait)
+		if !off && ctx.Err() == nil && !errors.Is(err, redfish.ErrIdentity) && !redfish.Unrenderable(err) {
+			if k.superseded(work) {
+				return errors.New("a newer operation holds the Device")
+			}
+			sent = conn(work).Reset(ctx, "ForceOff")
+			if off, err = core.awaitOff(ctx, work, k.offObserve()); !off && err == nil {
+				err = errors.New("power off not observed")
+			}
+		}
+		switch {
+		case off:
+			return nil
+		case ctx.Err() != nil:
+			return context.Cause(ctx)
+		case !redfish.Unrenderable(err):
+			return errors.Join(sent, err)
+		}
+		if again, stopped := retry.again(ctx); stopped != nil {
+			return stopped
+		} else if !again {
+			return errors.Join(sent, err)
+		}
+		wait = 0
 	}
-	return errors.Join(sent, err)
+}
+
+func notShownOff(err error) error {
+	return &site.Cause{Message: "the burn-in reported its verdict, but the server could not be shown powered off, so the verdict is not recorded", Err: err}
 }
 
 // finalOff is the journaled power off that ends a run with a verdict. It is
 // sent again after a crash: a server that reads Off is sent nothing.
-func (k HTTPSBurnIn) finalOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration) error {
+func (k HTTPSBurnIn) finalOff(ctx context.Context, work *site.Work, core HTTPSInstall, wait time.Duration, retry *offRetry) error {
 	err := work.Step(ctx, site.Step{Name: stepBurnInFinalOff, Payload: powerOnPayload{SentAt: core.now().UTC()}, Idempotent: true,
-		Send: func(ctx context.Context) error { return k.forceOff(ctx, work, core, wait) }})
+		Send: func(ctx context.Context) error { return k.showOff(ctx, work, core, wait, retry) }})
 	if err != nil {
-		return &site.Cause{Message: "the burn-in reported its verdict, but the server could not be shown powered off, so the verdict is not recorded", Err: err}
+		return notShownOff(err)
 	}
 	return nil
+}
+
+// hardwareAfter reads the server's identity after the final power off. The
+// read is many requests, so after one a BMC did not answer, the power state
+// alone is read until the BMC answers. An outage may also have powered the
+// server on, so it is shown off again before the hardware is read again.
+func (k HTTPSBurnIn) hardwareAfter(ctx context.Context, work *site.Work, core HTTPSInstall, retry *offRetry) (redfish.Hardware, error) {
+	for {
+		after, err := conn(work).BMC.Hardware(ctx, conn(work).System)
+		if err == nil {
+			return after, nil
+		}
+		again := false
+		if ctx.Err() == nil && redfish.Unrenderable(err) {
+			again, _ = retry.again(ctx)
+		}
+		if !again {
+			return redfish.Hardware{}, &site.Cause{Message: "the server's identity could not be read after the burn-in", Err: err}
+		}
+		if err := k.showOff(ctx, work, core, 0, retry); err != nil {
+			return redfish.Hardware{}, notShownOff(err)
+		}
+	}
 }
 
 // undo ends a run that failed after its window was requested: it clears a
@@ -799,7 +901,7 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 		// The fence can move while the undo runs, and the power-off is sent
 		// outside the journal, so it is checked again here.
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
-	case k.forceOff(ctx, work, core, 0) == nil:
+	case core.forceOff(ctx, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:
 		notes = append(notes, "the server could not be shown powered off and may still be running")

@@ -766,15 +766,10 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	// Release also covers a Machine deleted before its allocation existed,
 	// which may hold a quota claim.
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
-	if errors.Is(err, allocation.ErrEffectsUnproven) {
-		// The server, its quota and the finalizer stay; the Machine says why.
-		blocked := condition("Ready", metav1.ConditionFalse, claim.Generation, "ReleaseUnproven", "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it.")
-		if apiMeta.SetStatusCondition(&claim.Status.Conditions, blocked) {
-			if updateErr := h.Public.Status().Update(ctx, claim); updateErr != nil {
-				return manager.Outcome{RetryError: updateErr}
-			}
+	if err != nil || !released {
+		if reportErr := h.reportRelease(ctx, claim, machine, err); reportErr != nil {
+			return manager.Outcome{RetryError: errors.Join(err, reportErr)}
 		}
-		return manager.Outcome{RetryError: err}
 	}
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -785,6 +780,54 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
 	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
+}
+
+// ReasonReleasing is the Ready reason of a deleted Machine whose release runs.
+const ReasonReleasing = "Releasing"
+
+// ReasonReleaseBlocked is the Ready reason of a deleted Machine whose release
+// cannot go on.
+const ReasonReleaseBlocked = "ReleaseBlocked"
+
+// ReasonReleaseUnproven is the Ready reason of a deleted Machine whose release
+// was refused, because Fleet cannot show that nothing ran on its server.
+const ReasonReleaseUnproven = "ReleaseUnproven"
+
+// reportRelease says on a deleted Machine that its release runs, or that it
+// cannot go on. Bound stays, because the server is still held. The customer
+// reads fixed sentences: why the release stopped names servers and wipes, and
+// stays on the allocation. A Machine without an allocation has no server to
+// release, so nothing is said. When what holds the release cannot be read, the
+// Machine keeps what it says and the read is retried. It writes only a change.
+// cause is what the release returned.
+func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine, cause error) error {
+	reason, message := ReasonReleasing, "Fleet is releasing this Machine's server."
+	if errors.Is(cause, allocation.ErrEffectsUnproven) {
+		// The server, its quota and the finalizer stay; the Machine says why.
+		reason, message = ReasonReleaseUnproven, "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it."
+	} else {
+		// Read again: the release records on the allocation why it stopped.
+		record, err := h.Allocator.Get(ctx, machine)
+		if err != nil || record == nil {
+			return err
+		}
+		stopped, err := h.Allocator.ReleaseBlocked(ctx, record)
+		if err != nil {
+			return err
+		}
+		ready := apiMeta.FindStatusCondition(claim.Status.Conditions, "Ready")
+		switch {
+		case stopped:
+			reason, message = ReasonReleaseBlocked, "The release of this Machine's server is blocked. Contact the provider."
+		case cause != nil && ready != nil && ready.Reason == ReasonReleaseUnproven:
+			// Another error does not show that the refusal is resolved.
+			return nil
+		}
+	}
+	if !apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message)) {
+		return nil
+	}
+	return h.Public.Status().Update(ctx, claim)
 }
 
 func profilePublished(profile *fleetv1.MachineProfile) bool {

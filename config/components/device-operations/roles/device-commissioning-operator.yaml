@@ -4,7 +4,7 @@ metadata:
   name: fleet.datumapis.com-device-commissioning-operator
   annotations:
     kubernetes.io/display-name: Fleet Device Commissioning Operator
-    kubernetes.io/description: Commission a Device that no customer holds, under its current qualified plan.
+    kubernetes.io/description: Commission a Device that no customer holds, under its current qualified plan. An HTTPS boot burn-in powers the server off and boots it into the plan's image, with no second person approving the plan or the run. Fleet does not check that a holder is staff, so bind this role only to staff. One person may also hold the plan author role.
 spec:
   launchStage: Alpha
   inheritedRoles:

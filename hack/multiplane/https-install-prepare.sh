@@ -89,7 +89,8 @@ PY
 echo "prepare: fixture discovery reports $device's target disk as $serial and its Redfish System as $system"
 
 cell_name="$(cat "$state/prefix")-cell"
-name=${device#*/}
+# The site reads the credential only as <namespace>_<name>.<key>.
+name=${device/\//_}
 apply() { k -n fleet-site create "$@" --dry-run=client -o yaml | k apply -f - >/dev/null; }
 apply secret generic fleet-site-hardware-bmc \
   --from-file="$name.username=$state/redfish/bmc-username" \

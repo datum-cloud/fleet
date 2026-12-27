@@ -363,7 +363,7 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 	if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 	}
-	return nil, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work))
+	return nil, k.withBMCEvidence(work, plan, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work)))
 }
 
 func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run *releaseRun) (any, error) {
@@ -430,6 +430,11 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil && status.Closed:
 		return nil, &site.Cause{Message: "an earlier site process was interrupted before it authorized this erase, and the erase window is closed; no drive was erased"}
 	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil:
+		// The authorize step reports the erase before awaitErased reads the
+		// installer's last post.
+		if erase.LastStatusAt != nil {
+			work.Heard(*erase.LastStatusAt)
+		}
 		if err := work.Step(ctx, core.restoreStep(work, "", status.BootSecretSHA256)); err != nil {
 			return nil, unproven("the boot settings restore is unverified", err)
 		}
@@ -693,10 +698,12 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 			case status.Closed || !status.ReportOpen:
 				return status, k.partly(work, plan, status, "the erase window closed before every drive was erased")
 			}
-			work.Report(eraseStep(erase.Disks), nil)
+			// Heard comes first, so the first step a resumed run reports carries
+			// the installer's last post.
 			if erase.LastStatusAt != nil {
 				work.Heard(*erase.LastStatusAt)
 			}
+			work.Report(eraseStep(erase.Disks), nil)
 			if erase.LastStatusAt != nil && !erase.LastStatusAt.Equal(last) {
 				heard, last = core.now(), *erase.LastStatusAt
 			}

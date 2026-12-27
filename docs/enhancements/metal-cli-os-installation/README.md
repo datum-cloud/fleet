@@ -329,7 +329,9 @@ The request names its Machine by name only. If the Machine is deleted and
 created again under the same name between the CLI's read and its write, which
 includes the time the user takes to confirm, the request is for the new
 Machine. The CLI cannot close that window, because a request does not carry
-the identity of one Machine.
+the identity of one Machine. If the Machine is gone or being deleted when the
+request arrives, the service refuses the request (`MachineNotFound`,
+`MachineDeleting`), and it never runs on a Machine created later.
 
 ### Run it again
 
@@ -496,7 +498,7 @@ finds the first request and creates nothing.
 $ datumctl metal installations wait worker-01-a41f0b37 --timeout 30m
 Waiting for Installation worker-01-a41f0b37. Ctrl-C stops waiting; the install continues.
 Pending: The installation is waiting for the server.
-Installing: The server is installing the image.
+Under way: The installation was accepted. Progress is not shown; it may already be running.
 Ready: installed debian-13-2-amd64, sha256:3f1c…9a07, at 2026-11-02 15:41 UTC.
 No login: this Installation set no SSH keys.
 ```
@@ -568,9 +570,9 @@ adds the disk outcome and, when trying again can help, the exact command:
 | May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. | `reinstall` replacing the current installation. |
 
 A retry cannot help when the image is withdrawn or does not fit the server, a
-key was refused, the Machine no longer has this server or is another Machine
-of the same name, or the Machine's allocation or Installation conflicts with
-another. Then the CLI shows the service's sentence and no command. When the
+key was refused, the Machine is missing, is being deleted, no longer has this
+server or is another Machine of the same name, or the Machine's allocation or
+Installation conflicts with another. Then the CLI shows the service's sentence and no command. When the
 request did not run because another installation got there first, the CLI
 shows the guidance of [two reinstalls at once](#two-reinstalls-at-once), with
 the Machine's current installation read again.
