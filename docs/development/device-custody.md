@@ -3287,7 +3287,9 @@ done. A site process that takes over then goes by what it finds:
 - The erase done, the window open, and no such drives: the wipe is recorded if
   the server reads off, or turns itself off within 30 seconds. A server that
   stays on is sent nothing, and the wipe fails.
-- The erase still running: the process follows it to its end, as above.
+- The erase still running: the process follows it to its end, as above. When
+  the wipe has drives the BMC erased, it stops the erase instead, and the wipe
+  fails: the proof of those drives is lost, and they are not erased a second time.
 
 An outage that begins while a disk wipe clears the boot override, after the
 server turned off, still fails the wipe at once.
@@ -3648,6 +3650,11 @@ back even if they had. Staff can reset
 the BMC in that time. Fleet never holds a staff reset back for these records: a
 `DeviceBMCReset` with `method: IPMI` is still sent to a BMC that answers nothing.
 Check first how long the erase can take.
+
+These times are not how long a wipe waits. A site gives all BMC erases of a wipe
+[25 minutes together](../operations/https-install.md#drives-behind-a-raid-controller),
+and then fails the wipe. The BMC may go on with the erase that still ran, for as
+long as the policy allows the drive, so resets are held back for that long.
 
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
 an operation starts. Those resets have their own limit and are not counted

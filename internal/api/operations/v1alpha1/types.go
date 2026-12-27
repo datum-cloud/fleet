@@ -385,7 +385,8 @@ func (p OperationProgress) Before(q OperationProgress) bool {
 	return p.Sequence < q.Sequence
 }
 
-// The steps a DeviceWipe reports, in the order a hardware wipe takes them.
+// The steps a DeviceWipe reports, in the order a hardware wipe takes them,
+// except that BMCErasing follows InstallerRunning.
 // A step may be skipped. None of them says the wipe succeeded.
 const (
 	WipeStepResuming          = "Resuming"

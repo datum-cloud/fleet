@@ -47,10 +47,15 @@ type HTTPSDeviceWipe struct {
 	// Silence is how long the worker waits for the next accepted post of a
 	// running erase. It defaults to httpsboot.EraseSilence and five minutes.
 	Silence time.Duration
-	// BMCEraseWait bounds how long the worker follows one BMC erase task
-	// of a drive behind a RAID controller. It defaults to 30 minutes.
+	// BMCEraseWait bounds how long the BMC erases of all drives behind a
+	// RAID controller may take, from when the installer became ready. It
+	// defaults to 25 minutes, less than the installer waits.
 	BMCEraseWait time.Duration
-	power        *wipePower
+	// BMCListWait bounds how long the worker waits, with the server held in
+	// the installer, for the BMC to list every planned drive behind a RAID
+	// controller and to run no task. It defaults to five minutes.
+	BMCListWait time.Duration
+	power       *wipePower
 }
 
 var (
@@ -110,7 +115,7 @@ func erasedBy(disk httpsboot.ErasedDisk) (ops.CleaningMethod, bool) {
 	return "", false
 }
 
-var releaseEvidenceSteps = []string{stepReleaseBMCErased, releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
+var releaseEvidenceSteps = []string{releaseFlow.window, releaseFlow.arm, releaseFlow.powerOn, releaseFlow.restore, stepReleaseBMCErased, stepReleaseAuthorize, stepReleaseErased, stepReleaseFinalOff, releaseFlow.close}
 
 // releaseSteps is the evidence of each of the wipe's journaled steps.
 func releaseSteps(work *site.Work) []ops.StepEvidence {
@@ -374,7 +379,7 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 	if errors.Is(err, site.ErrLeft) {
 		return nil, err
 	}
-	if ctx.Err() != nil && !site.DeadlinePassed(ctx) && !superseded(work) && (run.adopted || work.Journaled(stepReleaseAuthorize)) {
+	if ctx.Err() != nil && !site.DeadlinePassed(ctx) && !superseded(work) && (run.adopted || work.Journaled(stepReleaseAuthorize) || bmcBegun(work, plan)) {
 		return nil, err
 	}
 	if _, requested, _ := journalEntry(work, releaseFlow.window); !run.windowRefused && (requested || run.adopted) {
@@ -401,9 +406,9 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	if err := core.closeUnclosed(ctx, work); err != nil {
 		return nil, err
 	}
-	// The BMC erases the drives the host cannot see before anything else is
-	// sent, so the installer is told only of the drives it can find.
-	if err := k.eraseBMC(ctx, work, core, plan); err != nil {
+	// The boot powers the server off, which could cut off an erase the BMC
+	// still runs.
+	if err := bmcIdle(ctx, work, plan); err != nil {
 		return nil, err
 	}
 	var err error
@@ -434,24 +439,38 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	if err := k.awaitReady(ctx, work, core, plan, secret, window.Request.FetchExpires); err != nil {
 		return nil, err
 	}
+	until := k.bmcEraseUntil(core, nil)
 	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
 	if _, err := core.restore(ctx, work, plan.boot, run.record); err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
+	// The installer waits for its authorization and holds the server
+	// meanwhile, so the BMC erases the drives the host cannot see now.
+	if err := k.eraseBMC(ctx, work, core, plan, secret, until); err != nil {
+		return nil, err
+	}
 	return k.erase(ctx, work, core, plan, secret)
 }
 
+// lostBMCProof says why a wipe is not recorded once its installer is
+// authorized and this process's journal does not show the BMC's erases.
+const lostBMCProof = "the site process that had the BMC erase the others is gone, and with it the proof of those erases, so the wipe is not recorded"
+
 func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, status httpsboot.WindowStatus) (any, error) {
 	erase := status.Erase
+	// The BMC erases its drives before the installer is authorized. Once it
+	// is, it powers the server off when its own drives are erased, so nothing
+	// may have the BMC erase again, and only the journal holds the proof.
+	lost := len(plan.bmc) > 0 && !work.Journaled(stepReleaseBMCErased)
 	switch {
 	case status.Kind != httpsboot.WindowKindErase || erase == nil:
 		return nil, &site.Cause{Message: "the boot endpoint's window is not an erase window; which drives were erased is unknown"}
 	case erase.State == "":
 		return nil, &site.Cause{Message: "an earlier site process was interrupted while the server booted for this release wipe; no drive was erased"}
 	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil && status.Closed:
-		return nil, &site.Cause{Message: "an earlier site process was interrupted before it authorized this erase, and the erase window is closed; no drive was erased"}
+		return nil, &site.Cause{Message: "an earlier site process was interrupted before it authorized this erase, and the erase window is closed; " + unauthorized(plan)}
 	case erase.State == httpsboot.EraseReady && erase.AuthorizedAt == nil:
 		// The authorize step reports the erase before awaitErased reads the
 		// installer's last post.
@@ -461,15 +480,20 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		if err := work.Step(ctx, core.restoreStep(work, "", status.BootSecretSHA256)); err != nil {
 			return nil, unproven("the boot settings restore is unverified", err)
 		}
+		if err := k.eraseBMC(ctx, work, core, plan, status.BootSecretSHA256, k.bmcEraseUntil(core, erase.LastStatusAt)); err != nil {
+			return nil, err
+		}
 		return k.erase(ctx, work, core, plan, status.BootSecretSHA256)
 	case erase.State == httpsboot.EraseDone && status.Closed:
 		k.power.wiped, k.power.lost = true, true
-		return nil, &site.Cause{Message: "every drive was erased, but an earlier site process closed the erase window and left no result, so what the server did since is unknown and the wipe is not recorded"}
-	case erase.State == httpsboot.EraseDone && len(plan.bmc) > 0:
-		// The window opened once the BMC had erased its drives, and only the
-		// lost journal held the proof. They are not erased twice.
+		erased := "every drive was erased"
+		if lost {
+			erased = "the installer erased its drives"
+		}
+		return nil, &site.Cause{Message: erased + ", but an earlier site process closed the erase window and left no result, so what the server did since is unknown and the wipe is not recorded"}
+	case erase.State == httpsboot.EraseDone && lost:
 		k.power.wiped, k.power.lost = true, true
-		return nil, &site.Cause{Message: "every drive was erased, but the site process that had the BMC erase its drives is gone, and with it the proof of those erases, so the wipe is not recorded"}
+		return nil, &site.Cause{Message: "the installer erased its drives, but " + lostBMCProof}
 	case erase.State == httpsboot.EraseDone:
 		// Whether a server that is on still runs the installer is unknown.
 		k.power.untouched = true
@@ -478,6 +502,13 @@ func (k HTTPSDeviceWipe) resume(ctx context.Context, work *site.Work, core HTTPS
 		if power, err := conn(work).Observe(ctx); err == nil {
 			k.power.before(power, nil)
 		}
+		if !lost || status.Closed || erase.State == httpsboot.InstallerFailed {
+			break
+		}
+		if err := plannedOnly(plan, erase.Disks); err != nil {
+			return nil, err
+		}
+		return nil, &site.FailedWith{Err: &site.Cause{Message: "the installer is erasing its drives, but " + lostBMCProof}, Evidence: k.evidence(work, plan, status)}
 	}
 	return k.finish(ctx, work, core, plan, status.BootSecretSHA256)
 }
@@ -495,29 +526,47 @@ func (k HTTPSDeviceWipe) authorize(ctx context.Context, work *site.Work, core HT
 	if _, err := core.identity(ctx, work, "before the erase"); err != nil {
 		return err
 	}
+	erase, err := k.held(ctx, work, core, plan, secret)
+	if err != nil {
+		return err
+	}
+	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
+}
+
+// held checks what the BMC and the boot endpoint show of the installer's hold
+// of the server: the server is on, its LastResetTime is the one of this
+// process's last reading, and the open window's installer last reported ready,
+// or erasing. It does not prove that the installer still runs. The endpoint
+// does not record a repeated ready post, a BMC may report no LastResetTime,
+// and a process that took the wipe over has no earlier reading. It reads only.
+func (k HTTPSDeviceWipe) held(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (*httpsboot.EraseStatus, error) {
 	power, err := conn(work).Observe(ctx)
 	if err != nil || power.State != "On" {
-		return &site.Cause{Message: "the server could not be shown on before the erase", Err: err}
+		return nil, &site.Cause{Message: "the server could not be shown on before the erase", Err: err}
+	}
+	if last := k.power.last.LastResetTime; !last.IsZero() && !power.LastResetTime.IsZero() && !power.LastResetTime.Equal(last) {
+		return nil, &site.Cause{Message: "the server was reset while the installer waited for the erase"}
 	}
 	k.power.before(power, nil)
 	status, read, err := k.read(ctx, work, core, plan, secret, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !read {
-		return &site.Cause{Message: "the boot endpoint could not be read before the erase"}
+		return nil, &site.Cause{Message: "the boot endpoint could not be read before the erase"}
 	}
 	erase := status.Erase
-	if status.Closed || !status.ReportOpen || (erase.State != httpsboot.EraseReady && erase.AuthorizedAt == nil) {
-		return &site.Cause{Message: "the installer is not waiting for the erase"}
+	waits := erase.State == httpsboot.EraseReady || erase.State == httpsboot.EraseRunning && erase.AuthorizedAt != nil
+	if status.Closed || !status.ReportOpen || !waits {
+		return nil, &site.Cause{Message: "the installer is not waiting for the erase"}
 	}
 	if err := plannedOnly(plan, erase.Disks); err != nil {
-		return err
+		return nil, err
 	}
 	if superseded(work) {
-		return &site.Cause{Message: "a newer operation holds the Device"}
+		return nil, &site.Cause{Message: "a newer operation holds the Device"}
 	}
-	return core.endpoint().AuthorizeErase(ctx, plan.boot.key, httpsboot.EraseAuthorization{Operation: work.Key(), Fence: work.Fence, BootSecretSHA256: secret, Run: erase.Run})
+	return erase, nil
 }
 
 // evidenceMethod is the method the evidence records for a disk. Evidence is
@@ -728,9 +777,19 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 func (k HTTPSDeviceWipe) failed(work *site.Work, plan releasePlan, status httpsboot.WindowStatus) error {
 	code := installerCode(status.Erase.Code)
 	if status.Erase.AuthorizedAt == nil {
-		return &site.Cause{Message: "the installer refused the erase: " + code + "; no drive was erased"}
+		return &site.Cause{Message: "the installer refused the erase: " + code + "; " + unauthorized(plan)}
 	}
 	return k.partly(work, plan, status, "the installer stopped the erase: "+code)
+}
+
+// unauthorized says what an erase that was never authorized left erased. The
+// BMC erases its drives before the authorization, so a process that took the
+// wipe over cannot tell whether an earlier one had it do so.
+func unauthorized(plan releasePlan) string {
+	if len(plan.bmc) > 0 && !plan.opened {
+		return "which drives were erased is unknown"
+	}
+	return "no drive was erased"
 }
 
 func (k HTTPSDeviceWipe) partly(work *site.Work, plan releasePlan, status httpsboot.WindowStatus, why string) error {
@@ -790,11 +849,6 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	closeWindow := func(ctx context.Context) error { return work.Step(ctx, core.closeStep(plan.boot)) }
 	if closeWindow(ctx) != nil {
 		k.power.silent = closeWindow
-	}
-	// A process that resumed a wipe whose journal is lost has no record of
-	// the BMC erases an earlier one sent, and erases those drives again.
-	if err := k.eraseBMC(ctx, work, core, plan); err != nil {
-		return nil, withInstallerEvidence(err, k.evidence(work, plan, status))
 	}
 	if err := work.Step(ctx, site.Step{Name: stepReleaseErased, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
 		return nil, err
@@ -865,6 +919,12 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
 	case k.power.leave(undo):
 		notes = append(notes, k.power.left())
+	case bmcMayErase(undo, work, plan, run.adopted, cause):
+		note := "the BMC may still be erasing a drive, so the undo sent the server no power off"
+		if power, err := conn(work).Observe(undo); err == nil && power.State != "" {
+			note += ", and it reads " + power.State
+		}
+		notes = append(notes, note)
 	case core.forceOff(undo, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

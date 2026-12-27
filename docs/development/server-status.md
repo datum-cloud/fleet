@@ -232,7 +232,9 @@ Fleet makes part of that check itself:
   staff order is not held back for that.
 - Nothing checks before a reset out of band.
 
-When the tasks cannot be read, wait for as long as an erase can take: the cleaning
+A wipe follows its BMC erases for at most 25 minutes, all drives together, and then
+fails, but the BMC may go on with the one that still ran. When the tasks cannot be
+read, wait for as long as an erase can take: the cleaning
 policy's `timePerTiB` times the size of the largest drive in TiB, counted from when
 the erase started. The site has the BMC erase one drive at a time. With `1h` and a
 largest drive of 8 TiB, that is 8 hours. If you do not know when the erase started,

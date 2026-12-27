@@ -1293,15 +1293,48 @@ planned drive is hidden is refused too, because the site erases hidden drives
 only in a wipe that also boots the installer. Disk wipes and installations
 refuse a hidden drive.
 
-The site erases the hidden drives before it opens the boot window, arms the
-firmware or powers the server. It runs the checks in steps 1 and 2 below on
-every hidden drive it has yet to erase before it sends the first erase, so on
-a wipe's first run a drive refused there leaves every drive untouched. It
-checks each drive again just before that drive's own erase. That later check,
-the erase request or its task can still fail after earlier drives were
-erased, and the result then names those drives. The installer, booted
-afterwards, is given only the drives the host addresses. For each drive the
-site:
+The site erases the hidden drives only while the server is held in Fleet's
+installer:
+
+1. The site checks that the BMC runs no task, because the boot powers the
+   server off. A running task fails the wipe before anything is sent.
+2. It boots the server once into the installer, as for any release wipe,
+   whether the server was on or off. The installer is given only the drives
+   the host addresses. It reports ready, writes nothing, and waits for the
+   site's authorization.
+3. The site waits up to 5 minutes for the BMC to list every hidden drive and
+   to run no task. Some BMCs list these drives only once the host's firmware
+   has started the RAID controller, and a BMC may first give no size or no
+   readable answer. A drive that still can't be read then fails the wipe with
+   nothing erased.
+4. It has the BMC erase the hidden drives, one after the other.
+5. It authorizes the installer to erase the other drives.
+
+The installer waits at most 30 minutes for its authorization, so steps 3 and 4
+must end within 25 minutes of its ready report, for all hidden drives together.
+The site sends no erase after that and stops following one that still runs, and
+the wipe fails. The cleaning policy's `timePerTiB` does not extend this time.
+Once the installer is authorized, the site sends no BMC erase, because the
+installer powers the server off when its own drives are erased.
+
+Before the first erase, the site runs the checks in steps 1 and 2 below on
+every hidden drive it has yet to erase, so on a wipe's first run a drive
+refused there leaves every drive untouched. Just before each drive's own erase
+it checks that drive again. It also checks that the server is on, that the
+BMC's `LastResetTime`, where it reports one, has not changed, and that the
+installer still waits in the open window and is not authorized. It checks the
+hold again after the last erase. A later check, the erase request or its task
+can still fail after earlier drives were erased, and the result then names
+those drives.
+
+**Known limit.** These checks do not prove that the installer still runs. The
+boot endpoint records its first ready report and not the repeats, so a server
+that was reset since looks the same there. A changed `LastResetTime` shows the
+reset, but only on a BMC that reports one, and only from the first reading of
+the site process that runs the wipe. A process that takes over has none from
+before.
+
+For each drive the site:
 
 1. Finds the drive by serial in the BMC's storage under its RAID
    controller, and checks its size against the plan.
@@ -1314,7 +1347,7 @@ site:
    the time before it posts `{}` to the drive's `Drive.SecureErase` action,
    then records the task the BMC returns, from the body or the `202`
    answer's `Location`. A `Location` on another host or port names no task.
-4. Waits for the task, for up to 30 minutes. A task under
+4. Waits for the task, until the 25 minutes end. A task under
    `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
    `Critical` status. Any other path is a task monitor, followed while it
    answers `202`. When it answers `200` or `204`, its task state must read
@@ -1332,19 +1365,35 @@ saw it finish. Custody closes the cleaning gate only with the installer's
 evidence for every visible drive and, for every hidden one, a completed BMC
 task for a drive listed with that drive's planned serial number and size.
 
+A wipe that fails while the BMC may still be erasing a drive closes its window
+and leaves the server on, because a power off could cut the erase off. The
+installer then stops. The result says that the undo sent no power off, and how
+the power read, because the server may be off for another reason.
+An erase counts as running until the BMC shows that it ended, also when its
+request failed, the BMC named no task for it, or the wipe's deadline passed.
+
+**Known limit.** A site process that takes over from one whose record is lost
+knows of a running erase only from the BMC's tasks. On a BMC without a
+Redfish task service it cannot tell, so it may erase the drive again, and it
+powers the server off when the wipe fails. After a failed wipe, the release's
+next automatic wipe can still cut off an erase on a controller that lists no
+tasks, because its boot powers the server off.
+
 A site process that stops and runs the wipe again keeps its record: it
 follows the task it recorded, reads it again if it recorded the task as
 followed but not its outcome, and sends no second erase. A site that
 restarts loses its record:
 
-- **During the BMC erase,** before the window opened, the next process
-  finds no window to resume. The wipe ends unknown and the server is held,
-  after one erase sent per drive at most. Recover it once the BMC shows no
-  running task.
-- **Once the window is open,** the next process resumes the installer. When
-  the installer has finished, the site erases the hidden drives again, since
-  it no longer holds their evidence, unless the BMC runs a task that has not
-  finished, which fails the wipe.
+- **While the installer waits,** the next process no longer holds the evidence
+  of the hidden drives, so it erases them again while the installer holds the
+  server. It first waits up to 5 minutes for a task the earlier process left
+  running. A task that does not end in that time fails the wipe. Recover the
+  server once the BMC shows no running task.
+- **Once the installer is authorized,** whether it still erases or has
+  finished, the next process has the BMC erase nothing. The proof of the
+  hidden drives is lost, so the wipe stops and fails, and its evidence names
+  none of them. A later wipe has to erase every drive again. To avoid this,
+  let such a wipe finish before you restart or update the site.
 
 ### Who can order a disk wipe
 
@@ -2820,6 +2869,13 @@ erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
   rule to the policy new allocations pin before you allocate such a server.
   This build gives an allocation that pinned a policy without the rule no way
   to erase its hidden drives.
+
+### Rolling onto the build that erases those drives while the installer waits
+
+Only the site changes. The manager, the boot endpoint, the installer and the
+CRDs need no update for it, and the wipe's evidence has the same form.
+
+Let running release wipes finish before you roll a site, forward or back.
 
 ### Rolling onto the build that checks block erases by Canary samples
 
