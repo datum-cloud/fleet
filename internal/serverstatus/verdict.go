@@ -346,8 +346,9 @@ func releaseStop(allocation *metal.MachineAllocation, who string, in Inputs) (f 
 }
 
 // releasingMessage says how far the release of the allocation is. It is wiping
-// only while the Cleaning gate is open. Custody that is missing, or that does not
-// show the release yet, says neither. Only a release that no reclaim or recovery
+// only while the Cleaning gate is open. Custody that is missing, that does not
+// show the release yet, or that cannot be used while that gate is open says
+// neither. Only a release that no reclaim or recovery
 // made, for a project that is a customer, shows that the Machine was deleted.
 func releasingMessage(allocation *metal.MachineAllocation, in Inputs) string {
 	message := "Released by " + consumerWords(allocation.Spec.ConsumerRef)
@@ -355,7 +356,7 @@ func releasingMessage(allocation *metal.MachineAllocation, in Inputs) string {
 		switch {
 		case !holds(state.Holder, allocation.Name) || state.Holder.Type == ops.HolderRelease && !slices.Contains(state.Holder.OpenGates, ops.GateCleaning):
 			message += ", finishing the release"
-		case state.Holder.Type == ops.HolderRelease:
+		case state.Holder.Type == ops.HolderRelease && in.Custody != nil:
 			message += ", wiping"
 		}
 	}
@@ -408,12 +409,12 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 // is no longer a customer: leaving the customer set releases nothing. A release
 // that a Machine's deletion started needs that project to go on. A reclaim does
 // not, so one that is under way or due is left out.
-func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, gone map[string]bool) verdict {
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, in Inputs) verdict {
 	if bound.allocation == nil {
 		return v
 	}
 	spec := bound.allocation.Spec
-	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !gone[ref.Name] {
+	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !in.Gone[ref.Name] {
 		return v
 	}
 	// A staff recovery releases it without the project.
@@ -449,7 +450,7 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 	if stopped {
 		// The release has stopped, so that comes before any other problem.
 		machine := spec.MachineRef.Name + " in " + consumerWords(spec.ConsumerRef)
-		f := finding{state: stateReleasing, reason: reasonNotACustomer, message: "Taking the server back from " + machine + " has stopped: its project is gone or is no longer a customer, so nothing releases the server.", next: next}
+		f := finding{state: stateReleasing, reason: reasonNotACustomer, message: "Taking the server back from " + machine + " has stopped: its project is gone or is no longer a customer, so nothing releases the server.", next: afterOperation(next, releaseCustody(in))}
 		switch v.findings[0].reason {
 		case "Releasing":
 			v.findings[0] = f
@@ -1245,7 +1246,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Gone)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {

@@ -1178,6 +1178,8 @@ func TestHowAReleaseStands(t *testing.T) {
 		"a reclaim waits for a drive":  {custody: release("", false, open), conditions: []metav1.Condition{waits, reclaimed}, reasons: []string{"WaitingForDrive", "Reclaiming"}},
 		"no custody, an old stop":      {conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},
 		"unusable custody, stopped":    {unusable: release("", false, open), conditions: []metav1.Condition{stop}, reasons: []string{"NoWipeMethod"}, summary: noBoot, next: giveBoot},
+		"unusable custody, not clean":  {unusable: release("", false, open), reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},
+		"project gone, a wipe runs":    {custody: release("", true, open), gone: true, reasons: []string{"NotACustomer"}, summary: departed, next: "Wait until DeviceWipe example-wipe has ended, then " + lowerFirst(ask)},
 		"unusable custody, clean":      {unusable: release("", false, ops.GateQuota), conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: finished},
 		"unusable custody, recovering": {unusable: release("example-recovery-1", false, open), conditions: []metav1.Condition{stop}, recoveries: []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryWiping, time.Hour)}, reasons: []string{"Recovering", "Releasing"}, next: "Watch recovery example-recovery-1"},
 		"unusable custody, returned":   {unusable: &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}}, conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: finished},
@@ -1210,6 +1212,14 @@ func TestHowAReleaseStands(t *testing.T) {
 	lost.Allocations = []metal.MachineAllocation{newAllocation(metal.AllocationActive, reclaimed)}
 	if got := Derive(lost); got.Reasons[0].Reason != custody.ReasonCustodyLost || got.Reasons[1].Reason != "Reclaiming" {
 		t.Errorf("a reclaim with lost custody: %+v", got.Reasons)
+	}
+	// Custody of an earlier incarnation, which a failed recovery holds, says nothing
+	// of this one.
+	again := inputs(newDevice(), ready())
+	again.Custody, again.UnusableCustody = nil, release("example-recovery-1", false, open)
+	again.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Hour)}
+	if got := Derive(again); len(got.Reasons) != 1 || got.Reasons[0].Reason != "Available" || got.Health != ops.HealthOK {
+		t.Errorf("a failed recovery of an earlier incarnation: %s, %+v", got.Health, got.Reasons)
 	}
 	// The same for a recovery that held the server for an allocation that is over.
 	over := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
