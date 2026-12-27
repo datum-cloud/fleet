@@ -2950,7 +2950,12 @@ each step change and once when it accepts the site's final result:
 `Succeeded`, or a `Warning` with `Failed` or `Cancelled`. A wipe refused before
 a site ran it has none. Event names come from the wipe, the fence and the
 step's start, so a repeated write records nothing new. Events are best effort;
-a failed write is logged and does not hold the status. The coordinator needs
+a failed write is logged and does not hold the status. All the Events of one
+delivery pass, for every wipe and for each retry of a status write that
+conflicted, share two seconds. Once they are spent, the pass skips its remaining
+Events, logs that once, and still writes the statuses, so a slow Events API adds
+at most two seconds to a pass. A skipped Event is recorded later only if its
+status write is retried in a later pass. The coordinator needs
 `core.miloapis.com/events.create`.
 
 The staff portal shows the step in place of the phase on the Servers row and
