@@ -812,14 +812,19 @@ It holds no Secret access: allocations, custody and operations live in the
 provider project, not in the management cluster. `fleet-system` has Flux pruning
 disabled.
 
-### The coordinator can read every Secret in the provider project
+### The bootstrap reader role reads every Secret in the provider project
 
-`fleet.datumapis.com-device-coordinator` and
-`fleet.datumapis.com-device-bootstrap-reader` each hold
-`core.miloapis.com/secrets.get`. The second role holds nothing else.
-This is an accepted exposure. The coordinator needs one Secret at a time, the
-one a staff `DeviceInstallation` names in `spec.bootstrapSecretRef`, but Milo
-cannot limit the permission to it:
+`fleet.datumapis.com-device-bootstrap-reader` holds
+`core.miloapis.com/secrets.get` and nothing else. Bind it to the coordinator's
+identity on the provider project, beside
+`fleet.datumapis.com-device-coordinator`, only where the manager runs with
+`--bootstrap-payloads`. Without the flag the coordinator refuses an installation
+that names a Secret with `BootstrapUnsupported` and does not read the Secret, so
+it needs no permission on Secrets.
+
+Where the role is bound, its reach is an accepted exposure. The coordinator
+needs one Secret at a time, the one a staff `DeviceInstallation` names in
+`spec.bootstrapSecretRef`, but Milo cannot limit the permission to it:
 
 - A Role lists permissions and has no field for a name, a namespace, a label or
   a Secret type.
@@ -828,7 +833,7 @@ cannot limit the permission to it:
 - Milo's authorizer does not look at the namespace of a request in a project,
   so a namespace kept for these Secrets would not narrow the permission.
 
-The coordinator has `get` only. It cannot list, watch or write Secrets, and it
+The role grants `get` only, with no list, watch or write. The coordinator
 refuses a Secret that is not of type `fleet.datumapis.com/cloud-init`. That
 check limits what it installs, not what it can read. No other Fleet role holds
 a permission on Secrets.
@@ -839,7 +844,8 @@ the role is bound. If that takes longer than five minutes from the create, it is
 cancelled as `Expired`, and that message repeats the cause. Nothing is sent to
 the server. After you bind the role, create a new installation.
 
-Treat the coordinator's credential as able to read everything in the project:
+Where the role is bound, treat the coordinator's credential as able to read
+everything in the project:
 
 - Before you bind the role, list the project's Secrets and move out any the
   coordinator must not read.
@@ -848,20 +854,24 @@ Treat the coordinator's credential as able to read everything in the project:
   clusters](../docs/operations/bmc-discovery.md#credential-namespace), with
   other identities.
 
-The permission is needed only where the manager runs with
-`--bootstrap-payloads`. Without the flag the coordinator refuses an installation
-that names a Secret with `BootstrapUnsupported`, and does not read the Secret.
+Earlier releases granted the permission in
+`fleet.datumapis.com-device-coordinator`. To upgrade an environment that runs
+with `--bootstrap-payloads`, do these in order:
 
-A later release takes the permission out of
-`fleet.datumapis.com-device-coordinator`, and only
-`fleet.datumapis.com-device-bootstrap-reader` keeps it. Prepare each
-environment before that release:
+1. Apply a release that has both the bootstrap reader role and the permission
+   in the coordinator role.
+2. Bind the bootstrap reader role to the coordinator's identity.
+3. Check that the PolicyBinding reports `Ready`. An install from a Secret proves
+   nothing yet, because the coordinator role still grants the read.
+4. Apply this release's roles, then install once from a bootstrap Secret.
 
-- Where the manager runs with `--bootstrap-payloads`, bind
-  `fleet.datumapis.com-device-bootstrap-reader` to the coordinator's identity on
-  the provider project. Keep its `fleet.datumapis.com-device-coordinator`
-  binding.
-- Everywhere else, bind nothing.
+If the roles are applied before the binding, only installations that name a
+Secret are affected: they wait and then expire, as above. Nothing else needs the
+permission. Bind the role to recover.
+
+An environment without the flag binds nothing. To turn the flag on later, bind
+the role first. To turn it off, restart the manager without the flag, then
+remove the binding.
 
 The person who names a Secret is checked when the installation is created, and
 not again when the coordinator reads the Secret; see [Naming a bootstrap

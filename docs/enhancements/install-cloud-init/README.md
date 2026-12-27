@@ -824,30 +824,29 @@ Existing admission still applies, in order:
 The coordinator resolves the reference, because it admits the operation and
 is the only identity that may read the sealed store. A staff installation
 has no service in between to read the Secret for it. That the coordinator
-can read every Secret in the provider project is accepted.
+can read every Secret in the provider project, where bootstrap payloads are
+on, is accepted.
 
 - **A role of its own.** `fleet.datumapis.com-device-bootstrap-reader` holds
   `core.miloapis.com/secrets.get` and nothing else. An environment binds it to
   the coordinator's identity only where bootstrap payloads are on. The
-  coordinator role keeps the permission until a later release.
+  coordinator reads one Secret by name, through to the API server, and keeps
+  no cache of Secrets. It gets no `list`, `watch` or write.
 - **Role change.** `fleet.datumapis.com-device-coordinator` gains
-  `core.miloapis.com/secrets.get`,
   `fleet.datumapis.com/sealedpayloads.create` and, for warning events,
-  `core.miloapis.com/events.create`. On Secrets it gets `get` only: it reads
-  one Secret by name, through to the API server, and keeps no cache of
-  Secrets. It gets no `list`, `watch` or write.
+  `core.miloapis.com/events.create`. It holds nothing on Secrets.
 - **A tested rule changes on purpose.**
   `docs/development/device-custody.md` says "no role reads a Secret or a
   bootstrap payload", and
   `TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets`
   (`internal/api/operations/v1alpha1/config_test.go`) fails on any
   permission Fleet's own protected resources do not declare, and pins each
-  role's exact permission list. The new rule: the coordinator, and no other
-  Fleet role, holds `secrets.get`; no Fleet role holds any other verb on
+  role's exact permission list. The new rule: the bootstrap reader, and no
+  other Fleet role, holds `secrets.get`; no Fleet role holds any other verb on
   Secrets; only the coordinator reads `SealedPayload`. The test and the
   document are updated to say so.
-- **Blast radius.** The coordinator can read every Secret in the provider
-  project, not only the ones of Fleet's type. The type check limits what it
+- **Blast radius.** With the bootstrap reader role, the coordinator can read
+  every Secret in the provider project, not only the ones of Fleet's type. The type check limits what it
   acts on, not what it can read.
 - **The other direction.** Every person and identity that can read Secrets
   in that project can read every installation's user-data. Requesters who
@@ -881,8 +880,8 @@ What was checked about narrower grants:
   takes the name from `FLEET_PROVIDER_PROJECT_NAME`.
 
 A rollout step, done by a person in each environment's provider project
-before the coordinator's changed role is applied there. Where the role is
-already bound, applying it is what grants the permission:
+before the bootstrap reader role is bound there. Binding it is what grants
+the permission:
 
 - list the Secrets that exist, and move out any the coordinator should not
   be able to read;
@@ -1791,7 +1790,8 @@ Settled by the product owner. Each is reflected in the sections above.
    first report can be ordered ahead of the config stage, and whether a long
    run fits the 60-minute deadline. The scrub needs the same end-of-run
    signal and none of the rest, so it ships either way.
-3. **The coordinator may read every Secret in the provider project.** A
+3. **The coordinator may read every Secret in the provider project where
+   bootstrap payloads are on.** A
    person reviews what each provider project holds before the permission is
    bound there.
 4. **The coordinator holds a digest key.** Its lifecycle is in
@@ -1856,7 +1856,7 @@ These follow from decisions already made and are not open.
 - **An edit reaches other people's later installations.** Whoever may edit
   the Secret carries that authority.
 - **Everyone with Secret read in the project can read user-data,** and the
-  coordinator can read every Secret there.
+  coordinator can read every Secret there where bootstrap payloads are on.
 - **A requester who names a Secret can read every Secret in the project.**
   The create check requires it.
 - **cloud-init runs once and is then switched off.** Nothing in user-data
@@ -2105,10 +2105,10 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
 8. **Roles.** The coordinator's new permissions, the staff installation
    role, and the role test and custody document rewritten for the new
    Secret rule. This is its own step, and after custody, because the role
-   test pins every role's exact permissions, and because applying the
-   changed coordinator role to an environment where it is already bound
-   grants Secret read there. **The review in step 11 comes before this
-   step is applied to an environment.** *Staging, after its review:* a
+   test pins every role's exact permissions. Binding the bootstrap reader
+   role to the coordinator's identity is what grants Secret read in an
+   environment. **The review in step 11 comes before that binding.**
+   *Staging, after its review:* a
    staff `DeviceInstallation` that names a Secret is still refused
    `BootstrapUnsupported` before the Secret is read. Once the setting is on, a
    wrong type, a missing Secret and a wrong pin are each refused with their
@@ -2126,7 +2126,8 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
 11. **Rollout, in the deploying environment's repository.** In this order.
     A person reviews the Secrets and the project-wide Secret readers in the
     test environment's provider project, and confirms it holds no Secret
-    other than install Secrets. Then step 8's roles are applied there. Then
+    other than install Secrets. Then step 8's roles are applied there, and the
+    bootstrap reader role is bound to the coordinator's identity. Then
     create the two groups and check in their bindings. Provision the digest
     key, and turn the setting on in the test environment only. Production gets the same steps before its first installation by
     name. *Staging:* a synthetic Secret's content reaches the site; the
@@ -2192,8 +2193,9 @@ Follow-ups after the first version:
 
 - A 32-byte digest key for the coordinator in each environment, from that
   environment's secret manager.
-- The coordinator's changed role, applied in each environment after the
-  review of its provider project.
+- The coordinator's changed role in each environment and, where bootstrap
+  payloads are on, a binding of the bootstrap reader role to the
+  coordinator's identity, made after the review of its provider project.
 - The two staff groups, their members and their bindings, in each
   environment's own repository.
 - The hub and cell setting that carries bootstrap payloads, enabled per
