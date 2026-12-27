@@ -577,6 +577,14 @@ func (h InstallationHandler) consumerReader() client.Reader {
 	return h.Public
 }
 
+// reasonInstallationAdmitted is the reason of Accepted once the operation
+// exists, and of Ready while an admitted operation has no reported step.
+const reasonInstallationAdmitted = "InstallationAdmitted"
+
+// acceptedMessage holds from admission to the end of the installation, so it
+// says neither that the site has started nor that it has not.
+const acceptedMessage = "The installation was accepted. Progress is not shown; it may already be running."
+
 // report writes the operation's state on the Installation and, once it
 // succeeded, names the Machine's current installation. A Machine that is gone,
 // or recreated since, has none to name. While the operation waits, its message
@@ -590,7 +598,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	if reference == nil && operation.Status.Phase == ops.PhaseSucceeded {
 		return manager.Outcome{RetryError: fmt.Errorf("installation %s/%s: operation %s succeeded and names no allocation", installation.Namespace, installation.Name, operation.Name)}
 	}
-	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, "InstallationAdmitted", "Fleet created the installation for the Machine's server.")
+	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, reasonInstallationAdmitted, "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
 		ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest},
@@ -637,6 +645,11 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 			message = status.Message
 		}
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "AwaitingAdmission", message)
+	case operation.Status.Progress == nil:
+		// Admission does not show that the site started, and a missing step
+		// does not show that it did not: no install worker reports steps, so
+		// this usually stays until the end.
+		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, reasonInstallationAdmitted, acceptedMessage)
 	default:
 		ready = condition("Ready", metav1.ConditionFalse, installation.Generation, "Installing", "The server is installing the image.")
 	}

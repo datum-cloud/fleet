@@ -47,6 +47,8 @@ export interface Install {
   phase: 'waiting' | 'installing' | 'installed' | 'failed';
   /** A server job exists, so deleting the Installation no longer stops it. */
   hasJob: boolean;
+  /** Fleet admitted it, and its site has reported no step. It may be running, so it counts as installing. */
+  startUnknown: boolean;
   deleting: boolean;
   reason?: string;
   createdAt?: string;
@@ -109,6 +111,7 @@ export function toInstall(raw: Installation): Install {
     phase,
     // A phase this page does not know may have a job.
     hasJob: !!status.resolvedImage || (!!status.phase && status.phase !== 'Pending'),
+    startUnknown: phase === 'installing' && ready?.reason === 'InstallationAdmitted',
     deleting: !!raw.metadata.deletionTimestamp,
     reason,
     createdAt: raw.metadata.creationTimestamp,

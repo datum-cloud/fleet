@@ -62,6 +62,11 @@ export const STATUS = {
     resolvedImage: { name: 'debian-12', digest: DIGEST },
     conditions: conditions('True', 'False', 'AwaitingAdmission', time),
   }),
+  admitted: (time: string): Status => ({
+    phase: 'Installing',
+    resolvedImage: { name: 'debian-12', digest: DIGEST },
+    conditions: conditions('True', 'False', 'InstallationAdmitted', time),
+  }),
   installing: (time: string): Status => ({
     phase: 'Installing',
     resolvedImage: { name: 'debian-12', digest: DIGEST },

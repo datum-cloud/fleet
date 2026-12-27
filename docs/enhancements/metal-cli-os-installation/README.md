@@ -474,7 +474,7 @@ finds the first request and creates nothing.
 $ datumctl metal installations wait worker-01-a41f0b37 --timeout 30m
 Waiting for Installation worker-01-a41f0b37. Ctrl-C stops waiting; the install continues.
 Pending: The installation is waiting for the server.
-Installing: The server is installing the image.
+Under way: The installation was accepted. Progress is not shown; it may already be running.
 Ready: installed debian-13-2-amd64, sha256:3f1c…9a07, at 2026-11-02 15:41 UTC.
 No login: this Installation set no SSH keys.
 ```

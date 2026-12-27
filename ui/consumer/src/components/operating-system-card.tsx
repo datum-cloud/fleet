@@ -170,6 +170,18 @@ function State({ view, machine, images, offersInstall }: {
         </>
       );
     case 'installing':
+      if (state.install.startUnknown) {
+        return (
+          <>
+            <Row>
+              <SpinnerIcon size="xs" aria-hidden />
+              <Heading>{WORDS.admitted(imageLabel(state.install.image, images))}</Heading>
+              <Elapsed since={state.install.startedAt ?? state.install.createdAt} />
+            </Row>
+            <Muted>{WORDS.admittedNote}</Muted>
+          </>
+        );
+      }
       return (
         <Row>
           <SpinnerIcon size="xs" aria-hidden />
