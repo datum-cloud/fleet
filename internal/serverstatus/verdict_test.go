@@ -372,6 +372,24 @@ func TestEveryHealthReason(t *testing.T) {
 	records := inputs(newDevice(hung), ready(), ready())
 	records.Capacities[1].Name = "example-capacity-2"
 	onHung("two sale records", records, want{stage: ops.StageReceived, next: "Delete all but one sale record"}, "CapacityAmbiguous", fault)
+	// A Redfish service that refuses everything also refuses Fleet's own reset.
+	stuckRedfish, outOfBand := unread(metav1.ConditionFalse, custody.ReasonBMCRedfishStuck), "Reset the BMC out of band, for example with an IPMI cold reset"
+	for name, test := range map[string]struct {
+		in      Inputs
+		want    want
+		reasons []string
+	}{
+		"for sale":         {inputs(newDevice(stuckRedfish), ready()), want{stage: ops.StageOffered, next: outOfBand}, []string{"Available", "BMCRedfishStuck"}},
+		"evidence too old": {stale(stuckRedfish, threeHours), want{stage: ops.StageQualified, next: outOfBand}, []string{"BMCRedfishStuck"}},
+		"unregistered":     {inputs(newDevice(stuckRedfish, threeHours)), want{stage: ops.StageReceived, next: outOfBand}, []string{"BMCRedfishStuck"}},
+		"key shared":       {stale(stuckRedfish, threeHours, failing(inventory.ConditionPublicKeyUnique, "Shared")), want{stage: ops.StageQualified, next: "Resolve the duplicate BMC key"}, []string{"BMCKeyShared", "BMCRedfishStuck"}},
+		"other identity":   {stale(stuckRedfish, failing(inventory.ConditionIdentityMatched, "SerialDiffers")), want{stage: ops.StageQualified, next: "Correct the record or check the hardware"}, []string{"IdentityMismatch", "BMCRedfishStuck"}},
+	} {
+		test.want.health, test.want.reason = ops.HealthNeedsAction, test.reasons[0]
+		if got := run(t, "Redfish stuck, "+name, test.in, test.want); !slices.Equal(reasonsOf(got), test.reasons) {
+			t.Errorf("Redfish stuck, %s: reasons = %v", name, reasonsOf(got))
+		}
+	}
 	// A failed connection is no such fault, a good read ends it, and a fault
 	// read for an older version of the record does not count.
 	for name, mod := range map[string]func(*inventory.Device){

@@ -159,6 +159,11 @@ A connection that fails is recorded under another reason and never reads as this
 fault. The next read the server answers clears it. A failed operation that met
 the same fault does not raise it yet; only discovery does.
 
+`BMCRedfishStuck` follows the same rules. The BMC's Redfish service refuses every
+request, the anonymous one too. Fleet cannot reset a BMC through a Redfish
+service that refuses it, so the next step is a reset out of band, for example
+with an IPMI cold reset.
+
 A server for sale stays Offered with the fault, because the allocator can still
 give it out. The portal keeps Reserve disabled on it and shows the fault as the
 reason, because an install there would fail.

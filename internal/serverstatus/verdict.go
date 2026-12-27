@@ -349,7 +349,7 @@ func withCode(table map[string]finding, reason string) (finding, bool) {
 // failing discovery condition, else why the evidence is stale, else a check
 // that has not caught up.
 func discoveryCause(device *inventory.Device, in Inputs) finding {
-	if f, ok := discoveryProblem(device); ok {
+	if f, ok := discoveryProblem(device, in); ok {
 		return f
 	}
 	if f, ok := discoveryStale(device, in); ok {
@@ -360,10 +360,14 @@ func discoveryCause(device *inventory.Device, in Inputs) finding {
 
 var discoveryOrder = []string{inventory.ConditionReachable, inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique}
 
-func discoveryProblem(device *inventory.Device) (finding, bool) {
+func discoveryProblem(device *inventory.Device, in Inputs) (finding, bool) {
 	for _, kind := range discoveryOrder {
 		condition := apiMeta.FindStatusCondition(device.Status.Conditions, kind)
 		if condition == nil || condition.Status != metav1.ConditionFalse {
+			continue
+		}
+		if _, ok := bmcFault(in); ok && kind == inventory.ConditionDiscovered {
+			// The read failed because of the fault, which withBMCFault adds.
 			continue
 		}
 		f := finding{state: stateUnhealthy}
@@ -392,9 +396,12 @@ func discoveryProblem(device *inventory.Device) (finding, bool) {
 }
 
 // What discovery's latest read reports when it reached the BMC and the BMC
-// itself is at fault. A network failure has other reasons.
+// itself is at fault. A network failure has other reasons. Fleet's own reset
+// goes over Redfish unless its site allows IPMI, so a stuck Redfish service
+// needs a reset from outside Fleet.
 var bmcFaults = map[string]finding{
 	"BMCSystemUnanswered": {state: stateUnhealthy, message: "The management controller answers, but not for the server itself.", next: "Reset the BMC"},
+	"BMCRedfishStuck":     {state: stateUnhealthy, message: "The management controller's Redfish service refuses every request, which a wrong password does not explain.", next: "Reset the BMC out of band, for example with an IPMI cold reset"},
 }
 
 // bmcFault is the fault of the server's BMC. A server that is retired, or
@@ -480,7 +487,7 @@ func deviceProblem(device *inventory.Device, in Inputs) (finding, bool) {
 	if in.Duplicate {
 		return withCode(available, "IdentityConflict")
 	}
-	if f, ok := discoveryProblem(device); ok || !discovered(device) {
+	if f, ok := discoveryProblem(device, in); ok || !discovered(device) {
 		return f, ok
 	}
 	return discoveryStale(device, in)
@@ -823,7 +830,7 @@ func deviceVerdict(device *inventory.Device, in Inputs) verdict {
 		f, _ := withCode(available, "IdentityConflict")
 		return one(f)
 	}
-	if f, ok := discoveryProblem(device); ok {
+	if f, ok := discoveryProblem(device, in); ok {
 		return one(f)
 	}
 	if f, ok := discoveryStale(device, in); ok {

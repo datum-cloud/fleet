@@ -653,6 +653,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   BMCAuthFailed: 'BMC sign-in failed',
   BMCNotRead: 'Hardware not read',
   BMCSystemUnanswered: 'BMC not answering for the server',
+  BMCRedfishStuck: 'BMC Redfish service stuck',
   BMCNotRecorded: 'No BMC recorded',
   BMCKeyShared: 'BMC key shared',
   IdentityMismatch: 'Identity mismatch',
