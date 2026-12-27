@@ -1065,6 +1065,8 @@ on, so staff test with an install of their own:
 3. Check that the site can carry a bootstrap Secret: both `fleet-manager` and the
    site run with `--bootstrap-payloads`, and the manager has a
    [digest key](../development/device-custody.md#resolving-a-bootstrap-secret).
+   The coordinator's identity must also hold
+   `fleet.datumapis.com-device-bootstrap-reader`.
 4. In the provider project, create a Secret of type
    `fleet.datumapis.com/cloud-init` with the one key `user-data`: a
    `#cloud-config` file whose `ssh_authorized_keys` lists your public key.
@@ -1132,7 +1134,7 @@ create a [recovery](#recovering-a-stranded-server) instead.
 
 | Reason | Meaning | Command | What staff can do today |
 | --- | --- | --- | --- |
-| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server). If the message says that the cleaning policy has no method for a drive behind a RAID controller, a recovery is refused too. Keep the server out of use until that drive is in a bay that the host reaches directly, then recover it |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server). If the message says that the cleaning policy has no method for a drive behind a RAID controller, keep the server out of use until that drive is in a bay that the host reaches directly, or its capacity names a [policy that covers it](#using-the-capacitys-cleaning-policy), then recover it |
 | `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what kept the evidence short, then [recover it](#recovering-a-stranded-server) |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
 | `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
@@ -1190,10 +1192,29 @@ It refuses, and changes nothing, when:
 | `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) first |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
-| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it. For a drive behind a RAID controller, see [below](#using-the-capacitys-cleaning-policy) |
 | `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
 | `Expired` | The release controller did not accept it within five minutes |
+
+##### Using the capacity's cleaning policy
+
+A recovery wipes with the cleaning policy saved with the allocation, with one
+exception. A policy from before Fleet erased
+[drives behind a RAID controller](https-install.md#drives-behind-a-raid-controller)
+has no rule for them. To recover a server that has such a drive:
+
+1. Create a cleaning policy with the saved policy's rules, unchanged, and a
+   rule for the drives behind the controller. The saved policy is in the
+   allocation's `spec.cleaningPolicy`.
+2. Set the capacity's `allocationPolicy` to `Disabled`, then name the new policy
+   in its `cleaningPolicyRef`.
+3. Create the recovery. Its message names both policies when it accepts the new
+   one. Otherwise it is refused with `NoCleaningPolicy`, and says why.
+
+Do not change the capacity's policy again until the recovery ends. Fleet
+compares the policies again before each wipe, and refuses the wipe if the
+capacity's policy changed.
 
 A recovery does not cover a server bound allocation-only: no wipe can clean
 it. Nor does it remove the finalizer of a Machine in a project that is still a
@@ -1461,7 +1482,7 @@ sent a termination signal and drains:
 - An assignment delivered during the drain is not started and gets no
   begun record. The next site process finds it with no record, so it knows
   that nothing ran, and runs it, however long the drain took, as long as
-  the operation's deadline has not passed. An install, a burn-in or a power
+  the clocks agree and the operation's deadline has not passed. An install, a burn-in or a power
   operation created during a rollout therefore runs once the rollout is
   done. Its deadline still counts from its admission, so it has only the
   time that is left to finish in. A staff install has 60 minutes and needs
@@ -1486,6 +1507,12 @@ sent a termination signal and drains:
   run before it returns. A cancelled install does not: the next site
   process finds its begun record and no journal, recovers it as a restart
   does below, and it ends with its outcome unknown.
+
+Check the clocks before you roll the site. Compare the UTC time of the
+manager's host, the cell's API server and the site's node. They must agree
+within a minute. If they do not, correct them first: operations that wait
+during the rollout run only while the clocks agree. See
+[An operation whose record may be lost](#an-operation-whose-record-may-be-lost).
 
 The Pod's `terminationGracePeriodSeconds` must cover the drain limit, the
 150 seconds the site gives cancelled workers, and a margin. The bundles set
@@ -1547,6 +1574,7 @@ reads the begun record:
 | What the new process finds | Before the deadline | After the deadline |
 | --- | --- | --- |
 | No begun record | It runs the operation from its first step, however old it is | `Stale`: nothing ran, nothing sent |
+| No begun record, but [one may have been lost](#an-operation-whose-record-may-be-lost) | It sends the server nothing. `StepFailed`, outcome unknown | It sends the server nothing. `DeadlineExceeded`, outcome unknown |
 | A begun record, and the kind is an install, a burn-in or a power operation | It recovers the operation and never runs it again. `StepFailed`, outcome unknown | The same recovery. `DeadlineExceeded`, outcome unknown |
 | A begun record, and the kind is written to run again (virtual media installs, wipes, the other commissioning methods, the local VM kinds) | It runs the operation again from its first step, as before | `DeadlineExceeded` |
 
@@ -1594,12 +1622,47 @@ Limits that remain:
   operation's message says what the server shows.
 - The record lives on the cell's copy of the handoff. If that copy is
   deleted and created again while its operation is in flight, the record is
-  lost with it and the next site process runs the operation again. The same
-  holds for a result that was not yet answered.
+  lost with it. The same holds for a result that was not yet answered. The
+  site refuses an operation whose copy looks created again, as
+  [below](#an-operation-whose-record-may-be-lost). The check does not catch
+  every case, so let a cell's operations end before you work on its API or its
+  handoffs.
 - The coordinator fails an operation `DeadlineExceeded` on its own once the
   deadline and its skew margin pass with no result. An operation no site
   process began can therefore end `DeadlineExceeded` and not `Stale` when
   no site process was running to report it in that time.
+
+### An operation whose record may be lost
+
+The site refuses an operation that has no begun record when it was admitted
+before the site process took the Lease and its handoff was created at the
+cell long after the admission. An earlier process may have run it, so the
+site sends the server nothing and reports the outcome unknown. For an
+install, a burn-in, a disk wipe or a release wipe it also closes the
+operation's own window at the boot endpoint. An erase that still runs then
+stops at its next report. The server keeps its power state and any boot
+override.
+
+**These refusals come together, not one by one.** The site cannot tell a
+lost record from a handoff that arrived late:
+
+- After a cell outage in which the site also restarted, every operation
+  admitted for the cell meanwhile is refused, although none of them ran.
+- With a cell clock a few minutes ahead of the coordinator's, every
+  operation that waits during a rollout of the site is refused, at every
+  rollout.
+
+| Refused | What happens next |
+| --- | --- |
+| A release wipe, a release recovery's wipe, a wipe request's wipe | The next wipe is made automatically. The refused one counts as one of the tries. After the last try the server stays held until a person acts |
+| An automatic BMC reset | BMC recovery orders another within its limits |
+| An install, a power operation, a commissioning, a staff disk wipe, a management session or any other staff operation | **A person must create it again** |
+
+Before a person creates one again, read the operation's message, and check
+what the server runs and that its boot override is clear. If the message
+says that a window could not be shown closed, check the boot endpoint first:
+until that window closes or expires, the endpoint may refuse the server
+another one, and an earlier installer may still run.
 
 ### Rolling out the begun record
 

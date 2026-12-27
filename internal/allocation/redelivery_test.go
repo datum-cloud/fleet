@@ -172,15 +172,10 @@ var deliveredKinds = map[string]struct {
 // Device once it is back, the server stays unusable, and the operation ends as
 // one that may have run, never as one that did not.
 func TestAnOperationIsNotDeliveredForAnotherDevice(t *testing.T) {
+	server := serverPerCase(t)
 	for name, test := range deliveredKinds {
 		t.Run(name, func(t *testing.T) {
-			e, device := (*env)(nil), (*inventory.Device)(nil)
-			if test.used {
-				e, device = usedServer(t)
-			} else {
-				e = startEnv(t)
-				device = e.server(1)
-			}
+			e, device := server(t, test.used)
 			gated := e.gate()
 			gated.set(true, false)
 			test.start(e, device)

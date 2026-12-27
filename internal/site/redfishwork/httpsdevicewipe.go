@@ -299,10 +299,12 @@ func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *
 	}
 	core := k.core()
 	if refused != nil {
-		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
-		defer cancel()
 		message := "an earlier site process began this release wipe, and this one could not check the server (" + refused.Message + "). It sent the server nothing"
-		if core.endpoint().CloseWindow(closing, plan.boot.key) == nil {
+		// The endpoint answers the close of a window this site cannot reach
+		// as it answers one already closed, so only a window it was shown
+		// first is known to be closed. closeLeft sends the close either way.
+		shown, err := core.closeLeft(context.WithoutCancel(ctx), work.Key(), work.Fence, k.windowLookup())
+		if err == nil && shown {
 			return &site.Cause{Message: message + ", and closed the erase window, which stops an erase that still runs; which drives were erased is unknown"}
 		}
 		return &site.Cause{Message: message + ", and the erase window could not be shown closed, so an erase may still run; which drives were erased is unknown"}
@@ -316,6 +318,15 @@ func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *
 		return began(ctx, work, releaseFlow.noun)
 	}
 	return k.undo(ctx, work, core, plan, run, &site.Cause{Message: "an earlier site process began this release wipe and its deadline passed; which drives were erased is unknown"})
+}
+
+// CloseLeftWindow closes the wipe's window also at a site whose setting for
+// the wipe is off now.
+func (k HTTPSDeviceWipe) CloseLeftWindow(ctx context.Context, work *site.Work) string {
+	if k.Boot == nil || k.Boot.Endpoint == nil {
+		return noBootEndpoint
+	}
+	return k.core().closeLeftWindow(ctx, work, k.windowLookup())
 }
 
 func (k HTTPSDeviceWipe) Run(ctx context.Context, work *site.Work) (any, error) {
@@ -386,6 +397,9 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	case found:
 		run.adopted = true
 		return nil, &site.Cause{Message: "the boot endpoint already holds this operation's erase window, which nothing here opened; which drives were erased is unknown"}
+	}
+	if err := core.closeUnclosed(ctx, work); err != nil {
+		return nil, err
 	}
 	// The BMC erases the drives the host cannot see before anything else is
 	// sent, so the installer is told only of the drives it can find.

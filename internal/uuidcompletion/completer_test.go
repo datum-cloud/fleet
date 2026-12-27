@@ -49,6 +49,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/controller"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/registration"
 )
 
@@ -84,7 +85,7 @@ func startPlane(t *testing.T) *plane {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "base", "crd"), components + "inventory/crds"}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	must(t, err)
 	t.Cleanup(func() {
 		if err := environment.Stop(); err != nil {

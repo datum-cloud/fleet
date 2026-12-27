@@ -260,6 +260,16 @@ references, with the exact CPU and memory it allocated against. Fleet keeps no d
 path for older record shapes, because the Secret-backed records are deleted. See
 the [MachineProfile notes](../enhancements/machine-lifecycle/README.md#machineprofile).
 
+Its `spec.authority` names the manager that made it: `physical-manager:` on
+physical servers and `synthetic-staging:` on simulated ones, followed by the
+project in `principal` and the Machine's namespace and name in `decision`. It
+does not name the user who created the Machine, because the manager cannot tell
+whether `spec.creator` was verified. The spec is immutable, so an allocation
+made on a physical server before `physical-manager:` existed still says
+`synthetic-staging:`. Nothing decides on the stored value: that allocation binds
+and releases like any other. To tell a physical allocation from a simulated one,
+do not rely on this field alone.
+
 `requestedhardware.Project` is the one projection that writes
 `status.requestedHardware` and `RequestResolved`, and
 `manager.RequestedHardwareProjector` is its only caller. `cmd/fleet-manager`
@@ -1212,6 +1222,13 @@ go test -race ./...
 ```
 
 `task test:envtest` runs the same command.
+
+A test starts its API server with `envteststart.Start(environment)`, from
+`internal/envteststart`, in place of `environment.Start()`. When etcd or the
+API server does not become ready, it stops both and tries again with fresh
+ports and directories, up to five times. The error then shows the last lines
+each server wrote. A failure after both were ready, such as a crash or a
+refused CRD, is not tried again.
 
 Without `KUBEBUILDER_ASSETS`, every test that needs an API server skips itself,
 and `go test` still prints `ok` for the package. Add `-v` and look for

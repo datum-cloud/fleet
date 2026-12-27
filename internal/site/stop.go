@@ -16,6 +16,10 @@ import (
 // process began the assignment, such as a result already published for it.
 var ErrBegun = errors.New("site: a site process began the assignment")
 
+// ErrRecordInDoubt is wrapped by a Beginnings error that says the record is
+// absent and that its absence proves nothing, because it may have been lost.
+var ErrRecordInDoubt = errors.New("site: the begun record may have been lost")
+
 type (
 	finishFunc func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error)
 	failFunc   func(reason, message string, cause error, evidence []byte) (custody.SiteResult, error)
@@ -71,6 +75,8 @@ func (r *Runner) settle(parent context.Context, assignment Assignment, finish fi
 			return custody.SiteResult{}, context.Cause(parent)
 		case errors.Is(err, ErrBegun):
 			began = true
+		case errors.Is(err, ErrRecordInDoubt):
+			return fail(ReasonStep, "the stopped run's begun record may have been lost; the outcome is unknown", err)
 		case err != nil:
 			return custody.SiteResult{}, fmt.Errorf("site: the stopped run's begun record could not be read: %w", err)
 		}

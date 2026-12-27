@@ -25,6 +25,8 @@ func plural(kind string) string {
 // TestEveryCoordinatorRoleCoversEveryKind fails when a registered kind is
 // missing from the coordinator role of a mode. The coordinator lists every
 // registered kind, so a missing grant stops every admission in that mode.
+// It also fails when either role reaches Secrets: neither mode carries
+// bootstrap payloads.
 func TestEveryCoordinatorRoleCoversEveryKind(t *testing.T) {
 	registry, err := DefaultRegistry()
 	if err != nil {
@@ -53,6 +55,9 @@ func TestEveryCoordinatorRoleCoversEveryKind(t *testing.T) {
 			continue
 		}
 		for _, rule := range role.Rules {
+			if slices.Contains(rule.Resources, "secrets") || slices.Contains(rule.Resources, "*") {
+				t.Errorf("the standalone coordinator role grants %v on %v; it runs without bootstrap payloads, so it needs no Secret", rule.Verbs, rule.Resources)
+			}
 			if slices.Contains(rule.Verbs, "list") {
 				for _, resource := range rule.Resources {
 					granted[resource] = true
@@ -67,6 +72,9 @@ func TestEveryCoordinatorRoleCoversEveryKind(t *testing.T) {
 	coordinator := string(milo)
 	coordinator = coordinator[strings.Index(coordinator, "'coordinator':["):]
 	coordinator = coordinator[:strings.Index(coordinator, "'release':")]
+	if strings.Contains(coordinator, "'secrets'") || strings.Contains(coordinator, "'*'") {
+		t.Error("the multi-plane coordinator role reaches Secrets; it runs without bootstrap payloads, so it needs none")
+	}
 	for _, resource := range plurals {
 		if !granted[resource] {
 			t.Errorf("the standalone coordinator role cannot list %s", resource)

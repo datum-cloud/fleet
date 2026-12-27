@@ -12,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // syntheticPatchPanel is passive equipment with no serial or system UUID on
@@ -142,7 +144,7 @@ func TestUnidentifiedMarkerAgainstAPIServer(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS is not set; see docs/development/README.md")
 	}
 	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(inventoryRoot, "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
+	cfg, err := envteststart.Start(env)
 	if err != nil {
 		t.Fatalf("start envtest: %v", err)
 	}

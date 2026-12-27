@@ -1,0 +1,123 @@
+package redfishwork
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"go.datum.net/fleet/internal/httpsboot"
+	"go.datum.net/fleet/internal/site"
+)
+
+var (
+	_ site.WindowCloser = HTTPSInstall{}
+	_ site.WindowCloser = HTTPSBurnIn{}
+	_ site.WindowCloser = HTTPSWipe{}
+	_ site.WindowCloser = HTTPSDeviceWipe{}
+)
+
+const noBootEndpoint = "this site has no HTTPS boot settings, so a window at the boot endpoint could not be looked for"
+
+// unclosedCollection holds the windows this process was to close and could
+// not show closed, by their operation, until a wipe of the Device closes them.
+const unclosedCollection = "unclosed-window"
+
+type unclosedWindow struct {
+	Operation string `json:"operation"`
+	Fence     int64  `json:"fence"`
+}
+
+func (k HTTPSInstall) CloseLeftWindow(ctx context.Context, work *site.Work) string {
+	if k.Endpoint == nil {
+		return noBootEndpoint
+	}
+	return k.closeLeftWindow(ctx, work, k.recoverLookup())
+}
+
+func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, within time.Duration) string {
+	const unread = ". The server's power and boot override were not read"
+	noun := k.as().noun
+	found, err := k.closeLeft(ctx, work.Key(), work.Fence, within)
+	switch {
+	case err != nil:
+		_ = work.Store().PutRecord(work.Device, work.Fence, unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
+		return "the " + noun + " window at the boot endpoint could not be shown closed: until it expires, what it booted may go on, and the endpoint may refuse this server another window" + unread
+	case found:
+		return "the " + noun + " window at the boot endpoint was closed" + unread
+	}
+	return "the boot endpoint shows this site no window of this " + noun + unread
+}
+
+// closeLeft closes the window the operation left at the boot endpoint under
+// its own key and fence, and reports whether there was one. It sends the
+// server nothing.
+//
+// When the window could not be shown closed, or the endpoint shows none, it
+// sends a close all the same, so what the window booted does not go on because
+// its status could not be read. That close proves nothing, and the caller
+// still gets the error. A window shown to belong to another fence is left
+// alone. Looking is limited to within, and that last close to wipeUndoTimeout.
+func (k HTTPSInstall) closeLeft(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
+	looking, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	found, err := k.closeShown(looking, operation, fence, within)
+	if (err != nil || !found) && !errors.Is(err, httpsboot.ErrWindowConflict) {
+		closing, cancel := context.WithTimeout(ctx, wipeUndoTimeout)
+		defer cancel()
+		_ = k.endpoint().CloseWindow(closing, httpsboot.WindowKey(operation))
+	}
+	return found, err
+}
+
+// closeShown closes the window once the endpoint shows it. It asks an endpoint
+// that does not answer again until within has passed.
+func (k HTTPSInstall) closeShown(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
+	key, until := httpsboot.WindowKey(operation), time.Now().Add(within)
+	for {
+		status, found, err := k.Endpoint.Window(ctx, key)
+		switch {
+		case err == nil && !found:
+			return false, nil
+		case err == nil && (status.Operation != operation || status.Fence != fence):
+			return true, httpsboot.ErrWindowConflict
+		case err == nil:
+			// Closing a closed window again finishes a close the endpoint
+			// answered with an error.
+			err = k.Endpoint.CloseOwnedWindow(ctx, key, httpsboot.DiskBootConfirmation{Operation: operation, Fence: fence, BootSecretSHA256: status.BootSecretSHA256})
+		}
+		if err == nil || !time.Now().Before(until) {
+			return true, err
+		}
+		if sleepErr := sleep(ctx, k.poll()); sleepErr != nil {
+			return true, errors.Join(err, sleepErr)
+		}
+	}
+}
+
+// closeUnclosed closes the windows of the Device's earlier operations that
+// this process could not show closed. A wipe calls it before it sends
+// anything, since such a window means an earlier installer may still run and
+// the endpoint would refuse the wipe's own.
+func (k HTTPSInstall) closeUnclosed(ctx context.Context, work *site.Work) error {
+	records, err := work.Store().Records(unclosedCollection)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if record.Device != work.Device {
+			continue
+		}
+		var left unclosedWindow
+		if err := json.Unmarshal(record.Data, &left); err != nil {
+			return err
+		}
+		if _, err := k.closeLeft(ctx, left.Operation, left.Fence, k.recoverLookup()); err != nil {
+			return &site.Cause{Message: "the boot endpoint's window of an earlier operation on this server could not be shown closed, so an earlier installer may still run; nothing was sent", Err: err}
+		}
+		if err := work.Store().DeleteRecord(work.Device, unclosedCollection, record.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}

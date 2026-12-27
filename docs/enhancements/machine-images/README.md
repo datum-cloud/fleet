@@ -277,6 +277,9 @@ profiles](../machine-lifecycle/README.md#request-authority), and `get` on the
 bootstrap Secret. Fleet checks these for the principal that created the
 Installation.
 
+Fleet does not check `machineimages.use` for a customer's Installation yet. See
+[what is not implemented](../../development/machine-images.md#not-implemented-yet).
+
 ### Admission
 
 The Fleet provider admits an Installation in this order. Each step must pass

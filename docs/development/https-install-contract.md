@@ -311,8 +311,10 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   pinned, or from another source than its pin, is answered as an unknown
   path and is not counted.
 - **Two live windows never share a MAC.** The open is refused with 409 if
-  another live window holds the Device or any of the MACs. This replaces the
-  one-window-per-source rule, and it is what makes a MAC name one window.
+  another live window holds any of the MACs, whichever site opened it, or
+  the Device, when either window records no site or both record the same one.
+  This replaces the one-window-per-source rule, and it is what makes a MAC
+  name one window.
   Two servers behind one address may now install at once.
 - **`WindowStatus` gains `source`,** the pinned address, empty until the pin.
   `VerifyReport` takes no source argument: it requires the window to be
@@ -333,7 +335,8 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
 - **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
   refuses to start with either. The loader was always public. The evidence
   and window routes on the public port are admitted from any source and
-  guarded by the bearer token alone; a request without it gets 401 before
+  guarded by a bearer token alone, each site's own or one that sites share
+  (see [evidence tokens](../operations/https-install.md#evidence-tokens)); a request without one gets 401 before
   its path, method or body is read, so it cannot tell an open window from an
   unknown one and cannot open, read or close one.
 - **The enrollment's `httpsInstall` field and the per-Device opt-in are

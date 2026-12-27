@@ -116,6 +116,11 @@ is sent and no result is stored.
 - **Read from the API server.** A worker with no journal reads its handoff
   from the API server before it decides, because a cache that is behind would
   show no record for an operation an earlier process began.
+- **Closed handoffs.** A handoff that carries a result, or that the coordinator
+  answered, is closed. No process begins its assignment, not even one that
+  confirmed its own record before. Every start therefore reads the handoff from
+  the API server again before the record is written. If that read fails, the kind
+  does not run, and the worker is started again after its retry interval.
 - **Lease.** A draining process keeps its Lease and writes records and
   results until the drain ends. A process that lost its Lease stops its
   workers and writes no record.
@@ -126,6 +131,7 @@ What a worker does when it starts:
 | --- | --- | --- | --- |
 | Yes | Not read | Resumes: a journaled step is observed, not sent again | A kind that must not run twice is recovered; any other ends `DeadlineExceeded` |
 | No | None | Runs from its first step, however long ago it was admitted | `Stale`: no site process began it, so nothing ran |
+| No | None, but one may have been lost | Not run and not recovered; the server is sent nothing. Outcome unknown (`StepFailed`) | The same. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind must not run twice | Recovered, never run. Outcome unknown (`StepFailed`) | Recovered. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind runs again safely | Runs again from its first step | `DeadlineExceeded` |
 
@@ -137,14 +143,29 @@ server shows afterwards proves it. Every other kind is written to run again
 from its first step and keeps doing so. `Stale` is therefore reported only
 for an operation that no site process began.
 
+A record may have been lost when the cell's copy of the handoff was deleted
+and created again. The site takes that as possible when the operation was
+admitted before the site process took the Lease and the copy was created long
+after the admission. The rule is one check, where the record is read, so it
+holds for every kind and for the stop of a run. The site does not recover such
+an operation, because a recovery can change the server. It closes only the
+operation's own window at the boot endpoint, which would otherwise keep the
+server's next operation out until it expires. The check does not catch every
+case, and it refuses some operations that never ran:
+[what an operator does then](../operations/site-execution.md#an-operation-whose-record-may-be-lost).
+
 This replaced the start-by window. A kind no longer refuses because its
 worker started late: lateness alone says nothing about whether an earlier
 process began the operation, and it failed operations that were created
-while a site was rolling out although nothing had run.
+while a site was rolling out although nothing had run. The rule above looks
+at when the copy was created, not at when the worker starts, so those
+operations still run while the clocks agree.
 
 The simulator's site has no handoff, since it is reached over the site API,
 and reaches no real server. It keeps its begun records in memory, so after a
-restart it runs a redelivered assignment from its first step.
+restart it runs a redelivered assignment from its first step. With no copy
+of a handoff it has no creation time to compare, so it never finds a record
+in doubt.
 
 Not done, and not proposed here: the record does not say how far an
 operation got, so nothing is resumed after a restart. That would need a
@@ -420,9 +441,10 @@ update). A retry finds the same allocation by its name.
   rules, the message of `DriveUncovered`, and then of `WipeFailed`, names the
   drive and the policy.
   A [staff recovery](#staff-recovery-of-a-stranded-server) wipes with the same
-  policy, so it is refused for that cause. Once the drive is in a bay that the
-  host reaches directly, the policy's rules apply to it again, and a recovery
-  can free the server.
+  policy, so it is refused for that cause, unless the capacity now names a
+  policy that [may replace it](#recovery-cleaning-policy). Once the drive is in
+  a bay that the host reaches directly, the pinned policy's rules apply to it
+  again, and a recovery can free the server.
 
   Once the stop is recorded, the manager does not retry it as an error. While
   the release only waits out the ten minutes, it is retried as before. What
@@ -438,7 +460,8 @@ update). A retry finds the same allocation by its name.
   is already gone is woken by custody and the allocation. For the rest it keeps
   a retry, not logged as an error, that waits longer each time, up to about 17
   minutes. An allocation keeps the policy it was bound with, so neither a new
-  `CleaningPolicy` nor another one named by the capacity moves its release.
+  `CleaningPolicy` nor another one named by the capacity moves its release. Only
+  a staff recovery may use the capacity's.
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
@@ -1366,6 +1389,10 @@ digits), and keeps the reference immutable with the rest of the spec.
   included.
 - **Fail closed.** A review that cannot be made, a project that does not
   resolve, or a handler with no reviewer refuses the create.
+- **Not checked again.** The coordinator reads the Secret at admission, up to
+  the staff expiry of five minutes after the create, and does not review the
+  creator a second time. A creator who loses Secret read in between still gets
+  that installation.
 - **Standalone.** The standalone creator policy makes the same check with the
   CEL authorizer.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo
@@ -1389,12 +1416,16 @@ enhancement](../enhancements/install-cloud-init/README.md#implementation-plan).
 At admission of a staff installation that names a Secret, after the staff
 shape checks and before the delivery and network checks, the coordinator:
 
-1. Refuses `BootstrapUnsupported` if it holds no digest key, without reading
-   the Secret.
+1. Refuses `BootstrapUnsupported` if its `AdmitBootstrapSecrets` setting is
+   off or it holds no digest key, without reading the Secret.
+   `fleet-manager --bootstrap-payloads` turns on both the setting and the hub's
+   payload carriage; it is off by default.
 2. Reads the Secret once, by name, through to the API server, with its own
-   identity. Not found is `BootstrapNotFound`. Forbidden is
-   `BootstrapUnavailable`. Any other error leaves the installation `Pending`
-   with `BootstrapUnavailable` and a `waiting:` message until the staff expiry.
+   identity. Not found is `BootstrapNotFound`. Any other error leaves the
+   installation `Pending` with `BootstrapUnavailable` and a `waiting:` message
+   until the staff expiry. Forbidden waits too, because the role can be bound
+   after the installation is created, and its message names the role that is
+   missing. The expiry's message repeats what the installation waited for.
 3. Checks the type `fleet.datumapis.com/cloud-init`, the one key `user-data`,
    that it is not empty, UTF-8, at most 64 KiB, and at most 96 KiB encoded.
    Each failure is `BootstrapInvalid`, with the design's message.
@@ -1402,10 +1433,8 @@ shape checks and before the delivery and network checks, the coordinator:
    key, and the digest is `sha256(salt || {"userData": ...})`, the sealed
    store's encoding. A pinned `digest` that differs is
    `BootstrapDigestMismatch`, and the message names the current digest.
-5. Refuses `BootstrapUnsupported` unless the coordinator's
-   `AdmitBootstrapSecrets` setting is on and every site serving the Device
-   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
-   setting and the hub's payload carriage; it is off by default.
+5. Refuses `BootstrapUnsupported` unless every site serving the Device
+   carries payloads.
 6. On admission, deletes any other copy for the operation, writes the
    `SealedPayload` named `sealed.Name(operation, digest)` with no
    `allocationName`, then writes the operation's admission record and custody.
@@ -1434,6 +1463,12 @@ unless it sets [public user-data](#public-user-data).
   and never the key. Replacing the key takes a restart.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
   and `sealedpayloads.create`, and no other verb on Secrets.
+  `fleet.datumapis.com-device-bootstrap-reader` holds `secrets.get` alone, for
+  deployments that run with `--bootstrap-payloads`. A later release leaves it
+  as the only role with that permission. Milo cannot limit
+  the grant to the Secrets that installations name, so it reaches [every Secret
+  in the provider
+  project](../../config/README.md#the-coordinator-can-read-every-secret-in-the-provider-project).
 
 ### Public user-data
 
@@ -1538,6 +1573,11 @@ operation. Admission refuses:
 
   With a definition older than the condition, the API server drops it, and the
   status reason and message still show the wait.
+
+  An operation whose custody record was lost while it ran is decided again. If
+  it has to wait, it keeps its phase, such as `Dispatched`, because a phase
+  never moves back. Its reason, message and `Waiting` condition say what it
+  waits for. It keeps the record of its admission, because it may have run.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -1679,8 +1719,9 @@ remains.
   installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
-  a staff installation's bootstrap Secret. A test walks every role the
-  repository ships to check this.
+  a staff installation's bootstrap Secret. Only its role and the bootstrap
+  reader role, which is for the same identity, hold that permission. A test
+  walks every role the repository ships to check this.
 
 ### Other decisions
 
@@ -1908,7 +1949,35 @@ person.
   ran fail as [`ServerTakenBack`](README.md#a-server-taken-back). See
   [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
   A server bound allocation-only is not covered: no wipe can clean it.
-  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
+
+  <a id="recovery-cleaning-policy"></a>A recovery wipes with the policy that
+  the allocation pinned. It uses the policy that the capacity names now only
+  when both of these hold for the drives that discovery reports now:
+
+  - the server has a drive behind a RAID controller for which the pinned policy
+    has no rule. A rule whose methods are not qualified for the drive is still a
+    rule;
+  - every other drive gets the same methods, in the same order, and the same
+    verification under both policies.
+
+  The capacity's policy must also clean every drive and claim no lower
+  assurance, and exactly one capacity must name the Device. Otherwise the
+  recovery is refused with `NoCleaningPolicy`, and the message says why. While
+  the capacity or its policy cannot be read, it waits. The allocation's pin
+  never changes. The recovery's `status.acceptance.pin.cleaningPolicy` holds the
+  policy it uses, its message names it, and each wipe names it in `spec.policy`.
+
+  Admission reads the allocation, the capacity and its policy again, and
+  applies the same rule before each wipe. It refuses the wipe with
+  `RecoveryMismatch` when the rule no longer holds, when the capacity's policy
+  is not the accepted one, or when the allocation was deleted since, so that its
+  pin cannot be compared. It waits while a record cannot be read. Such a
+  recovery fails after its third wipe, and a new one decides again. The
+  coordinator needs `get` on `cleaningpolicies` for this; without it these
+  wipes wait.
+
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'`,
+  `go test ./internal/custody -run TestAReplacedPolicy` and
   `go test ./internal/staging -run TestARecoveryReadsTheMachineLive` cover
   it.
 - **Lost custody stays held.** An allocation that never held its Device is
@@ -2360,7 +2429,9 @@ These need a decision before the increment that depends on them.
      bound to the `fleet.datumapis.com-device-coordinator`,
      `fleet.datumapis.com-device-wipe-requester` and
      `fleet.datumapis.com-capacity-projector` roles, and issue each a
-     cert-manager client certificate.
+     cert-manager client certificate. Where the manager runs with
+     `--bootstrap-payloads`, also bind the first to
+     `fleet.datumapis.com-device-bootstrap-reader`.
   4. Grant the manager's own identity, the Metal provider, the
      `metal.datumapis.com-controller`,
      `fleet.datumapis.com-device-installation-requester` and
@@ -3636,6 +3707,7 @@ a real API server:
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
 | A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
+| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |

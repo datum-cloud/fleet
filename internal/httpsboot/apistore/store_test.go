@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/httpsboot/storetest"
 )
@@ -69,7 +70,7 @@ func startCluster(t *testing.T) *cluster {
 	}
 	ctrllog.SetLogger(logr.Discard())
 	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +343,8 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	t.Run("the store passes the suite every store runs", func(t *testing.T) {
 		storetest.Run(t, c.store, storetest.Options{RaceRounds: 5, Racers: 16})
 	})
+
+	t.Run("a script goes to one window", func(t *testing.T) { scriptGoesToOneWindow(t, c.store(t)) })
 
 	t.Run("the API server refuses an erase that did not finish its check", func(t *testing.T) {
 		namespace := c.namespace(t)
@@ -863,6 +866,8 @@ var (
 	otherSource   = netip.MustParseAddr("192.0.2.99")
 	workerSource  = netip.MustParseAddr("198.51.100.9")
 	evidenceToken = strings.Repeat("t", 40)
+	siteAToken    = strings.Repeat("a", 40)
+	siteBToken    = strings.Repeat("b", 40)
 	loaderBytes   = []byte("synthetic loader bytes")
 	capabilityURL = regexp.MustCompile(`/boot/v1/w/([0-9a-f]{64})/vmlinuz`)
 )
@@ -872,6 +877,18 @@ func sum(data []byte) string { digest := sha256.Sum256(data); return hex.EncodeT
 // endpoint is one endpoint process: its handlers over its own store.
 type endpoint struct {
 	boot, evidence http.Handler
+	// site is evidence for the callers with a site's own token.
+	site http.Handler
+}
+
+// deliveries is what the caller with a site's own token reads.
+func (e endpoint) deliveries(bearer string) string {
+	request := httptest.NewRequest(http.MethodGet, httpsboot.EvidencePath, nil)
+	request.RemoteAddr = workerSource.String() + ":40000"
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	recorder := httptest.NewRecorder()
+	e.site.ServeHTTP(recorder, request)
+	return recorder.Body.String()
 }
 
 // ask sends one request to the process: to its evidence listener as the
@@ -947,7 +964,18 @@ func (i *installer) endpoint(t *testing.T, store httpsboot.WindowStore) endpoint
 	if err != nil {
 		t.Fatal(err)
 	}
-	return endpoint{boot: server.BootHandler(), evidence: evidence}
+	dir := t.TempDir()
+	shared, sites := filepath.Join(dir, "token"), filepath.Join(dir, "sites")
+	for path, content := range map[string]string{shared: evidenceToken, sites: "site-a " + siteAToken + "\nsite-b " + siteBToken + "\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokens, err := httpsboot.NewEvidenceTokens(shared, sites, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint{boot: server.BootHandler(), evidence: evidence, site: server.SiteEvidenceHandler(tokens)}
 }
 
 var (
@@ -1135,4 +1163,65 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 		}
 		expect("the loader of a closed window", e.ask(false, http.MethodGet, httpsboot.BootSecretPath(opened.BootSecret), serverSource, nil), http.StatusNotFound)
 	}
+}
+
+// scriptGoesToOneWindow keeps two live windows for one MAC in store, which
+// only an admission time after the first one's end lets in, and asks for the
+// MAC's script.
+func scriptGoesToOneWindow(t *testing.T, store httpsboot.WindowStore) {
+	i := newInstaller(t)
+	e := i.endpoint(t, store)
+	const mac = "02:00:00:00:00:01"
+	source, elsewhere := netip.MustParseAddr("192.0.2.21"), netip.MustParseAddr("192.0.2.22")
+	request := i.request("op-first", "default/one", mac)
+	if got := e.open(request); got.Code != http.StatusOK {
+		t.Fatalf("open: %d %s", got.Code, got.Body)
+	}
+	key := httpsboot.WindowKey(request.Operation)
+	first, err := store.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secrets := first.Clone(), httpsboot.WindowSecrets{Boot: sum([]byte("second boot")), Capability: sum([]byte("second capability")), Config: []byte("{}")}
+	second.Key, second.Operation, second.Site, second.Device, second.Revision = httpsboot.WindowKey("op-second"), "op-second", "site-b", "default/two", ""
+	second.BootSHA256, second.CapabilitySHA256 = httpsboot.SecretSHA256(secrets.Boot), httpsboot.SecretSHA256(secrets.Capability)
+	if second, err = store.Create(t.Context(), second, secrets, httpsboot.Admission{Now: first.ReportExpires}); err != nil {
+		t.Fatal(err)
+	}
+	pin := func(window httpsboot.Window, to netip.Addr) httpsboot.Window {
+		t.Helper()
+		window.Source = to
+		pinned, err := store.Update(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pinned
+	}
+	script := func(from netip.Addr) *httptest.ResponseRecorder {
+		return e.ask(false, http.MethodGet, httpsboot.NextPath(mac), from, nil)
+	}
+	pin(first, source)
+	if got := script(source); got.Code != http.StatusOK || strings.Contains(got.Body.String(), secrets.Capability) {
+		t.Fatalf("the one window pinned to the server: %d %s", got.Code, got.Body)
+	}
+	if got := script(elsewhere); got.Code != http.StatusNotFound {
+		t.Fatalf("a source no window is pinned to: %d", got.Code)
+	}
+	second = pin(second, source)
+	for range 8 {
+		if got := script(source); got.Code != http.StatusNotFound {
+			t.Fatalf("two windows match and one was served: %d", got.Code)
+		}
+	}
+	second.Closed, second.ClosedAt = true, time.Now()
+	if _, err := store.Update(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	if got := script(source); got.Code != http.StatusOK || strings.Contains(got.Body.String(), secrets.Capability) {
+		t.Fatalf("the window left once the other closed: %d %s", got.Code, got.Body)
+	}
+}
+
+func TestAScriptGoesToOneWindowInMemory(t *testing.T) {
+	scriptGoesToOneWindow(t, httpsboot.NewMemoryWindowStore())
 }

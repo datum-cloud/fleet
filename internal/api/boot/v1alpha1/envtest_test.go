@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 const (
@@ -127,7 +129,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 	ctrllog.SetLogger(logr.Discard())
 	// The component's kustomization is not a CRD; envtest skips it.
 	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +224,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"device":            func(s *BootWindowSpec) { s.DeviceRef.Name = "server-example-002" },
 			"operation":         func(s *BootWindowSpec) { s.Operation = "deviceinstallation.other-example.3" },
 			"fence":             func(s *BootWindowSpec) { s.Fence++ },
+			"site":              func(s *BootWindowSpec) { s.Site = "site-b" },
 			"macs":              func(s *BootWindowSpec) { s.MACs = s.MACs[:1] },
 			"loaderDigest":      func(s *BootWindowSpec) { s.LoaderDigest = "sha256:" + hex("9", 64) },
 			"imageDigest":       func(s *BootWindowSpec) { s.ImageDigest = "sha256:" + hex("9", 64) },

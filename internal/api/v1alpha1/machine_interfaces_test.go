@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // requestedInterface is one entry of spec.networkInterfaces.
@@ -97,7 +99,7 @@ func TestAMachineStoredBeforeTheInterfaceLimitsStillUpdates(t *testing.T) {
 	}
 	ctx := context.Background()
 	environment := &envtest.Environment{}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

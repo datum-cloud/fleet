@@ -470,7 +470,8 @@ const ReasonRecoveryMismatch = "RecoveryMismatch"
 // recovery holds the Device, and only if its plan is exactly what the shared
 // planner makes from the cleaning policy, manifest and boot interface the
 // recovery accepted and the drives discovery reports now. The recovery's
-// allocation may be deleted, so nothing is read from it.
+// allocation may be deleted, so the plan reads nothing from it. While it
+// exists, a policy other than the one it pinned is checked again.
 func checkRecoveryWipe(ctx context.Context, admission *Admission) *Refusal {
 	wipe := admission.Operation.(*ops.DeviceWipe)
 	name := wipe.Spec.Recovery.Name
@@ -504,7 +505,7 @@ func checkRecoveryWipe(ctx context.Context, admission *Admission) *Refusal {
 	if wipe.Spec.Policy != pin.CleaningPolicy.CleaningPolicyReference || wipe.Spec.Assurance != pin.CleaningPolicy.Spec.Assurance || wipe.Spec.BootInterface != pin.BootInterface || !equality.Semantic.DeepEqual(wipe.Spec.Drives, plan) {
 		return refuse(ReasonPlanMismatch, "the wipe's plan differs from the plan its recovery and current discovery give")
 	}
-	return nil
+	return checkRecoveryPolicy(ctx, admission, recovery)
 }
 
 // uncleanableDrive refuses a wipe whose checked plan has a drive it cannot
