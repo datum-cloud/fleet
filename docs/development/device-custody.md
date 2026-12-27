@@ -2992,7 +2992,7 @@ and why, and the release controller writes the plan.
 | --- | --- |
 | Request | `spec.creator`, which the creator webhook checks is the caller; `spec.deviceRef`; `spec.authority.serviceRequest.reason`; and `spec.expectedSystemUUID`, the Device's recorded system UUID. The `fleet.datumapis.com/device-uid` label pins the Device's incarnation. CEL requires the service request and refuses an `allocationRef`. The spec cannot change. No spec names an object UID. |
 | Who | Only staff. A request whose creator is a configured Fleet identity is refused with `CreatorNotPermitted`. The **device wipe request operator** role creates requests and inherits the device operations viewer. |
-| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. |
+| Which servers | A free server only: custody has no holder and runs no operation, the Device is `Active`, and exactly one capacity names it. It need not read `WipeRequired`: staff may wipe any free server, such as one they installed and never held for a customer. A server whose current result already proves it clean is refused with `AlreadyWiped`, so a request never replaces a good proof with an uncertain run. A second request for a server whose first has not ended is refused with `WipeRequestInProgress`. A request for an earlier incarnation of the Device does not count. |
 | Never | A server a customer holds, one a release or a recovery holds, one held for a staff operation, one whose capacity adopts a server that may run a workload, and one bound allocation-only. Custody with no holder does not rule out a customer, so the request is also refused while any record shows one: an allocation that has not ended and names the Device, in this or an earlier incarnation, or pins one of its drive serials, or another Device's custody that holds or runs an operation on a server with the same identity. Each is refused with a reason, and nothing is sent. |
 | Plan | The release controller accepts the request from live reads and records, before any effect, what it accepted: the input digest, custody's fence, and the pin: the cleaning policy the server's capacity names, the manifest of the drives discovery reports now under that policy, and the boot interface the allocator would pin. Each wipe is planned from that pin and the drives discovery reports when it is made. Before each wipe the release controller reads the capacity again. If its policy, boot interface or drives no longer match the pin, the request ends `Failed` with `ServerChanged`, so the wipe always proves what the allocator will compare against. |
 | Wipe | `<request>-wipe-<step>`, so a request whose name leaves no room for that is refused with `NameTooLong`. Created by the release controller, with `authority.serviceRequest` (the request's reason), `spec.wipeRequest` naming the request, and a label with the request's UID, so a wipe left by an earlier request of the same name is never taken as this one's. The request records each wipe, with custody's fence, before it creates it. A wipe of that name that is not the request's own ends the request with `NameTaken`. |
@@ -3004,7 +3004,7 @@ and why, and the release controller writes the plan.
 | Server status | The next step for `WipeRequired` and `WipeProofEnded` is **Wipe the server**. While its wipe runs the server reads as busy with that `DeviceWipe`, as for any operation. |
 | Portal | The staff portal lists requests and their wipes with the other operations, in the server's history, and on the server page. The server page offers **Wipe** to a person whose role may create a request, as it offers power and qualification, and shows why when custody makes it unavailable. It asks for a reason and a confirmation that names the server. The controller makes the other checks, and the page shows its refusal reason. |
 | Boot addresses | Not supported where the manager gives out boot addresses from claims. Such a claim is made for an allocation, so a free server has none to name. The request is refused with `BootAddressClaims`. Hardware sites boot the installer by HTTPS and make no such claim. |
-| Controller | The release controller runs it under the manager's leader lease, on the same cache as recoveries. A request is woken by its own changes, by changes of its wipes, and by custody and allocation changes of its Device. A decision that waits on a read sets its own requeue; there is no periodic resync. |
+| Controller | The release controller runs it under the manager's leader lease, on the same cache as recoveries. A request is woken by its own changes, by changes of its wipes, and by custody and allocation changes of its Device and the Device's own changes. A decision that waits on a read sets its own requeue; there is no periodic resync. |
 
 **Races.** The request decides nothing that a later read could make unsafe:
 
@@ -3027,6 +3027,16 @@ and why, and the release controller writes the plan.
   makes its next step.
 - A manager that stops between recording a wipe and creating it creates the
   same wipe when it starts again, with the plan it was recorded with.
+- A Device deleted, or deleted and recorded again, before the request's wipe
+  was admitted ends the request `Failed` with `DeviceIdentityMismatch`. A wipe
+  that already exists is ended first, with the same reason, and a wipe ended
+  this way never runs, for this Device or a later one. An admission records
+  itself in the wipe's status before custody names the wipe. If the wipe ends
+  before that record, the admission is refused. If it ends after the record,
+  custody may still name the ended wipe, but the courier delivers only an
+  operation whose status says it is admitted at custody's fence, and the
+  coordinator's next reconcile withdraws it. A wipe that custody names and
+  that has not ended keeps the request `Wiping` until its result or its deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
   a failed wipe. A server nobody held may be claimed, and the next wipe is then

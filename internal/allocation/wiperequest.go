@@ -208,7 +208,7 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 	}
 	for index := range requests.Items {
 		other := &requests.Items[index]
-		if other.Name != request.Name && other.Spec.DeviceRef.Name == device.Name && other.Status.Acceptance != nil && !other.Status.Phase.Ended() {
+		if other.Name != request.Name && other.Spec.DeviceRef.Name == device.Name && other.Labels[ops.LabelDeviceUID] == string(device.UID) && other.Status.Acceptance != nil && !other.Status.Phase.Ended() {
 			return refuseWipeRequest(WipeRequestInProgress, "wipe request %s of the server has not ended", other.Name)
 		}
 	}
@@ -285,7 +285,8 @@ func (a *Allocator) wipeForRequest(ctx context.Context, request *ops.DeviceWipeR
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNameTaken, fmt.Sprintf("wipe %s exists and is not this request's", wipe.Name))
 	}
 	if !wipe.Status.Phase.Ended() {
-		return nil
+		// A wipe refused here ends, which wakes the request again.
+		return a.Custody.RefuseLostWipe(ctx, wipe.Name)
 	}
 	reason := wipe.Status.Reason
 	admitted := wipe.Status.Admission != nil || wipe.Status.AdmittedAt != nil
@@ -411,7 +412,9 @@ func (a *Allocator) requestProven(ctx context.Context, request *ops.DeviceWipeRe
 		return nil, nil
 	}
 	device := &inventory.Device{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, device); err != nil {
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
+		return &unproven{message: "the Device was deleted", final: true}, nil
+	} else if err != nil {
 		return nil, err
 	}
 	current, err := a.capacityPin(ctx, device)
@@ -531,14 +534,32 @@ func ranSince(request *ops.DeviceWipeRequest, spec *ops.DeviceCustodySpec) strin
 	return ""
 }
 
+// concludeLostDevice ends a request whose Device is gone or was recorded again
+// and whose recorded wipe does not exist. While custody still runs that wipe,
+// its object was deleted and the site may be erasing drives, so the request
+// waits for custody to end it.
+func (a *Allocator) concludeLostDevice(ctx context.Context, request *ops.DeviceWipeRequest, reference ops.RequestWipe) error {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, state); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if active := state.Spec.ActiveOperation; active != nil && active.Kind == "DeviceWipe" && active.Name == reference.Name {
+		return nil
+	}
+	return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonDeviceIdentityMismatch, fmt.Sprintf("wipe %s does not exist, and the Device was deleted or recorded again", reference.Name))
+}
+
 // createRequestWipe creates the recorded wipe, or accepts the one a lost
 // answer left, when it is the request's own and keeps the plan it was made
-// with.
+// with. A Device that is gone or was recorded again has no server to wipe, so
+// the request ends.
 func (a *Allocator) createRequestWipe(ctx context.Context, request *ops.DeviceWipeRequest, reference ops.RequestWipe) error {
 	accepted := request.Status.Acceptance
 	device := &inventory.Device{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, device); err != nil {
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: request.Spec.DeviceRef.Name}, device); client.IgnoreNotFound(err) != nil {
 		return err
+	} else if err != nil || string(device.UID) != request.Labels[ops.LabelDeviceUID] {
+		return a.concludeLostDevice(ctx, request, reference)
 	}
 	pin := accepted.Pin
 	plan, err := cleaning.Plan(pin.CleaningPolicy.Spec, pin.Drives, cleaning.StorageOf(device), nil)

@@ -1234,14 +1234,14 @@ refuses, and sends nothing, when:
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
 | `AlreadyWiped` | The server's current result already proves it clean |
 | `OperationInProgress` | An operation runs on the server |
-| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, also when it left `Active` after the request was accepted and before its wipe was admitted, or the request names another server |
+| `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring, also when it left `Active` after the request was accepted and before its wipe was admitted; or the request names another server, or its Device was deleted or recorded again before the wipe was admitted. Create a new request for the Device as it is recorded now |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
-| `WipeRequestInProgress` | Another request for the server has not ended |
+| `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |
 | `ServerChanged` | An operation ran, or the capacity's policy, boot interface or drives changed, since the request looked |
-| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial |
+| `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, or its Device was deleted since |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
 | `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
 | `Expired` | It was not accepted within five minutes, or its wipe was not admitted in that time |

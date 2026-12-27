@@ -97,6 +97,40 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	return nil
 }
 
+// RefuseLostWipe ends a free server's wipe that was not admitted and whose
+// Device is gone or was recorded again, with DeviceIdentityMismatch. The
+// coordinator decides an operation only for a Device that exists, so nothing
+// else ends it. A wipe refused here never runs, also when an admission is in
+// flight. An admission records itself in the wipe's status before custody
+// names the wipe, and both writes to the status carry its resourceVersion, so
+// an admission that has not recorded itself yet loses. One that has may still
+// make custody name the ended wipe: the courier delivers no ended operation,
+// and copyStatus withdraws it. An admitted wipe is left to end by its result
+// or its deadline.
+func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
+	wipe := &ops.DeviceWipe{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.config().Namespace, Name: name}, wipe); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if phase := wipe.Status.Phase; phase != "" && phase != ops.PhasePending {
+		return nil
+	}
+	device, err := c.device(ctx, wipe.Spec.DeviceRef.Name)
+	if err != nil || (device != nil && string(device.UID) == wipe.Labels[ops.LabelDeviceUID]) {
+		return err
+	}
+	// Custody may name the wipe before the wipe's status says so.
+	custody := &ops.DeviceCustody{}
+	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: wipe.Namespace, Name: wipe.Spec.DeviceRef.Name}, custody); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if active := custody.Spec.ActiveOperation; active != nil && active.Kind == "DeviceWipe" && active.Name == wipe.Name {
+		return nil
+	}
+	_, err = c.mark(ctx, wipe, fail(ReasonDeviceIdentityMismatch, "the Device was deleted before the wipe was admitted"))
+	return err
+}
+
 // CurrentProof reports why custody does not show the named wipe as the
 // server's current proof, or nil when it does: custody's current result is
 // that wipe, Succeeded, at its fence, with evidence that names each drive by
