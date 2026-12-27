@@ -65,7 +65,8 @@ type Handler struct {
 	Images *catalog.Catalog
 	// ServePower accepts a Machine that asks for power On and has the power
 	// projector request spec.powerState. Unset is the simulator, whose
-	// servers are handed over off.
+	// servers are handed over off. A new allocation's authority says which
+	// of the two made it.
 	ServePower bool
 	// ServeSessions admits MachineManagementSessions. The site must run the
 	// session gateway. Gateways reads the connection details it reports.
@@ -82,6 +83,27 @@ type Handler struct {
 	// finished operation whose result waits for the answer. Without it only
 	// the operation's own time counts.
 	siteWaits *sync.Map
+}
+
+// The authority a new allocation records names the manager that made it, not
+// the user who created the Machine: nothing here shows that spec.creator went
+// through the admission webhook that verifies it. An allocation keeps the
+// authority it was made with, so one on a physical server from before
+// physicalAuthority existed says syntheticAuthority, and nothing may treat it
+// differently. Neither prefix may grow: the decision also holds the Machine's
+// namespace and name, and the CRD limits it to 253 characters.
+const (
+	syntheticAuthority = "synthetic-staging:"
+	physicalAuthority  = "physical-manager:"
+)
+
+// authority is what a new allocation for the Machine records.
+func (h Handler) authority(claim *fleetv1.Machine) fleetv1.AllocationAuthority {
+	prefix := syntheticAuthority
+	if h.ServePower {
+		prefix = physicalAuthority
+	}
+	return fleetv1.AllocationAuthority{Principal: prefix + h.Project.RouteName, Decision: prefix + claim.Namespace + "/" + claim.Name}
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -119,7 +141,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Namespace}, &namespace); err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	authority := fleetv1.AllocationAuthority{Principal: "synthetic-staging:" + h.Project.RouteName, Decision: "synthetic-staging:" + claim.Namespace + "/" + claim.Name}
+	authority := h.authority(&claim)
 	existing, err := h.Allocator.Get(ctx, h.machine(&claim))
 	if err != nil {
 		return manager.Outcome{RetryError: err}
