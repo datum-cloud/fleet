@@ -302,17 +302,8 @@ func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *
 		message := "an earlier site process began this release wipe, and this one could not check the server (" + refused.Message + "). It sent the server nothing"
 		// The endpoint answers the close of a window this site cannot reach
 		// as it answers one already closed, so only a window it was shown
-		// first is known to be closed. The close is sent either way, also when
-		// the window's status cannot be read, except to a window shown to
-		// belong to another fence. Looking and that close each have a limit.
-		looking, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.windowLookup())
-		defer cancel()
-		shown, err := core.closeLeft(looking, work.Key(), work.Fence, k.windowLookup())
-		if (err != nil || !shown) && !errors.Is(err, httpsboot.ErrWindowConflict) {
-			closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
-			defer cancel()
-			_ = core.endpoint().CloseWindow(closing, plan.boot.key)
-		}
+		// first is known to be closed. closeLeft sends the close either way.
+		shown, err := core.closeLeft(context.WithoutCancel(ctx), work.Key(), work.Fence, k.windowLookup())
 		if err == nil && shown {
 			return &site.Cause{Message: message + ", and closed the erase window, which stops an erase that still runs; which drives were erased is unknown"}
 		}

@@ -50,10 +50,29 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 }
 
 // closeLeft closes the window the operation left at the boot endpoint under
-// its own key and fence, and reports whether there was one. It asks an
-// endpoint that does not answer again until within has passed. It sends the
+// its own key and fence, and reports whether there was one. It sends the
 // server nothing.
+//
+// When the window could not be shown closed, or the endpoint shows none, it
+// sends a close all the same, so what the window booted does not go on because
+// its status could not be read. That close proves nothing, and the caller
+// still gets the error. A window shown to belong to another fence is left
+// alone. Looking is limited to within, and that last close to wipeUndoTimeout.
 func (k HTTPSInstall) closeLeft(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
+	looking, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	found, err := k.closeShown(looking, operation, fence, within)
+	if (err != nil || !found) && !errors.Is(err, httpsboot.ErrWindowConflict) {
+		closing, cancel := context.WithTimeout(ctx, wipeUndoTimeout)
+		defer cancel()
+		_ = k.endpoint().CloseWindow(closing, httpsboot.WindowKey(operation))
+	}
+	return found, err
+}
+
+// closeShown closes the window once the endpoint shows it. It asks an endpoint
+// that does not answer again until within has passed.
+func (k HTTPSInstall) closeShown(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
 	key, until := httpsboot.WindowKey(operation), time.Now().Add(within)
 	for {
 		status, found, err := k.Endpoint.Window(ctx, key)

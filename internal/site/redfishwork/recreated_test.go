@@ -3,6 +3,7 @@ package redfishwork
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -283,6 +284,30 @@ func TestEveryKindWithAWindowClosesItsOwn(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestAWindowWhoseStatusCannotBeReadIsStillClosed: an earlier process stopped
+// in the middle of the erase and its record may be lost. The endpoint's answer
+// for the window cannot be read, so the result does not say that it is closed,
+// and the close is sent all the same.
+func TestAWindowWhoseStatusCannotBeReadIsStillClosed(t *testing.T) {
+	r := newReleaseTest(t)
+	r.worker.WindowLookup, r.worker.Boot.RecoverLookup = 20*time.Millisecond, 20*time.Millisecond
+	r.lostMidErase(t)
+	unreadable := func(err error) {
+		r.endpoint.mu.Lock()
+		defer r.endpoint.mu.Unlock()
+		r.endpoint.windowErr = err
+	}
+	unreadable(errors.New("the endpoint answered with an unknown field"))
+	first := r.finish(t)
+	unreadable(nil)
+	requireNothingClaimed(t, first, "could not be shown closed")
+	if status, found := r.endpoint.window(r.bmc.key); !found || !status.Closed {
+		t.Fatal("no close was sent, so the erase window is still open")
+	}
+	r.next()
+	r.requireProven(t, r.finish(t))
 }
 
 // TestASiteWithoutBootSettingsStillEndsAnOperationInDoubt: a site whose boot
