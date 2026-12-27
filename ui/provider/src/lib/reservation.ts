@@ -1,3 +1,4 @@
+import { HEALTH_REASON_WORDS } from '../../../shared/wording';
 import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
@@ -315,11 +316,13 @@ export function capacityActions(
 ): CapacityActions {
   // Only the clause that blocks the action: the summary's own reason is in its popover.
   const why = serverBadgeLabel(state);
+  // A server for sale can still have a problem, such as a BMC an install would fail on: name it.
+  const problem = state.stage === 'Offered' && state.health === 'NeedsAction' && state.reasonCode ? HEALTH_REASON_WORDS[state.reasonCode] : undefined;
   const reserved = !!(capacity.reservedFor || capacity.reservedForRef);
   const actions: CapacityActions = reserved
     ? { change: {}, release: {} }
     // A planned server is reserved before it is delivered, whatever its delivery says.
-    : { reserve: (state.stage === 'Offered' && state.health === 'OK') || (capacity.planned && !capacity.deleting) ? {} : { reason: why } };
+    : { reserve: (state.stage === 'Offered' && state.health === 'OK') || (capacity.planned && !capacity.deleting) ? {} : { reason: problem ? `${why}: ${problem}` : why } };
   if (capacity.planned && !capacity.deleting) {
     if (planned?.key === 'arrived') actions.attach = {};
     else if (planned?.key === 'mismatch') actions.attach = { reason: planned.reason };

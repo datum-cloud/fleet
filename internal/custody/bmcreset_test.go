@@ -117,6 +117,48 @@ func TestBMCResets(t *testing.T) {
 		}
 	})
 
+	// The server summary tells staff to reset the BMC in this state
+	// (internal/serverstatus, checkStep): the wipe never starts without it.
+	t.Run("a release wipe behind an old read waits until staff reset the BMC", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		key := device.Status.Discovery.TLS.PublicKeySHA256
+		e.allocation(device, "alloc-queued", metal.AllocationActive)
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-queued"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.coord.BeginRelease(e.ctx, device.Name, "alloc-queued"); err != nil {
+			t.Fatal(err)
+		}
+		e.discover(device, key, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		e.bmcFault(device, metav1.ConditionUnknown, ReasonBMCSystemUnanswered)
+		wipe := e.wipe(device, "alloc-queued", 1)
+		stillQueued := func() {
+			t.Helper()
+			e.settle(device.Name)
+			e.requirePhase(wipe, ops.PhasePending, ReasonDiscoveryNotCurrent)
+			if state := e.custody(device.Name).Spec; state.ActiveOperation != nil || state.Holder.Type != ops.HolderRelease {
+				t.Fatalf("custody = %+v", state)
+			}
+		}
+		stillQueued()
+		// It does not expire. The clock goes back for the staff reset, which
+		// expires five minutes after the API server created it.
+		e.clock.Advance(7 * 24 * time.Hour)
+		stillQueued()
+		e.clock.Advance(-7 * 24 * time.Hour)
+		reset := e.bmcReset(bmcResetSpec(device))
+		e.settle(device.Name)
+		e.requirePhase(reset, ops.PhaseAdmitted, "")
+		e.requirePhase(wipe, ops.PhasePending, "")
+		if err := e.result(device.Name, ops.PhaseSucceeded, bmcResetEvidence(e.clock.Now())); err != nil {
+			t.Fatal(err)
+		}
+		e.discover(device, key, e.clock.Now())
+		e.settle(device.Name)
+		e.requirePhase(wipe, ops.PhaseAdmitted, "")
+	})
+
 	t.Run("a reset never overlaps another operation", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
