@@ -68,6 +68,13 @@ type PlacedSites interface {
 	Unplaced(device *inventory.Device) bool
 }
 
+// ConfiguredSites is implemented by Sites that can tell whether a site is
+// configured now. An operation stays with the site that admitted it, also
+// after that site was removed from the configuration or renamed.
+type ConfiguredSites interface {
+	Configured(site string) bool
+}
+
 // SiteFence is one site's fence report for one Device.
 type SiteFence struct {
 	// Seen is the highest fence the site has stored. Admission sets the new
@@ -506,6 +513,9 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// new fence starts without it: a step belongs to the run that reported it.
 	if copiedAtFence(operation.OperationStatus(), *active) {
 		want.Progress = operation.OperationStatus().Progress
+	}
+	if sites, ok := c.Sites.(ConfiguredSites); ok && active.Stop != nil && active.Site != "" && !sites.Configured(active.Site) {
+		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
 	}
 	return c.writeStatus(ctx, operation, want)
 }

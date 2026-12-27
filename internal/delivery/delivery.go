@@ -410,6 +410,7 @@ var (
 	_ custody.Sites           = (*Sites)(nil)
 	_ custody.PayloadCarriers = (*Sites)(nil)
 	_ custody.PlacedSites     = (*Sites)(nil)
+	_ custody.ConfiguredSites = (*Sites)(nil)
 )
 
 // siteOf returns the name of the one site serving the Device, or "".
@@ -446,6 +447,12 @@ func (s *Sites) Serving(device *inventory.Device) []string {
 // no site now, such as before the first pass that can read its placement.
 func (s *Sites) Unplaced(device *inventory.Device) bool {
 	return len(s.Facilities) > 0 && s.siteOf(device.Name) == ""
+}
+
+// Configured reports whether a site of that name is attached.
+func (s *Sites) Configured(name string) bool {
+	_, attached := s.Sites[name]
+	return attached
 }
 
 // ErrSiteUnrecorded means custody does not record which site an operation

@@ -82,14 +82,14 @@ func TestAStepReportFromAnotherSiteIsDroppedWhenTheOperationRecordsNoSite(t *tes
 		return stored.Status.Progress
 	}
 
-	if err := c.collectSteps(ctx, "cell", remote); err != nil {
+	if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 		t.Fatal(err)
 	}
 	if got := progress(); got != nil {
 		t.Fatalf("progress = %+v from a site that does not serve the Device, want none", got)
 	}
 	// The same report from the site that serves the Device is accepted.
-	if err := c.collectSteps(ctx, "other", remote); err != nil {
+	if err := c.collectSteps(ctx, "other", remote.reports); err != nil {
 		t.Fatal(err)
 	}
 	if got := progress(); got == nil || got.Step != ops.WipeStepErasing {

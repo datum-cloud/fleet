@@ -2382,6 +2382,13 @@ A running one is stopped in this order:
    success becomes `Succeeded` with `Stopped`; evidence that does not prove
    every command ends `Failed` with `InvalidEvidence`.
 
+A stop goes only to the site that admitted the operation. When that site was
+removed from the configuration or renamed, the stop waits, and no other site
+gets it or can report its result. The operation's status keeps the reason
+`Stopping`, and its message names the site and says that it is not configured.
+Configuring the site again under the same name delivers the stop. Otherwise the
+operation ends `Failed` at its deadline plus the skew margin.
+
 While an operation is stopping, it still holds custody, so a release's wipe
 waits in `Pending` behind it and is admitted once the stop's result is in.
 
@@ -2933,8 +2940,8 @@ site restart neither reuses nor loses it. The report's series is the cell
 handoff's creation time. The manager's delivery pass reads each unanswered
 handoff's report and the coordinator copies it to the wipe's `status.progress`.
 It takes a report only for the active operation at its current fence and site,
-in a known step, and later than the one it holds by series and then number. It
-drops anything else, and a progress write the API server rejects, and counts
+in a known step, and later than the one it holds from that fence, by series and
+then number. A new fence or a stop clears the step. It drops anything else, and a progress write the API server rejects, and counts
 each dropped report once in `fleet_delivery_step_reports_dropped_total`, however
 often the site sends it. It clamps the step's start and the
 last report to the report's own time, so a fast site clock does not put either
