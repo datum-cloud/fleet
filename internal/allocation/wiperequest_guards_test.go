@@ -439,6 +439,8 @@ func TestAWipeRequestEndsOnlyAsItsWipeShows(t *testing.T) {
 		"it was refused":                 {refused(custody.ReasonAdoptedDevice), custody.ReasonAdoptedDevice, false},
 		"it was refused for its plan":    {refused(custody.ReasonPlanMismatch), next, false},
 		"no worker of the site takes it": {failed(custody.ReasonUnsupportedKind, nil), custody.ReasonUnsupportedKind, false},
+		"an older site refuses it":       {failed(custody.ReasonTargetUnsupported, nil), custody.ReasonTargetUnsupported, false},
+		"a worker refused it midway":     {failed(custody.ReasonTargetUnsupported, &runtime.RawExtension{Raw: []byte(`{"steps":[]}`)}), next, false},
 		"a worker started it and failed": {failed(custody.ReasonUnsupportedKind, &runtime.RawExtension{Raw: []byte(`{"steps":[]}`)}), next, false},
 		"it failed":                      {failed("Synthetic", nil), next, false},
 	} {

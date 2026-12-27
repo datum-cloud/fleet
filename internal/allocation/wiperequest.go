@@ -336,6 +336,11 @@ func (a *Allocator) wipeForRequest(ctx context.Context, request *ops.DeviceWipeR
 		// The site runs no worker that takes this wipe, and sent nothing.
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonUnsupportedKind,
 			fmt.Sprintf("the site refused wipe %s before it sent anything: %s", wipe.Name, wipe.Status.Message))
+	case reason == custody.ReasonTargetUnsupported && (wipe.Status.Evidence == nil || len(wipe.Status.Evidence.Raw) == 0):
+		// Another wipe would be refused too: a site from before a request's
+		// wipes refuses each, because none names an allocation.
+		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, reason,
+			fmt.Sprintf("the site does not support wipe %s: %s", wipe.Name, wipe.Status.Message))
 	case len(request.Status.Wipes) >= ops.MaxRequestWipes:
 		final := custody.ReasonWipeFailed
 		if reason == custody.ReasonWipeUnproven {

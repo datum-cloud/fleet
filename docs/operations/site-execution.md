@@ -1247,6 +1247,7 @@ refuses, and sends nothing, when:
 | `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, its Device was deleted since, or the records that show it could not be read for five minutes |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
 | `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
+| `TargetUnsupported` | The site does not support this wipe, and the message says why. `a release wipe names the allocation it cleans up after` comes from a site older than v0.1.13: roll out the site first |
 | `Expired` | It was not accepted within five minutes, or its wipe was not admitted in that time |
 
 A failed request leaves the server as it was. Fix the cause and create a new
