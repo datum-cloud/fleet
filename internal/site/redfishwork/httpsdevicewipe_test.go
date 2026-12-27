@@ -613,16 +613,19 @@ func (r *releaseTest) stopAt(t *testing.T, reached func(*httpsboot.EraseStatus) 
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	r.endpoint.onRead = func(int) {
-		if r.eraseIs(reached) {
+	// The worker must not get a status that says reached before it is stopped.
+	r.endpoint.mu.Lock()
+	r.endpoint.onAnswer = func(status httpsboot.WindowStatus) {
+		if status.Erase != nil && reached(status.Erase) {
 			stop()
 		}
 	}
+	r.endpoint.mu.Unlock()
 	if result, err := r.start(ctx); err == nil {
 		t.Fatalf("the stopped site process stored %+v", result)
 	}
 	r.endpoint.mu.Lock()
-	r.endpoint.onRead = nil
+	r.endpoint.onAnswer = nil
 	r.endpoint.mu.Unlock()
 	r.restart()
 }
