@@ -5,7 +5,8 @@ import {
   imageLabel,
   installAction,
   isAllocationOnly,
-  isReleaseUnproven,
+  isReleaseBlocked,
+  isReleaseReported,
   osView,
   predecessorOf,
   saysNothingInstalled,
@@ -72,13 +73,13 @@ function Command({ command, note }: { command: string; note: string }) {
   );
 }
 
-// `login` has passed toLogin, so both commands hold only a plain user name and
-// an IP address.
-function LoginLines({ login, reinstalled }: { login: Login; reinstalled: boolean }) {
+// Both come from a Login, which has passed toLogin, so the commands hold only a
+// plain user name and an IP address.
+function LoginLines({ user, address, reinstalled }: Required<Login> & { reinstalled: boolean }) {
   return (
     <div className="fleet-slot-login flex min-w-0 flex-col gap-3" data-testid="fleet-plugin-os-login">
-      <Command command={`ssh ${login.user}@${login.address}`} note={WORDS.addressNote} />
-      {reinstalled && <Command command={`ssh-keygen -R ${login.address}`} note={WORDS.hostKeyNote} />}
+      <Command command={`ssh ${user}@${address}`} note={WORDS.addressNote} />
+      {reinstalled && <Command command={`ssh-keygen -R ${address}`} note={WORDS.hostKeyNote} />}
     </div>
   );
 }
@@ -101,7 +102,8 @@ function diskWords({ install, reinstall, touched }: Extract<OsState, { kind: 'fa
 // What a slot without installs says. Only a server that Fleet installs on, and
 // that ran nothing before, is "Not installed".
 function noneWords(machine: MachineDetail): string {
-  if (isReleaseUnproven(machine)) return WORDS.releaseUnproven;
+  if (isReleaseBlocked(machine)) return WORDS.releaseBlocked;
+  if (isReleaseReported(machine)) return WORDS.releasing;
   if (isExistingSystem(machine)) return WORDS.existing;
   if (!INSTALLS_OFFERED && !machine.deletingSince) return WORDS.off;
   return isAllocationOnly(machine) ? WORDS.unavailable : WORDS.none;
@@ -168,6 +170,18 @@ function State({ view, machine, images, offersInstall }: {
         </>
       );
     case 'installing':
+      if (state.install.startUnknown) {
+        return (
+          <>
+            <Row>
+              <SpinnerIcon size="xs" aria-hidden />
+              <Heading>{WORDS.admitted(imageLabel(state.install.image, images))}</Heading>
+              <Elapsed since={state.install.startedAt ?? state.install.createdAt} />
+            </Row>
+            <Muted>{WORDS.admittedNote}</Muted>
+          </>
+        );
+      }
       return (
         <Row>
           <SpinnerIcon size="xs" aria-hidden />
@@ -304,9 +318,11 @@ export function OperatingSystemSlot({
   const view = installs && osView(machine, installs);
   const offersInstall = !!view && !failed && installAction(machine, view) === 'install';
   const ran = view?.state.kind === 'installed' ? view.state.install : view?.state.kind === 'failed' ? view.state.previous : undefined;
+  const { user, address } = ran?.login ?? {};
   // The server card says that there is no server, so the slot does not.
   const noServer = !hasServer(machine) && (!view || view.state.kind === 'no-server');
-  if (noServer && !failed) return null;
+  const blocked = isReleaseBlocked(machine);
+  if (noServer && !failed && !blocked) return null;
   return (
     <Card
       size="sm"
@@ -316,13 +332,16 @@ export function OperatingSystemSlot({
       data-testid="fleet-plugin-os-card"
       data-state={view?.state.kind}>
       <CardContent className="flex flex-col gap-3">
+        {/* A slot without an install says it in its own words. */}
+        {blocked && (noServer || view?.state.kind !== 'none') && <span className="text-sm">{WORDS.releaseBlocked}</span>}
         {view ? (
           <>
             {!noServer && <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-              <div className="fleet-slot-state flex min-w-0 flex-col gap-1" data-login={ran?.login ? view.state.kind : undefined}>
+              <div className="fleet-slot-state flex min-w-0 flex-col gap-1" data-login={address ? view.state.kind : undefined}>
                 <State view={view} machine={machine} images={images} offersInstall={offersInstall} />
+                {user && !address && <Muted>{WORDS.loginNoAddress(user)}</Muted>}
               </div>
-              {ran?.login && <LoginLines login={ran.login} reinstalled={!!ran.replaces} />}
+              {user && address && <LoginLines user={user} address={address} reinstalled={!!ran?.replaces} />}
               {!failed && <Action machine={machine} view={view} onInstall={onInstall} />}
             </div>}
             {view.second && (

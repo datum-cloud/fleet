@@ -181,7 +181,8 @@ Flags of `install` and `reinstall`:
 | `--ssh-key FILE` | An OpenSSH public key file, repeatable. See [logging in](#logging-in). |
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
-| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. |
+| `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
+| `--replace-workload` | `install` only: erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -233,6 +234,44 @@ Follow it with: datumctl metal installations wait worker-01-7c2e91d4 --project p
 With `--no-ssh-key` instead, the plan says `Login: none. Nobody will be able
 to log in to this OS.`
 
+When Fleet adopted the server with a workload already on it, and no
+Installation has succeeded on the Machine since, the plan says so. The Machine
+line ends with `runs a workload Fleet did not install` instead of
+`no installation recorded`, and the last line says that the install erases that
+workload and its data. Typing the Machine's name confirms it, as for a
+reinstall. With `--yes` there is no such answer, so `install` also needs
+`--replace-workload`. Without it, the CLI refuses with exit 1, sends nothing,
+and prints the command to run:
+
+```text
+$ datumctl metal install worker-01 --image debian-12 --no-ssh-key --yes --project project-a
+Error: Machine worker-01's server already runs a workload that Fleet did not
+install, and an install erases it. Nothing was sent. To install anyway, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+```
+
+After a failed install that may have written the disk, the plan and the refusal
+say that the server `already ran` the workload, and that an install erases what
+is left of it.
+
+When Fleet can no longer confirm that a bound Machine holds its server, the
+Machine reports the reason `CustodyLost` in place of the one that marks an
+adopted server. With nothing installed on record, the CLI then cannot tell an
+adopted server from any other. The plan says that the server `may run a
+workload Fleet did not install`, and `--yes` alone is refused:
+
+```text
+Error: Fleet cannot confirm now which server Machine worker-01 holds, so it
+cannot tell whether the server runs a workload that an install would erase.
+Nothing was sent. To install anyway, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+```
+
+On a server without such a workload, `--replace-workload` is accepted and
+changes nothing. The CLI reads all this from the Machine, so it cannot warn
+about a Machine that has no server yet, or one bound to an adopted server after
+the CLI read it.
+
 The plan and the prompt go to stderr. The result line goes to stdout.
 "Created" means the service has the request, not that anything is installed.
 Every command the CLI prints for a next step carries the scope flags the user
@@ -248,6 +287,8 @@ refuse with exit 1 when a check fails:
 - None of its Installations is unfinished: not yet seen by the service,
   pending, or installing. Its outcome is not known yet. The CLI names it and
   the `wait` command.
+- With `--yes`, the Machine does not say that its server runs, or may run, a
+  workload that Fleet did not install, or `--replace-workload` is given.
 - The image is published to the project and not marked withdrawn, and takes
   SSH keys if any were given.
 
@@ -275,7 +316,9 @@ The request names its Machine by name only. If the Machine is deleted and
 created again under the same name between the CLI's read and its write, which
 includes the time the user takes to confirm, the request is for the new
 Machine. The CLI cannot close that window, because a request does not carry
-the identity of one Machine.
+the identity of one Machine. If the Machine is gone or being deleted when the
+request arrives, the service refuses the request (`MachineNotFound`,
+`MachineDeleting`), and it never runs on a Machine created later.
 
 ### Run it again
 
@@ -315,8 +358,9 @@ To reinstall it again, run:
   datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
 ```
 
-This holds with `--yes` as well. A rerun with another image is a new request
-and reinstalls again.
+This applies only at a terminal: with `--yes`, `reinstall` refuses without
+`--replaces` or `--name`. At a terminal, a rerun with another image is a new
+request, which the CLI shows and asks about.
 
 A failed request is never retried under the same name. The failure guidance
 prints the command to try again with the next unused name, such as
@@ -348,12 +392,33 @@ sends as the predecessor. If the Machine moves on between the prompt and the
 service running the request, the request fails as a conflict; it never
 replaces a newer OS.
 
-With `--yes`, `reinstall` skips the prompt and does the same: it prints the
-plan and replaces the installation the Machine runs when the command starts.
-That is enough for a person at a command line.
+With `--yes`, `reinstall` skips the prompt and also needs `--replaces` with the
+name the caller believes is current, or a fixed `--name`. The CLI keeps no
+memory of earlier runs, so without either it cannot tell a rerun from a new
+request, and a rerun would erase the disk again. It refuses with exit 2, sends
+nothing, and names the Machine's current installation. That one may be the
+result of an earlier run, so it gives the flag to add with a warning:
 
-A script that may rerun also passes `--replaces` with the name it believes is
-current, or a fixed `--name`. Either one keeps a rerun from reinstalling again
+```text
+$ datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes --project project-a
+Error: reinstall --yes needs --replaces or --name, so that a rerun cannot erase
+the disk again. Machine worker-01 runs worker-01-7c2e91d4, which may be the
+result of an earlier run. Nothing was sent. Only if you mean to erase
+worker-01-7c2e91d4, add: --replaces worker-01-7c2e91d4
+```
+
+When the current installation is a finished reinstall made by this same
+command, as in [run it again](#run-it-again), the CLI can tell. It still
+refuses with exit 2, but offers no flag to add:
+
+```text
+Error: reinstall --yes needs --replaces or --name, so that a rerun cannot erase
+the disk again. Machine worker-01 runs worker-01-a41f0b37, which is already the
+result of this request. Nothing was sent. Adding --replaces worker-01-a41f0b37
+would erase the disk again
+```
+
+Either flag keeps a rerun from reinstalling again
 after the first reinstall succeeded, whatever image it names. With `--name`, a
 different image is a conflict. With `--replaces`, if the Machine's current
 installation is another, the CLI refuses with exit 1 and names the current
@@ -409,7 +474,7 @@ finds the first request and creates nothing.
 $ datumctl metal installations wait worker-01-a41f0b37 --timeout 30m
 Waiting for Installation worker-01-a41f0b37. Ctrl-C stops waiting; the install continues.
 Pending: The installation is waiting for the server.
-Installing: The server is installing the image.
+Under way: The installation was accepted. Progress is not shown; it may already be running.
 Ready: installed debian-13-2-amd64, sha256:3f1c…9a07, at 2026-11-02 15:41 UTC.
 No login: this Installation set no SSH keys.
 ```
@@ -481,9 +546,9 @@ adds the disk outcome and, when trying again can help, the exact command:
 | May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. | `reinstall` replacing the current installation. |
 
 A retry cannot help when the image is withdrawn or does not fit the server, a
-key was refused, the Machine no longer has this server or is another Machine
-of the same name, or the Machine's allocation or Installation conflicts with
-another. Then the CLI shows the service's sentence and no command. When the
+key was refused, the Machine is missing, is being deleted, no longer has this
+server or is another Machine of the same name, or the Machine's allocation or
+Installation conflicts with another. Then the CLI shows the service's sentence and no command. When the
 request did not run because another installation got there first, the CLI
 shows the guidance of [two reinstalls at once](#two-reinstalls-at-once), with
 the Machine's current installation read again.
@@ -500,7 +565,10 @@ The CLI never turns a failed or unknown result into success.
 - **Confirm the destructive step.** When stdin and stderr are terminals, the
   CLI shows the plan and asks for the Machine's name. Otherwise `--yes` is
   required, or the command exits 2 and sends nothing. `--yes` skips only the
-  prompt: every check still runs.
+  prompt: every check still runs. It never says by itself that an OS or a
+  workload may be replaced: `reinstall` also needs `--replaces` or `--name`,
+  and `install` needs `--replace-workload` on a server that already runs, or may
+  run, a workload Fleet did not install.
 - **Never guess the predecessor.** `reinstall` sends the installation it
   showed or was given as the one it replaces. A conflict ends the command; it
   does not retry.
@@ -533,7 +601,7 @@ The CLI never turns a failed or unknown result into success.
 | --- | --- |
 | 0 | The request was created or already existed; or the Installation is ready (`wait`, `--wait`, or a rerun that found it ready). |
 | 1 | A check refused the request before writing, the API refused it, the Installation failed, or it does not exist. |
-| 2 | Invalid input, `--yes` missing without terminals, or no SSH key decision. Nothing was sent. |
+| 2 | Invalid input, `--yes` missing without terminals, neither `--replaces` nor `--name` with `reinstall --yes`, or no SSH key decision. Nothing was sent. |
 | 3 | The create's answer was lost, a wait ran out of time or lost its Installation, or the request was created other than as confirmed. The request may exist or may still finish. |
 | 9 | The confirmation was declined or mistyped. Nothing was sent. |
 | 10 to 13 | The project's Bare Metal access is not active, as for every other command. |

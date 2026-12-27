@@ -21,7 +21,7 @@ import { qualifyUnavailable } from '../lib/commissioning';
 import { wipeRowBlock } from '../lib/device-wipe';
 import { useSearchDraft } from '../lib/use-search-draft';
 import type { CapacityRow } from '../types';
-import type { Device, DeviceClaim } from '../../../shared/fleet-api';
+import type { Device, DeviceClaim, DeviceCustody } from '../../../shared/fleet-api';
 import { Button, LinkButton } from '@datum-cloud/datum-ui/button';
 import { DataTable, type DataTableFeatures } from '@datum-cloud/datum-ui/data-table';
 import { Checkbox } from '@datum-cloud/datum-ui/checkbox';
@@ -38,6 +38,7 @@ import { ScrollFrame } from './scroll-fade';
 import { HardwareCard } from './hardware-card';
 import { OperationCell, OperationLine } from './operations';
 import type { OperationRecord } from '../lib/operations';
+import { knownPower, powerDoubt, type PowerRead } from '../lib/power-reading';
 import './capacity.css';
 import { Pill, stageKeyTone, stageTone } from './fleet-ui';
 import { STAGE_LABEL } from '../lib/server-facets';
@@ -102,8 +103,8 @@ export interface CapacityTableRow extends CapacityRow {
   hardwareView?: HardwareSummary;
   /** The hardware in staff's terms, processor first, for a site's list (hardwareSpec). */
   spec?: HardwareSpec;
-  /** The power state the BMC last reported. */
-  power?: 'On' | 'Off';
+  /** The power state the BMC last reported, and when discovery read it. */
+  power?: PowerRead;
   /** The address of the Machine on it, when its project's Machines were read. */
   address?: string;
 }
@@ -457,10 +458,17 @@ const columnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (resul
 
 // ---- A site's list: who holds each server and whether anything is wrong, one line per server. ----
 
-// Whether the BMC last reported it on: a filled dot, off a dim one, unread a hollow one.
-function PowerDot({ power }: { power?: 'On' | 'Off' }) {
-  const words = power ? SERVER_LIST_WORDS.power[power] : SERVER_LIST_WORDS.power.unknown;
-  return <span className="fleet-power-dot" data-power={power ?? 'unknown'} role="img" aria-label={words} title={words} data-testid="fleet-plugin-server-power" />;
+// Whether the server is on, by the Server page's rule: a filled dot, off a dim one, unread a hollow one. A state that is
+// too old, or that an operation has run since, is an amber ring, and the label says why.
+function PowerDot({ row }: { row: ShownRow }) {
+  const { custodyOf, now } = useContext(OperationsContext);
+  const custody = row.device && row.namespace === INVENTORY_NAMESPACE ? custodyOf?.(row.device) : undefined;
+  const power = knownPower(row.power ?? {}, custody?.spec.lastResult);
+  const state = power?.state === 'On' || power?.state === 'Off' ? power.state : undefined;
+  const doubt = power && state && powerDoubt(power, now);
+  const W = SERVER_LIST_WORDS.power;
+  const words = !state ? W.unknown : doubt ? W.stale(W[state], doubt) : W[state];
+  return <span className="fleet-power-dot" data-power={!state ? 'unknown' : doubt ? 'stale' : state} role="img" aria-label={words} title={words} data-testid="fleet-plugin-server-power" />;
 }
 
 // The rack and unit, linked to the rack's Elevation with the server selected; the full place is the tooltip.
@@ -561,7 +569,7 @@ const siteColumnsFor = (actionsOf: (row: ShownRow) => RowAction[], onResult?: (r
     id: 'name',
     accessorKey: 'label', size: 150,
     header: () => <span data-pin="name">{SERVER_LIST_WORDS.server}</span>,
-    cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} lead={!row.original.plannedView && <PowerDot power={row.original.power} />} />,
+    cell: ({ row }) => <NameCell capacity={row.original} actions={actionsOf(row.original)} lead={!row.original.plannedView && <PowerDot row={row.original} />} />,
   },
   { id: 'hardware', size: 220, header: SERVER_LIST_WORDS.hardware, cell: ({ row }) => <SpecCell row={row.original} /> },
   { id: 'where', size: 90, header: SERVER_LIST_WORDS.where, cell: ({ row }) => <SiteWhereCell row={row.original} /> },
@@ -692,8 +700,9 @@ const SELECTION_COLUMN = {
  * What runs on each Device, from custody (slice P4), and the page's one clock,
  * so every row reads its operation at the same instant. `unknown` when
  * custody could not be read: a row then says so, never "nothing running".
+ * `custodyOf` is the same read's custody of a listed Device, for its power.
  */
-export interface RowOperations { runningOn: (device: string) => OperationRecord | undefined; now: number; unknown: boolean }
+export interface RowOperations { runningOn: (device: string) => OperationRecord | undefined; custodyOf?: (device: string) => DeviceCustody | undefined; now: number; unknown: boolean }
 export const OperationsContext = createContext<RowOperations>({ runningOn: () => undefined, now: 0, unknown: false });
 
 /** The row's running operation through operationView, as the Server page and Operations show it; else the summary's word. */

@@ -70,7 +70,7 @@ const remove = vi.fn();
 
 function mockDelete(hook: unknown, result: { error?: unknown } = {}) {
   vi.mocked(hook as () => unknown).mockReturnValue({
-    mutate: remove,
+    mutateAsync: remove,
     reset: vi.fn(),
     error: null,
     isPending: false,
@@ -133,7 +133,7 @@ function allServers(entry: string): string {
 function renderPage(entry = '/plugins/metal-datumapis-com') {
   entry = allServers(entry);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
@@ -145,6 +145,9 @@ function renderPage(entry = '/plugins/metal-datumapis-com') {
       </MemoryRouter>
     </QueryClientProvider>
   );
+  const view = render(page());
+  /** Renders the page again, so it shows the latest mockResult as a poll would. */
+  return { ...view, reread: () => view.rerender(page()) };
 }
 
 /** Opens the Filter panel when it is closed. */
@@ -589,6 +592,27 @@ describe('CapacityList', () => {
     const form = await screen.findByTestId('fleet-plugin-delete-form');
     expect(within(form).getByText('Permission denied (403)')).toBeInTheDocument();
     expect(within(form).queryByText(/is forbidden/)).toBeNull();
+  });
+
+  it('stays open and says to look again when the record changed since it was opened', async () => {
+    mockDelete(api.useDeleteMachineCapacity, { error: new ApiError(409, 'the object has been modified') });
+    remove.mockRejectedValue(new ApiError(409, 'the object has been modified'));
+    const rows = (uid: string, resourceVersion: string) => FIXTURE_CAPACITIES.map((raw) => toMachineCapacity({ ...raw, metadata: { ...raw.metadata, uid, resourceVersion } }));
+    mockResult({ data: rows('uid-a', '7') });
+    const { reread } = renderPage();
+    await rowAction('central1-baremetal-03', 'Delete…');
+    const form = await screen.findByTestId('fleet-plugin-delete-form');
+    // Recreated under the same name, and read by the list's poll, while the dialog is open.
+    mockResult({ data: rows('uid-b', '9') });
+    reread();
+    expect(useCapacitiesMock.mock.results.at(-1)?.value.data[0]).toMatchObject({ uid: 'uid-b', resourceVersion: '9' });
+    fireEvent.change(form.querySelector('input[name="confirm"]') as HTMLInputElement, { target: { value: 'central1-baremetal-03' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(remove).toHaveBeenCalled());
+    expect(remove.mock.calls[0][0]).toMatchObject({ name: 'central1-baremetal-03', uid: 'uid-a', resourceVersion: '7' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(within(form).getByText(/^This record changed since this list was read, so nothing was deleted\./)).toBeVisible();
+    expect(screen.getByRole('dialog')).toContainElement(form);
   });
 });
 

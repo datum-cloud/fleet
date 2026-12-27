@@ -52,8 +52,10 @@ type Config struct {
 	HealthProbeAddress string `json:"healthProbeAddress,omitempty"`
 
 	RefreshForInstallations bool `json:"refreshForInstallations,omitempty"`
-	// RefreshAfterPowerOperations reads a Device's BMC once after a power
-	// operation that ended without proving the server's power state.
+	// RefreshAfterPowerOperations reads a Device's BMC once after any
+	// operation that ended without proving the server's power state: every
+	// installation, wipe and management session, and a power operation that
+	// did not succeed. The name is from when it covered power operations only.
 	RefreshAfterPowerOperations bool `json:"refreshAfterPowerOperations,omitempty"`
 }
 

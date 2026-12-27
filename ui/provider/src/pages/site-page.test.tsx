@@ -333,6 +333,39 @@ describe('a site page', () => {
     expect(within(card).getAllByTestId('fleet-plugin-server-power')).toHaveLength(rows.length);
   }, 60_000);
 
+  it('marks a power dot whose reading is old or that an operation has run since, from the custodies the list already reads', async () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const shown = fixture.devices.filter((device) => device.status?.discovery?.inventory && device.spec.reportedPlacement?.facilityRef?.name === 'example-exb1');
+    const [fresh, old, since, proven] = shown.map((device) => device.metadata.name);
+    const minutes: Record<string, number> = { [fresh]: 20, [old]: 190, [since]: 20, [proven]: 20 };
+    const read = (device: Device): Device => {
+      if (!(device.metadata.name in minutes)) return device;
+      const copy = structuredClone(device);
+      copy.status!.discovery!.inventory!.observedAt = ago(minutes[device.metadata.name]);
+      copy.status!.discovery!.inventory!.systems![0].powerState = 'On';
+      return copy;
+    };
+    const custody = (name: string, kind: string, evidence?: object) => ({ metadata: { name, labels: { 'fleet.datumapis.com/device-uid': fixture.devices.find((device) => device.metadata.name === name)!.metadata.uid } }, spec: { deviceRef: { name }, holder: { type: 'None' }, fence: 1, lastResult: { kind, name: 'last', fence: 1, phase: 'Succeeded', finishedAt: ago(5), evidence } } });
+    const other = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/devices?')) return Response.json({ data: { items: [...fixture.devices.map(read), ...extra] } });
+      if (url.includes('/devicecustodies?')) return Response.json({ data: { items: [custody(since, 'DeviceWipe'), custody(proven, 'DevicePowerOperation', { power: { after: { state: 'Off', observedAt: ago(6) } } })] } });
+      return other(input, init);
+    });
+    renderAt(`${BASE}/sites/example-site-central?pageSize=100`);
+    const card = await screen.findByRole('region', { name: 'Servers' }, { timeout: 10_000 });
+    const dot = (name: string) => within([...card.querySelectorAll<HTMLElement>('tbody tr')].find((row) => row.querySelector(`a[href*="record=${name}&"], a[href$="record=${name}"]`))!).getByTestId('fleet-plugin-server-power');
+    await waitFor(() => expect(dot(since)).toHaveAccessibleName('Powered on when last read. An operation has run since this reading, so the power may have changed'), { timeout: 10_000 });
+    expect(dot(since)).toHaveAttribute('data-power', 'stale');
+    expect(dot(old)).toHaveAttribute('data-power', 'stale');
+    expect(dot(old)).toHaveAccessibleName('Powered on when last read. Power was last read 3 h ago, over the 2 h limit, so it may have changed');
+    expect(dot(fresh)).toHaveAccessibleName('Powered on');
+    expect(dot(proven)).toHaveAccessibleName('Powered off');
+    // No row reads custody by name, and the list is read once.
+    expect(fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/devicecustodies'))).toEqual([expect.stringMatching(/\/devicecustodies\?limit=500$/)]);
+  }, 60_000);
+
   it('leaves the Hardware column out when the site\'s servers are grouped by hardware', async () => {
     renderAt(`${BASE}/sites/example-site-central?group=hardware`);
     const card = await screen.findByRole('region', { name: 'Servers' }, { timeout: 10_000 });

@@ -59,11 +59,12 @@ export function HardwareProfiles({ show }: { show: (result: string) => void }) {
             ? `Offered by ${allowedBy.join(', ')}. Those offerings keep listing it, but consumers can't deploy it.`
             : 'No offering includes this hardware profile.'
         }
+        onlyAsSeen
         pending={deletion.isPending}
         error={deletion.error}
         onConfirm={() =>
           deleting &&
-          deletion.mutate(deleting.name, { onSuccess: () => { show(`Deleted hardware profile ${deleting.name}.`); setDeleting(undefined); } })
+          deletion.mutateAsync(deleting, { onSuccess: () => { show(`Deleted hardware profile ${deleting.name}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />

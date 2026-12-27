@@ -780,7 +780,9 @@ Environment-owned inputs, none of which this repository supplies:
    create and edit fails closed and every note delete is recorded in Activity
    without naming its record ([asset notes](asset-notes.md#where-it-ships)).
    The opt-in [plan guard](#commissioning-plans) needs the same, or every plan
-   create and delete is refused.
+   create and delete is refused. So does the opt-in
+   [Installation status webhook](device-custody.md#the-one-writer-of-installation-status),
+   or no Installation status is written and no new installation starts.
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's

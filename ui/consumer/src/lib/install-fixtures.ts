@@ -4,6 +4,7 @@ import { MACHINE_FINALIZER, type Hardware } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK,
+  SSH_KEYS_BOOTSTRAP,
   type Installation,
   type MachineImage,
   type NewInstallation,
@@ -61,6 +62,11 @@ export const STATUS = {
     resolvedImage: { name: 'debian-12', digest: DIGEST },
     conditions: conditions('True', 'False', 'AwaitingAdmission', time),
   }),
+  admitted: (time: string): Status => ({
+    phase: 'Installing',
+    resolvedImage: { name: 'debian-12', digest: DIGEST },
+    conditions: conditions('True', 'False', 'InstallationAdmitted', time),
+  }),
   installing: (time: string): Status => ({
     phase: 'Installing',
     resolvedImage: { name: 'debian-12', digest: DIGEST },
@@ -100,6 +106,7 @@ export function fixtureInstall(
     spec: {
       machineRef: { name: machine },
       imageRef: { name: 'debian-12' },
+      bootstrapConfigRef: { name: SSH_KEYS_BOOTSTRAP },
       sshAuthorizedKeys: [FIXTURE_KEY],
       expectedPredecessor: { type: 'None' },
       ...spec,
@@ -135,8 +142,10 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('MachineNotBound', ago(25))),
     fixtureInstall('os-queued', 'os-queued-a1', ago(4), STATUS.queued(ago(3))),
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
+    fixtureInstall('release-blocked-installed', 'release-blocked-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('release-unproven-installed', 'release-unproven-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
+    fixtureInstall('os-no-address', 'os-no-address-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), { user: LOGIN.user })),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), loginFor('ubuntu-24-04')), {
       ...replaces('os-reinstalled-a1'),
@@ -173,8 +182,10 @@ export function fixtureInstallList(): Installation[] {
 
 const CURRENT: Record<string, string> = {
   'os-installed': 'os-installed-a1',
+  'release-blocked-installed': 'release-blocked-installed-a1',
   'release-unproven-installed': 'release-unproven-installed-a1',
   'os-no-login': 'os-no-login-a1',
+  'os-no-address': 'os-no-address-a1',
   'os-reinstalled': 'os-reinstalled-a2',
   'os-reinstall-failed': 'os-reinstall-failed-a1',
   'os-reinstall-lost': 'os-reinstall-lost-a1',
@@ -225,6 +236,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-queued'),
     machine('os-installed'),
     machine('os-no-login'),
+    machine('os-no-address'),
     machine('os-reinstalled'),
     machine('os-failed'),
     machine('os-refused'),
@@ -251,6 +263,13 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('custody-lost', {}, withoutServer('CustodyLost')),
     machine('custody-lost-releasing', { deletionTimestamp: ago(3) }, withoutServer('CustodyLost')),
     machine('awaiting-delivery', {}, withoutServer('AwaitingDelivery')),
+    machine('release-running', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'Releasing' })),
+    machine('release-blocked', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseBlocked' })),
+    machine('release-blocked-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseBlocked' })),
+    machine('release-blocked-lost', { deletionTimestamp: ago(3) }, {
+      ...withoutServer('CustodyLost'),
+      ...withConditions({ type: 'Bound', status: 'False', reason: 'CustodyLost' }, { type: 'Ready', status: 'False', reason: 'ReleaseBlocked' }),
+    }),
     machine('release-unproven', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('release-unproven-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('rejected', {}, {

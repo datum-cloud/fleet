@@ -342,8 +342,21 @@ func TestReconcilersFailClosedWithoutRequiredWiring(t *testing.T) {
 	}
 }
 
+// guardedSources are the directories whose controllers may not poll.
+var guardedSources = []string{".", "../../cmd/fleet-manager", "../staging"}
+
+// timedRetries are the only values RequeueAfter may be set to, by path from
+// here. The opt-in hardware telemetry reconciler refreshes on an interval; it
+// is off unless --hardware-telemetry-config is set. A recovery and a requested
+// wipe pass on the wait their allocator step asks for.
+var timedRetries = map[string]string{
+	"hardware_telemetry.go":     "reconciler.interval",
+	"../staging/recovery.go":    "result.RequeueAfter",
+	"../staging/wiperequest.go": "result.RequeueAfter",
+}
+
 func TestManagerSourcesContainNoPollingLoopsOrTimeRequeues(t *testing.T) {
-	for _, root := range []string{".", "../../cmd/fleet-manager"} {
+	for _, root := range guardedSources {
 		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return err
@@ -356,12 +369,11 @@ func TestManagerSourcesContainNoPollingLoopsOrTimeRequeues(t *testing.T) {
 				return readErr
 			}
 			for _, forbidden := range []string{"RequeueAfter:", "time.NewTicker(", "wait.Poll", "wait.Until", "SyncPeriod: nil"} {
-				// The opt-in hardware telemetry reconciler refreshes on an
-				// interval; it is off unless --hardware-telemetry-config is set.
-				if filepath.Base(path) == "hardware_telemetry.go" && forbidden == "RequeueAfter:" {
-					continue
+				source := string(data)
+				if value := timedRetries[path]; value != "" {
+					source = strings.ReplaceAll(source, "RequeueAfter: "+value+"}", "")
 				}
-				if strings.Contains(string(data), forbidden) {
+				if strings.Contains(source, forbidden) {
 					t.Errorf("%s contains forbidden polling construct %q", path, forbidden)
 				}
 			}

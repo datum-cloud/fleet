@@ -1070,7 +1070,69 @@ Within the manager, the staging handler, the requested-hardware projector and
 the runners carry power forward unchanged; admission cannot tell them apart
 from the projector. A render check over every root in `config` fails if any
 other Kubernetes role gains Machine status writes, or any other Milo role gains
-a Machine status, update or patch permission.
+a Machine status, update or patch permission. It covers Installation status the
+same way.
+
+#### The one writer of Installation status
+
+Milo authorizes a write to an Installation's status the same way, so the
+consumer and claimant roles can write the status of their own Installations.
+`config/components/installation-status-admission` closes that. Its webhook,
+served by `fleet-registration` at `/validate-installation-status`, admits a
+write to `installations/status` only from the identity in
+`--machine-power-writer`, the manager's. It covers all of the status, not
+selected fields. Customers still write the Installation itself: that write is
+not routed, and the API server ignores any status in it, because the CRD
+declares the status subresource.
+
+The component is opt-in, and no root here includes it. Without it, consumers
+can still write Installation status. Register it last, in this order:
+
+1. Run a `fleet-registration` that serves the path on every replica. An older
+   one answers 404, which refuses every status write.
+2. Set `--machine-power-writer` on every replica to the username Milo reports
+   for the manager. Unset or wrong, the manager's own writes are refused. If
+   the manager already writes `status.power` through the
+   [power webhook](#the-one-writer-of-power), the value is right.
+3. Patch the webhook as the power webhook is patched: a URL that Milo's root
+   API server reaches, and the serving CA in `clientConfig.caBundle`. On the
+   same host and port, the API server presents the client certificate it
+   already uses there, which `--client-identities` must name.
+4. Add the component to the Milo root, after the `fleet-registration` rollout
+   is healthy. Its readiness probe checks TCP only, so it does not prove that
+   the webhook answers.
+5. Check with server-side dry runs, which reach the webhook. A status write by
+   a customer is refused with `only the Fleet manager writes Installation
+   status`, and the same write by the manager's identity is admitted. If the
+   manager's write gets that refusal too, `--machine-power-writer` is wrong:
+   delete the webhook configuration, fix the flag, and register it again. A
+   failure to call the webhook means that the API server did not get an answer.
+
+To undo it, remove the component and delete the
+`ValidatingWebhookConfiguration` `fleet-installation-status` from Milo, which an
+apply without pruning leaves behind. Confirm that it is gone before you roll
+`fleet-registration` back.
+
+The webhook fails closed, so while `fleet-registration` is down the manager
+cannot write Installation status either:
+
+- An installation whose operation exists runs to its end. The operation is in
+  the provider project, which this webhook does not cover. The Installation
+  keeps its last status until the service returns; then the manager's retry
+  reports the result, with the time the operation ended.
+- An Installation that Fleet has not recorded yet does not start. The manager
+  records which Machine it is for in its status before it creates an operation.
+- One already recorded, such as a reinstall that waited for the install before
+  it, can still start, because that needs no status write. It reads `Pending`
+  while it runs, until the service returns.
+- A Machine whose Installation shows a login is not released, because the
+  manager removes the login first. Its release goes on once the service
+  returns.
+
+The standalone root needs no such guard: its RBAC grants `installations/status`
+to the smoke runner alone. The synthetic Milo root runs no `fleet-registration`,
+so consumers there can still write Installation status. In the multi-plane local
+Milo, customer tokens have no status permission.
 
 ### Deleted, with no compatibility
 
@@ -2148,6 +2210,9 @@ These need a decision before the increment that depends on them.
   field. Closing it needs subresource authorization enabled in Milo, the
   Machine ProtectedResource to declare its status subresource, and the
   controller role alone to hold `machines/status.update` and `.patch`.
+  Installation status has the same gap wherever the opt-in
+  [Installation status webhook](#the-one-writer-of-installation-status) is not
+  registered.
 - **The power guard in synthetic staging and the multi-plane local Milo.**
   Neither runs `fleet-registration`, so neither has the power webhook, as
   neither has the creator webhook.
@@ -2428,6 +2493,13 @@ A running one is stopped in this order:
    worker's own result, at the admission fence, is refused as stale. A
    success becomes `Succeeded` with `Stopped`; evidence that does not prove
    every command ends `Failed` with `InvalidEvidence`.
+
+A stop goes only to the site that admitted the operation. When that site was
+removed from the configuration or renamed, the stop waits, and no other site
+gets it or can report its result. The operation's status keeps the reason
+`Stopping`, and its message names the site and says that it is not configured.
+Configuring the site again under the same name delivers the stop. Otherwise the
+operation ends `Failed` at its deadline plus the skew margin.
 
 While an operation is stopping, it still holds custody, so a release's wipe
 waits in `Pending` behind it and is admitted once the stop's result is in.
@@ -2997,7 +3069,12 @@ each step change and once when it accepts the site's final result:
 `Succeeded`, or a `Warning` with `Failed` or `Cancelled`. A wipe refused before
 a site ran it has none. Event names come from the wipe, the fence and the
 step's start, so a repeated write records nothing new. Events are best effort;
-a failed write is logged and does not hold the status. The coordinator needs
+a failed write is logged and does not hold the status. All the Events of one
+delivery pass, for every wipe and for each retry of a status write that
+conflicted, share two seconds. Once they are spent, the pass skips its remaining
+Events, logs that once, and still writes the statuses, so a slow Events API adds
+at most two seconds to a pass. A skipped Event is recorded later only if its
+status write is retried in a later pass. The coordinator needs
 `core.miloapis.com/events.create`.
 
 The staff portal shows the step in place of the phase on the Servers row and

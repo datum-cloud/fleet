@@ -20,7 +20,8 @@ import (
 // webhook and the asset note author webhooks share this server: they have the
 // same caller, the same transport and the same provider scope, and keep no
 // state. The Machine power webhook shares it for the same reasons, across every
-// consuming project, and so does the Machine protection webhook.
+// consuming project, and so do the Machine protection webhook and the
+// Installation status webhook, whose one writer is the power webhook's.
 func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerwebhook.Handler, protection *machineadmission.Protector) http.Handler {
 	base := handler.Log
 	if base.GetSink() == nil {
@@ -41,6 +42,11 @@ func (handler *Handler) Transport(creator *creatorwebhook.Handler, power *powerw
 	serve(CommissioningPlanPath, admission.HandlerFunc(handler.guardCommissioningPlan))
 	serve(creatorwebhook.Path, creator)
 	serve(powerwebhook.Path, power)
+	installationStatus := &powerwebhook.InstallationStatusHandler{}
+	if power != nil {
+		installationStatus.Writer = power.Writer
+	}
+	serve(powerwebhook.InstallationStatusPath, installationStatus)
 	serve(machineadmission.ProtectPath, protection)
 	serve(machineadmission.MutatePath, machineadmission.Mutator{})
 	serve(machineadmission.ValidatePath, machineadmission.Validator{})

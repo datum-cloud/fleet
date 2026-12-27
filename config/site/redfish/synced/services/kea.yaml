@@ -1,6 +1,8 @@
 # The lab's base Kea configuration, in the network owner's role: the
 # provisioning subnet on the lab bridge, its gateway and the boot program. It
-# has no pools, so Kea answers only the MACs the reservation feed names. Kea
+# has no pools, so Kea answers only the MACs the reservation feed names. The
+# user-context lets the synchronizer reserve what the lab's IPAM pool
+# allocates. Kea
 # keeps its leases in a scratch volume as evidence of each answer.
 apiVersion: v1
 kind: ConfigMap
@@ -18,6 +20,7 @@ data:
       "subnet4": [{
         "id": 1,
         "subnet": "192.168.77.0/24",
+        "user-context": {"fleet-reservation-ranges": ["192.168.77.100-192.168.77.199"]},
         "option-data": [{"name": "routers", "data": "192.168.77.1"}],
         "boot-file-name": "http://${FLEET_BOOT_SERVICE_IP}:8080/pxe/boot.ipxe"
       }]

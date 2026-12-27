@@ -3,6 +3,7 @@ package staging
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	ctrlmanager "sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"go.datum.net/fleet/internal/allocation"
@@ -30,6 +32,7 @@ import (
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/multiclustertest"
 	"go.datum.net/fleet/internal/projectdiscovery"
+	"go.datum.net/fleet/internal/tenancy"
 )
 
 // The tests here each wait on a manager and their own API server, so they run
@@ -504,5 +507,83 @@ func TestAWaitingMachinesQuotaIsReleasedWhenItGoes(t *testing.T) {
 	}
 	if left, released := quota.counts(); left != 0 || released != 2 {
 		t.Fatalf("quota claims left = %d, released = %d", left, released)
+	}
+}
+
+// TestAnEngagedProjectsOrphansAreRetriedOnlyByOneMeans runs the check a
+// project's engagement starts over that project's allocations. A release in
+// progress is retried without an error, and a failure beside one is returned
+// alone: controller-runtime ignores a result that comes with an error.
+func TestAnEngagedProjectsOrphansAreRetriedOnlyByOneMeans(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	failed := errors.New("the release failed")
+	var checked []string
+	machines := manager.HandlerFunc(func(_ context.Context, request manager.ProjectRequest) manager.Outcome {
+		checked = append(checked, request.Name)
+		switch request.Name {
+		case "failing":
+			return manager.Outcome{RetryError: failed}
+		case "releasing":
+			return manager.Outcome{RetryError: errReleasing}
+		}
+		return manager.Outcome{}
+	})
+	projects := manager.NewProjects(
+		func(context.Context, multicluster.ClusterName) (controller.ProjectIdentity, error) {
+			return consumerProject, nil
+		},
+		func(controller.ProjectIdentity) manager.ProjectVerifier {
+			return manager.ProjectVerifierFunc(func(context.Context, controller.ProjectIdentity) error { return nil })
+		})
+	// The manager is never started, so nothing but the test reconciles.
+	mgr, _, err := projectdiscovery.NewManager(&rest.Config{Host: "https://host.example.test"}, multiclustertest.NewProvider(), ctrlmanager.Options{
+		Scheme: stagingScheme(t), Cache: manager.ProjectCacheOptions(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+	}, projects.Aware)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Setup(ctx, mgr, projects, manager.SetupOptions{HandlersFor: func(manager.ProjectBinding) (manager.Handlers, error) {
+		return manager.Handlers{Machine: machines, Installation: manager.BlockedHandler, MachineProjector: manager.BlockedHandler, InstallationProjector: manager.BlockedHandler}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	name := multicluster.ClusterName(consumerProject.RouteName)
+	if err := projects.Engage(ctx, name, stagingProject(t, consumerProject.RouteName).NewCluster()); err != nil {
+		t.Fatal(err)
+	}
+	for scenario, test := range map[string]struct {
+		machines []string
+		requeue  bool
+		want     error
+	}{
+		"nothing left":                    {machines: []string{"released"}},
+		"in progress":                     {machines: []string{"releasing", "released"}, requeue: true},
+		"a failure":                       {machines: []string{"failing"}, want: failed},
+		"a failure after one in progress": {machines: []string{"releasing", "failing"}, want: failed},
+		"a failure before one":            {machines: []string{"failing", "releasing"}, want: failed},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			provider := fake.NewClientBuilder().WithScheme(stagingScheme(t))
+			for index, machine := range test.machines {
+				provider.WithObjects(&fleetv1.MachineAllocation{
+					// The list is in name order.
+					ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: string(rune('a' + index)), Labels: map[string]string{
+						fleetv1.LabelConsumerUID: string(consumerProject.UID), fleetv1.LabelMachineUID: uid(700 + index)}},
+					Spec: fleetv1.MachineAllocationSpec{ConsumerRef: tenancy.Project(consumerProject.RouteName), MachineRef: fleetv1.AllocatedMachineReference{Namespace: "default", Name: machine}},
+				})
+			}
+			checked = nil
+			check := orphans{projects: projects, allocator: &allocation.Allocator{Namespace: providerNamespace, Provider: provider.Build()}}
+			result, err := check.Reconcile(ctx, orphanRequest{Project: name})
+			if !errors.Is(err, test.want) || result != (reconcile.Result{Requeue: test.requeue}) {
+				t.Fatalf("result = %+v, %v; want Requeue %t, %v", result, err, test.requeue, test.want)
+			}
+			if !slices.Equal(checked, test.machines) {
+				t.Fatalf("checked %v; want every orphan, %v", checked, test.machines)
+			}
+		})
 	}
 }
