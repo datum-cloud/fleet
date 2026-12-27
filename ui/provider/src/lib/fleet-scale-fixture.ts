@@ -145,7 +145,8 @@ const BMC_PROBLEMS: [string, string, string][] = [
   ['DiscoveryNotCurrent', 'The last hardware read is older than Fleet allows.', 'Retry discovery'],
 ];
 
-function summaryFor(kind: Kind, racked: boolean, random: () => number, machine: string): Summary {
+function summaryFor(kind: Kind, racked: boolean, random: () => number, machineName: string, project: string): Summary {
+  const machine = `${machineName} in ${project}`;
   const [code, message, next] = BMC_PROBLEMS[Math.floor(random() * BMC_PROBLEMS.length)];
   switch (kind) {
     case 'unregistered': case 'unregistered-unracked':
@@ -162,7 +163,7 @@ function summaryFor(kind: Kind, racked: boolean, random: () => number, machine: 
     case 'in-use': return { stage: 'InUse', health: 'OK', reasons: ['InUse'], summary: `Used by ${machine}.`, heldBy: 'Customer', phase: 'Active' };
     case 'in-use-stale': return { stage: 'InUse', health: 'NeedsAction', reasons: ['InUse', code], summary: `Used by ${machine}; ${message.charAt(0).toLowerCase()}${message.slice(1)}`, next, heldBy: 'Customer', phase: 'Active' };
     case 'allocating': return { stage: 'InUse', health: 'OK', reasons: ['Allocating'], summary: `Being allocated to ${machine}.`, heldBy: 'Customer', phase: 'Pending' };
-    case 'releasing': return { stage: 'Releasing', health: 'OK', reasons: ['Releasing'], summary: `Being wiped after ${machine} was deleted.`, heldBy: 'Release', phase: 'Releasing' };
+    case 'releasing': return { stage: 'Releasing', health: 'OK', reasons: ['Releasing'], summary: `Released by ${project}, wiping after ${machineName} was deleted.`, heldBy: 'Release', phase: 'Releasing' };
     case 'service': return { stage: 'Qualified', health: 'OK', reasons: ['InService'], summary: 'Held for staff work.', heldBy: 'Service' };
     case 'operation': return { stage: 'Qualified', health: 'OK', reasons: ['OperationRunning'], summary: 'An operation is running on it.', operation: true };
     case 'retired': return { stage: 'Retired', health: 'OK', reasons: ['Retired'], summary: 'The server is retired.', heldBy: 'Retired' };
@@ -249,7 +250,7 @@ function build(): FleetScaleFixture {
         });
         const registered = kind !== 'unregistered' && kind !== 'unregistered-unracked';
         const project = PROJECTS[Math.floor(random() * PROJECTS.length)];
-        const said = summaryFor(kind, racked, random, `m-${name} in ${project}`);
+        const said = summaryFor(kind, racked, random, `m-${name}`, project);
         serverStatuses.push({
           metadata: { name, namespace: INVENTORY_NAMESPACE },
           status: {
@@ -262,7 +263,7 @@ function build(): FleetScaleFixture {
             summary: said.summary,
             ...(said.next && { next: said.next }),
             forSale: registered && kind !== 'not-for-sale',
-            heldBy: { type: said.heldBy ?? 'None', ...(said.heldBy === 'Customer' && { project, machine: { namespace: 'default', name: `m-${name}` }, allocationPhase: said.phase }) },
+            heldBy: { type: said.heldBy ?? 'None', ...((said.heldBy === 'Customer' || said.heldBy === 'Release') && { project, machine: { namespace: 'default', name: `m-${name}` }, allocationPhase: said.phase }) },
             ...(said.operation && { operation: { kind: 'DevicePowerOperation', name: `power-${name}`, phase: 'Dispatched' } }),
             ...(racked && { placement: { facility: facility.name, rack, position: 2 + u * 2 } }),
             model: model.model,

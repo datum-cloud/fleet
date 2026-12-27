@@ -97,6 +97,33 @@ spec:
         audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
         succeeded
 
+    # Fleet records when it lets an operation in. One that failed without that
+    # record was refused, and nothing ran.
+    - name: refused
+      match: >-
+        has(audit.objectRef.subresource)
+        && audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && has(audit.responseObject.status)
+        && has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Failed'
+        && !has(audit.responseObject.status.acceptance)
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ link('Wipe request', audit.responseObject) }} for server {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
+        refused{{ has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}
+
     - name: failed
       match: >-
         has(audit.objectRef.subresource)
@@ -159,9 +186,9 @@ spec:
       summary: >-
         {{ link('Wipe request', audit.responseObject) }} for server
         {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'succeeded',
-        'Failed': 'failed', 'Cancelled':
-        'was cancelled'}[audit.responseObject.status.phase] }}{{
-        has(audit.responseObject.status.message)
+        'Failed': has(audit.responseObject.status.acceptance) ? 'failed' :
+        'was refused', 'Cancelled': 'was cancelled'}[audit.responseObject.status.phase]
+        }}{{ has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}

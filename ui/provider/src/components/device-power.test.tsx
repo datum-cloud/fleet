@@ -321,7 +321,8 @@ describe('Operations history', () => {
     ['Verifying', { phase: 'Verifying' }, 'Verifying', 'progress'],
     ['Succeeded', { phase: 'Succeeded', evidence: { requestSentAt: '2026-01-02T03:04:06Z', power: { before: { state: 'On', observedAt: '2026-01-02T03:04:05Z' }, after: { state: 'On', observedAt: '2026-01-02T03:04:41Z' } }, resetEvidence: 'LastResetTime' } }, 'Succeeded', undefined],
     ['refused', { phase: 'Failed', reason: 'SystemUUIDMismatch', message: 'expectedSystemUUID is not the recorded system UUID' }, 'Refused', 'danger'],
-    ['failed after sending', { phase: 'Failed', reason: 'BMCRefused', evidence: { requestSentAt: '2026-01-02T03:04:06Z' } }, 'Failed', 'danger'],
+    ['timed out after admission, with no evidence', { phase: 'Failed', reason: 'DeadlineExceeded', admission: { fence: 3 }, admittedAt: '2026-01-02T03:04:05Z' }, 'Failed', 'danger'],
+    ['failed after sending', { phase: 'Failed', reason: 'BMCRefused', admission: { fence: 3 }, admittedAt: '2026-01-02T03:04:05Z', evidence: { requestSentAt: '2026-01-02T03:04:06Z' } }, 'Failed', 'danger'],
     ['Cancelled Expired', { phase: 'Cancelled', reason: 'Expired', message: 'a staff operation must be admitted within 5m0s' }, 'Expired', 'warning'],
     ['Cancelled', { phase: 'Cancelled', reason: 'Withdrawn' }, 'Cancelled', 'warning'],
   ])('shows %s with its tone and reason', async (_, status, label, tone) => {

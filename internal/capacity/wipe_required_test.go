@@ -110,13 +110,17 @@ func TestWhoseReleaseNeedsAWipeTheSiteRuns(t *testing.T) {
 		}
 	}
 	// A site that cannot be asked leaves the answer unknown, not an error
-	// that keeps the last status.
+	// that keeps the last status. One that has not reported does not wipe.
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device).Build()
 	capacity := &metal.MachineCapacity{ObjectMeta: metav1.ObjectMeta{Name: "capacity", Namespace: "default"}}
 	capacity.Spec.DeviceClaimRef.Name, capacity.Spec.DeviceRef = "slot", &metal.LocalReference{Name: device.Name}
 	in, err := (&Projector{Reader: reader, Namespace: "default", Sites: wipes{err: errors.New("unreachable")}}).inputs(context.Background(), capacity)
 	if err != nil || !in.ReleaseWipeUnknown || in.NoReleaseWipe {
 		t.Fatalf("an unreadable site: unknown %v, no release wipe %v, %v", in.ReleaseWipeUnknown, in.NoReleaseWipe, err)
+	}
+	in, err = (&Projector{Reader: reader, Namespace: "default", Sites: wipes{err: custody.ErrReleaseWipeNotReported}}).inputs(context.Background(), capacity)
+	if err != nil || in.ReleaseWipeUnknown || !in.NoReleaseWipe {
+		t.Fatalf("a site that has not reported: unknown %v, no release wipe %v, %v", in.ReleaseWipeUnknown, in.NoReleaseWipe, err)
 	}
 }
 

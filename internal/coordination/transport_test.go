@@ -957,7 +957,7 @@ func TestTheHubReadsTheSiteRelayEndpoint(t *testing.T) {
 func TestAHoldBeforeTheFirstReportSaysWhatTheSiteErases(t *testing.T) {
 	f := newFixture(t)
 	// The hub's first read asks for the report handoff.
-	if _, err := f.hub.ReleaseWipe(f.ctx, device); err != nil {
+	if _, err := f.hub.ReleaseWipe(f.ctx, device); !errors.Is(err, custody.ErrReleaseWipeNotReported) {
 		t.Fatal(err)
 	}
 	f.fed.sync()
@@ -995,13 +995,17 @@ func TestAHoldBeforeTheFirstReportSaysWhichBurnInImageTheSiteServes(t *testing.T
 
 // TestTheHubReadsWhatTheSiteErases reads, from the report handoff, what the
 // site's release wipe erases, follows a change, and counts a report that
-// does not say, or says it erases nothing, as one that does not wipe.
+// does not say, or says it erases nothing, as one that does not wipe. A site
+// that has not reported yet is told apart, and still counts as one that does
+// not wipe where a server is bound.
 func TestTheHubReadsWhatTheSiteErases(t *testing.T) {
 	f := newFixture(t)
-	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
-		t.Fatalf("an unobserved report wipes: %+v %v", erases, err)
+	for _, state := range []string{"unwritten", "unobserved"} {
+		if erases, err := f.hub.ReleaseWipe(f.ctx, device); !errors.Is(err, custody.ErrReleaseWipeNotReported) || !errors.Is(err, custody.ErrNoReleaseWipe) || erases.Wipes() {
+			t.Fatalf("an %s report = %+v, %v, want not reported", state, erases, err)
+		}
+		f.fed.sync()
 	}
-	f.fed.sync()
 	f.observe()
 	if erases, err := f.hub.ReleaseWipe(f.ctx, device); err != nil || erases.Wipes() {
 		t.Fatalf("a site that does not say wipes: %+v %v", erases, err)

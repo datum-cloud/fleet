@@ -7,6 +7,7 @@
 
 import { CHANGED } from './reserve-capacity-dialog';
 import { FieldSelect, type FieldOption } from './field-select';
+import { releasedFrom } from '../lib/server-page';
 import { INSTALL_SETTINGS_WORDS as I } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID } from '../lib/api';
 import { fetchCustody } from '../lib/device-power';
@@ -146,7 +147,7 @@ export function InstallSettingsDialog({ server, onClose, onDone }: { server: Ins
               </Text>
             )}
             {!blocked && !reading && bound?.machine && (
-              <Alert variant="info" data-testid="fleet-plugin-install-in-use"><AlertDescription>{(bound.machinePhase === 'Pending' ? I.pending : I.inUse)(bound.machine, project)}</AlertDescription></Alert>
+              <Alert variant="info" data-testid="fleet-plugin-install-in-use"><AlertDescription>{(releasedFrom(bound) ? I.releasing : bound.machinePhase === 'Pending' ? I.pending : I.inUse)(bound.machine, project)}</AlertDescription></Alert>
             )}
             {!blocked && !reading && bound?.bindingUnknown && <Alert variant="warning" data-testid="fleet-plugin-install-binding-unread"><AlertDescription>{I.bindingUnread}</AlertDescription></Alert>}
             {choosing && <>

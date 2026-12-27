@@ -21,10 +21,10 @@ jobs:
   # rest shard takes every package the others do not name, so a new package
   # is always tested. The custody, allocation, staging and redfishwork
   # packages run their tests one after another, so their tests are dealt
-  # round-robin across shards: three for custody, eight for allocation, six
+  # round-robin across shards: three for custody, eight for allocation, nine
   # for staging and two for redfishwork.
-  # Allocation's tests take about 50 minutes together and staging's about 40,
-  # so an even shard takes six to seven, inside go test's ten-minute package
+  # Allocation's tests take about 50 minutes together and staging's about 45,
+  # so an even shard takes five to seven, inside go test's ten-minute package
   # timeout. Some run a few minutes over. Add a shard before one comes near it.
   # -count=1 keeps a restored cache from replaying results, and a skipped test
   # fails the shard: every skip in this repository means a missing tool or
@@ -48,12 +48,15 @@ jobs:
         - {shard: allocation-6, packages: allocation, part: 6, parts: 8}
         - {shard: allocation-7, packages: allocation, part: 7, parts: 8}
         - {shard: allocation-8, packages: allocation, part: 8, parts: 8}
-        - {shard: staging-1, packages: staging, part: 1, parts: 6}
-        - {shard: staging-2, packages: staging, part: 2, parts: 6}
-        - {shard: staging-3, packages: staging, part: 3, parts: 6}
-        - {shard: staging-4, packages: staging, part: 4, parts: 6}
-        - {shard: staging-5, packages: staging, part: 5, parts: 6}
-        - {shard: staging-6, packages: staging, part: 6, parts: 6}
+        - {shard: staging-1, packages: staging, part: 1, parts: 9}
+        - {shard: staging-2, packages: staging, part: 2, parts: 9}
+        - {shard: staging-3, packages: staging, part: 3, parts: 9}
+        - {shard: staging-4, packages: staging, part: 4, parts: 9}
+        - {shard: staging-5, packages: staging, part: 5, parts: 9}
+        - {shard: staging-6, packages: staging, part: 6, parts: 9}
+        - {shard: staging-7, packages: staging, part: 7, parts: 9}
+        - {shard: staging-8, packages: staging, part: 8, parts: 9}
+        - {shard: staging-9, packages: staging, part: 9, parts: 9}
         - {shard: redfishwork-1, packages: redfishwork, part: 1, parts: 2}
         - {shard: redfishwork-2, packages: redfishwork, part: 2, parts: 2}
         - {shard: api, packages: api, part: 1, parts: 1}

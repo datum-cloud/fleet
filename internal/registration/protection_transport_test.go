@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody/creatorwebhook"
 	"go.datum.net/fleet/internal/machineadmission"
 	"go.datum.net/fleet/internal/powerwebhook"
 )
@@ -83,7 +85,20 @@ func TestTransportLogsEachRefusal(t *testing.T) {
 		path    string
 		request func(*testing.T, *Handler, *inventory.Device) admission.Request
 		user    string
+		dryRun  bool
+		panics  bool
 	}{
+		"dry run": {path: "/validate-registration", user: "operator", dryRun: true, request: func(t *testing.T, _ *Handler, device *inventory.Device) admission.Request {
+			request := registrationRequest(t, device)
+			request.Operation, request.SubResource = admissionv1.Update, "scale"
+			return request
+		}},
+		// The test serves this path with a nil handler, which panics.
+		"panic": {path: creatorwebhook.Path, user: "operator", panics: true, request: func(t *testing.T, _ *Handler, device *inventory.Device) admission.Request {
+			request := registrationRequest(t, device)
+			request.Resource.Group = ops.GroupVersion.Group
+			return request
+		}},
 		"capacity": {path: "/validate-registration", user: "operator", request: func(t *testing.T, _ *Handler, device *inventory.Device) admission.Request {
 			request := registrationRequest(t, device)
 			request.Operation, request.SubResource = admissionv1.Update, "scale"
@@ -115,7 +130,13 @@ func TestTransportLogsEachRefusal(t *testing.T) {
 			if request.Kind.Kind == "" {
 				request.Kind = metav1.GroupVersionKind{Group: "metal.datumapis.com", Version: "v1alpha1", Kind: "MachineCapacity"}
 			}
+			if scenario.dryRun {
+				request.DryRun = &scenario.dryRun
+			}
 			reason := review(t, handler.Transport(nil, nil, nil), scenario.path, request)
+			if strings.HasPrefix(reason, "panic: ") != scenario.panics {
+				t.Fatalf("answered %q, want a panic: %t", reason, scenario.panics)
+			}
 			var refusals []map[string]any
 			for _, line := range lines {
 				var entry map[string]any
@@ -134,7 +155,7 @@ func TestTransportLogsEachRefusal(t *testing.T) {
 			if len(refusals) != 1 {
 				t.Fatalf("refusals logged: %d, want 1: %v", len(refusals), lines)
 			}
-			for key, want := range map[string]any{"reason": reason, "user": scenario.user, "userUID": "actor-1", "kind": request.Kind.Kind, "operation": string(request.Operation), "name": request.Name, "namespace": request.Namespace, "requestID": string(request.UID), "webhook": scenario.path} {
+			for key, want := range map[string]any{"reason": reason, "user": scenario.user, "userUID": "actor-1", "kind": request.Kind.Kind, "operation": string(request.Operation), "name": request.Name, "namespace": request.Namespace, "requestID": string(request.UID), "webhook": scenario.path, "dryRun": scenario.dryRun} {
 				if got := refusals[0][key]; got != want {
 					t.Errorf("%s = %v, want %v", key, got, want)
 				}

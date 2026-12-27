@@ -450,14 +450,18 @@ func (h *Hub) RelayEndpoint(ctx context.Context, device string) (string, bool, e
 }
 
 // ReleaseWipe returns what the site says, on the Device's report handoff,
-// its release wipe erases. A missing or foreign report erases nothing.
+// its release wipe erases. A report that does not say erases nothing. A missing
+// or foreign report is custody.ErrReleaseWipeNotReported.
 func (h *Hub) ReleaseWipe(ctx context.Context, device string) (custody.WipeCapability, error) {
 	object, err := h.report(ctx, device)
 	if err != nil {
 		return custody.WipeCapability{}, err
 	}
 	spec, observation, err := h.reflected(object)
-	if err != nil || spec.Device != device || observation.AssignmentDigest != "" || observation.ReleaseWipe == nil {
+	if err != nil || spec.Device != device || observation.AssignmentDigest != "" {
+		return custody.WipeCapability{}, custody.ErrReleaseWipeNotReported
+	}
+	if observation.ReleaseWipe == nil {
 		return custody.WipeCapability{}, nil
 	}
 	return observation.ReleaseWipe.Clone(), nil

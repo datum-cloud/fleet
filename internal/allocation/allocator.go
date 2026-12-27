@@ -851,6 +851,34 @@ func (a *Allocator) releaseErasable(ctx context.Context, capacity *fleetv1.Machi
 	return custody.ErasableBy(capabilities, drives)
 }
 
+// pinErasable reports nil when every site serving the Device would erase the
+// drives a wipe planned from the pin covers now. A staff recovery and a free
+// server's wipe request ask it before they are accepted. Its errors are
+// releaseErasable's, except that a site that has not reported yet is not
+// ErrNoReleaseWipe: ErrNoReleaseWipe and ErrDrivesNotErasable are final, and
+// any other means that the site or the drives could not be read. A plan that
+// covers no drive, or a drive no wipe can clean, is left to the caller's next
+// step, which says so.
+func (a *Allocator) pinErasable(ctx context.Context, device *inventory.Device, pin ops.RecoveryPin) error {
+	drives, err := cleaning.Plan(pin.CleaningPolicy.Spec, pin.Drives, cleaning.StorageOf(device), nil)
+	if err != nil || len(drives) == 0 {
+		return err
+	}
+	// Before the first pass that reads its placement, no site serves the
+	// Device. That is not a site that wipes nothing.
+	if placed, ok := a.Sites.(custody.PlacedSites); ok && placed.Unplaced(device) {
+		return errors.New("no site serves the Device yet: its placement is missing or could not be read")
+	}
+	capabilities, err := custody.ReleaseWipeCapabilities(ctx, a.Sites, device)
+	if errors.Is(err, custody.ErrReleaseWipeNotReported) {
+		return errors.New("the site serving the Device has not reported what its release wipe erases yet")
+	}
+	if err != nil || !cleaning.Cleanable(drives) {
+		return err
+	}
+	return custody.ErasableBy(capabilities, drives)
+}
+
 // inLocation reports whether the capacity names the Location. Capacity that
 // names none is in no Location, and an empty name matches nothing.
 func inLocation(capacity *fleetv1.MachineCapacity, location string) bool {

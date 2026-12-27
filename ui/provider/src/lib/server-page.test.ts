@@ -28,6 +28,16 @@ describe('whoFacts', () => {
     expect(who).toMatchObject({ holder: 'Customer', customer: 'Example Org', project: { name: 'example-project-alpha', label: 'Alpha' }, machine: { name: 'web-01', project: 'example-project-alpha' }, allocation: 'Active' });
   });
 
+  it('names the project a releasing server comes from, and no customer', () => {
+    const heldBy = { type: 'Release' as const, summary: 'Release', project: 'example-project-alpha', allocationPhase: 'Releasing' };
+    const read = (...reasons: string[]) => { const status = summary({ name: 'cap' }, { stage: 'Releasing', heldBy, reasons: reasons.map((reason) => ({ reason })) }); return whoFacts(status, serverState(status), label); };
+    expect(read('Releasing')).toMatchObject({ holder: 'Being released', releasedFrom: 'Released by', project: { name: 'example-project-alpha', label: 'Example Org / Alpha' } });
+    expect(read('Releasing').customer).toBeUndefined();
+    expect(read('Reclaiming').releasedFrom).toBe('Taken back from');
+    // Also once the reclaim has stopped, or waits for a drive.
+    for (const reason of ['WipeFailed', 'RecoveryFailed', 'WaitingForDrive']) expect(read(reason, 'Reclaiming').releasedFrom).toBe('Taken back from');
+  });
+
   it('says the holder is unknown, never No one, for a missing or stale summary', () => {
     expect(whoFacts(undefined, serverState(undefined), label)).toEqual({ holder: SERVER_PAGE.who.unknown, unknown: SERVER_PAGE.who.unknownReason });
     const stale = summary({ name: 'cap' }, { stage: 'Offered' }, Date.now() - SUMMARY_MAX_AGE_MS - 1000);
@@ -107,6 +117,13 @@ describe('recordView: what the records say while the summary is missing', () => 
     expect(recordView(device(), { prepared: passed, allocationPolicy: 'Enabled', location: 'l', machine: 'm1', machinePhase: 'Active' }).stage).toBe('InUse');
     expect(recordView(device(), { machine: 'm1', machinePhase: 'Releasing' }).stage).toBe('Releasing');
     expect(recordView(device({ lifecycle: 'Retired' })).stage).toBe('Retired');
+  });
+
+  it('reads a server being released or taken back as held by the release, and one a Machine still holds as held by the customer', () => {
+    const view = (binding: object) => { const { stage, holder, machine } = recordView(device(), { machine: 'm1', machineProject: 'p1', ...binding }); return [stage, holder, machine?.releasedFrom]; };
+    expect(view({ machinePhase: 'Releasing' })).toEqual(['Releasing', 'Release', 'Released by']);
+    expect(view({ machinePhase: 'Active', machineReclaim: 'releasing' })).toEqual(['Releasing', 'Release', 'Taken back from']);
+    for (const binding of [{ machinePhase: 'Active' }, { machinePhase: 'Pending' }, { machinePhase: 'Active', machineReclaim: 'refused' }, {}]) expect(view(binding)).toEqual(['InUse', 'Customer', undefined]);
   });
 
   it('answers sale, holder and qualification from the sale record, and nothing it cannot read', () => {

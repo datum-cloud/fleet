@@ -144,7 +144,8 @@ type ServerHolder struct {
 	// holder type.
 	Summary string `json:"summary,omitempty"`
 	// ConsumerRef and Project name the customer of an allocation; Project
-	// is set when the consumer is a Milo Project.
+	// is set when the consumer is a Milo Project. On a Release holder they
+	// name the customer the server comes from, which no longer holds it.
 	ConsumerRef *api.TypedReference `json:"consumerRef,omitempty"`
 	Project     string              `json:"project,omitempty"`
 	// Machine names the customer's Machine and AllocationPhase the phase of
