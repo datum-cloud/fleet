@@ -39,8 +39,10 @@ type Syncer struct {
 	// held is the reservation set Kea last accepted, from the Kea process
 	// pid. A zero pid means that what Kea serves is not known: nothing was
 	// applied yet, or a config-set did not succeed.
-	held           bootnet.Feed
-	pid            float64
+	held bootnet.Feed
+	pid  float64
+	// goodBase is the base configuration Kea last accepted.
+	goodBase       []byte
 	reported       string
 	reportedIssued time.Time
 	reportedAt     time.Time
@@ -61,7 +63,7 @@ const DefaultRefresh = 30 * time.Second
 //
 // When there is no feed to apply, because the fetch failed or Kea or the base
 // configuration refused the feed, the last accepted reservations stay until
-// each expires. A new synchronizer has none, and cannot tell when those an
+// each expires; see retain. A new synchronizer has none, and cannot tell when those an
 // earlier one left in Kea expire, so it then removes them all.
 //
 // A feed that still carries an expired reservation is applied without it and
@@ -78,10 +80,10 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 		return errors.Join(fetchErr, errors.New("kea status has no pid"))
 	}
 	if fetchErr != nil {
-		return errors.Join(fetchErr, s.apply(s.held, pid))
+		return errors.Join(fetchErr, s.retain(pid))
 	}
 	if err := s.apply(feed, pid); err != nil {
-		return errors.Join(err, s.apply(s.held, pid))
+		return errors.Join(err, s.retain(pid))
 	}
 	if s.held.Revision != feed.Revision {
 		return errors.New("the feed still carries a reservation that has expired by this clock; it is not served, and the feed is not reported: compare this clock with the site's")
@@ -104,6 +106,56 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 // apply makes Kea serve the feed's unexpired reservations, unless this Kea
 // process already does.
 func (s *Syncer) apply(feed bootnet.Feed, pid float64) error {
+	want, err := s.unexpired(feed)
+	if err != nil || (want.Revision == s.held.Revision && pid == s.pid) {
+		return err
+	}
+	base, err := os.ReadFile(s.Base)
+	if err != nil {
+		return err
+	}
+	return s.set(base, want, pid)
+}
+
+// retain drops what expired from the last accepted reservations, when there is
+// no feed to apply. The base configuration may have changed since Kea accepted
+// them, and an expired reservation must go even so. A reservation the base now
+// refuses goes too, but the others stay, so that one refusal does not cut off
+// another server's boot. If that still can't be applied, because the base is
+// unreadable or Kea refuses it, nothing says which are still allowed, and all
+// go: from the base as it is now, or else from the last one Kea accepted.
+func (s *Syncer) retain(pid float64) error {
+	want, err := s.unexpired(s.held)
+	if err != nil || (want.Revision == s.held.Revision && pid == s.pid) {
+		return err
+	}
+	base, err := os.ReadFile(s.Base)
+	failed := []error{err}
+	var allowed []bootnet.Reservation
+	for _, r := range want.Reservations {
+		if _, err := s.config(base, bootnet.Feed{Reservations: []bootnet.Reservation{r}}); err != nil {
+			failed = append(failed, err)
+		} else {
+			allowed = append(allowed, r)
+		}
+	}
+	for _, try := range []struct {
+		base         []byte
+		reservations []bootnet.Reservation
+	}{{base, allowed}, {base, nil}, {s.goodBase, nil}} {
+		if want, err = bootnet.NewFeed(try.reservations); err == nil {
+			err = s.set(try.base, want, pid)
+		}
+		if err == nil {
+			break
+		}
+		failed = append(failed, err)
+	}
+	return errors.Join(failed...)
+}
+
+// unexpired is the feed without its expired reservations.
+func (s *Syncer) unexpired(feed bootnet.Feed) (bootnet.Feed, error) {
 	now := s.now()
 	var live []bootnet.Reservation
 	for _, r := range feed.Reservations {
@@ -111,14 +163,12 @@ func (s *Syncer) apply(feed bootnet.Feed, pid float64) error {
 			live = append(live, r)
 		}
 	}
-	want, err := bootnet.NewFeed(live)
-	if err != nil {
-		return err
-	}
-	if want.Revision == s.held.Revision && pid == s.pid {
-		return nil
-	}
-	cfg, err := s.config(want)
+	return bootnet.NewFeed(live)
+}
+
+// set makes Kea serve exactly want, added to base.
+func (s *Syncer) set(base []byte, want bootnet.Feed, pid float64) error {
+	cfg, err := s.config(base, want)
 	if err != nil {
 		return err
 	}
@@ -128,7 +178,7 @@ func (s *Syncer) apply(feed bootnet.Feed, pid float64) error {
 	if _, err := s.command("config-set", cfg); err != nil {
 		return err
 	}
-	s.held, s.pid = want, pid
+	s.held, s.pid, s.goodBase = want, pid, base
 	return nil
 }
 
@@ -193,13 +243,9 @@ func (s *Syncer) report(ctx context.Context, feed bootnet.Feed) error {
 // reservation with no such subnet, or with two, is an error: it is never
 // dropped silently. So is one outside the ranges that subnet declares for Fleet,
 // or at an address the base configuration or this server already uses.
-func (s *Syncer) config(feed bootnet.Feed) (map[string]any, error) {
-	b, err := os.ReadFile(s.Base)
-	if err != nil {
-		return nil, err
-	}
+func (s *Syncer) config(base []byte, feed bootnet.Feed) (map[string]any, error) {
 	var cfg map[string]any
-	if err := json.Unmarshal(b, &cfg); err != nil {
+	if err := json.Unmarshal(base, &cfg); err != nil {
 		return nil, fmt.Errorf("base Kea configuration: %w", err)
 	}
 	dhcp, _ := cfg["Dhcp4"].(map[string]any)

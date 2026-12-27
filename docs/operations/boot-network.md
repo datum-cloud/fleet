@@ -489,9 +489,9 @@ any client. Kea ignores the `user-context`.
 
 **Breaking change:** a base subnet without this list accepts no reservation.
 Add the list before you update the synchronizer: an older synchronizer ignores
-it. Without the list, the updated one refuses every feed with
-a reservation in that subnet, and logs an error that names the subnet and the
-missing list. An empty feed still applies.
+it. Without the list, the updated one refuses every feed with a reservation in
+that subnet, and logs an error that names the subnet and the missing list. An
+empty feed still applies.
 
 A reservation is also refused, even inside a listed range, when its address
 is:
@@ -514,6 +514,14 @@ expires.
   cycle late: the poll interval (5 seconds by default) plus up to 15 seconds
   for a feed request that times out. While Kea's control socket does not
   answer, nothing can be dropped, and each cycle logs the failure.
+- **Expiry after the base changed.** The base configuration may have been edited
+  since Kea accepted the last reservations. When a drop is due and there is no
+  feed to apply, each remaining reservation that the base now refuses is
+  dropped too, and the others stay, so one refusal does not cut off another
+  server's boot. When the base cannot be read, declares an unreadable range for
+  the reservation, or is refused by Kea, every reservation it affects goes, if
+  need be by applying the last base Kea accepted without any reservation. The
+  next feed that applies brings back what is still wanted.
 - **Reports.** A drop is not reported by itself, because a report must echo a
   feed the site served. The instance reports the next feed it fetches and
   applies whole. If a fetched feed still carries a reservation that has expired

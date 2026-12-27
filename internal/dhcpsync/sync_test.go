@@ -3,6 +3,7 @@ package dhcpsync
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ type fakeKea struct {
 	pid     float64
 	fail    bool
 	lose    bool // accept a config-set but close without an answer
+	refuse  func(config string) bool
 	configs []map[string]any
 }
 
@@ -58,6 +60,8 @@ func (k *fakeKea) serve(t *testing.T) string {
 				resp["arguments"] = map[string]any{"pid": k.pid}
 			case q.Command == "config-set" && k.fail:
 				resp = map[string]any{"result": 1, "text": "synthetic rejection"}
+			case q.Command == "config-set" && k.refuse != nil && k.refuse(fmt.Sprint(q.Arguments)):
+				resp = map[string]any{"result": 1, "text": "synthetic refusal"}
 			case q.Command == "config-set":
 				k.configs = append(k.configs, q.Arguments)
 				if k.lose {
@@ -444,6 +448,55 @@ func TestARefusedFeedStillLetsTheLastOneExpire(t *testing.T) {
 	s.Now = func() time.Time { return reservation.Expires }
 	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 1 {
 		t.Fatalf("expired under a refused feed: %v, Kea serves %q", err, kea.serving())
+	}
+}
+
+// TestAnExpiryIsAppliedOverAChangedBase: the base configuration changes while
+// the feed is unreachable. At the first expiry the expired reservation goes
+// whatever became of the base. The survivor stays only if the new base is
+// usable and still allows it.
+func TestAnExpiryIsAppliedOverAChangedBase(t *testing.T) {
+	const usable = `{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-ranges":[%s]}%s}]}}`
+	for name, c := range map[string]struct {
+		base, serving string
+		keaRefuses    string
+	}{
+		"both still allowed":           {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, ""), "192.0.2.11 192.0.2.12", ""},
+		"one outside a narrowed range": {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.11"`, ""), "192.0.2.11", ""},
+		"one now a fixed host":         {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, `,"option-data":[{"name":"routers","data":"192.0.2.12"}]`), "192.0.2.11", ""},
+		"broken range":                 {fmt.Sprintf(usable, `"192.0.2.10"`, ""), "", ""},
+		"broken JSON":                  {`{"Dhcp4":`, "", ""},
+		"missing file":                 {"", "", ""},
+		"Kea refuses the survivors":    {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, ""), "", "192.0.2.11"},
+		"Kea refuses the new base":     {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, `,"synthetic":"bad"`), "", "synthetic"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, kea, site := newSyncer(t)
+			ctx := context.Background()
+			later := reservation.Expires.Add(time.Hour)
+			site.set(t, reservation,
+				bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: later},
+				bootnet.Reservation{MAC: "52:54:00:77:01:0c", Address: "192.0.2.12", Expires: later})
+			if err := s.Cycle(ctx); err != nil || kea.serving() != "192.0.2.10 192.0.2.11 192.0.2.12" {
+				t.Fatalf("not applied: %v", err)
+			}
+			os.Remove(s.Base)
+			if c.base != "" {
+				os.WriteFile(s.Base, []byte(c.base), 0600)
+			}
+			site.mu.Lock()
+			site.down = true
+			site.mu.Unlock()
+			if c.keaRefuses != "" {
+				kea.mu.Lock()
+				kea.refuse = func(config string) bool { return strings.Contains(config, c.keaRefuses) }
+				kea.mu.Unlock()
+			}
+			s.Now = func() time.Time { return reservation.Expires }
+			if err := s.Cycle(ctx); err == nil || kea.serving() != c.serving || len(site.reported()) != 1 {
+				t.Fatalf("Kea serves %q, want %q; %d reports; %v", kea.serving(), c.serving, len(site.reported()), err)
+			}
+		})
 	}
 }
 
