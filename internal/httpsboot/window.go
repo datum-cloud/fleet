@@ -68,8 +68,8 @@ const (
 	// MaxReportWindow bounds a window's report expiry: the 60 minute
 	// deadline of a staff installation.
 	MaxReportWindow = 60 * time.Minute
-	// retainedWindows bounds the windows kept after they close or expire,
-	// so the worker can still read their status.
+	// retainedWindows bounds the windows kept for each site after they close
+	// or expire, so the worker can still read their status.
 	retainedWindows = 64
 	// installerWriteTimeout replaces the boot listener's deadlines for the
 	// kernel and initrd, so they cover the next script's initrd --timeout.
@@ -353,6 +353,28 @@ func (i *installs) emit(e *pendingEvents) {
 // after losing to another writer.
 const changeAttempts = 8
 
+// reachable hides a window of another site from an evidence request, as one
+// that does not exist. A boot request is not limited to a site: it proves
+// itself to the window.
+func reachable(ctx context.Context, found Window, err error) (Window, error) {
+	if caller := ReadCallerOf(ctx); err == nil && caller.Worker && caller.Site != found.Site {
+		return Window{}, ErrStoreNotFound
+	}
+	return found, err
+}
+
+// get and fresh are the store's Get and Fresh of a window the caller may
+// reach. Every route that acts on a window by its key reads it with them.
+func (i *installs) get(ctx context.Context, key string) (Window, error) {
+	found, err := i.store.Get(ctx, key)
+	return reachable(ctx, found, err)
+}
+
+func (i *installs) fresh(ctx context.Context, key string, since time.Time) (Window, error) {
+	found, err := i.store.Fresh(ctx, key, since)
+	return reachable(ctx, found, err)
+}
+
 // change applies decide to the newest snapshot of a window and writes the
 // result back with a compare-and-swap. decide returns false to write
 // nothing, and must then leave the snapshot as it was. When the write loses
@@ -363,7 +385,7 @@ const changeAttempts = 8
 // error once ctx ends, and with ErrStoreBusy after changeAttempts lost
 // writes: the caller answers 503 for both, having written nothing.
 func (i *installs) change(ctx context.Context, key string, decide func(*Window) bool) (Window, error) {
-	found, _, err := i.changeFrom(ctx, key, i.store.Get, decide)
+	found, _, err := i.changeFrom(ctx, key, i.get, decide)
 	return found, err
 }
 
@@ -400,11 +422,11 @@ func (i *installs) changeFrom(ctx context.Context, key string, read func(context
 // losing was decided from snapshots that stayed behind, so it is decided
 // from such a read too, before it is given up.
 func (i *installs) settle(ctx context.Context, arrived time.Time, key string, decide func(*Window) bool, refused func() bool) (Window, error) {
-	found, wrote, err := i.changeFrom(ctx, key, i.store.Get, decide)
+	found, wrote, err := i.changeFrom(ctx, key, i.get, decide)
 	if wrote || (err != nil && !errors.Is(err, ErrStoreNotFound) && !errors.Is(err, ErrStoreBusy)) || (err == nil && !refused()) {
 		return found, err
 	}
-	found, _, err = i.changeFrom(ctx, key, func(ctx context.Context, key string) (Window, error) { return i.store.Fresh(ctx, key, arrived) }, decide)
+	found, _, err = i.changeFrom(ctx, key, func(ctx context.Context, key string) (Window, error) { return i.fresh(ctx, key, arrived) }, decide)
 	return found, err
 }
 
@@ -572,12 +594,13 @@ func reply(w http.ResponseWriter, code int, value any) {
 	w.Write(data)
 }
 
-// serveEvidence serves the worker's window routes behind the bearer token.
-func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
+// serveEvidence serves the worker's window routes behind the bearer token,
+// which names site.
+func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request, site string) {
 	// The caller presented the bearer token: the reads of the store its
 	// request needs draw on the worker's budget, which nobody without the
 	// token can spend.
-	ctx, arrived := WithReadCaller(r.Context(), ReadCaller{Worker: true}), time.Now()
+	ctx, arrived := WithReadCaller(r.Context(), ReadCaller{Worker: true, Site: site}), time.Now()
 	r = r.WithContext(ctx)
 	if path, closing := strings.CutSuffix(r.URL.Path, closeOwnedSuffix); closing && r.Method == http.MethodPost {
 		if key, nested, ok := ParseEvidenceWindowPath(path); ok && !nested {
@@ -616,9 +639,9 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request) {
 			storeFailed(w)
 			return
 		}
-		found, err := i.store.Get(ctx, key)
+		found, err := i.get(ctx, key)
 		if errors.Is(err, ErrStoreNotFound) {
-			found, err = i.store.Fresh(ctx, key, arrived)
+			found, err = i.fresh(ctx, key, arrived)
 		}
 		switch {
 		case errors.Is(err, ErrStoreNotFound):
@@ -716,6 +739,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 		storeFailed(w)
 		return
 	}
+	site := ReadCallerOf(ctx).Site
 	var opening Window
 	var secrets WindowSecrets
 	var prepared, exists bool
@@ -731,9 +755,11 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 		// rollout to another image the repeat of an open may reach a process
 		// that would refuse the open itself, and must still get its window.
 		//
-		// taken reports whether the window under the key is not this open's.
+		// taken reports whether the window under the key is not this open's. A
+		// key has one window whichever site opened it, so the store is read
+		// past the caller's site.
 		taken := func(existing Window) bool {
-			return !existing.Live(now) || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1
+			return !existing.Live(now) || existing.Site != site || subtle.ConstantTimeCompare(existing.Request[:], digest[:]) != 1
 		}
 		existing, err := i.store.Get(ctx, key)
 		if (err == nil && taken(existing)) || (exists && errors.Is(err, ErrStoreNotFound)) {
@@ -772,6 +798,7 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			if opening, secrets, prepared = i.prepare(w, request, key, digest, now, r.Header.Get(BootSecretHeader) == ShortBootSecret); !prepared {
 				return
 			}
+			opening.Site = site
 		}
 		if err := lifetime(request, now); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -802,12 +829,25 @@ func (i *installs) open(w http.ResponseWriter, r *http.Request, arrived time.Tim
 			http.Error(w, OSImageDroppedMessage, http.StatusInternalServerError)
 			return
 		}
+		if opened.Site != opening.Site {
+			// The site could not reach the window it just opened.
+			if err := i.store.Delete(ctx, key, opened.BootSHA256); err != nil {
+				storeFailed(w)
+				return
+			}
+			emitted.add(map[string]string{"event": "window-site-dropped", "window": key, "site": opening.Site})
+			http.Error(w, SiteDroppedMessage, http.StatusInternalServerError)
+			return
+		}
 		// The window is open whether or not older ones could be dropped.
 		_ = i.evict(ctx, now)
 		event := map[string]string{"event": "window-opened", "window": key, "device": request.Device, "fence": strconv.FormatInt(request.Fence, 10),
 			"fetchExpires": request.FetchExpires.UTC().Format(time.RFC3339), "reportExpires": request.ReportExpires.UTC().Format(time.RFC3339)}
 		if kind != WindowKindInstall {
 			event["kind"] = kind
+		}
+		if opened.Site != "" {
+			event["site"] = opened.Site
 		}
 		emitted.add(event)
 		reply(w, http.StatusOK, OpenedWindow{WindowStatus: i.status(opened, now), BootSecret: secrets.Boot})
@@ -915,19 +955,21 @@ func (i *installs) prepare(w http.ResponseWriter, request OpenRequest, key strin
 	return opening, WindowSecrets{Boot: boot, Capability: capability, Config: config}, true
 }
 
-// evict drops the oldest windows that no longer hold a slot once more than
-// retainedWindows of them are kept.
+// evict drops a site's oldest windows that no longer hold a slot once more
+// than retainedWindows of them are kept. Each site's are counted apart, so
+// one site's opens never drop what another has yet to read.
 func (i *installs) evict(ctx context.Context, now time.Time) error {
 	windows, err := i.store.List(ctx, WindowSelector{})
 	if err != nil {
 		return err
 	}
 	ended := slices.DeleteFunc(windows, func(w Window) bool { return w.Live(now) })
-	if len(ended) <= retainedWindows {
-		return nil
-	}
-	slices.SortFunc(ended, func(a, b Window) int { return a.Opened.Compare(b.Opened) })
-	for _, w := range ended[:len(ended)-retainedWindows] {
+	slices.SortFunc(ended, func(a, b Window) int { return b.Opened.Compare(a.Opened) })
+	kept := map[string]int{}
+	for _, w := range ended {
+		if kept[w.Site]++; kept[w.Site] <= retainedWindows {
+			continue
+		}
 		if err := i.store.Delete(ctx, w.Key, w.BootSHA256); err != nil {
 			return err
 		}
@@ -980,7 +1022,25 @@ func (i *installs) serveBoot(w http.ResponseWriter, r *http.Request, from netip.
 	// window's own only when they name the window's boot secret or
 	// capability, or come from the address the window is pinned to.
 	ctx, arrived := WithReadCaller(r.Context(), ReadCaller{Source: from}), time.Now()
-	r = r.WithContext(ctx)
+	var site string
+	r = r.WithContext(context.WithValue(ctx, answeredSiteKey{}, &site))
+	d, ok := i.routeBoot(w, r, arrived, from)
+	d.site = site
+	return d, ok
+}
+
+type answeredSiteKey struct{}
+
+// answersFrom records that a boot request is answered from found, so that its
+// delivery record goes to the site that opened the window.
+func answersFrom(ctx context.Context, found Window) {
+	if site, ok := ctx.Value(answeredSiteKey{}).(*string); ok {
+		*site = found.Site
+	}
+}
+
+func (i *installs) routeBoot(w http.ResponseWriter, r *http.Request, arrived time.Time, from netip.Addr) (Delivery, bool) {
+	ctx := r.Context()
 	if secret, ok := ParseBootSecretPath(r.URL.Path); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return i.loader(ctx, arrived, w, from, secret, r.Method == http.MethodHead)
 	}
@@ -1109,6 +1169,7 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 	if !ok {
 		return Delivery{}, false
 	}
+	answersFrom(ctx, found)
 	ctx = verifiedReads(ctx)
 	loader, digest, ok := i.windowLoader(found)
 	if !ok {
@@ -1159,7 +1220,8 @@ func (i *installs) loader(ctx context.Context, arrived time.Time, w http.Respons
 // next answers the loader's chain request with the window's script. It
 // never pins: it matches only a window already pinned to from whose MACs
 // hold mac, so a caller that only knows or guesses a MAC learns nothing and
-// changes nothing.
+// changes nothing. The store keeps one live window per MAC. If more than one
+// matches all the same, none is served: nothing says which is the server's.
 func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseWriter, from netip.Addr, mac string) (Delivery, bool) {
 	now := i.server.now()
 	if err := i.sweep(ctx, now); err != nil {
@@ -1173,11 +1235,11 @@ func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseW
 		if err != nil {
 			return Window{}, false, err
 		}
-		at := slices.IndexFunc(windows, func(candidate Window) bool { return candidate.FetchOpen(now) && candidate.PinnedTo(from) })
-		if at < 0 {
+		windows = slices.DeleteFunc(windows, func(candidate Window) bool { return !candidate.FetchOpen(now) || !candidate.PinnedTo(from) })
+		if len(windows) != 1 {
 			return Window{}, false, nil
 		}
-		return windows[at], true, nil
+		return windows[0], true, nil
 	})
 	if err != nil {
 		return bootStoreFailed(w, from)
@@ -1185,6 +1247,7 @@ func (i *installs) next(ctx context.Context, arrived time.Time, w http.ResponseW
 	if !ok {
 		return Delivery{}, false
 	}
+	answersFrom(ctx, found)
 	if refused, other := i.refuseOtherImage(w, from, found); other {
 		return refused, true
 	}
@@ -1232,6 +1295,9 @@ func (i *installs) byCapabilityFrom(ctx context.Context, arrived time.Time, capa
 		}
 		return opened{found, kept}, true, nil
 	})
+	if ok {
+		answersFrom(ctx, found.window)
+	}
 	return found.window, found.kept, ok, err
 }
 
@@ -1605,6 +1671,7 @@ func (i *installs) report(w http.ResponseWriter, r *http.Request, arrived time.T
 		if pinned = found.PinnedTo(from); !pinned {
 			return false
 		}
+		answersFrom(ctx, *found)
 		// token is the report's token, repeats whether it says what the accepted
 		// report said, and accept records it as the accepted one.
 		var token string

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 
 	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
@@ -280,5 +281,20 @@ func TestOSImageRoundTripsAndFitsTheCRD(t *testing.T) {
 	object, err := toObject("windows", storetest.Window("b", "default/two", "aa:aa:aa:aa:aa:02"))
 	if err != nil || object.Spec.OSImage != "" {
 		t.Fatalf("a window with a public image: %+v %v", object.Spec, err)
+	}
+}
+
+func TestASiteNameFitsTheCRD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "components", "boot-windows", "crd.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	field := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["site"]
+	if field.Pattern != httpsboot.SiteNamePattern || field.MaxLength == nil || *field.MaxLength != 63 {
+		t.Fatalf("the CRD takes a site of %q, the site token file %q", field.Pattern, httpsboot.SiteNamePattern)
 	}
 }

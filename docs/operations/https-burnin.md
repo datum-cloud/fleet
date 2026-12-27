@@ -547,7 +547,8 @@ which can record a pass for a server that never ran.
 
 Nothing new. The burn-in uses the four `FLEET_HTTPS_BOOT_*` settings an
 [install](https-install.md#configuring-a-site) uses, the same boot root and
-the same evidence token.
+the same evidence token, whether the site has [its own](https-install.md#evidence-tokens)
+or shares one.
 
 A site that is asked to stop lets a running burn-in finish for up to 30
 minutes, then cancels it and gives it 150 seconds to undo the run. The site

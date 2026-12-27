@@ -19,7 +19,7 @@ var (
 	// key. The caller reads that window and decides again.
 	ErrStoreExists = errors.New("httpsboot: the window key is taken")
 	// ErrStoreHeld means Create lost to a live window that holds the Device
-	// or one of the MACs.
+	// or one of the MACs against it.
 	ErrStoreHeld = errors.New("httpsboot: another window holds the Device or one of the MACs")
 	// ErrStoreFull means Create found as many live windows as it may.
 	ErrStoreFull = errors.New("httpsboot: no room for another window")
@@ -57,6 +57,9 @@ type Window struct {
 	Device    string
 	Operation string
 	Fence     int64
+	// Site is the site whose token opened the window, and empty for one
+	// opened with the shared token or by a build that recorded no site.
+	Site string
 	// Kind is WindowKindInstall, WindowKindBurnIn, WindowKindWipe or
 	// WindowKindErase.
 	Kind string
@@ -148,7 +151,7 @@ type Admission struct {
 
 // WindowStore keeps the windows. It holds no rule of its own beyond the two
 // that need the write to be atomic: one window per key, and one live window
-// per Device and per MAC. Everything else about a window, such as when it is
+// per MAC and per Device, as Blocks says. Everything else about a window, such as when it is
 // open, what is final and who may reach it, is decided by the caller from a
 // snapshot and written back with Update, which refuses a stale snapshot. A
 // store is safe for concurrent use, by several processes if it is shared.
@@ -193,7 +196,7 @@ type WindowStore interface {
 	// Create keeps a new window and its secrets and returns the stored
 	// snapshot. It refuses with ErrStoreExists when a window, live or not,
 	// is kept under the key; otherwise with ErrStoreHeld when a window live
-	// at admission.Now holds the Device or one of the MACs; otherwise with
+	// at admission.Now Blocks the new one; otherwise with
 	// ErrStoreFull when admission.MaxLive windows are live.
 	Create(ctx context.Context, window Window, secrets WindowSecrets, admission Admission) (Window, error)
 	// Update replaces the window kept under window.Key with window and
@@ -241,6 +244,18 @@ func (w Window) Reported() bool {
 // Holds reports whether the window holds the Device or one of the MACs.
 func (w Window) Holds(device string, macs []string) bool {
 	return w.Device == device || slices.ContainsFunc(macs, func(mac string) bool { return slices.Contains(w.MACs, mac) })
+}
+
+// Blocks reports whether w, while it is live, keeps opening from being
+// opened. A MAC names one server whichever site opened its window, so it is
+// held against every site. A Device's name is its site's own, so it is held
+// against the same site, and against and by a window that records no site,
+// which may be any site's.
+func (w Window) Blocks(opening Window) bool {
+	if w.Holds("", opening.MACs) {
+		return true
+	}
+	return w.Device == opening.Device && (w.Site == opening.Site || w.Site == "" || opening.Site == "")
 }
 
 // Matches reports whether the selector picks the window.
@@ -306,8 +321,10 @@ func (s WindowSecrets) Without(parts SecretParts) WindowSecrets {
 // processes bounds the reads of the state it is kept in, and keeps a budget
 // for each kind of caller, so that one kind cannot use up another's.
 type ReadCaller struct {
-	// Worker is set for a request that presented the evidence bearer token.
+	// Worker is set for a request that presented an evidence bearer token,
+	// and Site is the site the token names, empty for the shared token.
 	Worker bool
+	Site   string
 	// Verified is set once a boot-port request presented a window's boot
 	// secret or its capability, which only that window's server holds.
 	Verified bool

@@ -11,13 +11,11 @@ package httpsboot
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -68,6 +66,8 @@ type Delivery struct {
 	MAC      string    `json:"mac,omitempty"`
 	Bytes    int64     `json:"bytes"`
 	Complete bool      `json:"complete"`
+	// site is the site of the window the request was answered from.
+	site string
 }
 
 // Snapshot is the evidence listener's answer. Instance changes on every
@@ -200,6 +200,16 @@ func (s *Server) Snapshot() Snapshot {
 	return snapshot
 }
 
+// snapshotFor is Snapshot without the records of other callers' windows. The
+// diagnostic's records are in every answer: its URL names no window.
+func (s *Server) snapshotFor(site string) Snapshot {
+	snapshot := s.Snapshot()
+	snapshot.Deliveries = slices.DeleteFunc(snapshot.Deliveries, func(d Delivery) bool {
+		return d.site != site && d.Route != RouteLoaderHead && d.Route != RouteLoader && d.Route != RouteMarker
+	})
+	return snapshot
+}
+
 func source(r *http.Request) (netip.Addr, bool) {
 	addrPort, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
@@ -271,19 +281,32 @@ func (s *Server) PublicHandler(evidence http.Handler) (http.Handler, error) {
 }
 
 // EvidenceHandler serves the records, the loader bytes and, with installs
-// on, the window routes to a caller with the bearer token. With installs
+// on, the window routes to a caller with the shared token. With installs
 // off the window routes answer 501, so a worker cannot read a misconfigured
 // endpoint as one without its window. It records nothing about its own
 // callers. A request without the token gets 401 before its path, method or
 // body is looked at, so it learns nothing about windows and changes none.
 func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
-	if len(token) < MinTokenLength || strings.ContainsAny(string(token), " \t\r\n") {
-		return nil, fmt.Errorf("httpsboot: the evidence token must be at least %d non-space characters", MinTokenLength)
+	shared, err := newCallerToken("", token)
+	if err != nil {
+		return nil, err
 	}
-	want := []byte("Bearer " + string(token))
+	return s.evidenceHandler(callerTokens{shared}.identify), nil
+}
+
+// SiteEvidenceHandler is EvidenceHandler for the callers tokens names. A
+// caller with a site's own token reaches the windows that site opened, and a
+// caller with the shared token those that record no site. Any other window is
+// answered as one that does not exist.
+func (s *Server) SiteEvidenceHandler(tokens *EvidenceTokens) http.Handler {
+	return s.evidenceHandler(tokens.identify)
+}
+
+func (s *Server) evidenceHandler(identify func(authorization string) (site string, ok bool)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+		site, ok := identify(r.Header.Get("Authorization"))
+		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -296,7 +319,7 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 				w.WriteHeader(http.StatusNotImplemented)
 				return
 			}
-			s.installs.serveEvidence(w, r)
+			s.installs.serveEvidence(w, r, site)
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -320,14 +343,14 @@ func (s *Server) EvidenceHandler(token []byte) (http.Handler, error) {
 		switch r.URL.Path {
 		case EvidencePath:
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(s.Snapshot())
+			json.NewEncoder(w).Encode(s.snapshotFor(site))
 		case EvidenceLoaderPath:
 			w.Header().Set("Content-Type", "application/efi")
 			w.Write(s.loader)
 		default:
 			http.NotFound(w, r)
 		}
-	}), nil
+	})
 }
 
 // TLSConfig serves the certificate the reloader holds, TLS 1.2 or 1.3 only,

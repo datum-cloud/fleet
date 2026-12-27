@@ -69,11 +69,33 @@ request is read whole before it is decoded, at most 208 KiB, and only after
 the bearer token is checked; the evidence listener's 30 second read timeout
 covers it.
 
+## Evidence tokens
+
+The evidence and window routes take a bearer token: a site's own, or one
+that sites share. `EvidenceTokens` reads both from files, again on every
+health tick, and compares a presented token with all of them in constant
+time. A set that does not validate leaves the one before it in place. No
+error or event quotes a token or a line of the file.
+
+A window records the site whose token opened it. `installs.get` and
+`installs.fresh` read a window for the caller of a request and answer
+another site's as missing, so every evidence route that acts on a window
+must read it through them. An open looks past the caller's site, because a
+key has one window. The shared token reaches the windows that record no
+site, and no others.
+
+An open whose store returns the window without its site is undone and
+answered 500. The formats, rotation and the move away from the shared token
+are in the [operations guide](../../docs/operations/https-install.md#evidence-tokens).
+
 ## Windows
 
 A window is live from its open until it is closed or its report expiry
 passes. A live window holds a slot, its source address and its Device: a
-second window for either answers 409.
+second window for either answers 409. A MAC is held against every site. A
+Device's name is held only against the same site's windows and those that
+record no site. The next script is served only when exactly one window
+matches.
 
 The endpoint refuses (400) a window whose fetch has already ended, whose
 report ends before its fetch, whose fetch ends more than 22 minutes from now
@@ -89,8 +111,8 @@ refused open leaves no window and records nothing.
 
 When the fetch window ends the config, which carries the report token, is
 dropped. When the window stops being live the capability is dropped too.
-The endpoint keeps up to 64 ended windows so the worker can still read
-them.
+The endpoint keeps up to 64 ended windows for each site so its worker can
+still read them.
 
 With installs off, every window route answers 501. The client returns
 `ErrInstallsOff`, so a misconfigured endpoint is never read as one that has

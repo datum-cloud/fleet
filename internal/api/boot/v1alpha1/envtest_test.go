@@ -222,6 +222,7 @@ func TestBootWindowAgainstAPIServer(t *testing.T) {
 			"device":            func(s *BootWindowSpec) { s.DeviceRef.Name = "server-example-002" },
 			"operation":         func(s *BootWindowSpec) { s.Operation = "deviceinstallation.other-example.3" },
 			"fence":             func(s *BootWindowSpec) { s.Fence++ },
+			"site":              func(s *BootWindowSpec) { s.Site = "site-b" },
 			"macs":              func(s *BootWindowSpec) { s.MACs = s.MACs[:1] },
 			"loaderDigest":      func(s *BootWindowSpec) { s.LoaderDigest = "sha256:" + hex("9", 64) },
 			"imageDigest":       func(s *BootWindowSpec) { s.ImageDigest = "sha256:" + hex("9", 64) },

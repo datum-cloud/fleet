@@ -190,6 +190,29 @@ func TestWatchStopsOnAnExpiredPairAndProbeFails(t *testing.T) {
 	}
 }
 
+func TestASitesTokenIsTakenWithoutARestart(t *testing.T) {
+	dir := t.TempDir()
+	shared, sites := filepath.Join(dir, "token"), filepath.Join(dir, "sites")
+	os.WriteFile(shared, []byte(strings.Repeat("x", 40)), 0o600)
+	loaded := make(chan map[string]string, 1)
+	tokens, err := httpsboot.NewEvidenceTokens(shared, sites, func(e map[string]string) { loaded <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written beside the file and renamed, so no tick reads half of it.
+	os.WriteFile(sites+".new", []byte("site-a "+strings.Repeat("a", 40)+"\n"), 0o600)
+	os.Rename(sites+".new", sites)
+	go watchTokens(t.Context(), tokens, 10*time.Millisecond)
+	select {
+	case event := <-loaded:
+		if event["event"] != "evidence-tokens-loaded" || event["evidenceSites"] != "site-a" || event["sharedEvidenceToken"] != "true" {
+			t.Fatalf("%v", event)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the added token was never read")
+	}
+}
+
 func TestProbeFailsWhileARotationIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	p := issue(t, dir)

@@ -295,7 +295,7 @@ substitutes its own address makes every caller look like the same server.
 The worker reads evidence from the evidence listener, which is meant to stay
 in-cluster. A worker outside the cluster can instead read it on the boot
 listener's public port, from any address. `-evidence-allow` is removed, and
-the service refuses to start with it. The bearer token alone guards the
+the service refuses to start with it. A bearer token alone guards the
 evidence routes there: a request without it gets 401 and nothing else, and
 evidence reads are never recorded as deliveries. The worker's evidence
 client offers ECDHE suites only, on either listener.
