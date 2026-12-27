@@ -137,6 +137,7 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('MachineNotBound', ago(25))),
     fixtureInstall('os-queued', 'os-queued-a1', ago(4), STATUS.queued(ago(3))),
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
+    fixtureInstall('release-blocked-installed', 'release-blocked-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('release-unproven-installed', 'release-unproven-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
     fixtureInstall('os-no-address', 'os-no-address-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), { user: LOGIN.user })),
@@ -176,6 +177,7 @@ export function fixtureInstallList(): Installation[] {
 
 const CURRENT: Record<string, string> = {
   'os-installed': 'os-installed-a1',
+  'release-blocked-installed': 'release-blocked-installed-a1',
   'release-unproven-installed': 'release-unproven-installed-a1',
   'os-no-login': 'os-no-login-a1',
   'os-no-address': 'os-no-address-a1',
@@ -256,6 +258,13 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('custody-lost', {}, withoutServer('CustodyLost')),
     machine('custody-lost-releasing', { deletionTimestamp: ago(3) }, withoutServer('CustodyLost')),
     machine('awaiting-delivery', {}, withoutServer('AwaitingDelivery')),
+    machine('release-running', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'Releasing' })),
+    machine('release-blocked', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseBlocked' })),
+    machine('release-blocked-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseBlocked' })),
+    machine('release-blocked-lost', { deletionTimestamp: ago(3) }, {
+      ...withoutServer('CustodyLost'),
+      ...withConditions({ type: 'Bound', status: 'False', reason: 'CustodyLost' }, { type: 'Ready', status: 'False', reason: 'ReleaseBlocked' }),
+    }),
     machine('release-unproven', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('release-unproven-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('rejected', {}, {

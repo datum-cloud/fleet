@@ -113,6 +113,12 @@ export const ALLOCATION_ONLY_REASON = 'AllocationOnly';
 /** The reason Fleet writes on Ready when it cannot show that nothing ran on an allocation-only server being released. */
 export const RELEASE_UNPROVEN_REASON = 'ReleaseUnproven';
 
+/** The reason Fleet writes on Ready when the release of a deleted Machine cannot go on. */
+export const RELEASE_BLOCKED_REASON = 'ReleaseBlocked';
+
+/** The reasons Fleet writes on Ready while it releases a deleted Machine. They replace what Ready said of the server. */
+export const RELEASE_REASONS: ReadonlySet<string> = new Set(['Releasing', RELEASE_BLOCKED_REASON, RELEASE_UNPROVEN_REASON]);
+
 /** The reasons Fleet writes on Ready for a bound server that ran a workload before Fleet took it over. */
 export const ADOPTED_REASONS: ReadonlySet<string> = new Set(['Adopted', 'AdoptedUnobserved', 'AdoptedNetworkNotAttached']);
 
@@ -422,8 +428,10 @@ export const INSTALL_WORDS = {
   off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
-  /** The release of an allocation-only server is not confirmed (ReleaseUnproven). It claims nothing about the disk. */
-  releaseUnproven: "This machine is still being released, so nothing can be installed on it.",
+  /** The server is being released (RELEASE_REASONS). It claims nothing about the disk. */
+  releasing: "This machine is still being released, so nothing can be installed on it.",
+  /** The release cannot go on (ReleaseBlocked). */
+  releaseBlocked: "This machine's release is blocked. Contact support.",
   /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
   existing: 'Existing system',
   /** The Machine holds no server, so nothing can be said of a disk. */

@@ -18,7 +18,8 @@ import {
   INSTALL_WAIT_DEFAULT,
   INSTALL_WAIT_WORDS,
   INSTALL_WORDS,
-  RELEASE_UNPROVEN_REASON,
+  RELEASE_BLOCKED_REASON,
+  RELEASE_REASONS,
   SERVER_TAKEN_BACK_REASON,
   reclaimedCondition,
 } from '../../shared/wording';
@@ -187,11 +188,16 @@ export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
   findCondition(machine.conditions, 'Ready')?.reason === ALLOCATION_ONLY_REASON;
 
 /**
- * Fleet can't show that nothing ran on an allocation-only server that is being
- * released. The reason replaces AllocationOnly, so it is handled like it.
+ * Fleet says that it releases the server, or that the release is blocked or
+ * not confirmed. The reason replaces AllocationOnly and the ones that mark an
+ * existing system, so nothing may then be said of a disk without an install.
  */
-export const isReleaseUnproven = (machine: Pick<MachineDetail, 'conditions'>) =>
-  findCondition(machine.conditions, 'Ready')?.reason === RELEASE_UNPROVEN_REASON;
+export const isReleaseReported = (machine: Pick<MachineDetail, 'conditions'>) =>
+  RELEASE_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
+
+/** The release cannot go on without staff, so the customer is told to ask. */
+export const isReleaseBlocked = (machine: Pick<MachineDetail, 'conditions'>) =>
+  findCondition(machine.conditions, 'Ready')?.reason === RELEASE_BLOCKED_REASON;
 
 export const isBound = (machine: Pick<MachineDetail, 'conditions'>) => findCondition(machine.conditions, 'Bound')?.status === 'True';
 
@@ -205,7 +211,7 @@ export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deleting
   isBound(machine) &&
   !serverGone(machine) &&
   !isAllocationOnly(machine) &&
-  !isReleaseUnproven(machine) &&
+  !isReleaseReported(machine) &&
   !isExistingSystem(machine);
 
 export function osView(machine: OsMachine, installs: Install[]): OsView {

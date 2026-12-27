@@ -413,6 +413,43 @@ func (a *Allocator) resumed(ctx context.Context, allocation *fleetv1.MachineAllo
 	return a.Provider.Status().Update(ctx, allocation)
 }
 
+// ReleaseBlocked reports whether the allocation's release cannot go on: the
+// allocation says so, or the staff recovery that holds the release failed. A
+// drive that cannot be cleaned blocks it only after the grace: until then the
+// release waits for the drive.
+func (a *Allocator) ReleaseBlocked(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	current := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
+	if current == nil || current.Status != metav1.ConditionFalse {
+		return a.recoveryFailed(ctx, allocation)
+	}
+	if current.Reason == custody.ReasonDriveMissing || current.Reason == custody.ReasonDriveUncovered {
+		return a.now().Sub(current.LastTransitionTime.Time) >= a.cleaningGrace(), nil
+	}
+	return true, nil
+}
+
+// recoveryFailed reports whether a DeviceReleaseRecovery that failed, or is
+// gone, holds the allocation's release at its Cleaning gate. Only a recovery
+// closes that gate then, so the release waits until another takes over. The
+// release removed the allocation's own stop when the recovery took it.
+func (a *Allocator) recoveryFailed(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	holder := state.Spec.Holder
+	if holder.Type != ops.HolderRelease || holder.AllocationRef == nil || holder.AllocationRef.Name != allocation.Name || holder.Recovery == nil || !slices.Contains(holder.OpenGates, ops.GateCleaning) {
+		return false, nil
+	}
+	recovery := &ops.DeviceReleaseRecovery{}
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: holder.Recovery.Name}, recovery); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return recovery.Status.Phase == ops.RecoveryFailed, nil
+}
+
 // installing reports whether an installation of this allocation is active
 // or has not ended. A pending one ends once admission refuses it, because
 // installations are admitted only while the allocation holds the Device.
