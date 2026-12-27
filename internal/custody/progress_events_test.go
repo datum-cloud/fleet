@@ -108,7 +108,7 @@ func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
 	ended.Spec.ActiveOperation = nil
 	conflicts = 1
 	for range 2 {
-		if _, err := coordinator.copyStatus(pass, ended); err != nil {
+		if _, err := coordinator.copyStatus(pass, ended, nil); err != nil {
 			t.Fatalf("the result: %v", err)
 		}
 	}
