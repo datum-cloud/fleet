@@ -36,14 +36,17 @@ type Syncer struct {
 	Refresh time.Duration
 	Now     func() time.Time
 
-	// held is the reservation set Kea last accepted, from the Kea process
-	// pid. A zero pid means that what Kea serves is not known: nothing was
-	// applied yet, or a config-set did not succeed.
+	// held is the reservation set Kea last accepted. It is known to be what
+	// Kea serves only while Kea still returns its revision; see marker. Its
+	// revision is empty from a config-set until one succeeds.
 	held bootnet.Feed
-	pid  float64
 	// goodBase is the base configuration Kea last accepted.
 	goodBase []byte
-	issued   time.Time // the latest issue time fetched
+	// behind means that Kea runs goodBase because the base configuration was
+	// unusable when it read refused.
+	behind  bool
+	refused []byte
+	issued  time.Time // the latest issue time fetched
 	// ends is when each reservation held or last fetched ends, by this host's
 	// monotonic clock.
 	ends           map[bootnet.Reservation]time.Time
@@ -56,14 +59,15 @@ type Syncer struct {
 const DefaultRefresh = 30 * time.Second
 
 // Cycle fetches the feed, applies its unexpired reservations when they
-// changed or Kea restarted, and reports it: at once when the applied revision
+// changed or Kea no longer holds them, and reports it: at once when the applied revision
 // changed, and otherwise again with the issue time of this fetch once Refresh
 // has passed since the last report. The site proves withdrawal only from a
 // report of a feed issued after the admission was published, so an instance
 // whose applied revision never changed, because it never fetched the
 // reservation, must still report a fresh issue. Any failure leaves the last
 // report as the site's evidence, and a refused report is sent again on a
-// later cycle; nothing is reported that Kea did not accept.
+// later cycle; nothing is reported that Kea did not accept, or whose revision
+// Kea did not return in the same cycle.
 //
 // When there is no feed to apply, because the fetch failed or Kea or the base
 // configuration refused the feed, the last accepted reservations stay until
@@ -73,21 +77,34 @@ const DefaultRefresh = 30 * time.Second
 // A feed that still carries an expired reservation is applied without it and
 // not reported: the report would claim that Kea serves the reservation, and a
 // report of the smaller set would echo no feed the site served.
-func (s *Syncer) Cycle(ctx context.Context) error {
+//
+// While Kea runs an older base configuration, every cycle ends in an error
+// that says so, after any report: the report is true, but an edit is waiting.
+func (s *Syncer) Cycle(ctx context.Context) (err error) {
+	defer func() {
+		if s.behind {
+			err = errors.Join(err, errors.New("kea runs an older base configuration, because the current one was refused or cannot be read"))
+		}
+	}()
 	feed, fetchErr := s.fetch(ctx)
-	status, err := s.command("status-get", nil)
+	serves, err := s.marker()
 	if err != nil {
 		return errors.Join(fetchErr, err)
 	}
-	pid, _ := status["pid"].(float64)
-	if pid == 0 {
-		return errors.Join(fetchErr, errors.New("kea status has no pid"))
-	}
 	if fetchErr != nil {
-		return errors.Join(fetchErr, s.retain(pid))
+		return errors.Join(fetchErr, s.retain(serves))
 	}
-	if err := s.apply(feed, pid); err != nil {
-		return errors.Join(err, s.retain(pid))
+	applied, err := s.apply(feed, serves)
+	if err != nil {
+		return errors.Join(err, s.retain(serves))
+	}
+	if applied {
+		if serves, err = s.marker(); err != nil {
+			return err
+		}
+	}
+	if serves != s.held.Revision {
+		return fmt.Errorf("kea does not return revision %s, which it just accepted, as its server-tag but %q; the feed is not reported", s.held.Revision, serves)
 	}
 	if s.held.Revision != feed.Revision {
 		return errors.New("the feed still carries a reservation that has expired; it is not served, and the feed is not reported")
@@ -107,37 +124,82 @@ func (s *Syncer) Cycle(ctx context.Context) error {
 	return nil
 }
 
-// apply makes Kea serve the feed's unexpired reservations, unless this Kea
-// process already does.
-func (s *Syncer) apply(feed bootnet.Feed, pid float64) error {
+// tag is the Kea parameter that carries the revision of the reservations in a
+// configuration. Kea uses it only to pick what it loads from a configuration
+// database, and server-tag-get returns it alone.
+const tag = "server-tag"
+
+// marker is the revision of the reservations Kea serves now, by its own
+// answer. It is empty when Kea runs a configuration that is not from here: it
+// restarted, or something else reloaded its file. The process ID can't tell,
+// because Kea as the main process of a container always has the same one.
+func (s *Syncer) marker() (string, error) {
+	answer, err := s.command("server-tag-get", nil)
+	if refused := (*refusal)(nil); errors.As(err, &refused) {
+		return "", nil // no marker, so nothing is known: apply again
+	}
+	revision, _ := answer[tag].(string)
+	return revision, err
+}
+
+// unchanged says that Kea serves want already. It does not while Kea runs an
+// older base configuration and the current one has been edited since it was
+// refused, so that a corrected base is applied even for the same reservations.
+// An edit that cannot be read or parsed corrects nothing.
+func (s *Syncer) unchanged(want bootnet.Feed, serves string) bool {
+	if s.behind {
+		if base, err := os.ReadFile(s.Base); err == nil && !bytes.Equal(base, s.refused) && s.usable(base) {
+			return false
+		}
+	}
+	return want.Revision == s.held.Revision && want.Revision == serves
+}
+
+// usable says that base can be parsed and extended at all.
+func (s *Syncer) usable(base []byte) bool {
+	_, err := s.config(base, bootnet.Feed{})
+	return err == nil
+}
+
+// apply makes Kea serve the feed's unexpired reservations, unless it already
+// does, and says whether it had to.
+func (s *Syncer) apply(feed bootnet.Feed, serves string) (bool, error) {
 	want, err := s.unexpired(feed)
-	if err != nil || (want.Revision == s.held.Revision && pid == s.pid) {
-		return err
+	if err != nil || s.unchanged(want, serves) {
+		return false, err
 	}
 	base, err := os.ReadFile(s.Base)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.set(base, want, pid)
+	return true, s.set(base, want)
 }
 
 // retain drops what expired from the last accepted reservations, when there is
 // no feed to apply. The base configuration may have changed since Kea accepted
 // them, and an expired reservation must go even so. A reservation the base now
 // refuses goes too, but the others stay, so that one refusal does not cut off
-// another server's boot. If that still can't be applied, because the base is
-// unreadable or Kea refuses it, nothing says which are still allowed, and all
-// go: from the base as it is now, or else from the last one Kea accepted.
-func (s *Syncer) retain(pid float64) error {
+// another server's boot. A base that cannot be read or parsed refuses none of
+// them: they stay on the last base Kea accepted, as they do before any is due.
+//
+// The allowed ones are tried twice, since a failure may pass, and then on the
+// last base Kea accepted, in case Kea refuses the current one. Only when that
+// fails too do they all go.
+func (s *Syncer) retain(serves string) error {
 	want, err := s.unexpired(s.held)
-	if err != nil || (want.Revision == s.held.Revision && pid == s.pid) {
+	if err != nil || s.unchanged(want, serves) {
 		return err
 	}
+	good := s.goodBase
 	base, err := os.ReadFile(s.Base)
 	failed := []error{err}
+	rules := base
+	if !s.usable(base) {
+		rules = good
+	}
 	var allowed []bootnet.Reservation
 	for _, r := range want.Reservations {
-		if _, err := s.config(base, bootnet.Feed{Reservations: []bootnet.Reservation{r}}); err != nil {
+		if _, err := s.config(rules, bootnet.Feed{Reservations: []bootnet.Reservation{r}}); err != nil {
 			failed = append(failed, err)
 		} else {
 			allowed = append(allowed, r)
@@ -146,11 +208,12 @@ func (s *Syncer) retain(pid float64) error {
 	for _, try := range []struct {
 		base         []byte
 		reservations []bootnet.Reservation
-	}{{base, allowed}, {base, nil}, {s.goodBase, nil}} {
+	}{{base, allowed}, {base, allowed}, {good, allowed}, {base, nil}, {good, nil}} {
 		if want, err = bootnet.NewFeed(try.reservations); err == nil {
-			err = s.set(try.base, want, pid)
+			err = s.set(try.base, want)
 		}
 		if err == nil {
+			s.behind, s.refused = !bytes.Equal(try.base, base), base
 			break
 		}
 		failed = append(failed, err)
@@ -200,18 +263,20 @@ func (s *Syncer) unexpired(feed bootnet.Feed) (bootnet.Feed, error) {
 }
 
 // set makes Kea serve exactly want, added to base.
-func (s *Syncer) set(base []byte, want bootnet.Feed, pid float64) error {
+func (s *Syncer) set(base []byte, want bootnet.Feed) error {
 	cfg, err := s.config(base, want)
 	if err != nil {
 		return err
 	}
-	// A failed config-set may still have taken effect, for example when only
-	// its answer was lost, so until one succeeds nothing is known.
-	s.pid = 0
+	// A failed config-set may have taken effect, for example when only its
+	// answer was lost, or have left Kea with the old configuration and marker
+	// but no open socket. Neither is known to serve anything, so without a
+	// revision the next apply is never skipped.
+	s.held.Revision = ""
 	if _, err := s.command("config-set", cfg); err != nil {
 		return err
 	}
-	s.held, s.pid, s.goodBase = want, pid, base
+	s.held, s.goodBase, s.behind = want, base, false
 	return nil
 }
 
@@ -290,6 +355,10 @@ func (s *Syncer) config(base []byte, feed bootnet.Feed) (map[string]any, error) 
 	if subnets == nil {
 		return nil, errors.New("base Kea configuration has no Dhcp4 subnet4 list")
 	}
+	if own, set := dhcp[tag]; set && own != "" {
+		return nil, fmt.Errorf("base Kea configuration sets %s, which must be left to the synchronizer", tag)
+	}
+	dhcp[tag] = feed.Revision
 	used := map[netip.Addr]string{}
 	if len(feed.Reservations) > 0 {
 		if err := usedAddresses(cfg, used); err != nil {
@@ -443,6 +512,11 @@ func usedAddresses(v any, used map[netip.Addr]string) error {
 	return nil
 }
 
+// refusal is Kea's answer to a command it did not carry out.
+type refusal struct{ command, text string }
+
+func (r *refusal) Error() string { return fmt.Sprintf("kea %s failed: %s", r.command, r.text) }
+
 // command sends one Kea control command and requires result 0.
 func (s *Syncer) command(name string, arguments map[string]any) (map[string]any, error) {
 	c, err := net.DialTimeout("unix", s.Socket, 5*time.Second)
@@ -467,7 +541,7 @@ func (s *Syncer) command(name string, arguments map[string]any) (map[string]any,
 		return nil, fmt.Errorf("kea %s: %w", name, err)
 	}
 	if resp.Result != 0 {
-		return nil, fmt.Errorf("kea %s failed: %s", name, resp.Text)
+		return nil, &refusal{name, resp.Text}
 	}
 	return resp.Arguments, nil
 }

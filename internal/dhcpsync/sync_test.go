@@ -20,13 +20,15 @@ import (
 
 const token = "synthetic-dhcp-synchronizer-token-0123456789"
 
-// fakeKea answers status-get with its pid and records each config-set.
+// fakeKea returns its server tag and records each config-set.
 type fakeKea struct {
 	mu      sync.Mutex
-	pid     float64
+	running map[string]any // the configuration in effect
+	noTag   bool           // answer server-tag-get as an unknown command
 	fail    bool
 	lose    bool // accept a config-set but close without an answer
 	refuse  func(config string) bool
+	drop    int // refuse this many config-sets, then accept
 	configs []map[string]any
 }
 
@@ -56,14 +58,22 @@ func (k *fakeKea) serve(t *testing.T) string {
 			k.mu.Lock()
 			resp := map[string]any{"result": 0}
 			switch {
-			case q.Command == "status-get":
-				resp["arguments"] = map[string]any{"pid": k.pid}
+			case q.Command == "server-tag-get" && k.noTag:
+				resp = map[string]any{"result": 2, "text": "synthetic: not supported"}
+			case q.Command == "server-tag-get":
+				dhcp, _ := k.running["Dhcp4"].(map[string]any)
+				tag, _ := dhcp["server-tag"].(string)
+				resp["arguments"] = map[string]any{"server-tag": tag}
 			case q.Command == "config-set" && k.fail:
 				resp = map[string]any{"result": 1, "text": "synthetic rejection"}
+			case q.Command == "config-set" && k.drop > 0:
+				k.drop--
+				resp = map[string]any{"result": 1, "text": "synthetic passing failure"}
 			case q.Command == "config-set" && k.refuse != nil && k.refuse(fmt.Sprint(q.Arguments)):
 				resp = map[string]any{"result": 1, "text": "synthetic refusal"}
 			case q.Command == "config-set":
 				k.configs = append(k.configs, q.Arguments)
+				k.running = q.Arguments
 				if k.lose {
 					resp = nil
 				}
@@ -84,15 +94,23 @@ func (k *fakeKea) applied() int {
 	return len(k.configs)
 }
 
-// serving is the addresses Kea's latest accepted configuration reserves.
+// reload makes Kea run a configuration without reservations or revision, as
+// its own file has it, in the same process as before.
+func (k *fakeKea) reload() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.running = map[string]any{"Dhcp4": map[string]any{"subnet4": []any{}}}
+}
+
+// serving is the addresses the configuration in effect reserves.
 func (k *fakeKea) serving() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	out := []string{}
-	if len(k.configs) == 0 {
+	if k.running == nil {
 		return "no configuration"
 	}
-	for _, v := range k.configs[len(k.configs)-1]["Dhcp4"].(map[string]any)["subnet4"].([]any) {
+	for _, v := range k.running["Dhcp4"].(map[string]any)["subnet4"].([]any) {
 		hosts, _ := v.(map[string]any)["reservations"].([]any)
 		for _, h := range hosts {
 			out = append(out, h.(map[string]any)["ip-address"].(string))
@@ -174,7 +192,7 @@ func (f *fakeSite) reported() []bootnet.Applied {
 }
 
 func newSyncer(t *testing.T) (*Syncer, *fakeKea, *fakeSite) {
-	kea := &fakeKea{pid: 100}
+	kea := &fakeKea{}
 	site := &fakeSite{}
 	site.set(t)
 	srv := httptest.NewTLSServer(site.handler(t))
@@ -214,14 +232,12 @@ func TestAppliesReservationIntoItsContainingSubnetThenReports(t *testing.T) {
 		t.Fatalf("report did not echo the served feed's issue time: %+v", reports)
 	}
 	// An unchanged feed, though issued later, is neither re-applied nor
-	// re-reported before the refresh interval; a restarted Kea (new pid)
+	// re-reported before the refresh interval; a restarted Kea
 	// lost its reservations and is re-applied without a report.
 	if err := s.Cycle(ctx); err != nil || kea.applied() != 2 || len(site.reported()) != 2 {
 		t.Fatalf("unchanged feed churned: %v", err)
 	}
-	kea.mu.Lock()
-	kea.pid = 101
-	kea.mu.Unlock()
+	kea.reload()
 	if err := s.Cycle(ctx); err != nil || kea.applied() != 3 || len(site.reported()) != 2 {
 		t.Fatalf("restarted Kea not re-applied: %v", err)
 	}
@@ -361,9 +377,7 @@ func TestAnExpiredReservationIsDroppedWhileTheFeedIsUnreachable(t *testing.T) {
 		t.Fatalf("expired reservation: %v, Kea serves %q, %d reports", err, kea.serving(), len(site.reported()))
 	}
 	// A Kea restarted meanwhile gets back only what has not expired.
-	kea.mu.Lock()
-	kea.pid = 101
-	kea.mu.Unlock()
+	kea.reload()
 	if err := s.Cycle(ctx); err == nil || kea.applied() != 3 || kea.serving() != "192.0.2.11" {
 		t.Fatalf("restarted Kea: %v, serves %q", err, kea.serving())
 	}
@@ -426,6 +440,173 @@ func TestAnOldFeedNeverExtendsAReservation(t *testing.T) {
 	}
 }
 
+// TestNothingIsReportedThatKeaNoLongerHolds: Kea lost its reservations in a
+// restart or an outside reload, and cannot take them back. A report is due,
+// but the reservations are not served, so none is sent until they are again.
+func TestNothingIsReportedThatKeaNoLongerHolds(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	s.Refresh = time.Nanosecond
+	ctx := context.Background()
+	site.set(t, reservation)
+	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 1 {
+		t.Fatal(err)
+	}
+	kea.reload()
+	kea.mu.Lock()
+	kea.fail = true
+	kea.mu.Unlock()
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "" || len(site.reported()) != 1 {
+		t.Fatalf("Kea serves %q, yet %d reports: %v", kea.serving(), len(site.reported()), err)
+	}
+	kea.mu.Lock()
+	kea.fail = false
+	kea.mu.Unlock()
+	if err := s.Cycle(ctx); err != nil || kea.serving() != reservation.Address || len(site.reported()) != 2 {
+		t.Fatalf("not applied and reported again: Kea serves %q, %d reports, %v", kea.serving(), len(site.reported()), err)
+	}
+}
+
+// TestAFailedConfigSetIsNeverTakenAsTheOldState: Kea fails a config-set and
+// still names the old revision, but may no longer listen. When the feed returns
+// to the old set, that is applied again before it is reported.
+func TestAFailedConfigSetIsNeverTakenAsTheOldState(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	s.Refresh = time.Nanosecond
+	ctx := context.Background()
+	site.set(t, reservation)
+	if err := s.Cycle(ctx); err != nil || kea.applied() != 1 {
+		t.Fatal(err)
+	}
+	fail := func(n int) {
+		kea.mu.Lock()
+		kea.drop = n
+		kea.mu.Unlock()
+	}
+	// Every config-set of the cycle fails: the new set and all of retain's.
+	site.set(t)
+	fail(100)
+	if err := s.Cycle(ctx); err == nil || kea.applied() != 1 || len(site.reported()) != 1 {
+		t.Fatalf("failed config-set: %v, %d applies, %d reports", err, kea.applied(), len(site.reported()))
+	}
+	site.set(t, reservation)
+	if err := s.Cycle(ctx); err == nil || len(site.reported()) != 1 {
+		t.Fatalf("reported while Kea still fails: %v", err)
+	}
+	fail(0)
+	if err := s.Cycle(ctx); err != nil || kea.applied() != 2 || len(site.reported()) != 2 {
+		t.Fatalf("not applied again before the report: %v, %d applies, %d reports", err, kea.applied(), len(site.reported()))
+	}
+	// Only the new set fails: retain applies the old one in the same cycle,
+	// although Kea named its revision when the cycle began.
+	site.set(t)
+	fail(1)
+	if err := s.Cycle(ctx); err == nil || kea.applied() != 3 || kea.serving() != reservation.Address || len(site.reported()) != 2 {
+		t.Fatalf("the old set was not restored in the same cycle: %v, %d applies, Kea serves %q", err, kea.applied(), kea.serving())
+	}
+}
+
+// TestABaseKeaRefusesKeepsTheReservations: Kea refuses an edited base when the
+// feed changes. The reservations stay on the last base Kea accepted, except
+// one that the edited base refuses or that has expired. Nothing is reported.
+// The corrected base is then applied, even for the same reservations.
+func TestABaseKeaRefusesKeepsTheReservations(t *testing.T) {
+	const edited = `{"Dhcp4":{%s"subnet4":[{"id":1,"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-ranges":["192.0.2.10-192.0.2.12"]}}]}}`
+	s, kea, site := newSyncer(t)
+	s.Refresh = time.Nanosecond
+	ctx := context.Background()
+	start := time.Now()
+	s.Now = func() time.Time { return start }
+	add := func(last string, expires time.Time) bootnet.Reservation {
+		return bootnet.Reservation{MAC: "52:54:00:77:01:" + last, Address: "192.0.2." + last, Expires: expires}
+	}
+	soon, stays, outside := add("10", issuedBase.Add(time.Minute)), add("11", reservation.Expires), add("13", reservation.Expires)
+	site.set(t, soon, stays, outside)
+	if err := s.Cycle(ctx); err != nil || len(site.reported()) != 1 {
+		t.Fatal(err)
+	}
+	kea.mu.Lock()
+	kea.refuse = func(config string) bool { return strings.Contains(config, "synthetic") }
+	kea.mu.Unlock()
+	os.WriteFile(s.Base, []byte(fmt.Sprintf(edited, `"synthetic":"bad",`)), 0600)
+	site.set(t, soon, stays, add("12", reservation.Expires))
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.10 192.0.2.11" || len(site.reported()) != 1 {
+		t.Fatalf("refused base: Kea serves %q, %d reports, %v", kea.serving(), len(site.reported()), err)
+	}
+	s.Now = func() time.Time { return start.Add(time.Minute) }
+	if err := s.Cycle(ctx); err == nil || kea.serving() != "192.0.2.11" || len(site.reported()) != 1 {
+		t.Fatalf("expired under a refused base: Kea serves %q, %d reports, %v", kea.serving(), len(site.reported()), err)
+	}
+	// The feed now carries exactly what Kea serves. That is reported, and the
+	// refused base is not tried again until it changes, but every cycle says
+	// that it waits.
+	site.set(t, stays)
+	applied := kea.applied()
+	for range 2 { // the first cycle reports, the second has none due
+		if err := s.Cycle(ctx); err == nil || !strings.Contains(err.Error(), "older base configuration") || kea.applied() != applied || len(site.reported()) != 2 {
+			t.Fatalf("the same reservations: %v, %d applies, %d reports", err, kea.applied()-applied, len(site.reported()))
+		}
+	}
+	// An edit that cannot be parsed, or no file, corrects nothing and drops
+	// nothing.
+	os.WriteFile(s.Base, []byte(`{"Dhcp4":`), 0600)
+	if err := s.Cycle(ctx); err == nil || kea.applied() != applied || kea.serving() != "192.0.2.11" {
+		t.Fatalf("broken base: %v, %d applies, Kea serves %q", err, kea.applied()-applied, kea.serving())
+	}
+	os.Remove(s.Base)
+	if err := s.Cycle(ctx); err == nil || kea.applied() != applied || kea.serving() != "192.0.2.11" {
+		t.Fatalf("missing base: %v, %d applies, Kea serves %q", err, kea.applied()-applied, kea.serving())
+	}
+	os.WriteFile(s.Base, []byte(fmt.Sprintf(edited, `"comment":"corrected",`)), 0600)
+	for range 2 {
+		if err := s.Cycle(ctx); err != nil || kea.applied() != applied+1 || kea.running["Dhcp4"].(map[string]any)["comment"] != "corrected" || kea.serving() != "192.0.2.11" {
+			t.Fatalf("corrected base: %v, %d applies, Kea serves %q", err, kea.applied()-applied, kea.serving())
+		}
+	}
+}
+
+// TestAPassingFailureAtAnExpiryKeepsTheOthers: one failed config-set does not
+// drop the reservations that have time left.
+func TestAPassingFailureAtAnExpiryKeepsTheOthers(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	ctx := context.Background()
+	other := bootnet.Reservation{MAC: "52:54:00:77:01:0b", Address: "192.0.2.11", Expires: reservation.Expires.Add(time.Hour)}
+	site.set(t, reservation, other)
+	if err := s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	site.mu.Lock()
+	site.down = true
+	site.mu.Unlock()
+	kea.mu.Lock()
+	kea.drop = 1
+	kea.mu.Unlock()
+	s.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	if err := s.Cycle(ctx); err == nil || kea.serving() != other.Address {
+		t.Fatalf("Kea serves %q: %v", kea.serving(), err)
+	}
+}
+
+// TestAKeaThatReturnsNoRevisionIsAppliedAgainAndNotReported: without the
+// revision nothing shows what Kea serves.
+func TestAKeaThatReturnsNoRevisionIsAppliedAgainAndNotReported(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	kea.noTag = true
+	site.set(t, reservation)
+	for applies := 1; applies <= 2; applies++ {
+		if err := s.Cycle(context.Background()); err == nil || kea.applied() != applies || kea.serving() != reservation.Address || len(site.reported()) != 0 {
+			t.Fatalf("cycle %d: %d applies, Kea serves %q, %d reports, %v", applies, kea.applied(), kea.serving(), len(site.reported()), err)
+		}
+	}
+}
+
+func TestABaseWithItsOwnServerTagIsRefused(t *testing.T) {
+	s, kea, site := newSyncer(t)
+	os.WriteFile(s.Base, []byte(`{"Dhcp4":{"server-tag":"synthetic","subnet4":[]}}`), 0600)
+	if err := s.Cycle(context.Background()); err == nil || !strings.Contains(err.Error(), "server-tag") || kea.applied() != 0 || len(site.reported()) != 0 {
+		t.Fatalf("a server-tag of the base configuration was replaced: %v", err)
+	}
+}
+
 // TestANewSynchronizerWithoutAFeedClearsKea: reservations left by an earlier
 // synchronizer have no known expiry, so they go, and nothing is reported.
 func TestANewSynchronizerWithoutAFeedClearsKea(t *testing.T) {
@@ -464,7 +645,7 @@ func TestALostConfigSetAnswerIsNotTakenAsUnchanged(t *testing.T) {
 	if err := s.setEnds(feed, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.apply(feed, 100); err == nil || kea.serving() != reservation.Address {
+	if _, err := s.apply(feed, ""); err == nil || kea.serving() != reservation.Address {
 		t.Fatalf("lost answer: %v, Kea serves %q", err, kea.serving())
 	}
 	set(false)
@@ -495,8 +676,8 @@ func TestARefusedFeedStillLetsTheLastOneExpire(t *testing.T) {
 
 // TestAnExpiryIsAppliedOverAChangedBase: the base configuration changes while
 // the feed is unreachable. At the first expiry the expired reservation goes
-// whatever became of the base. The survivor stays only if the new base is
-// usable and still allows it.
+// whatever became of the base. A survivor stays unless the new base refuses it,
+// if need be on the last base Kea accepted.
 func TestAnExpiryIsAppliedOverAChangedBase(t *testing.T) {
 	const usable = `{"Dhcp4":{"subnet4":[{"id":1,"subnet":"192.0.2.0/24","user-context":{"fleet-reservation-ranges":[%s]}%s}]}}`
 	for name, c := range map[string]struct {
@@ -507,10 +688,10 @@ func TestAnExpiryIsAppliedOverAChangedBase(t *testing.T) {
 		"one outside a narrowed range": {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.11"`, ""), "192.0.2.11", ""},
 		"one now a fixed host":         {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, `,"option-data":[{"name":"routers","data":"192.0.2.12"}]`), "192.0.2.11", ""},
 		"broken range":                 {fmt.Sprintf(usable, `"192.0.2.10"`, ""), "", ""},
-		"broken JSON":                  {`{"Dhcp4":`, "", ""},
-		"missing file":                 {"", "", ""},
+		"broken JSON":                  {`{"Dhcp4":`, "192.0.2.11 192.0.2.12", ""},
+		"missing file":                 {"", "192.0.2.11 192.0.2.12", ""},
 		"Kea refuses the survivors":    {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, ""), "", "192.0.2.11"},
-		"Kea refuses the new base":     {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, `,"synthetic":"bad"`), "", "synthetic"},
+		"Kea refuses the new base":     {fmt.Sprintf(usable, `"192.0.2.10-192.0.2.12"`, `,"synthetic":"bad"`), "192.0.2.11 192.0.2.12", "synthetic"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, kea, site := newSyncer(t)
