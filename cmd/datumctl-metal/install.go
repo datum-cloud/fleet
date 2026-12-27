@@ -33,6 +33,7 @@ type installOptions struct {
 	sshKeyFiles           []string
 	noSSHKey, yes, wait   bool
 	timeout               time.Duration
+	replaceWorkload       bool
 }
 
 // newInstallCommand returns "datumctl metal install".
@@ -46,6 +47,10 @@ func newInstallCommand() *cobra.Command {
 			"first; without a terminal, pass --yes. It creates an Installation request\n" +
 			"and returns; --wait waits for the result. Running the same command again\n" +
 			"finds the same request.\n\n" +
+			"A server may already run a workload that Fleet did not install. The plan\n" +
+			"says so, and the install erases it. With --yes, also pass\n" +
+			"--replace-workload to say that is intended. The same holds while Fleet\n" +
+			"cannot tell whether the server runs one.\n\n" +
 			"For an image that takes SSH keys, pass --ssh-key with your public key to\n" +
 			"log in as the image's login user, or --no-ssh-key to install an OS nobody\n" +
 			"can log in to.",
@@ -68,9 +73,9 @@ func newReinstallCommand() *cobra.Command {
 		Long: "Request an install that replaces the Machine's current installation and\n" +
 			"erases its install disk. It replaces the installation the Machine runs\n" +
 			"when it starts, shows it, and asks for the Machine's name unless --yes is\n" +
-			"given. A script also passes --replaces with the installation it means to\n" +
+			"given. With --yes, also pass --replaces with the installation you mean to\n" +
 			"replace, or a fixed --name, so a rerun never reinstalls a second time.",
-		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --yes\n" +
+		Example: "  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key\n" +
 			"  datumctl metal reinstall worker-01 --image debian-13 --no-ssh-key --replaces worker-01-7c2e91d4 --yes",
 		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -93,7 +98,9 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	flags.BoolVar(&o.wait, "wait", false, "wait for the Installation to finish")
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "how long --wait waits")
 	if reinstall {
-		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another")
+		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
+	} else {
+		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "say that the install may erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server, or while Fleet cannot tell")
 	}
 }
 
@@ -107,6 +114,9 @@ type request struct {
 	predecessor string
 	name        string
 	keys        []string
+	// replaceWorkload: the install may erase a workload Fleet did not
+	// install, and the Installation says so.
+	replaceWorkload bool
 }
 
 func (r *request) installation() *fleetv1.Installation {
@@ -126,6 +136,8 @@ func (r *request) installation() *fleetv1.Installation {
 	}
 	if r.predecessor != noPredecessor {
 		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: r.predecessor}
+	} else if r.replaceWorkload {
+		installation.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: fleetv1.PredecessorExistingWorkload}
 	}
 	return installation
 }
@@ -146,6 +158,23 @@ func sameReference(a, b *fleetv1.LocalReference) bool {
 		return a == b
 	}
 	return *a == *b
+}
+
+// sameKeys reports whether two lists hold the same SSH keys, whatever their
+// order and comments.
+func sameKeys(a, b []string) bool {
+	bare := func(keys []string) []string {
+		var out []string
+		for _, key := range keys {
+			if fields := strings.Fields(key); len(fields) > 1 {
+				key = fields[0] + " " + fields[1]
+			}
+			out = append(out, key)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(bare(a), bare(b))
 }
 
 // derivedName is the Machine's name and a code made from the Machine's
@@ -224,25 +253,42 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			// A rerun with --name: the request of that name already says
 			// what it replaces, and may since have become current itself.
 			r.predecessor = predecessorOf(named)
+		case current != "" && opts.yes && opts.name == "":
+			// The command keeps no memory of earlier runs: after a reinstall
+			// finished, a rerun would take its result as the one to replace.
+			const needs = "reinstall --yes needs --replaces or --name, so that a rerun cannot erase the disk again."
+			if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil && earlier.same(previous) && previous.Status.Phase == phaseReady {
+				return usagef("%s Machine %s runs %s, which is already the result of this request. Nothing was sent. Adding --replaces %s would erase the disk again", needs, machine.Name, current, shellQuote(current))
+			}
+			return usagef("%s Machine %s runs %s, which may be the result of an earlier run. Nothing was sent. Only if you mean to erase %s, add: --replaces %s", needs, machine.Name, current, current, shellQuote(current))
 		case current != "":
 			r.predecessor = current
 		default:
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", opts.image, withKeys, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. %sTo install it, run:\n  %s", machine.Name, workloadWarning(h, machine), suggestion(h, machine, "", opts.image, withKeys, scope))
 		}
 	}
 	r.name = opts.name
 	if r.name == "" {
 		r.name = derivedName(machine, r.predecessor, opts.image)
 	}
+	workload := h.workload(machine)
+	if !reinstall {
+		// At a terminal the plan names the workload and the prompt asks, as
+		// for a reinstall. --yes alone does not say the workload may go.
+		r.setWorkload(h, opts, opts.replaceWorkload || workload != noWorkload && !opts.yes)
+	}
 
 	// A rerun of a reinstall without --replaces sees the new installation as
 	// current. When that one is this very request, report it rather than
 	// plan to replace it. A first install and a stale current installation
-	// never count.
-	if reinstall && opts.replaces == "" && opts.name == "" && !stale {
-		if previous := h.named(current); previous != nil && predecessorOf(previous) != noPredecessor &&
-			previous.Spec.ImageRef.Name == opts.image && previous.Name == derivedName(machine, predecessorOf(previous), opts.image) {
-			earlier := &request{reinstall: true, machine: machine, imageName: opts.image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}
+	// never count. One that finished with other SSH keys is replaced like any
+	// other, and the plan says so. --yes never gets here without --replaces or
+	// --name.
+	otherKeys := false
+	if reinstall && opts.replaces == "" && opts.name == "" {
+		if earlier, previous := earlierReinstall(h, machine, current, stale, opts.image, keys); previous != nil && previous.Status.Phase == phaseReady && !sameKeys(previous.Spec.SSHAuthorizedKeys, keys) {
+			otherKeys = true
+		} else if previous != nil {
 			if earlier.same(previous) && previous.Status.Phase == phaseReady {
 				fmt.Fprintf(stderr, "Nothing was reinstalled. %s already runs %s, which this same request created, completed %s.\n", machine.Name, previous.Name, longTime(previous.Status.CompletedAt))
 				fmt.Fprintf(stderr, "To reinstall it again, run:\n  %s\n", suggestion(h, machine, previous.Name, opts.image, withKeys, scope))
@@ -280,7 +326,7 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	}
 	if reinstall {
 		if current == "" {
-			return fmt.Errorf("Machine %s has no current installation to replace. To install it, run:\n  %s", machine.Name, suggestion(h, machine, "", image.Name, withKeys, scope))
+			return fmt.Errorf("Machine %s has no current installation to replace. %sTo install it, run:\n  %s", machine.Name, workloadWarning(h, machine), suggestion(h, machine, "", image.Name, withKeys, scope))
 		}
 		if current != r.predecessor {
 			return fmt.Errorf("Machine %s runs %s, not %s. Nothing was sent. Check its history with: datumctl metal installations list --machine %s%s", machine.Name, current, r.predecessor, machine.Name, scope)
@@ -300,6 +346,10 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			return fmt.Errorf("Installation %s on Machine %s has not finished, so its outcome is not known yet. Nothing was sent. Wait for it with:\n  datumctl metal installations wait %s%s", other.Name, machine.Name, other.Name, scope)
 		}
 	}
+	if !reinstall && workload != noWorkload && !r.replaceWorkload {
+		r.setWorkload(h, opts, true)
+		return fmt.Errorf("%sNothing was sent. To install anyway, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
+	}
 
 	want := r.installation()
 	if len(keys) > 0 {
@@ -317,6 +367,9 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		}
 	}
 
+	if otherKeys {
+		fmt.Fprintf(stderr, "%s already runs %s, which this command created with other SSH keys. To change them, this reinstalls it.\n", machine.Name, current)
+	}
 	printPlan(stderr, cmd, opts, r, mine, h, current, stale, takesKeys)
 	if !opts.yes {
 		fmt.Fprint(stderr, "Type the Machine name to continue: ")
@@ -332,6 +385,17 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	if ctx.Err() != nil {
 		fmt.Fprintln(stderr, "Interrupted. Nothing was sent.")
 		return &exitCodeError{code: exitInterrupted}
+	}
+	if !opts.yes {
+		// The Machine is read again after the prompt, which has no time limit.
+		err := unchangedSincePlan(ctx, c, machine, current, stale, workload)
+		if ctx.Err() != nil {
+			fmt.Fprintln(stderr, "Interrupted. Nothing was sent.")
+			return &exitCodeError{code: exitInterrupted}
+		}
+		if err != nil {
+			return err
+		}
 	}
 	created := want.DeepCopyObject().(*fleetv1.Installation)
 	err = c.Create(ctx, created, client.FieldValidation(metav1.FieldValidationStrict))
@@ -366,6 +430,72 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	fmt.Fprintf(stdout, "Installation %s created. The service installs it next.\n", created.Name)
 	fmt.Fprintf(stderr, "Follow it with: datumctl metal installations wait %s%s\n", created.Name, scope)
 	return nil
+}
+
+// unchangedSincePlan reads the Machine again and refuses when it is no longer
+// what the plan showed: another Machine of the name, one being deleted, or one
+// whose current installation or workload changed.
+func unchangedSincePlan(ctx context.Context, c client.Client, shown *fleetv1.Machine, current string, stale bool, workload workloadState) error {
+	machine := &fleetv1.Machine{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(shown), machine); apierrors.IsNotFound(err) {
+		return fmt.Errorf("Machine %s does not exist any more. Nothing was sent", shown.Name)
+	} else if err != nil {
+		return fmt.Errorf("reading Machine %s again: %w. Nothing was sent", shown.Name, err)
+	}
+	switch {
+	case machine.UID != shown.UID:
+		return fmt.Errorf("Machine %s is now another Machine of the same name. Nothing was sent. Run the command again to see its plan", shown.Name)
+	case machine.DeletionTimestamp != nil:
+		return fmt.Errorf("Machine %s is being deleted. Nothing was sent", shown.Name)
+	}
+	h, err := readHistory(ctx, c, shown.Namespace)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing was sent", err)
+	}
+	if now, nowStale := h.current(machine); now != current || nowStale != stale {
+		return fmt.Errorf("Machine %s's current installation changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
+	}
+	if h.workload(machine) != workload {
+		return fmt.Errorf("Machine %s's record of a workload that Fleet did not install changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
+	}
+	return nil
+}
+
+// setWorkload records whether a first install says that it may erase a workload
+// Fleet did not install, and derives its name again. Without the flag, a rerun
+// takes that from the request it made before, because the Machine stops
+// showing the workload once the install has run. With or without it, a rerun
+// finds the same request as an earlier version sent it, with None, unless the
+// service refused that one for the workload.
+func (r *request) setWorkload(h *history, opts *installOptions, replace bool) {
+	overName := derivedName(r.machine, overWorkload, r.imageName)
+	r.replaceWorkload = false
+	switch earlier := h.named(r.name); {
+	case opts.name == "" && h.exists(overName):
+		replace = replace || belongs(h.named(overName), r.machine)
+	case earlier == nil:
+	case opts.name != "" && !opts.replaceWorkload && belongs(earlier, r.machine):
+		replace = replacesWorkload(earlier)
+	case r.same(earlier) && !refusedForWorkload(earlier):
+		replace = false
+	}
+	r.replaceWorkload = replace
+	if replace && opts.name == "" {
+		r.name = overName
+	}
+}
+
+// earlierReinstall returns the Machine's current Installation, when it is a
+// reinstall with this image under the name this command derives, and the
+// request that would have created it. It returns nil for any other, and for a
+// stale one.
+func earlierReinstall(h *history, machine *fleetv1.Machine, current string, stale bool, image string, keys []string) (*request, *fleetv1.Installation) {
+	previous := h.named(current)
+	if stale || previous == nil || predecessorOf(previous) == noPredecessor ||
+		previous.Spec.ImageRef.Name != image || previous.Name != derivedName(machine, predecessorOf(previous), image) {
+		return nil, nil
+	}
+	return &request{reinstall: true, machine: machine, imageName: image, predecessor: predecessorOf(previous), name: previous.Name, keys: keys}, previous
 }
 
 // reportExisting reports an Installation found under the request's name:
@@ -418,7 +548,11 @@ func reportExisting(ctx context.Context, cmd *cobra.Command, c client.Client, op
 }
 
 func describeRequest(installation *fleetv1.Installation) string {
-	text := fmt.Sprintf("Machine %s, image %s, replaces %s", installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name, predecessorOf(installation))
+	replaces := predecessorOf(installation)
+	if replacesWorkload(installation) {
+		replaces = "any workload Fleet did not install"
+	}
+	text := fmt.Sprintf("Machine %s, image %s, replaces %s", installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name, replaces)
 	if n := len(installation.Spec.SSHAuthorizedKeys); n > 0 {
 		text += ", " + keyCount(n)
 	}
@@ -503,6 +637,9 @@ func rerunCommand(r *request, scope string) string {
 	if r.reinstall {
 		parts = append(parts, "--replaces", shellQuote(r.predecessor))
 	}
+	if r.replaceWorkload {
+		parts = append(parts, "--replace-workload")
+	}
 	parts = append(parts, "--name", shellQuote(r.name))
 	return strings.Join(parts, " ") + scope
 }
@@ -533,8 +670,23 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 			facts = append(facts, orDash(firmware.BootMode))
 		}
 	}
-	if !r.reinstall {
-		facts = append(facts, "no installation recorded")
+	erases := "The install writes the Machine's install disk. Anything on it is lost."
+	if r.reinstall {
+		erases = "The reinstall erases the Machine's install disk, including the current OS and its data."
+	} else {
+		switch h.workload(machine) {
+		case runsWorkload:
+			facts = append(facts, "runs a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including the workload the server already runs and its data."
+		case ranWorkload:
+			facts = append(facts, "ran a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including what is left of the workload the server already ran."
+		case unknownWorkload:
+			facts = append(facts, "may run a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including any workload the server runs and its data."
+		default:
+			facts = append(facts, "no installation recorded")
+		}
 	}
 	fmt.Fprintf(tw, "  Machine:\t%s\n", strings.Join(facts, ", "))
 	if r.reinstall {
@@ -575,11 +727,7 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 			}
 		}
 	}
-	if r.reinstall {
-		fmt.Fprintln(w, "The reinstall erases the Machine's install disk, including the current OS and its data.")
-	} else {
-		fmt.Fprintln(w, "The install writes the Machine's install disk. Anything on it is lost.")
-	}
+	fmt.Fprintln(w, erases)
 }
 
 // maxKeyFile is the most a --ssh-key file may hold. Five public keys fit

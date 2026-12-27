@@ -209,8 +209,16 @@ export function bindingPhase(record: Pick<AllocationRecord, 'status'>): BindingP
   return undefined;
 }
 
-/** What the allocation's Reclaimed condition says: True while the server is taken back, False with ReleaseUnproven when that was refused. */
+/**
+ * Whether Fleet takes the server back, or was refused. The Reclaimed condition
+ * is True while it does, and False with ReleaseUnproven when it was refused; the
+ * Cleaning condition of an Active allocation says the same of a deleted
+ * Machine. bindingOf in internal/serverstatus/verdict.go has the same rule, and
+ * server-status-fixtures/reclaim-parity.json holds both to it.
+ */
 export function allocationReclaim(record: Pick<AllocationRecord, 'status'>): MachineReclaim | undefined {
+  const cleaning = record.status?.conditions?.find((c) => c.type === 'Cleaning');
+  if (bindingPhase(record) === 'Active' && cleaning?.status === 'False' && cleaning.reason === 'ReleaseUnproven') return 'refused';
   const reclaimed = record.status?.conditions?.find((c) => c.type === 'Reclaimed');
   if (reclaimed?.status === 'True') return 'releasing';
   if (reclaimed?.status === 'False' && reclaimed.reason === 'ReleaseUnproven') return 'refused';

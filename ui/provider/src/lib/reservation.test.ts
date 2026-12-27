@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeCustomers, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
+import { activeCustomers, allocationReclaim, bindingPhase, capacityActions, projectLabel, ReservationError, reserveCapacity, reserveWithOffering, withBinding } from './reservation';
 import { fixtureCapacities } from './fixtures';
 import { reasonLabel } from './server-facets';
 import { ApiError } from './api';
 import { stateOf, summary } from '../test/server-status';
+import reclaimParity from './server-status-fixtures/reclaim-parity.json';
 import { serverState, STOPPED_RELEASE_REASONS } from './server-status';
 import { PROVIDER_PROJECT } from './api';
 import { FIXTURE_CAPACITIES } from './fixtures';
@@ -98,6 +99,10 @@ describe('capacity reservation view', () => {
     const through = { ...allocation, spec: { ...allocation.spec, reservedOnly: true, accepted: { machineOfferingRef: { name: 'dedicated' } } } };
     expect(withBinding(capacity, [through])).toMatchObject({ machineReservedOnly: true, machineOffering: 'dedicated' });
     expect(withBinding(capacity, [{ ...through, status: { phase: 'Released' } }])).not.toHaveProperty('machineOffering');
+  });
+
+  it('reads a take-back as the server status does', () => {
+    for (const { name, phase, conditions, want } of reclaimParity) expect(allocationReclaim({ status: { phase, conditions } }) ?? '', name).toBe(want);
   });
 
   it('refuses a fixture write made against an older version with 409', () => {

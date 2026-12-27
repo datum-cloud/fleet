@@ -870,9 +870,9 @@ spec:
             x-kubernetes-validations:
             - {rule: 'self == oldSelf', message: Installation requests are immutable}
             - rule: >-
-                (self.expectedPredecessor.type == 'None' && !has(self.expectedPredecessor.name)) ||
+                (self.expectedPredecessor.type in ['None', 'ExistingWorkload'] && !has(self.expectedPredecessor.name)) ||
                 (self.expectedPredecessor.type == 'Installation' && has(self.expectedPredecessor.name) && size(self.expectedPredecessor.name) > 0)
-              message: expectedPredecessor must be None without a name or Installation with a nonempty name
+              message: expectedPredecessor must be None or ExistingWorkload without a name, or Installation with a nonempty name
             # An older manager could ignore the keys, but it refuses every
             # bootstrapConfigRef before it creates a server job.
             - rule: >-
@@ -899,9 +899,15 @@ spec:
               machineRef: {type: object, required: [name], properties: {name: {type: string}}}
               expectedPredecessor:
                 type: object
+                description: What this Installation replaces. Fleet refuses it if that is not what the Machine's server has.
                 required: [type]
                 properties:
-                  type: {type: string, enum: [None, Installation]}
+                  type:
+                    type: string
+                    description: >-
+                      None for a first install. Installation, with a name, to replace the Machine's current installation.
+                      ExistingWorkload to erase a workload that the server already ran and Fleet did not install.
+                    enum: [None, Installation, ExistingWorkload]
                   name: {type: string}
               imageRef: {type: object, required: [name], properties: {name: {type: string}}}
               bootstrapConfigRef:

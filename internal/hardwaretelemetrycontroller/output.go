@@ -17,8 +17,6 @@ import (
 const revisionAnnotation = prefix + "telemetry-revision"
 const ledgerAnnotation = prefix + "telemetry-ledger-keys"
 
-var ErrLegacyOutputs = errors.New("legacy telemetry resources require explicit operator migration and non-use verification")
-
 func (controller *Controller) outputKey() string {
 	return digest(controller.config.Render.ControllerID)[:40]
 }
@@ -35,10 +33,10 @@ func (controller *Controller) checkOrphans(ctx context.Context, states map[strin
 				continue
 			}
 			if resource != secrets || (role != "desired-source" && role != "desired-collector") {
-				return ErrLegacyOutputs
+				return ErrOwnership
 			}
 			if (role == "desired-source" && object.GetName() != controller.config.DesiredSourceSecret) || (role == "desired-collector" && object.GetName() != controller.config.DesiredCollectorSecret) {
-				return ErrLegacyOutputs
+				return ErrOwnership
 			}
 			if !controller.owned(&object, controller.outputKey()) || object.GetDeletionTimestamp() != nil {
 				return ErrOwnership

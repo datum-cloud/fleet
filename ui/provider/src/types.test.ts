@@ -48,6 +48,7 @@ describe('toMachineCapacity', () => {
       available: { state: 'True', reason: 'Available', message: 'the server can be allocated' },
       delivered: { state: 'Unknown', reason: undefined, message: undefined },
       deviceUID: undefined,
+      uid: undefined,
       resourceVersion: '1',
       hardware: { cpu: { architecture: 'amd64', sockets: 2, cores: 24, threads: 48 }, memory: { capacity: '128Gi' } },
     });

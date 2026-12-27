@@ -1,16 +1,15 @@
 package staging
 
 import (
-	"errors"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/tenancy"
 )
 
@@ -103,11 +102,20 @@ func TestAMachineWhoseServerRanAnOperationKeepsItAndSaysWhy(t *testing.T) {
 	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
 		t.Fatal(err)
 	}
-	if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); !errors.Is(out.RetryError, allocation.ErrEffectsUnproven) {
-		t.Fatalf("release = %v, want %v", out.RetryError, allocation.ErrEffectsUnproven)
+	if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); out.RetryError != nil || out.WakeAfter != releaseRecheck {
+		t.Fatalf("release = %+v, want a refusal that is tried again after %s", out, releaseRecheck)
 	}
 	got := s.get(claim)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, "ReleaseUnproven")
+	if reason := s.stopReason(record); reason != custody.ReasonReleaseUnproven {
+		t.Fatalf("the allocation says %q, want why its release was refused", reason)
+	}
+	// A failure to read custody does not show that the refusal is resolved.
+	if err := handler.reportRelease(s.ctx, got, machineIdentity(consumerProject, claim), errUnread); err != nil {
+		t.Fatal(err)
+	}
+	assertCondition(t, s.get(claim), "Ready", metav1.ConditionFalse, "ReleaseUnproven")
+	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
 	if holder := s.custody(device.Name).Spec.Holder; len(got.Finalizers) == 0 || holder.Type != ops.HolderAllocation || holder.AllocationRef.Name != record.Name {
 		t.Fatalf("finalizers = %v, holder = %+v; the Machine keeps its server", got.Finalizers, holder)
 	}

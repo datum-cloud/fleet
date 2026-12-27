@@ -14,6 +14,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -355,6 +356,9 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 		"a drive the controller lists on a backplane": {func(l *raidLab) {
 			l.paths[0] = "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.3"
 		}, "not under a HA-RAID storage enclosure", 0},
+		"a second drive the controller lists on a backplane": {func(l *raidLab) {
+			l.paths[1] = "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.3"
+		}, "drive disk-5 is listed at", 0},
 		"a BMC task that has not ended": {func(l *raidLab) { l.running = true }, "runs task /redfish/v1/TaskService/Tasks/99", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -495,13 +499,17 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		}
 	})
 	// A process stopped and run again keeps its journal, follows the task it
-	// journaled, and sends no second erase.
+	// journaled, and sends no second erase. The BMC lists that task as running
+	// until it ends, which does not refuse the drives still to erase.
 	t.Run("stopped while the BMC erases", func(t *testing.T) {
 		r, raid := newBMCReleaseTest(t)
 		reached := make(chan struct{})
 		var once sync.Once
 		raid.task = func(_ string, read int) (int, string) {
-			if read < 1 {
+			raid.mu.Lock()
+			defer raid.mu.Unlock()
+			raid.running = read < 1
+			if raid.running {
 				return http.StatusOK, `{"TaskState":"Running"}`
 			}
 			return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
@@ -568,4 +576,21 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		}
 	})
 	_ = httpsboot.EraseDone
+}
+
+// A wipe that fails after its BMC erases ended says so, or the manager could
+// not tell its end from an erase still running and would not reset the BMC.
+func TestAReleaseWipeThatFailsAfterTheBMCErasesShowsThemEnded(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	r.worker.Boot.Now = fastClock()
+	r.bmc.installer = func(l *installLab) {
+		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ConfigTaken = ptr.To(true) })
+	}
+	result := r.finish(t)
+	if posts, _ := raid.sent(); result.Phase != ops.PhaseFailed || len(posts) != 2 {
+		t.Fatalf("result %+v after %d erases", result, len(posts))
+	}
+	if drives := bmcEvidence(t, result.Evidence); len(drives) != 2 {
+		t.Fatalf("BMC evidence %+v", drives)
+	}
 }

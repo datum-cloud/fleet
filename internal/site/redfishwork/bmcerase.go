@@ -82,7 +82,9 @@ func (k HTTPSDeviceWipe) bmcEraseWait() time.Duration {
 // volumes, and requires that the BMC run no task: it sends no erase while a
 // controller holds a volume, while the BMC runs a task, or to a drive the
 // controller does not list exactly once by its serial number and size under
-// a path the allowlist names.
+// a path the allowlist names. It checks every drive it has yet to erase
+// before the first erase it sends, so a refusal known up front leaves them
+// all as they were, and each drive again just before its own erase.
 func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan) error {
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return nil
@@ -91,7 +93,8 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		return err
 	}
 	bmc := conn(work).BMC
-	for _, drive := range plan.bmc {
+	checked := false
+	for index, drive := range plan.bmc {
 		if work.Journaled(stepBMCDonePrefix + drive.Name) {
 			continue
 		}
@@ -119,6 +122,18 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 		case sentBefore:
 			return k.bmcFailed(work, plan, &site.Cause{Message: "this process began the BMC erase of drive " + drive.Name + " and did not record the task the BMC answered with; its outcome is unknown"})
 		default:
+			if !checked {
+				// The drives are erased in the plan's order, so no drive from
+				// here on has a journaled step. A task an earlier run left on
+				// a drive before this one has ended by now, so it does not
+				// refuse these.
+				for _, unsent := range plan.bmc[index:] {
+					if _, _, err := k.locateBMCDrive(ctx, work, unsent); err != nil {
+						return k.bmcFailed(work, plan, err)
+					}
+				}
+				checked, sent = true, core.now().UTC()
+			}
 			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
@@ -273,25 +288,43 @@ func (k HTTPSDeviceWipe) bmcFailed(work *site.Work, plan releasePlan, err error)
 	if errors.Is(err, site.ErrLeft) {
 		return err
 	}
-	drives := k.bmcEvidence(work, plan)
-	if len(drives) == 0 {
+	evidence := k.bmcOnlyEvidence(work, plan)
+	if len(evidence.Drives) == 0 {
 		return err
-	}
-	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, Steps: releaseSteps(work)}
-	for _, drive := range drives {
-		evidence.Drives = append(evidence.Drives, drive)
-		evidence.WipedDisks = append(evidence.WipedDisks, drive.Name)
-	}
-	names := make([]string, 0, len(drives))
-	for _, drive := range drives {
-		names = append(names, drive.Name)
 	}
 	var cause *site.Cause
 	message := err.Error()
 	if errors.As(err, &cause) {
 		message = cause.Message
 	}
-	return &site.FailedWith{Err: &site.Cause{Message: message + "; the BMC erased " + strings.Join(names, ", ") + " before it", Err: err}, Evidence: evidence}
+	return &site.FailedWith{Err: &site.Cause{Message: message + "; the BMC erased " + strings.Join(evidence.WipedDisks, ", ") + " before it", Err: err}, Evidence: evidence}
+}
+
+func (k HTTPSDeviceWipe) bmcOnlyEvidence(work *site.Work, plan releasePlan) ops.WipeEvidence {
+	evidence := ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, SystemUUID: plan.boot.systemUUID, Steps: releaseSteps(work)}
+	for _, drive := range k.bmcEvidence(work, plan) {
+		evidence.Drives = append(evidence.Drives, drive)
+		evidence.WipedDisks = append(evidence.WipedDisks, drive.Name)
+	}
+	return evidence
+}
+
+// withBMCEvidence gives a wipe that the site fails from its own run, with no
+// evidence of its own, that of the BMC erases this process followed to their
+// end. Without it nothing shows that they ended, and Fleet would not order an
+// IPMI reset of the server's BMC by itself for as long as one could take. A
+// wipe that ends another way, such as at the coordinator's deadline or after
+// the site lost its journal, still reports none.
+func (k HTTPSDeviceWipe) withBMCEvidence(work *site.Work, plan releasePlan, err error) error {
+	var failed *site.FailedWith
+	if errors.As(err, &failed) {
+		return err
+	}
+	evidence := k.bmcOnlyEvidence(work, plan)
+	if len(evidence.Drives) == 0 {
+		return err
+	}
+	return &site.FailedWith{Err: err, Evidence: evidence}
 }
 
 // bmcEvidence is the evidence of each planned drive behind a RAID controller

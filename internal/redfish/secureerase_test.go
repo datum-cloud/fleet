@@ -126,6 +126,15 @@ func TestRAIDControllerSignals(t *testing.T) {
 	}
 }
 
+// failControllers makes the BMC answer the read of storage's controllers with
+// an error.
+func failControllers(b *bmcStub, storage string) {
+	doc := b.docs[storage].(map[string]any)
+	delete(doc, "StorageControllers")
+	doc["Controllers"] = map[string]string{"@odata.id": storage + "/Controllers"}
+	b.status["GET "+storage+"/Controllers"] = http.StatusInternalServerError
+}
+
 // supermicroHARAID gives the HA-RAID Storage the shape a Supermicro BMC
 // serves: a Controllers collection whose controller lists no RAID types, and
 // an OEM CreateVolume action targeted under target.
@@ -169,6 +178,44 @@ func TestInventoryLeavesPassthroughDrivesOnTheHost(t *testing.T) {
 	}
 }
 
+// A Storage's controllers matter only to the drives Fleet erases through the
+// BMC. A Storage that lists none gives its drives though that read fails; one
+// that lists any leaves storage unreported, as an unmarked drive would be planned as
+// one the host addresses.
+func TestInventoryNeedsControllersOnlyForDrivesErasedThroughTheBMC(t *testing.T) {
+	for name, tc := range map[string]struct {
+		storage string
+		fails   bool
+	}{
+		"no such drive": {"/redfish/v1/Systems/1/Storage/NVMeSSD", false},
+		"such a drive":  {haRAID, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := raidStub(t)
+			failControllers(b, tc.storage)
+			inv, err := stubClient(t, b, 5*time.Second).Inventory(context.Background())
+			if err != nil || len(inv.Systems) != 1 {
+				t.Fatalf("systems %+v, err %v", inv.Systems, err)
+			}
+			if tc.fails {
+				if inv.Systems[0].StorageReported || len(inv.Systems[0].Drives) != 0 {
+					t.Fatalf("storage reported from unreadable controllers: %+v", inv.Systems[0])
+				}
+				return
+			}
+			if !inv.Systems[0].StorageReported || len(inv.Systems[0].Drives) != 10 {
+				t.Fatalf("system %+v", inv.Systems[0])
+			}
+			for _, drive := range inv.Systems[0].Drives {
+				want := drive.ID == strings.TrimPrefix(raidBay0, "/redfish/v1/") || drive.ID == strings.TrimPrefix(raidBay1, "/redfish/v1/")
+				if drive.BehindRAIDController != want {
+					t.Errorf("drive %s: behind a RAID controller %v, want %v", drive.ID, drive.BehindRAIDController, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRAIDStorageReadsTheControllerDrivesAndVolumes(t *testing.T) {
 	b := raidStub(t)
 	client := stubClient(t, b, 5*time.Second)
@@ -186,6 +233,36 @@ func TestRAIDStorageReadsTheControllerDrivesAndVolumes(t *testing.T) {
 	}
 	if b.count("POST") != 0 || b.count("PATCH") != 0 {
 		t.Fatal("reading the controllers sent something")
+	}
+}
+
+// Finding a drive to erase needs the controllers of the Storage that lists it
+// to be readable, and no other Storage's. Another whose controllers cannot be
+// read is kept, with its drives and volumes, so the caller can check them.
+func TestRAIDStorageNeedsControllersOnlyOfAStorageItErasesFrom(t *testing.T) {
+	const unrelated = "/redfish/v1/Systems/1/Storage/NVMeSSD"
+	b := raidStub(t)
+	failControllers(b, unrelated)
+	b.docs[unrelated].(map[string]any)["Volumes"] = map[string]string{"@odata.id": unrelated + "/Volumes"}
+	b.docs[unrelated+"/Volumes"] = map[string]any{"Members": []any{map[string]string{"@odata.id": unrelated + "/Volumes/1"}}}
+	storages, err := stubClient(t, b, 5*time.Second).RAIDStorage(context.Background(), raidSystem())
+	if err != nil || len(storages) != 2 {
+		t.Fatalf("an unrelated Storage's controllers: storages %+v, err %v", storages, err)
+	}
+	for _, storage := range storages {
+		drives, volumes := 2, 0
+		if storage.Path == unrelated {
+			drives, volumes = 8, 1
+		}
+		if len(storage.Drives) != drives || len(storage.Volumes) != volumes {
+			t.Fatalf("storage %+v, want %d drives and %d volumes", storage, drives, volumes)
+		}
+	}
+	b = raidStub(t)
+	failControllers(b, haRAID)
+	want := Status{Code: http.StatusInternalServerError}
+	if storages, err = stubClient(t, b, 5*time.Second).RAIDStorage(context.Background(), raidSystem()); !errors.Is(err, want) || storages != nil {
+		t.Fatalf("the drives' own controllers: storages %+v, err %v; want %v", storages, err, want)
 	}
 }
 

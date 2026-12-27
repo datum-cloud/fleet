@@ -267,6 +267,39 @@ func TestEveryHealthReason(t *testing.T) {
 	dup.Duplicate = true
 	run(t, "Unregistered duplicate", dup, want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "IdentityConflict"})
 	run(t, "Unregistered decommissioning", inputs(newDevice(func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning })), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
+	workload := func(state inventory.ExternalWorkloadState) func(*inventory.Device) {
+		return func(d *inventory.Device) {
+			d.Spec.ExternalWorkload = &inventory.ExternalWorkload{State: state, Revision: 1, Reason: "synthetic"}
+		}
+	}
+	running := workload(inventory.ExternalWorkloadRunning)
+	ended := "Record that the workload ended once the server has left it"
+	run(t, "Unregistered external workload", inputs(newDevice(running)), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	run(t, "External workload not qualified", inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"})), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	adopting := newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"})
+	adopting.Spec.Adoption = &metal.MachineAdoption{}
+	run(t, "External workload waiting for its adoption", inputs(newDevice(running), adopting), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: "Create the Machine that adopts the server"})
+	run(t, "External workload after its adoption was released", func() Inputs {
+		in := inputs(newDevice(running), adopting)
+		released := newAllocation(metal.AllocationReleased)
+		released.Spec.Adoption = &metal.MachineAdoption{}
+		released.Labels = map[string]string{metal.LabelDeviceUID: string(in.Device.UID)}
+		in.Allocations = []metal.MachineAllocation{released}
+		return in
+	}(), want{stage: ops.StageReachable, health: ops.HealthOK, reason: custody.ReasonExternalWorkload, next: ended})
+	run(t, "External workload held for staff work", func() Inputs {
+		in := inputs(newDevice(running), newCapacity(metav1.Condition{Type: custody.ConditionPrepared, Status: metav1.ConditionFalse, Reason: "NotCommissioned"}))
+		in.Custody = holding(ops.HolderService)
+		return in
+	}(), want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: "NotCommissioned"})
+	copied := inputs(newDevice(running))
+	copied.Duplicate = true
+	if got := run(t, "External workload with a second record", copied, want{stage: ops.StageReachable, health: ops.HealthNeedsAction, reason: custody.ReasonExternalWorkload, next: "Resolve the duplicate Device"}); len(got.Reasons) != 2 || got.Reasons[1].Reason != "IdentityConflict" {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
+	run(t, "External workload with an unapproved key", inputs(newDevice(running, failing(inventory.ConditionAuthenticated, "PinNotApproved")), newCapacity(preparedTrue, healthyTrue, avail(custody.ReasonExternalWorkload))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: custody.ReasonExternalWorkload, next: "Approve the BMC key"})
+	run(t, "External workload ended", inputs(newDevice(workload(inventory.ExternalWorkloadEnded)), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "AllocationDisabled", next: "Put up for sale"})
+	run(t, "External workload decommissioned", inputs(newDevice(running, func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning }), newCapacity(preparedTrue, healthyTrue, avail("DeviceNotActive"))), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})
 
 	// Available False.
 	for reason, w := range map[string]want{
@@ -325,6 +358,10 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	run(t, "Allocating", bound(newAllocation("")), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "Allocating", held: ops.HeldByCustomer})
 	run(t, "Allocation phase unknown", bound(newAllocation("Strange")), want{stage: ops.StageInUse, health: ops.HealthUnknown, reason: "AllocationPhaseUnknown"})
+	got = run(t, "Release refused", bound(newAllocation(metal.AllocationActive, cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonReleaseUnproven, "operation power-example"))), want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse"})
+	if got.Reasons[1].Reason != "ReclaimRefused" {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
 	run(t, "Reclaiming", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionTrue, "Releasing", ""))), want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Reclaiming", held: ops.HeldByRelease})
 	got = run(t, "Reclaim refused", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", ""))), want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse"})
 	if got.Reasons[1].Reason != "ReclaimRefused" {
@@ -508,6 +545,45 @@ func TestEveryHealthReason(t *testing.T) {
 	moved := fence + 1
 	undone.Custody.Fence = moved
 	run(t, "The holder is over and the fence moved since the claim", undone, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "HolderEnded", next: recoverMaybeNext})
+	// No recovery wipes a drive behind a RAID controller that the allocation's
+	// policy has no method for. It does once the host reaches the drive.
+	for _, test := range []struct {
+		reason     string
+		protocol   string
+		controller bool
+		next       string
+	}{
+		{custody.ReasonWipeFailed, "NVMe", true, moveDriveRecoverNext},
+		{custody.ReasonWipeFailed, "NVMe", false, recoverNext},
+		{custody.ReasonDriveUncovered, "NVMe", true, moveDriveNext},
+		// No bay makes this one erasable: the policy has no rule for it.
+		{custody.ReasonDriveUncovered, "SAS", true, stops[custody.ReasonDriveUncovered].next},
+	} {
+		uncovered := newAllocation(metal.AllocationReleasing, stoppedAt(test.reason, "", time.Hour))
+		uncovered.Spec.CleaningPolicy.Spec = ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}}}}
+		in := bound(uncovered)
+		device := in.Device.DeepCopyObject().(*inventory.Device)
+		device.Status.Discovery.Inventory.Systems = []inventory.ObservedSystem{{UUID: device.Spec.Identity.SystemUUID, Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
+			{ID: "disk-0", SerialNumber: "SN-EXAMPLE", Protocol: test.protocol, MediaType: "SSD", CapacityBytes: 1 << 30, BehindRAIDController: test.controller}}}}}
+		in.Device, in.Custody = device, holding(ops.HolderRelease)
+		if got := Derive(in); got.Next != test.next || got.Health != ops.HealthNeedsAction {
+			t.Errorf("%s, %s behind a controller %v: next %q, want %q", test.reason, test.protocol, test.controller, got.Next, test.next)
+		}
+		// A recovery is refused for an ended allocation's policy too, but not
+		// for that of an allocation of an earlier incarnation of the Device.
+		if test.reason != custody.ReasonWipeFailed {
+			continue
+		}
+		in.Allocations[0].Status = metal.MachineAllocationStatus{Phase: metal.AllocationReleased}
+		in.Custody = holder(ops.HolderAllocation, "example-allocation")
+		if got := Derive(in); got.Next != test.next || got.Reasons[0].Reason != "HolderEnded" {
+			t.Errorf("released, behind a controller %v: next %q, want %q", test.controller, got.Next, test.next)
+		}
+		in.Allocations[0].Labels[deviceUIDLabel] = "example-uid-0"
+		if got := Derive(in); got.Next != recoverNext {
+			t.Errorf("another incarnation: next %q, want %q", got.Next, recoverNext)
+		}
+	}
 	// A staff recovery that runs comes first and replaces the step to create
 	// one; one that failed is added while the server stays out of use.
 	recovery := func(name string, phase ops.RecoveryPhase, age time.Duration) ops.DeviceReleaseRecovery {
@@ -681,6 +757,8 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonAdopted
 		case "ReasonAllocationsUnreadable":
 			reason = custody.ReasonAllocationsUnreadable
+		case "ReasonExternalWorkload":
+			reason = custody.ReasonExternalWorkload
 		case "ReasonNoReleaseWipe":
 			reason = custody.ReasonNoReleaseWipe
 		case "ReasonReleaseWipeUnknown":
