@@ -628,10 +628,11 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
         typed={deleting?.typedName}
         resource="server registration"
         warning="The server stops being sellable; its Device stays in inventory."
+        onlyAsSeen
         pending={deletion.isPending}
         error={deletion.error}
         onConfirm={() =>
-          deleting && deletion.mutate(deleting, { onSuccess: () => { show(`Deleted the registration for ${deleting.label}.`); setDeleting(undefined); } })
+          deleting && deletion.mutateAsync(deleting, { onSuccess: () => { show(`Deleted the registration for ${deleting.label}.`); setDeleting(undefined); } })
         }
         onOpenChange={(open) => !open && setDeleting(undefined)}
       />

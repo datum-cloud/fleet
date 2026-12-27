@@ -121,26 +121,43 @@ export function useMachineCapacities(): UseQueryResult<MachineCapacity[], ApiErr
   });
 }
 
-export async function deleteMachineCapacity(capacity: { namespace?: string; name: string }): Promise<void> {
+/**
+ * The options that delete exactly the object a person saw. When it changed or
+ * was recreated under the same name since then, the API answers 409 and
+ * deletes nothing. A missing value would drop out of the request and leave
+ * the delete unconditional, so it is refused here instead.
+ */
+function deleteOnlyAsSeen({ uid, resourceVersion }: { uid?: string; resourceVersion?: string }) {
+  if (!uid || !resourceVersion) throw new Error('The record was read without its identity or version, so nothing was deleted.');
+  return { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } };
+}
+
+/** The capacity as the page read it: the delete applies to exactly that version. */
+export type DeleteCapacityInput = Pick<MachineCapacity, 'namespace' | 'name' | 'uid' | 'resourceVersion'>;
+
+export async function deleteMachineCapacity(capacity: DeleteCapacityInput): Promise<void> {
   if (USE_FIXTURES) return (await import('./fixtures')).fixtureCapacities.delete(capacity.namespace ?? '', capacity.name);
   const namespace = encodeURIComponent(capacity.namespace ?? '');
   await proxyFetch<unknown>(
     PROVIDER_PROJECT,
     `${METAL_API}/namespaces/${namespace}/machinecapacities/${encodeURIComponent(capacity.name)}`,
-    { method: 'DELETE' }
+    { method: 'DELETE', body: deleteOnlyAsSeen(capacity) }
   );
 }
 
 export function useDeleteMachineCapacity(): UseMutationResult<
   void,
   ApiError,
-  { namespace?: string; name: string }
+  DeleteCapacityInput
 > {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: deleteMachineCapacity,
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] }),
+    // Also after a failure, so a refused delete shows the record as it is now.
+    // Not awaited: the dialog would stay on "Deleting..." until the whole list is read.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT] });
+    },
   });
 }
 
@@ -213,21 +230,26 @@ export function useCreateMachineProfile(): UseMutationResult<
   });
 }
 
-export async function deleteMachineProfile(name: string): Promise<void> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProfiles.delete(name);
+/** The profile as the page read it: the delete applies to exactly that version. */
+export type DeleteProfileInput = Pick<MachineProfile, 'name' | 'uid' | 'resourceVersion'>;
+
+export async function deleteMachineProfile(profile: DeleteProfileInput): Promise<void> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProfiles.delete(profile.name);
   await proxyFetch<unknown>(
     PROVIDER_PROJECT,
-    `${METAL_API}/machineprofiles/${encodeURIComponent(name)}`,
-    { method: 'DELETE' }
+    `${METAL_API}/machineprofiles/${encodeURIComponent(profile.name)}`,
+    { method: 'DELETE', body: deleteOnlyAsSeen(profile) }
   );
 }
 
-export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, string> {
+export function useDeleteMachineProfile(): UseMutationResult<void, ApiError, DeleteProfileInput> {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: deleteMachineProfile,
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT] }),
+    // As for a capacity: also after a failure, and not awaited.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'machineprofiles', PROVIDER_PROJECT] });
+    },
   });
 }
 
