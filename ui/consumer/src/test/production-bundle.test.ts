@@ -7,15 +7,16 @@
 // the fixtures contain: absent from the production build, present in the
 // fixture build (so the check can fail).
 
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bundleFiles, type BundleFile } from '../../../shared/bundle-files';
 
 const ROOT = resolve(import.meta.dirname, '../..');
-// Strings that exist only in src/lib/fixtures.ts, then only in src/lib/install-fixtures.ts.
-const FIXTURE_ONLY = ['uid-old-worker', 'The only synthetic machine is allocated', 'Operator text about device-example', 'alice@example.com'];
+// Strings that exist only in src/lib/fixtures.ts, then only in src/lib/install-fixtures.ts (the last also in its type declarations).
+const FIXTURE_ONLY = ['uid-old-worker', 'The only synthetic machine is allocated', 'Operator text about device-example', 'alice@example.com', 'no-images'];
 const directories: string[] = [];
 
 afterEach(async () => {
@@ -23,27 +24,29 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-/** Builds the plugin and returns the text of every script it wrote. */
-async function bundle(mode: 'production' | 'fixtures', flag: string | undefined): Promise<string> {
+/** Builds the plugin and returns every file it wrote, whatever its kind, and what is inside an archive. */
+async function bundle(mode: 'production' | 'fixtures', flag: string | undefined): Promise<BundleFile[]> {
   const outDir = await mkdtemp(join(tmpdir(), `fleet-consumer-bundle-${mode}-`));
   directories.push(outDir);
   vi.stubEnv('VITE_FLEET_FIXTURES', flag);
   // Module federation drops itself under vitest unless told not to; without it the federated pages are not built.
   vi.stubEnv('MFE_VITE_NO_TEST_ENV_CHECK', 'true');
   await build({ root: ROOT, configFile: resolve(ROOT, 'vite.config.ts'), mode, logLevel: 'silent', build: { outDir, emptyOutDir: true } });
-  const scripts = (await readdir(outDir, { recursive: true })).filter((name) => /\.m?js$/.test(name));
-  return (await Promise.all(scripts.map((name) => readFile(join(outDir, name), 'utf8')))).join('\n');
+  return bundleFiles(outDir);
 }
+
+const filesWith = (files: BundleFile[], text: string) => files.filter((item) => item.text.includes(text)).map((item) => item.file);
 
 describe('fixture production guard', () => {
   it('leaves fixture data out of the production bundle, and the fixture bundle proves the check works', async () => {
     const production = await bundle('production', undefined);
-    for (const text of FIXTURE_ONLY) expect(production.includes(text), text).toBe(false);
+    for (const text of FIXTURE_ONLY) expect(filesWith(production, text), text).toEqual([]);
+    expect(production.map((item) => item.file).filter((file) => /fixture/i.test(file))).toEqual([]);
     // The production bundle still reads the API.
-    expect(production).toContain('/apis/metal.datumapis.com/v1alpha1');
+    expect(filesWith(production, '/apis/metal.datumapis.com/v1alpha1').length).toBeGreaterThan(0);
 
     const fixtures = await bundle('fixtures', 'true');
-    for (const text of FIXTURE_ONLY) expect(fixtures.includes(text), text).toBe(true);
+    for (const text of FIXTURE_ONLY) expect(filesWith(fixtures, text).length, text).toBeGreaterThan(0);
   }, 240_000);
 
   it('fails a production build that has fixture mode on', async () => {
