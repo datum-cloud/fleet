@@ -850,6 +850,15 @@ func TestAReleaseWipeRefusesAPlanItCannotProve(t *testing.T) {
 		"a service request with no wipe request": {spec: func(s *ops.DeviceWipeSpec) {
 			s.Authority = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic"}}
 		}, reason: ReasonUnsupportedTarget},
+		"a service request that names no wipe request": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Authority, s.WipeRequest = ops.Authority{ServiceRequest: &ops.ServiceRequest{Reason: "synthetic"}}, &ops.LocalReference{}
+		}, reason: ReasonUnsupportedTarget},
+		"a wipe request with both authorities": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Authority.ServiceRequest, s.WipeRequest = &ops.ServiceRequest{Reason: "synthetic"}, &ops.LocalReference{Name: "wipe-free-a"}
+		}, reason: ReasonUnsupportedTarget},
+		"a wipe request and no authority": {spec: func(s *ops.DeviceWipeSpec) {
+			s.Authority, s.WipeRequest = ops.Authority{}, &ops.LocalReference{Name: "wipe-free-a"}
+		}, reason: ReasonUnsupportedTarget},
 		"a manager from before evidence": {extra: func(a *site.Assignment) { delete(a.Snapshot.Extra, custody.SnapshotWipeDrives) }, reason: ReasonUnsupportedTarget},
 		"a block erase alone, which the manager does not take": {
 			spec:   func(s *ops.DeviceWipeSpec) { s.Drives[1].Methods = []ops.CleaningMethod{ops.MethodBlockErase} },
