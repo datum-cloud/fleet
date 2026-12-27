@@ -31,10 +31,10 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
-  client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], FIXTURE_ALLOCATIONS);
+  client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], allocations);
   client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
   client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
   client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
@@ -84,6 +84,23 @@ describe('Server page: header and cards', () => {
     expect(fact(lifecycle, W.who.allocation)).toHaveTextContent('Active');
     // The reason reads the project by its label, as the Servers page does.
     expect(fact(card('health'), C.health.health)).toHaveTextContent('Used by web-01 in Example Org / Alpha');
+  });
+
+  it('names the project a releasing server comes from, not a customer that holds it', () => {
+    const releasing = (current: boolean) => withoutSummary(NO_SUMMARY).filter(status => current || status.metadata.name !== IN_USE).map(status => status.metadata.name !== IN_USE ? status
+      : { ...status, status: { ...status.status!, stage: 'Releasing' as const, heldBy: { ...status.status!.heldBy, type: 'Release' as const, summary: 'Release', allocationPhase: 'Releasing' } } });
+    const allocations = FIXTURE_ALLOCATIONS.map(item => item.spec.deviceRef.name === IN_USE ? { ...item, status: { ...item.status, phase: 'Releasing' } } : item);
+    // The records say the same while there is no summary.
+    for (const current of [true, false]) {
+      const { unmount } = show(IN_USE, { summaries: releasing(current), allocations });
+      const lifecycle = card('lifecycle');
+      expect(fact(lifecycle, W.who.holder)).toHaveTextContent(/^Being released/);
+      expect(lifecycle.queryByText(W.who.customer, { selector: 'dt' })).toBeNull();
+      expect(lifecycle.queryByText(W.who.project, { selector: 'dt' })).toBeNull();
+      expect(within(fact(lifecycle, 'Released by')).getByRole('link', { name: 'Example Org / Alpha' })).toBeInTheDocument();
+      expect(fact(lifecycle, 'Machine')).toHaveTextContent('web-01 · released by Example Org / Alpha');
+      unmount();
+    }
   });
 
   it('fills Identity, Location, Power and health, Network, Hardware and Firmware from the Device and its discovery', () => {

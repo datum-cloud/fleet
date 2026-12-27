@@ -302,10 +302,8 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	out := make([]Inputs, 0, len(servers))
 	for _, in := range servers {
 		in.Allocations, in.Gone, in.Recoveries = allocations.Items, gone, recoveriesOf[in.Name]
+		in.setCustody(custodyByName[in.Name])
 		if in.Device != nil {
-			if state := custodyByName[in.Device.Name]; state != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
-				in.Custody = &state.Spec
-			}
 			if err := p.confirmHolder(ctx, in); err != nil {
 				return nil, fmt.Errorf("read the holder of %s: %w", in.Name, err)
 			}
@@ -316,6 +314,19 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 	}
 	slices.SortFunc(out, func(a, b Inputs) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// setCustody takes the custody stored under the Device's name, nil when there is
+// none, and keeps custody that can be used apart from custody that cannot.
+func (in *Inputs) setCustody(state *ops.DeviceCustody) {
+	in.Custody, in.UnusableCustody = nil, nil
+	switch {
+	case state == nil:
+	case in.Device != nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state):
+		in.Custody = &state.Spec
+	default:
+		in.UnusableCustody = &state.Spec
+	}
 }
 
 // confirmHolder reads the allocation that custody names, then custody, once
@@ -340,9 +351,10 @@ func (p *Projector) confirmHolder(ctx context.Context, in *Inputs) error {
 		state := &ops.DeviceCustody{}
 		if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(in.Device), state); client.IgnoreNotFound(err) != nil {
 			return err
-		} else if in.Custody = nil; err == nil && state.Labels[ops.LabelDeviceUID] == string(in.Device.UID) && !custody.Ending(state) {
-			in.Custody = &state.Spec
+		} else if err != nil {
+			state = nil
 		}
+		in.setCustody(state)
 		if in.Custody == nil || holds(in.Custody.Holder, name) {
 			return nil
 		}

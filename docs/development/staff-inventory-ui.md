@@ -2123,7 +2123,10 @@ identifiers keep their names.
 Hardware | Operation | Customer | Offering | Next step, with Location after Offering
 only while no server's facility is known and the servers span Locations. The
 row menu sits beside the name, so at phone width name, menu and stage come
-first, and the Customer column is headed Project. The checkbox (where the
+first, and the Customer column is headed Project. While a server is released or
+taken back, "Released by" or "Taken back from" stands before the project it comes
+from, here and on the Server page, and the server is not counted or grouped under
+that customer. The checkbox (where the
 table has one) and the Server name are pinned on the left in the paged table,
 the grouped table and the site page's table. Once the table itself is at
 least 900 px wide (whatever the window, so a sidebar counts), Next step is

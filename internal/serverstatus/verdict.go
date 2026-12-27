@@ -59,6 +59,11 @@ type Inputs struct {
 	// Custody is nil when the Device has no custody for its current
 	// incarnation.
 	Custody *ops.DeviceCustodySpec
+	// UnusableCustody is custody that exists under the Device's name and that
+	// Custody leaves out: it is being deleted, or is for another incarnation, or
+	// the Device is gone. It proves nothing about the server's use. It still
+	// says how the release that it names stands. Both are nil when there is none.
+	UnusableCustody *ops.DeviceCustodySpec
 	// Allocations are the MachineAllocations in the provider project. Derive
 	// keeps those that name the server and are not Released.
 	Allocations []metal.MachineAllocation
@@ -261,6 +266,136 @@ func stopOf(allocation *metal.MachineAllocation, device *inventory.Device, who s
 	return f, true, true
 }
 
+// failedRecovery is the finding for a staff recovery that failed. what says what
+// that means for the server.
+func failedRecovery(recovery *ops.DeviceReleaseRecovery, what string) finding {
+	why := strings.TrimSuffix(orDefault(recovery.Status.Message, recovery.Status.Reason), ".")
+	return finding{state: stateReleasing, reason: reasonRecoveryFailed, message: what + recovery.Name + " failed: " + orDefault(why, "no reason given") + ".",
+		next: "Read why recovery " + recovery.Name + " failed, then create a new one"}
+}
+
+// releaseCustody is the custody that says how a release stands, also when it
+// proves nothing else, or nil when there is none.
+func releaseCustody(in Inputs) *ops.DeviceCustodySpec {
+	if in.Custody != nil {
+		return in.Custody
+	}
+	return in.UnusableCustody
+}
+
+// afterOperation is the step to take once the operation that custody has admitted
+// is over: custody gives the server to no recovery before that.
+func afterOperation(next string, state *ops.DeviceCustodySpec) string {
+	if next == "" || state == nil || state.ActiveOperation == nil {
+		return next
+	}
+	return waitStep(state.ActiveOperation.Kind+" "+state.ActiveOperation.Name, finding{next: next})
+}
+
+// holdingRecovery is the staff recovery that custody says holds the server, nil
+// when it is gone, and whether it blocks the release. One that failed or is gone
+// blocks, as it holds the server for nobody (custody's recoveryLive). One that
+// runs does not, and none blocks once the Cleaning gate is closed.
+func holdingRecovery(in Inputs) (recovery *ops.DeviceReleaseRecovery, blocks bool) {
+	state := releaseCustody(in)
+	if state == nil || state.Holder.Recovery == nil {
+		return nil, false
+	}
+	holder := state.Holder
+	index := slices.IndexFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return r.Name == holder.Recovery.Name })
+	open := slices.Contains(holder.OpenGates, ops.GateCleaning)
+	if index < 0 {
+		return nil, open
+	}
+	return &in.Recoveries[index], open && in.Recoveries[index].Status.Phase == ops.RecoveryFailed
+}
+
+// blockedByRecovery is why the recovery that holds the server blocks its
+// release, if it does. what comes before the recovery's name, and allocation is
+// the one the server is held for, nil when it no longer exists.
+func blockedByRecovery(in Inputs, allocation *metal.MachineAllocation, what string) (finding, bool) {
+	recovery, blocks := holdingRecovery(in)
+	if !blocks {
+		return finding{}, false
+	}
+	var capacity *metal.MachineCapacity
+	if len(in.Capacities) == 1 {
+		capacity = &in.Capacities[0]
+	}
+	state, latest, step := releaseCustody(in), latestRecovery(in), recoveryNext(allocation, capacity, in.Device)
+	// A new recovery is refused while the policy has no method for a drive, so
+	// that step comes in place of the one to read why the last one failed.
+	failedNext := func(f finding) finding {
+		if step == moveDriveRecoverNext {
+			f.next = step
+		}
+		f.next = afterOperation(f.next, state)
+		return f
+	}
+	latestFailed := latest != nil && latest.Status.Phase == ops.RecoveryFailed
+	if recovery != nil {
+		// A later one that failed too did not take over, and says why.
+		if latestFailed {
+			recovery = latest
+		}
+		return failedNext(failedRecovery(recovery, what)), true
+	}
+	gone := what + state.Holder.Recovery.Name + " was deleted before the server was clean."
+	if latestFailed {
+		// Staff may have made it to take over, so its failure is what to read.
+		return failedNext(failedRecovery(latest, gone+" The latest recovery ")), true
+	}
+	return finding{state: stateReleasing, reason: reasonRecoveryFailed, message: gone, next: afterOperation(step, state)}, true
+}
+
+// releaseStop is why the allocation's release cannot go on, as stopOf says it.
+// Custody decides first, because the allocation can keep a stop that no longer
+// holds: a recovery makes its own wipes and removes only some stops. While a
+// recovery holds the server only its outcome counts. No stop counts once the
+// server is clean, or once custody has returned it or is gone.
+func releaseStop(allocation *metal.MachineAllocation, who string, in Inputs) (f finding, stopped, ok bool) {
+	state := releaseCustody(in)
+	if state == nil && allocation.Status.Phase == metal.AllocationReleasing {
+		return finding{}, false, false
+	}
+	if state != nil {
+		holder := state.Holder
+		ours := holds(holder, allocation.Name)
+		switch {
+		case !ours && allocation.Status.Phase == metal.AllocationReleasing:
+			return finding{}, false, false
+		case ours && holder.Type == ops.HolderRelease && !slices.Contains(holder.OpenGates, ops.GateCleaning):
+			return finding{}, false, false
+		case ours && holder.Recovery != nil:
+			f, blocked := blockedByRecovery(in, allocation, "Taking the server back from "+who+" has stopped: staff recovery ")
+			return f, blocked, blocked
+		}
+	}
+	return stopOf(allocation, in.Device, who, in.Now)
+}
+
+// releasingMessage says how far the release of the allocation is. It is wiping
+// only while the Cleaning gate is open. Custody that is missing, that does not
+// show the release yet, or that cannot be used while that gate is open says
+// neither. Only a release that no reclaim or recovery
+// made, for a project that is a customer, shows that the Machine was deleted.
+func releasingMessage(allocation *metal.MachineAllocation, in Inputs) string {
+	message := "Released by " + consumerWords(allocation.Spec.ConsumerRef)
+	if state := releaseCustody(in); state != nil {
+		switch {
+		case !holds(state.Holder, allocation.Name) || state.Holder.Type == ops.HolderRelease && !slices.Contains(state.Holder.OpenGates, ops.GateCleaning):
+			message += ", finishing the release"
+		case state.Holder.Type == ops.HolderRelease && in.Custody != nil:
+			message += ", wiping"
+		}
+	}
+	conditions := allocation.Status.Conditions
+	if apiMeta.FindStatusCondition(conditions, "Reclaimed") == nil && apiMeta.FindStatusCondition(conditions, "Recovered") == nil && !in.Gone[allocation.Spec.ConsumerRef.Name] {
+		message += " after " + allocation.Spec.MachineRef.Name + " was deleted"
+	}
+	return message + "."
+}
+
 func holds(holder ops.Holder, allocation string) bool {
 	if holder.AllocationRef == nil {
 		return holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease
@@ -289,7 +424,7 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 	if len(in.Capacities) == 1 {
 		capacity = &in.Capacities[0]
 	}
-	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity, in.Device)}
+	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: afterOperation(recoveryNext(ended, capacity, in.Device), in.Custody)}
 	// A claim whose fence has not moved, with nothing running, shows that
 	// nothing ran since the server was free: Fleet undoes it by itself.
 	if holder := in.Custody.Holder; holder.Type == ops.HolderAllocation && holder.ClaimFence != nil && *holder.ClaimFence == in.Custody.Fence && in.Custody.ActiveOperation == nil {
@@ -303,12 +438,12 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 // is no longer a customer: leaving the customer set releases nothing. A release
 // that a Machine's deletion started needs that project to go on. A reclaim does
 // not, so one that is under way or due is left out.
-func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, device *inventory.Device, gone map[string]bool) verdict {
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, in Inputs) verdict {
 	if bound.allocation == nil {
 		return v
 	}
 	spec := bound.allocation.Spec
-	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !gone[ref.Name] {
+	if ref := spec.ConsumerRef; ref.APIGroup != ProjectGroup || ref.Kind != "Project" || !in.Gone[ref.Name] {
 		return v
 	}
 	// A staff recovery releases it without the project.
@@ -316,8 +451,8 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 		return v
 	}
 	// A recovery of an allocation no wipe cleans is refused.
-	recoverable := recoveryNext(bound.allocation, capacity, device) == recoverNext
-	next := "Make the project a customer again"
+	recoverable := recoveryNext(bound.allocation, capacity, in.Device) == recoverNext
+	next, stopped := "Make the project a customer again", false
 	if recoverable {
 		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
 	}
@@ -326,6 +461,7 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 		if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Reclaimed") != nil {
 			return v
 		}
+		stopped = true
 	case metal.AllocationActive:
 		if spec.ReservedOnly && capacity.Spec.ReclaimsOnReservationRelease() {
 			if reserved := capacity.Spec.ReservedFor; reserved == nil || *reserved != spec.ConsumerRef {
@@ -339,9 +475,24 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 	default:
 		return v
 	}
+	v.warning = true
+	if stopped {
+		// The release has stopped, so that comes before any other problem.
+		machine := spec.MachineRef.Name + " in " + consumerWords(spec.ConsumerRef)
+		f := finding{state: stateReleasing, reason: reasonNotACustomer, message: "Taking the server back from " + machine + " has stopped: its project is gone or is no longer a customer, so nothing releases the server.", next: afterOperation(next, releaseCustody(in))}
+		switch v.findings[0].reason {
+		case "Releasing":
+			v.findings[0] = f
+		case "WaitingForDrive":
+			v.findings = slices.Insert(v.findings, 0, f)
+		default:
+			// Another stop leads, and its step comes first.
+			v.findings = slices.Insert(v.findings, 1, f)
+		}
+		return v
+	}
 	v.findings[0].message += " Its project is gone or is no longer a customer."
 	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonNotACustomer, message: "Its project is gone or is no longer a customer, so nothing releases the server.", next: next})
-	v.warning = true
 	return v
 }
 
@@ -496,9 +647,7 @@ func workOn(bound binding, in Inputs) (string, activity) {
 	if _, _, ended := holderEnded(in); ended {
 		return "", idle
 	}
-	if holder.Recovery != nil && slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool {
-		return r.Name == holder.Recovery.Name && r.Status.Phase == ops.RecoveryFailed
-	}) {
+	if _, blocks := holdingRecovery(in); blocks {
 		return "", idle
 	}
 	if releasing == nil && holder.AllocationRef != nil {
@@ -509,7 +658,7 @@ func workOn(bound binding, in Inputs) (string, activity) {
 		}
 	}
 	if releasing != nil {
-		if _, stopped, _ := stopOf(releasing, in.Device, "", in.Now); stopped {
+		if _, stopped, _ := releaseStop(releasing, "", in); stopped {
 			return "", idle
 		}
 	}
@@ -822,19 +971,26 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			}
 			return refused(v)
 		}
-		stop, stopped, said := stopOf(bound.allocation, device, machine, in.Now)
+		stop, stopped, said := releaseStop(bound.allocation, machine, in)
+		// A reclaim that has stopped or waits still says that it is one.
+		reclaiming := func(v verdict) verdict {
+			if bound.reclaim == "releasing" {
+				v.findings = append(v.findings, finding{state: stateReleasing, reason: "Reclaiming", message: "The server is taken back because its reservation was removed."})
+			}
+			return v
+		}
 		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
 		case stopped && (lost || bound.phase == metal.AllocationReleasing):
-			return stuck(stop)
+			return reclaiming(stuck(stop))
 		case lost:
-			return stuck(finding{state: stateInUse, reason: custody.ReasonCustodyLost, message: "Used by " + machine + ", but Fleet's custody record no longer says so.", next: "Leave it in use; Fleet normally takes the record back by itself"})
+			return reclaiming(stuck(finding{state: stateInUse, reason: custody.ReasonCustodyLost, message: "Used by " + machine + ", but Fleet's custody record no longer says so.", next: "Leave it in use; Fleet normally takes the record back by itself"}))
 		case said && bound.phase == metal.AllocationReleasing:
-			return refused(withProblem(stop))
+			return reclaiming(refused(withProblem(stop)))
 		case bound.reclaim == "releasing":
 			return withProblem(finding{state: stateReleasing, reason: "Reclaiming", message: "Being taken back from " + machine + " because its reservation was removed."})
 		case bound.phase == metal.AllocationReleasing:
-			return refused(withProblem(finding{state: stateReleasing, reason: "Releasing", message: "Being wiped after " + machine + " was deleted."}))
+			return refused(withProblem(finding{state: stateReleasing, reason: "Releasing", message: releasingMessage(bound.allocation, in)}))
 		case bound.phase == metal.AllocationPending:
 			return withProblem(finding{state: stateBusy, reason: "Allocating", message: "Being allocated to " + machine + "."})
 		case bound.phase == metal.AllocationActive:
@@ -849,7 +1005,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			return verdict{findings: []finding{ended}, warning: true}
 		}
 		if allocation != nil && holder == ops.HolderRelease {
-			if stop, stopped, ok := stopOf(allocation, device, "its Machine", in.Now); ok {
+			if stop, stopped, ok := releaseStop(allocation, "its Machine", in); ok {
 				return verdict{findings: []finding{stop}, warning: stopped}
 			}
 		}
@@ -1123,7 +1279,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, device, in.Gone)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {
@@ -1163,10 +1319,8 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	return out
 }
 
-// withRecovery says what the latest staff recovery of the server does. One
-// that has not ended comes first, and its own step replaces the step to create
-// one. One that failed is added while the server is still out of use.
-func withRecovery(v verdict, in Inputs) verdict {
+// latestRecovery is the server's newest recovery, or nil.
+func latestRecovery(in Inputs) *ops.DeviceReleaseRecovery {
 	var latest *ops.DeviceReleaseRecovery
 	for index := range in.Recoveries {
 		recovery := &in.Recoveries[index]
@@ -1174,12 +1328,22 @@ func withRecovery(v verdict, in Inputs) verdict {
 			latest = recovery
 		}
 	}
-	if latest == nil {
-		return v
+	return latest
+}
+
+// withRecovery says what the staff recovery of the server does: the one that
+// holds the server while it runs, else the latest. One that has not ended comes
+// first, and its own step replaces the step to create one. One that failed, or
+// that is gone and still holds the server, is added while the server is still
+// out of use, unless the release's own stop already says it.
+func withRecovery(v verdict, in Inputs) verdict {
+	latest := latestRecovery(in)
+	if holding, _ := holdingRecovery(in); holding != nil && !holding.Status.Phase.Ended() {
+		latest = holding
 	}
-	status := latest.Status
-	why := strings.TrimSuffix(orDefault(status.Message, status.Reason), ".")
-	if !status.Phase.Ended() {
+	if latest != nil && !latest.Status.Phase.Ended() {
+		status := latest.Status
+		why := strings.TrimSuffix(orDefault(status.Message, status.Reason), ".")
 		message := "Staff recovery " + latest.Name + " is wiping and releasing the server."
 		if status.Phase == "" || status.Phase == ops.RecoveryPending {
 			message = "Staff recovery " + latest.Name + " is deciding whether the server is stranded."
@@ -1192,14 +1356,29 @@ func withRecovery(v verdict, in Inputs) verdict {
 		v.warning = false
 		return v
 	}
-	// A failed recovery that still holds the server keeps it out of use
-	// whatever the release says.
-	holds := in.Custody != nil && in.Custody.Holder.Recovery != nil && in.Custody.Holder.Recovery.Name == latest.Name
-	if status.Phase != ops.RecoveryFailed || !holds && !slices.ContainsFunc(v.findings, func(f finding) bool { return strandedStates[f.reason] != "" }) {
+	if slices.ContainsFunc(v.findings, func(f finding) bool { return f.reason == reasonRecoveryFailed }) {
 		return v
 	}
-	v.findings = append(v.findings, finding{state: v.findings[0].state, reason: reasonRecoveryFailed, message: "Staff recovery " + latest.Name + " failed: " + orDefault(why, "no reason given") + ".",
-		next: "Read why recovery " + latest.Name + " failed, then create a new one"})
+	// A recovery that blocks the release keeps the server out of use whatever
+	// the release says. Custody of another incarnation says nothing of this one.
+	var held *metal.MachineAllocation
+	if in.Custody != nil && in.Custody.Holder.AllocationRef != nil {
+		if index := slices.IndexFunc(in.Allocations, func(a metal.MachineAllocation) bool { return a.Name == in.Custody.Holder.AllocationRef.Name }); index >= 0 {
+			held = &in.Allocations[index]
+		}
+	}
+	f, failed := finding{}, false
+	if in.Custody != nil {
+		f, failed = blockedByRecovery(in, held, "Staff recovery ")
+	}
+	if !failed && latest != nil && latest.Status.Phase == ops.RecoveryFailed && slices.ContainsFunc(v.findings, func(f finding) bool { return strandedStates[f.reason] != "" }) {
+		f, failed = failedRecovery(latest, "Staff recovery "), true
+	}
+	if !failed {
+		return v
+	}
+	f.state = v.findings[0].state
+	v.findings = append(v.findings, f)
 	v.warning = true
 	return v
 }
@@ -1212,7 +1391,8 @@ func timeOrNil(t metav1.Time) *metav1.Time {
 }
 
 // holderOf says who holds the server: the customer an allocation names,
-// else custody's holder.
+// else custody's holder. While the allocation is released or taken back the
+// release holds the server, and the customer it came from is still named.
 func holderOf(bound binding, state *ops.DeviceCustodySpec) ops.ServerHolder {
 	if allocation := bound.allocation; allocation != nil {
 		consumer := allocation.Spec.ConsumerRef
@@ -1221,7 +1401,7 @@ func holderOf(bound binding, state *ops.DeviceCustodySpec) ops.ServerHolder {
 			holder.Project = consumer.Name
 		}
 		if bound.phase == metal.AllocationReleasing || bound.reclaim == "releasing" {
-			holder.Type = ops.HeldByRelease
+			holder.Type, holder.Summary = ops.HeldByRelease, "Release"
 		}
 		return holder
 	}

@@ -277,6 +277,13 @@ Where the summary differs from what the Servers page showed before it read the s
   message, when custody exists.
 - It does not resolve project display labels or organizations: `heldBy` and
   `reservedFor` carry the project name. The portal resolves labels.
+- A server that is released or taken back is held by the release, and
+  `heldBy.summary` says `Release`. `heldBy.project`, `consumerRef` and `machine`
+  still name where the server comes from. The summary reads "Released by
+  <project>, wiping after <Machine> was deleted." It says "finishing the release"
+  in place of "wiping" once the `Cleaning` gate is closed, and neither while no
+  custody shows the release. It names the Machine only when its deletion started
+  the release: not for a reclaim, a staff recovery or a project that is gone.
 - It does not yet check that an active offering selects the server's pool;
   Offered means allocatable now, as the Servers page's Available does.
 
@@ -298,13 +305,13 @@ two states counts in both.
 | `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
 | `ReleaseUnproven` | `release_unproven` | The release of a server bound allocation-only stopped, because an operation may have run on it. While the allocation is still `Active`, the summary says instead that taking the server back was refused, with the reason `ReclaimRefused` |
 | `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The stage is Releasing, because nobody uses the server. When custody shows nothing ran since the claim, Fleet undoes it by itself and the summary has no next step; otherwise the next step is a recovery |
-| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
+| `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used. Once the release has begun it comes first, or after another reason that stopped the release |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |
 | `WipeRequired` | `wipe_required` | The server was allocated before and no verified wipe is current, so no customer can install on it. Staff [wipe the free server](device-custody.md#a-verified-wipe-of-a-free-server) |
 | `NoReleaseWipe` | `no_release_wipe` | Its release would wipe it, and a site serving it does not report that it runs release wipes, so nobody is given it |
 | `DrivesNotErasable` | `drives_not_erasable` | Its release would wipe it, and a site serving it would refuse one of its drives, so nobody is given it. The message names the drive and why |
 | `Recovering` | `recovering` | A staff `DeviceReleaseRecovery` of the server has not ended. It comes first, with the step to watch it, and health is OK while it runs |
-| `RecoveryFailed` | `recovery_failed` | The latest staff recovery failed, and the server is still out of use or the recovery still holds it. It comes after the other reasons |
+| `RecoveryFailed` | `recovery_failed` | The staff recovery that holds the server failed or was deleted before the server was clean, which stops the release. Or the latest one failed and the server is still out of use; it then comes after the other reasons |
 
 The next step of `WipeFailed`, `WipeUnproven`, a `CustodyLost` whose release
 was asked for, `HolderEnded` and `NotACustomer` is to create a
@@ -317,6 +324,17 @@ allocation-only is the site's configuration, which the projector does not
 read, so for an allocation that is gone the step says the recovery does not
 cover such a server. An allocation that a recovery took is not reported
 `NotACustomer`: the recovery releases it without the project.
+
+While a recovery holds the server, only its outcome says whether the release has
+stopped: one that failed or was deleted stops it, and one that runs does not.
+The allocation's `Cleaning` condition can be from before that recovery, so it
+does not count then. It does not count either once the `Cleaning` gate is
+closed, or once custody has returned the server or no longer exists. Custody that
+is being deleted, or is for another incarnation of the Device, still says this
+about the release it names. While custody has an active operation, the step is to
+wait until it has ended, because custody refuses a recovery before that. When the
+recovery that holds the server is gone and the latest one failed, the reason names
+both.
 
 For what staff can do, see [a server that stays out of
 use](../operations/site-execution.md#a-server-that-stays-out-of-use). The

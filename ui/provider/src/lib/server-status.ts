@@ -284,11 +284,12 @@ export const BMC_WAIT_STEP = /^(Wait until .+ has ended|Check that no wipe or er
 
 /**
  * The reason codes of a release that has stopped, so its server stays held:
- * Go's stops, its word for a cause it does not know, and a project that is no
- * customer, after which nothing goes on with the release. The Go test
+ * Go's stops, its word for a cause it does not know, a project that is no
+ * customer, after which nothing goes on with the release, and a staff recovery
+ * that failed or was deleted. The Go test
  * TestThePortalKnowsEveryStoppedRelease fails when they differ.
  */
-export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'ReleaseUnproven', 'NotACustomer']);
+export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'ReleaseUnproven', 'NotACustomer', 'RecoveryFailed']);
 
 /** Whether a current summary says that the release of the server has stopped. */
 export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reasonCode'>): boolean => !!state?.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '');

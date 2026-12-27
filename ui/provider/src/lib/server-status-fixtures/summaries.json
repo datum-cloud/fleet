@@ -882,14 +882,14 @@
     "reasons": [
      {
       "reason": "Releasing",
-      "message": "Being wiped after old-01 in example-project-alpha was deleted."
+      "message": "Released by example-project-alpha after old-01 was deleted."
      }
     ],
-    "summary": "Being wiped after old-01 in example-project-alpha was deleted.",
+    "summary": "Released by example-project-alpha after old-01 was deleted.",
     "forSale": true,
     "heldBy": {
      "type": "Release",
-     "summary": "example-project-alpha",
+     "summary": "Release",
      "consumerRef": {
       "apiGroup": "resourcemanager.miloapis.com",
       "kind": "Project",
@@ -1049,7 +1049,7 @@
     "forSale": true,
     "heldBy": {
      "type": "Release",
-     "summary": "example-project-charlie",
+     "summary": "Release",
      "consumerRef": {
       "apiGroup": "resourcemanager.miloapis.com",
       "kind": "Project",

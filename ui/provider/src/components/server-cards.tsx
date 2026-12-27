@@ -308,7 +308,7 @@ function LifecycleCard({ device, helpers }: { device: RawDevice; helpers: Detail
       { label: L.stage, value: stage && label ? <span className="inline-flex flex-wrap items-center gap-2"><Pill tone={stageTone(stage)}>{label}</Pill>{since && <Text size="xs" textColor="muted">{L.since(since)}</Text>}</span> : NONE, ...(hint && { hint }) },
       { label: who.holder, value: facts?.holder ?? (records.holder ? HOLDER_WORDS[records.holder].staff : who.unknown), ...(hint && records.holder && { hint }) },
       ...(facts?.customer ? [{ label: who.customer, value: facts.customer }] : []),
-      ...(project ? [{ label: who.project, value: <Link to={projectHref(base, project)}>{facts?.project?.label ?? projectLabel(project)}</Link> }] : []),
+      ...(project ? [{ label: (facts ? facts.releasedFrom : records.machine?.releasedFrom) ?? who.project, value: <Link to={projectHref(base, project)}>{facts?.project?.label ?? projectLabel(project)}</Link> }] : []),
       ...(facts?.allocation ? [{ label: who.allocation, value: facts.allocation }] : []),
       { label: L.record, value: device.spec.lifecycle ?? 'Active' },
     ]} />

@@ -138,6 +138,11 @@ describe('Install settings', () => {
     expect(screen.getByTestId('fleet-plugin-install-clear-effect')).toHaveTextContent(I.clearEffect);
   });
 
+  it('does not say that a machine being released still uses the server', async () => {
+    await show({ target: TARGET, allocations: [allocation({}, 'Releasing')] });
+    expect(screen.getByTestId('fleet-plugin-install-in-use')).toHaveTextContent(I.releasing('web-01', 'project-a'));
+  });
+
   it('says a change does not reach the machine on the server', async () => {
     await show({ target: TARGET, allocations: [allocation()] });
     expect(screen.getByTestId('fleet-plugin-install-in-use')).toHaveTextContent(I.inUse('web-01', 'project-a'));

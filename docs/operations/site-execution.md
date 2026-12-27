@@ -1150,7 +1150,7 @@ create a [recovery](#recovering-a-stranded-server) instead.
 | `NoReleaseWipe` | Its release would wipe it, and its site does not report that it runs release wipes | 1 | Turn on [release wipes](#release-wipes) at its site |
 | `DrivesNotErasable` | Its release would wipe it, and its site would refuse one of its drives. The message names the drive | 1 | Replace the drive, or change the cleaning policy; see [release wipes](#release-wipes) |
 | `Recovering` | A staff recovery is deciding, wiping or releasing the server | 1, then the recovery | Watch the recovery |
-| `RecoveryFailed` | The last staff recovery of the server failed | 1, then the recovery | Read its reason and message, fix the cause, and create a new recovery |
+| `RecoveryFailed` | The last staff recovery of the server failed, or the one that holds the server was deleted before the server was clean | 1, then the recovery | Read its reason and message when it still exists, fix the cause, and create a new recovery |
 
 #### Recovering a stranded server
 

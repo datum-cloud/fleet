@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyServerQuery, facetOptions, groupServers, inView, needsAttention, readServerQuery, serverVerdict, viewCounts, writeServerQuery, type Faceted, type ServerQuery } from './server-facets';
+import { STOPPED_RELEASE_REASONS } from './server-status';
 import type { StageKey } from '../../../shared/wording';
 
 describe('serverVerdict', () => {
@@ -20,6 +21,15 @@ describe('serverVerdict', () => {
     expect(serverVerdict({ state: { stage: 'Qualified', health: 'OK', heldBy: 'None', operationKind: 'DevicePowerOperation' } }).operation).toBe('power');
     expect(serverVerdict({ state: { stage: 'Qualified', health: 'OK', heldBy: 'Service' } }).operation).toBe('service');
     expect(serverVerdict({ state: { stage: 'Offered', health: 'OK', heldBy: 'None' } }).operation).toBeUndefined();
+    // A release or a reclaim that has stopped runs nothing, unless custody records an operation.
+    for (const reasonCode of STOPPED_RELEASE_REASONS) {
+      const stopped = { stage: 'Releasing', health: 'NeedsAction', heldBy: 'Release', reasonCode } as const;
+      expect(serverVerdict({ state: stopped }).operation).toBeUndefined();
+      expect(serverVerdict({ state: { ...stopped, reclaiming: true } }).operation).toBeUndefined();
+      expect(serverVerdict({ state: { ...stopped, operationKind: 'DeviceWipe' } }).operation).toBe('wiping');
+      expect(serverVerdict({ state: { ...stopped, operationKind: 'DevicePowerOperation' } }).operation).toBe('power');
+      expect(serverVerdict({ state: { ...stopped, operationKind: 'DeviceBMCReset' } }).operation).toBe('running');
+    }
   });
 });
 

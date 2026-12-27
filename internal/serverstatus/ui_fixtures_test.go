@@ -177,7 +177,7 @@ func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
 	for _, reason := range strings.Split(list, ",") {
 		portal = append(portal, strings.Trim(reason, " '\n"))
 	}
-	want := append(slices.Collect(maps.Keys(stops)), "CleaningStopped", reasonNotACustomer)
+	want := append(slices.Collect(maps.Keys(stops)), "CleaningStopped", reasonNotACustomer, reasonRecoveryFailed)
 	slices.Sort(portal)
 	slices.Sort(want)
 	if !slices.Equal(portal, want) {

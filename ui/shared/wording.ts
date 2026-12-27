@@ -1000,6 +1000,9 @@ export const HOLDER_WORDS: Record<HolderKey, { staff: string; customer: null }> 
   Retired: { staff: 'Retired', customer: null },
 };
 
+/** What stands before the project a server comes from, while a release holds it. Staff only. */
+export const RELEASED_FROM_WORDS = { released: 'Released by', reclaimed: 'Taken back from' } as const;
+
 // ---- The Server page (proposal §3 "The Server page", slice 6) ----
 
 /**
@@ -1457,6 +1460,7 @@ export const INSTALL_SETTINGS_WORDS = {
   noDevice: 'No server is attached yet. Set this after it arrives.',
   /** What the change does not touch, and what it costs. */
   inUse: (machine: string, project: string) => `In use by ${machine} (${project}). A change applies from the next assignment, not to this machine.`,
+  releasing: (machine: string, project: string) => `Being released from ${machine} (${project}). A change applies from the next assignment.`,
   pending: (machine: string, project: string) => `Being assigned to ${machine} (${project}). A change may or may not reach this assignment.`,
   bindingUnread: 'Whether a machine uses this server could not be read. A change never reaches a machine already on it.',
   wipeNow: 'A customer used this server, and no verified wipe followed. With install settings, Fleet stops assigning it until staff wipe it from its Server page. Clear the settings to offer it as bare hardware again, to a project it is reserved for. Fleet does not wipe it first, so the next holder may find the last one’s data.',
