@@ -412,6 +412,7 @@ update). A retry finds the same allocation by its name.
   | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
   | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
   | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
+  | `ReleaseUnproven` | An operation was admitted on a server bound allocation-only, which no wipe cleans | Staff resolve the server |
 
   A release never uses a cleaning method that its pinned policy does not name.
   When a drive is behind a RAID controller and the pinned policy has a method
@@ -422,6 +423,22 @@ update). A retry finds the same allocation by its name.
   policy, so it is refused for that cause. Once the drive is in a bay that the
   host reaches directly, the policy's rules apply to it again, and a recovery
   can free the server.
+
+  Once the stop is recorded, the manager does not retry it as an error. While
+  the release only waits out the ten minutes, it is retried as before. What
+  tries a stopped release again:
+
+  | What changes | How the release notices |
+  | --- | --- |
+  | Custody, which a staff recovery changes when it takes the server; the allocation; its capacity | A watch, for a deleted Machine and for a reclaim |
+  | The Device, such as a drive that is reported again | A watch for a deleted Machine. A reclaim notices at its next recheck |
+  | Which boot methods the site offers, a boot address claim that its owner releases, or a `DeviceWipe` that is deleted | No watch. The next recheck |
+
+  The recheck is ten minutes after the last one. The release of a Machine that
+  is already gone is woken by custody and the allocation. For the rest it keeps
+  a retry, not logged as an error, that waits longer each time, up to about 17
+  minutes. An allocation keeps the policy it was bound with, so neither a new
+  `CleaningPolicy` nor another one named by the capacity moves its release.
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
@@ -507,7 +524,9 @@ simulator site. No run at a site exercises it yet.
   interface. The release is refused before anything changes: the allocation
   stays `Active`, custody keeps naming it, the quota and the Machine's
   finalizer stay, and the deleting Machine reports `Ready` false with reason
-  `ReleaseUnproven`. Staff resolve the server.
+  `ReleaseUnproven`. The allocation's `Cleaning` condition says the same, with
+  the operation, and the server status says that taking the server back was
+  refused. Staff resolve the server.
 - **Synthetic staging.** The manager's allocator treats every Device the
   synthetic site does not enroll as allocation-only. Such a Device is bound
   only after a provider reserves its capacity for the project.
@@ -538,7 +557,7 @@ simulator site. Only synthetic staging runs the reclaimer.
 - **Reclaimer.** One controller in the manager, under its leader lease,
   evaluates the rule. It watches the provider project's MachineAllocations,
   MachineCapacity spec changes and DeviceCustody, and retries an unfinished
-  release with backoff. It reads only those provider objects, through to
+  release with backoff, and a stopped one every ten minutes. It reads only those provider objects, through to
   the API server, so nothing a consumer writes can cause or block a reclaim.
 - **Release.** The reclaimer records the condition `Reclaimed` (`True`,
   reason `ReservationReleased`) on the allocation, then runs the same

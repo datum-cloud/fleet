@@ -144,3 +144,25 @@ func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
 		t.Errorf("the portal's reasons are %v, want %v", portal, want)
 	}
 }
+
+// TestThePortalReadsATakeBackTheSame holds bindingOf to the table that the
+// portal's allocationReclaim is tested with.
+func TestThePortalReadsATakeBackTheSame(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(uiFixtures, "reclaim-parity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Phase, Want string
+		Conditions        []metav1.Condition
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	capacity := newCapacity()
+	for _, c := range cases {
+		if got := bindingOf(&capacity, nil, []metal.MachineAllocation{newAllocation(c.Phase, c.Conditions...)}).reclaim; got != c.Want {
+			t.Errorf("%s: %q, want %q", c.Name, got, c.Want)
+		}
+	}
+}

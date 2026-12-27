@@ -325,6 +325,10 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	run(t, "Allocating", bound(newAllocation("")), want{stage: ops.StageInUse, health: ops.HealthOK, reason: "Allocating", held: ops.HeldByCustomer})
 	run(t, "Allocation phase unknown", bound(newAllocation("Strange")), want{stage: ops.StageInUse, health: ops.HealthUnknown, reason: "AllocationPhaseUnknown"})
+	got = run(t, "Release refused", bound(newAllocation(metal.AllocationActive, cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonReleaseUnproven, "operation power-example"))), want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse"})
+	if got.Reasons[1].Reason != "ReclaimRefused" {
+		t.Errorf("reasons = %+v", got.Reasons)
+	}
 	run(t, "Reclaiming", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionTrue, "Releasing", ""))), want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Reclaiming", held: ops.HeldByRelease})
 	got = run(t, "Reclaim refused", bound(newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", ""))), want{stage: ops.StageInUse, health: ops.HealthNeedsAction, reason: "InUse"})
 	if got.Reasons[1].Reason != "ReclaimRefused" {

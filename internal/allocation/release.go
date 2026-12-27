@@ -65,12 +65,13 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
 	// An allocation-only allocation pins no boot interface, so no wipe can
 	// clean its server. Its release is refused before anything changes
-	// unless nothing ran under it; the allocation then stays Active. An
+	// unless nothing ran under it; the allocation then stays Active, and its
+	// Cleaning condition says why. An
 	// adopted allocation never takes this path: its server ran a workload
 	// Fleet did not install, so its release always wipes.
 	if ours && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() && holder.Type == ops.HolderAllocation {
 		if _, err := a.untouched(ctx, state, allocation); err != nil {
-			return false, err
+			return false, a.unproven(ctx, allocation, err)
 		}
 	}
 	if !ours {
@@ -122,7 +123,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	if _, err := a.releaseBootAddresses(ctx, allocation, false); err != nil {
 		return false, err
 	}
-	if err := a.resumed(ctx, allocation, custody.ReasonCustodyLost); err != nil {
+	if err := a.resumed(ctx, allocation, custody.ReasonCustodyLost, custody.ReasonReleaseUnproven); err != nil {
 		return false, err
 	}
 	if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleasing); err != nil {
@@ -392,14 +393,44 @@ func (a *Allocator) ReleaseMachine(ctx context.Context, machine Machine) (bool, 
 	return a.Release(ctx, current, machine)
 }
 
-// stopped records why the release cannot go on, and returns cause. A failed
-// write is returned with it, so the release is tried, and recorded, again.
+// stop is why a release cannot go on until something outside it changes, once
+// that is recorded. It is never joined with another error, which would need a
+// retry of its own.
+type stop struct{ cause error }
+
+func (s *stop) Error() string { return s.cause.Error() }
+func (s *stop) Unwrap() error { return s.cause }
+
+// ReleaseStopped reports whether err, exactly as Release, ReleaseMachine or
+// Reclaim returned it, only repeats a stop that is already recorded. The caller
+// then need not retry it as an error: it waits for a change of custody, the
+// allocation or the Device, and asks again now and then for what it does not
+// watch.
+func ReleaseStopped(err error) bool {
+	_, ok := err.(*stop)
+	return ok
+}
+
+// stopped records why the release cannot go on, and returns cause as a
+// recorded stop. A failed write is returned with cause instead, so the release
+// is tried, and recorded, again.
 func (a *Allocator) stopped(ctx context.Context, allocation *fleetv1.MachineAllocation, reason, message string, cause error) error {
 	condition := metav1.Condition{Type: ConditionCleaning, Status: metav1.ConditionFalse, Reason: reason, Message: custody.BoundMessage(message), LastTransitionTime: metav1.NewTime(a.now())}
-	if !apiMeta.SetStatusCondition(&allocation.Status.Conditions, condition) {
-		return cause
+	if apiMeta.SetStatusCondition(&allocation.Status.Conditions, condition) {
+		if err := a.Provider.Status().Update(ctx, allocation); err != nil {
+			return errors.Join(cause, err)
+		}
 	}
-	return errors.Join(cause, a.Provider.Status().Update(ctx, allocation))
+	return &stop{cause}
+}
+
+// unproven records a refusal, ErrEffectsUnproven, as a stop. It returns any
+// other error, or nil, as it is.
+func (a *Allocator) unproven(ctx context.Context, allocation *fleetv1.MachineAllocation, err error) error {
+	if !errors.Is(err, ErrEffectsUnproven) {
+		return err
+	}
+	return a.stopped(ctx, allocation, custody.ReasonReleaseUnproven, err.Error(), err)
 }
 
 // resumed removes the Cleaning condition when it gives one of the reasons, or
@@ -489,7 +520,8 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	if allocation.Spec.AllocationOnly && !allocation.Spec.Adopted() {
 		// Nothing ran on the server, so there is nothing to clean and no
 		// wipe is created.
-		return a.untouched(ctx, state, allocation)
+		done, err := a.untouched(ctx, state, allocation)
+		return done, a.unproven(ctx, allocation, err)
 	}
 	current := allocation.Status.Wipe
 	if current == nil {

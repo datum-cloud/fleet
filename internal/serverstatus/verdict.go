@@ -226,6 +226,7 @@ var stops = map[string]finding{
 	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
 	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: recoverNext},
 	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonReleaseUnproven: {message: "an operation may have run on it, and Fleet cannot show that nothing did", next: unwipeableNext},
 }
 
 // stopOf is why the allocation's release cannot go on, if it says so, and
@@ -494,6 +495,10 @@ func bindingOf(capacity *metal.MachineCapacity, device *inventory.Device, alloca
 		case reclaimed.Status == metav1.ConditionFalse && reclaimed.Reason == "ReleaseUnproven":
 			out.reclaim = "refused"
 		}
+	}
+	// The release of a deleted Machine's allocation-only server was refused.
+	if stopped := apiMeta.FindStatusCondition(bound[0].Status.Conditions, custody.ConditionCleaning); out.phase == metal.AllocationActive && stopped != nil && stopped.Status == metav1.ConditionFalse && stopped.Reason == custody.ReasonReleaseUnproven {
+		out.reclaim = "refused"
 	}
 	return out
 }
