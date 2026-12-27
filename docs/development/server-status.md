@@ -222,9 +222,11 @@ Fleet makes part of that check itself:
 
 - Before every reset, over Redfish or IPMI, the site looks for inserted media,
   updates and tasks, and refuses a `DeviceBMCReset` with `BMCBusy` when it finds
-  one in use. If the BMC stays like that, staff have to reset it out of band.
-- A reset over Redfish is refused as well when the site cannot read them. An IPMI
-  reset is sent: it is the way out when Redfish answers nothing.
+  one in use. When it can read the BMC's manager, and the manager offers a restart
+  that the site can send, it also refuses if it cannot read them, with `method:
+  IPMI` too. If the BMC stays like that, staff have to reset it out of band.
+- When the site cannot read the manager, or the manager offers no such restart, an
+  IPMI reset is sent unless the site finds something in use.
 - Fleet orders no automatic reset that may use IPMI while an erase that a wipe
   started [may still run](device-custody.md#resets-and-bmc-erases). A reset that
   staff order is not held back for that.
