@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -724,7 +725,22 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	releasing := bound(newAllocation(metal.AllocationReleasing))
 	releasing.Custody = holding(ops.HolderRelease)
-	run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing"})
+	got = run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing", held: ops.HeldByRelease})
+	// The release holds the server, and the project it comes from is still named.
+	if got.Summary != "Released by example-project, wiping after example-machine was deleted." || got.HeldBy.Summary != "Release" || got.HeldBy.Project != "example-project" || got.HeldBy.ConsumerRef.Name != "example-project" || got.HeldBy.Machine.Name != "example-machine" {
+		t.Errorf("releasing = %+v", got)
+	}
+	// A server a customer still holds never reads as released.
+	for name, allocation := range map[string]metal.MachineAllocation{
+		"allocating":      newAllocation(""),
+		"in use":          newAllocation(metal.AllocationActive),
+		"reclaim refused": newAllocation(metal.AllocationActive, cond("Reclaimed", metav1.ConditionFalse, "ReleaseUnproven", "")),
+	} {
+		got = run(t, "Held, "+name, bound(allocation), want{stage: ops.StageInUse, health: map[bool]ops.ServerHealth{true: ops.HealthNeedsAction, false: ops.HealthOK}[name == "reclaim refused"], reason: map[bool]string{true: "Allocating", false: "InUse"}[name == "allocating"], held: ops.HeldByCustomer})
+		if strings.Contains(got.Summary, "Released") || got.HeldBy.Summary != "example-project" {
+			t.Errorf("%s = %+v", name, got)
+		}
+	}
 	holder := func(kind ops.HolderType, allocation string) *ops.DeviceCustodySpec {
 		spec := holding(kind)
 		spec.Holder.AllocationRef = &ops.LocalReference{Name: allocation}

@@ -316,6 +316,11 @@ describe('a site page', () => {
     const tip = await screen.findByRole('tooltip');
     expect(tip.textContent?.split('\n').slice(0, 2)).toEqual([`${org} / ${own}`, expect.stringMatching(/^Project /)]);
     fireEvent.blur(customers[0]);
+    // One being released says so before the project it comes from, and no other server does.
+    const from = within(card).queryAllByTestId('fleet-plugin-server-released-from').map((cell) => cell.closest('tr'));
+    const releasing = rows.filter((item) => within(item).queryByLabelText(/, released by /));
+    expect(from.length).toBeGreaterThan(0);
+    expect(from).toEqual(releasing);
     const unheld = within(card).getAllByTestId('fleet-plugin-server-unheld').map((cell) => cell.textContent);
     expect(unheld.length).toBeGreaterThan(0);
     for (const text of unheld) expect(['Available', 'Not for sale']).toContain(text);

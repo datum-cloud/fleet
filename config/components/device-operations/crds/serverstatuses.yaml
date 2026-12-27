@@ -141,7 +141,7 @@ spec:
                       name: {type: string}
                   project:
                     type: string
-                    description: The customer project, when the consumer is a Milo Project.
+                    description: The customer project, when the consumer is a Milo Project. On a Release holder, the project the server comes from.
                   machine:
                     type: object
                     required: [namespace, name]

@@ -277,6 +277,10 @@ Where the summary differs from what the Servers page showed before it read the s
   message, when custody exists.
 - It does not resolve project display labels or organizations: `heldBy` and
   `reservedFor` carry the project name. The portal resolves labels.
+- A server that is released or taken back is held by the release, and
+  `heldBy.summary` says `Release`. `heldBy.project`, `consumerRef` and `machine`
+  still name where the server comes from. The summary reads "Released by
+  <project>, wiping after <Machine> was deleted."
 - It does not yet check that an active offering selects the server's pool;
   Offered means allocatable now, as the Servers page's Available does.
 

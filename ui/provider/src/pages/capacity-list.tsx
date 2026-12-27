@@ -34,7 +34,7 @@ import { toInventory } from '../inventory';
 import { serverDevice } from '../lib/device-capacity';
 import { SiteEquipment, SiteHeader, SiteRacks, SiteSection, siteSectionId } from '../components/site-page';
 import { SITE_PAGE_WORDS } from '../../../shared/wording';
-import { deviceVerdict } from '../lib/server-page';
+import { deviceVerdict, releasedFrom } from '../lib/server-page';
 import type { Device, DeviceClaim } from '../../../shared/fleet-api';
 import { FLEET_OVERVIEW_WORDS, SERVER_LIST_WORDS, type ServerFacetKey, type ServerViewKey } from '../../../shared/wording';
 import type { MachineCapacity, MachineOffering, MachineProfile } from '../types';
@@ -305,7 +305,7 @@ export default function CapacityList({ contextBarSlot }: HostPageProps = {}) {
     ...(row.saleRecord !== false && { capacity: row }),
     ...(row.device && devices.get(row.device) && { device: devices.get(row.device) }),
     ...(row.verdict?.stage && { stage: row.verdict.stage }),
-    ...(row.machine && { customer: row.machineProjectLabel ?? row.machineProject ?? row.machineNamespace }),
+    ...(row.machine && !releasedFrom(row) && { customer: row.machineProjectLabel ?? row.machineProject ?? row.machineNamespace }),
   }), [devices]);
   const selectedRows = useMemo(() => [...selected].flatMap((key) => rowsByKey.get(key) ?? []), [selected, rowsByKey]);
   // "Select rack servers" on a rack page links here with select=shown: once the rack's servers are listed, they are the selection.
@@ -768,7 +768,8 @@ function withFacets(
   const planned = row.plannedView && row.namespace === INVENTORY_NAMESPACE ? { slot: row.slot?.claim } : undefined;
   const placement = placementOf(device, { location: row.location, pool: row.pool, ...(planned && { planned }) });
   const hardware = rowHardware(row, device, placement, records);
-  const customer = row.machineProject ?? row.reservedFor;
+  // The project a server is released from no longer holds it, so the server is not counted or grouped under it.
+  const customer = (releasedFrom(row) ? undefined : row.machineProject) ?? row.reservedFor;
   const spec = hardwareSpec(row.hardware, device);
   const power = powerOf(device);
   const searchText = [device?.spec.identity.serial, device?.spec.assetTag, device?.spec.bmc?.endpoint, placement.site?.label, placement.facility?.label, placement.rack?.label, placement.model?.label, hardware.search, spec.search].filter(Boolean).join(' ');

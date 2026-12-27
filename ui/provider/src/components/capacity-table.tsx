@@ -2,6 +2,7 @@ import { MakeUsable, type ReservationFix } from './make-usable';
 import { RowMenu, type RowAction } from './row-menu';
 import { ServerStateBadge, StatePopover } from './state-popover';
 import { type PlannedStateKey, type PlannedStateView } from '../lib/capacity-state';
+import { releasedFrom } from '../lib/server-page';
 import type { ServerStateView } from '../lib/server-status';
 import { collidingLabels, distinctLabel } from '../lib/display-names';
 import { INVENTORY_NAMESPACE } from '../lib/inventory-namespace';
@@ -212,15 +213,17 @@ function MachineCell({ capacity, withProject = true }: { capacity: CapacityRow; 
   }
   if (!capacity.machine) return <Muted>—</Muted>;
   const project = capacity.machineProjectLabel ?? capacity.machineProject;
-  const showProject = withProject && project && capacity.machineProject !== capacity.reservedFor;
+  // While the server is released the project no longer holds it, so the cell says where the server comes from.
+  const from = releasedFrom(capacity)?.toLowerCase();
+  const showProject = withProject && project && (from || capacity.machineProject !== capacity.reservedFor);
   const identifiers = [`${capacity.machineNamespace ? `${capacity.machineNamespace}/` : ''}${capacity.machine}`, capacity.machineProject && `project ${capacity.machineProject}`].filter(Boolean).join(' · ');
   return (
     <Tooltip message={identifiers}>
-      <span aria-label={project ? `${capacity.machine} in ${project}` : capacity.machine}>
+      <span aria-label={project ? `${capacity.machine}${from ? `, ${from}` : ' in'} ${project}` : capacity.machine}>
         {capacity.machineProject && capacity.machineNamespace
           ? <Link className="fleet-link" to={machineHref(`/plugins/${slug}`, capacity.machineProject, capacity.machineNamespace, capacity.machine)}>{capacity.machine}</Link>
           : capacity.machine}
-        {showProject && <Muted> · {project}</Muted>}
+        {showProject && <Muted> · {from && `${from} `}{project}</Muted>}
       </span>
     </Tooltip>
   );
@@ -235,6 +238,12 @@ function ReclaimMark({ row }: { row: CapacityTableRow }) {
   return <StatePopover label={<Undo2 size={13} aria-hidden="true" />} labelText="Taken back when the reservation ends" reason={RECLAIM_MARK} testId="fleet-plugin-capacity-reclaim" data={{ mark: 'reclaim' }} />;
 }
 
+// Before the project a server comes from, while it is released or taken back: that project no longer holds it.
+function ReleasedFrom({ row }: { row: CapacityTableRow }) {
+  const from = releasedFrom(row);
+  return from ? <Muted><span data-testid="fleet-plugin-server-released-from">{from}</span> </Muted> : null;
+}
+
 // On a phone, where the Machine column starts off screen, an unreserved server names the project of the Machine using it.
 function MachineProject({ row }: { row: CapacityTableRow }) {
   const { slug } = useParams();
@@ -245,6 +254,7 @@ function MachineProject({ row }: { row: CapacityTableRow }) {
     <>
       <span className="fleet-wide-only"><Muted>—</Muted></span>
       <span className="fleet-phone-only">
+        <ReleasedFrom row={row} />
         <Tooltip message={row.machine ? `${row.machine} · ${project}` : project}>
           <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{label}</Link>
         </Tooltip>
@@ -413,12 +423,12 @@ function StageCell({ row }: { row: ShownRow }) {
 // Who is using it: the reservation's project (with its marks and fix), and the bound Machine under it.
 function CustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; onResult?: (result: string) => void; onCreateMachine?: CreateMachine }) {
   const { slug } = useParams();
-  // Unreserved and in use: the customer is the Machine's project.
+  // Unreserved and in use: the customer is the Machine's project. While it is released, it is where the server comes from.
   const project = !row.reservedFor && !row.reservedForRef && row.machineProject;
   return (
     <span className="inline">
       {project
-        ? <Tooltip message={project} hidden={(row.machineProjectLabel ?? project) === project}><Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{row.machineProjectLabel ?? project}</Link></Tooltip>
+        ? <><ReleasedFrom row={row} /><Tooltip message={project} hidden={(row.machineProjectLabel ?? project) === project}><Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-capacity-machine-project">{row.machineProjectLabel ?? project}</Link></Tooltip></>
         : <ProjectCell row={row} onResult={onResult} onCreateMachine={onCreateMachine} />}
       {(row.machine || row.bindingUnknown) && <Text size="xs" textColor="muted"> · <MachineCell capacity={row} withProject={!project} /></Text>}
     </span>
@@ -492,9 +502,11 @@ function SiteCustomerCell({ row, onResult, onCreateMachine }: { row: ShownRow; o
   const { organization, project: own } = splitProjectLabel(label);
   const offering = row.facets?.offering?.label ?? row.pool;
   // The whole display name first, as the cell cuts a long one short. A short one repeats here: the cell cannot tell which it cut.
-  const tip = [label !== project && label, `Project ${project}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
+  const from = releasedFrom(row);
+  const tip = [label !== project && label, `Project ${project}`, from && row.machineProject && `${from} ${row.machineProjectLabel ?? row.machineProject}`, offering && `Offering ${offering}`, row.reservedFor && (row.machine ? 'Reserved for this project' : 'Reserved, no Machine yet')].filter(Boolean).join('\n');
   return (
     <span className="fleet-site-customer">
+      {!row.reservedFor && <ReleasedFrom row={row} />}
       <Tooltip message={<span className="fleet-hw-title">{tip}</span>}>
         <Link className="fleet-link" to={projectHref(`/plugins/${slug}`, project)} data-testid="fleet-plugin-server-customer">
           {organization && <><span className="fleet-site-name fleet-site-org">{organization}</span><span className="sr-only">, </span></>}

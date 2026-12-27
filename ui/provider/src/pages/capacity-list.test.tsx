@@ -373,7 +373,7 @@ describe('CapacityList', () => {
     expect(health('central1-baremetal-05')).toHaveAttribute('data-tone', 'attention');
     expect(read('central1-baremetal-06')).toEqual(['Reachable', 'Needs action: The server has not been qualified. Next: Qualify the server']);
     expect(read('central1-baremetal-07')).toEqual(['Qualified', 'OK: The server is not for sale. Next: Put up for sale']);
-    expect(read('central1-baremetal-08')).toEqual(['Releasing', 'OK: Being wiped after old-01 in example-project-alpha was deleted.']);
+    expect(read('central1-baremetal-08')).toEqual(['Releasing', 'OK: Released by example-project-alpha, wiping after old-01 was deleted.']);
     expect(read('central1-baremetal-13')).toEqual(['Qualified', 'Needs action: It has no Location, so no Machine can be given it. Next: Set its Location']);
     expect(within(row(table, 'central1-baremetal-14')).getByText('example-location-2')).toBeInTheDocument();
     expect(within(row(table, 'central1-baremetal-03')).getAllByText('—').length).toBeGreaterThan(0); // nothing observed
@@ -1176,10 +1176,40 @@ describe('CapacityList names', () => {
   it('reads a Releasing allocation as releasing, not in use', async () => {
     respond({ allocations: [{ ...allocation, status: { phase: 'Releasing' } }] });
     mockResult({ data: [{ ...registered, reservedFor: undefined, available: { state: 'False', reason: 'Held', message: 'the holder is Release' } }] });
-    mockSummaries([heldSummary({ stage: 'Releasing', summary: `Being wiped after example-db in ${PROJECT} was deleted.`, heldBy: { type: 'Release', project: PROJECT, allocationPhase: 'Releasing' } })]);
+    mockSummaries([heldSummary({ stage: 'Releasing', summary: `Released by ${PROJECT}, wiping after example-db was deleted.`, heldBy: { type: 'Release', summary: 'Release', project: PROJECT, allocationPhase: 'Releasing' } })]);
     renderPage();
-    expect(await screen.findByRole('button', { name: /^OK: Being wiped after example-db in Example Org \/ Edge was deleted\.$/ })).toHaveAttribute('data-stage', 'Releasing');
+    expect(await screen.findByRole('button', { name: /^OK: Released by Example Org \/ Edge, wiping after example-db was deleted\.$/ })).toHaveAttribute('data-stage', 'Releasing');
+    // The Customer column says where the server comes from, not that the project holds it.
+    const project = await screen.findByTestId('fleet-plugin-capacity-machine-project');
+    expect(project.closest('td')).toHaveTextContent('Released by Example Org / Edge · example-db');
+    expect(screen.getByLabelText('example-db, released by Example Org / Edge')).toBeInTheDocument();
     expect(await menuActions('Example server 01')).toContain('Delete… (disabled)');
+  });
+
+  it('counts a server under the customer that holds it, not under the one it is released from', async () => {
+    const show = async (phase: string) => {
+      respond({ allocations: [{ ...allocation, status: { phase } }] });
+      mockResult({ data: [{ ...registered, reservedFor: undefined }] });
+      mockSummaries([heldSummary(phase === 'Active' ? { stage: 'InUse' } : { stage: 'Releasing', heldBy: { type: 'Release', project: PROJECT, allocationPhase: phase } })]);
+      const cell = phase === 'Active' ? 'example-db in Example Org / Edge' : 'example-db, released by Example Org / Edge';
+      const grouped = renderPage('/plugins/metal?group=customer');
+      await screen.findByLabelText(cell);
+      const titles = screen.getAllByTestId('fleet-plugin-server-group-title').map((title) => title.textContent);
+      const from = screen.queryAllByTestId('fleet-plugin-server-released-from').length;
+      grouped.unmount();
+      // Taking it off sale names only a customer who keeps running.
+      const list = renderPage();
+      await screen.findByLabelText(cell);
+      fireEvent.click(screen.getAllByTestId('fleet-plugin-select-row')[0]);
+      fireEvent.keyDown(screen.getByTestId('fleet-plugin-bulk-actions'), { key: 'Enter' });
+      fireEvent.click(await screen.findByTestId('fleet-plugin-bulk-takeOff'));
+      const change = (await screen.findByTestId('fleet-plugin-bulk-preflight-change')).dataset.count;
+      const keeps = screen.queryAllByTestId('fleet-plugin-bulk-keep-running').length;
+      list.unmount();
+      return { grouped: titles.includes('Example Org'), from: from > 0, change, keeps: keeps > 0 };
+    };
+    expect(await show('Active')).toEqual({ grouped: true, from: false, change: '1', keeps: true });
+    expect(await show('Releasing')).toEqual({ grouped: false, from: true, change: '1', keeps: false });
   });
 
   it('offers Open to project on a reservation no offering lets its project use, and creates the reserved-only offering', async () => {

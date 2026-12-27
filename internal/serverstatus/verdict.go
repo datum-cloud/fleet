@@ -873,7 +873,7 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 		case bound.reclaim == "releasing":
 			return withProblem(finding{state: stateReleasing, reason: "Reclaiming", message: "Being taken back from " + machine + " because its reservation was removed."})
 		case bound.phase == metal.AllocationReleasing:
-			return refused(withProblem(finding{state: stateReleasing, reason: "Releasing", message: "Being wiped after " + machine + " was deleted."}))
+			return refused(withProblem(finding{state: stateReleasing, reason: "Releasing", message: "Released by " + consumerWords(bound.allocation.Spec.ConsumerRef) + ", wiping after " + bound.allocation.Spec.MachineRef.Name + " was deleted."}))
 		case bound.phase == metal.AllocationPending:
 			return withProblem(finding{state: stateBusy, reason: "Allocating", message: "Being allocated to " + machine + "."})
 		case bound.phase == metal.AllocationActive:
@@ -1271,7 +1271,8 @@ func timeOrNil(t metav1.Time) *metav1.Time {
 }
 
 // holderOf says who holds the server: the customer an allocation names,
-// else custody's holder.
+// else custody's holder. While the allocation is released or taken back the
+// release holds the server, and the customer it came from is still named.
 func holderOf(bound binding, state *ops.DeviceCustodySpec) ops.ServerHolder {
 	if allocation := bound.allocation; allocation != nil {
 		consumer := allocation.Spec.ConsumerRef
@@ -1280,7 +1281,7 @@ func holderOf(bound binding, state *ops.DeviceCustodySpec) ops.ServerHolder {
 			holder.Project = consumer.Name
 		}
 		if bound.phase == metal.AllocationReleasing || bound.reclaim == "releasing" {
-			holder.Type = ops.HeldByRelease
+			holder.Type, holder.Summary = ops.HeldByRelease, "Release"
 		}
 		return holder
 	}
