@@ -205,8 +205,9 @@ for role in roles:
                   {'apiGroups':['fleet.datumapis.com'],'resources':['deviceinstallations/status','devicewipes/status','devicepoweroperations/status','devicecommissionings/status','devicediskwipes/status','devicebmcresets/status','devicemanagementsessions/status'],'verbs':['get','update']},
                   {'apiGroups':['fleet.datumapis.com'],'resources':['devicecommissioningplans','devicecommissioningplanapprovals'],'verbs':['get','list','watch']},
                   # A recovery's wipe, and a free server's wipe, is admitted
-                  # only against its request's acceptance.
-                  {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries','devicewiperequests'],'verbs':['get']},
+                  # only against its request's acceptance, and a recovery's
+                  # also against the capacity's current cleaning policy.
+                  {'apiGroups':['fleet.datumapis.com'],'resources':['devicereleaserecoveries','devicewiperequests','cleaningpolicies'],'verbs':['get']},
                   {'apiGroups':['metal.datumapis.com'],'resources':['machineallocations','machinecapacities'],'verbs':['get','list','watch']}]+([{'apiGroups':['ipam.miloapis.com'],'resources':['ipclaims'],'verbs':['get']}] if with_ipam else []),
    # The release controller mirrors wipe-requester.yaml: it creates wipes,
    # reads custody, and consumes recoveries and wipe requests, whose status

@@ -420,9 +420,10 @@ update). A retry finds the same allocation by its name.
   rules, the message of `DriveUncovered`, and then of `WipeFailed`, names the
   drive and the policy.
   A [staff recovery](#staff-recovery-of-a-stranded-server) wipes with the same
-  policy, so it is refused for that cause. Once the drive is in a bay that the
-  host reaches directly, the policy's rules apply to it again, and a recovery
-  can free the server.
+  policy, so it is refused for that cause, unless the capacity now names a
+  policy that [may replace it](#recovery-cleaning-policy). Once the drive is in
+  a bay that the host reaches directly, the pinned policy's rules apply to it
+  again, and a recovery can free the server.
 
   Once the stop is recorded, the manager does not retry it as an error. While
   the release only waits out the ten minutes, it is retried as before. What
@@ -438,7 +439,8 @@ update). A retry finds the same allocation by its name.
   is already gone is woken by custody and the allocation. For the rest it keeps
   a retry, not logged as an error, that waits longer each time, up to about 17
   minutes. An allocation keeps the policy it was bound with, so neither a new
-  `CleaningPolicy` nor another one named by the capacity moves its release.
+  `CleaningPolicy` nor another one named by the capacity moves its release. Only
+  a staff recovery may use the capacity's.
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
@@ -1913,7 +1915,35 @@ person.
   ran fail as [`ServerTakenBack`](README.md#a-server-taken-back). See
   [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
   A server bound allocation-only is not covered: no wipe can clean it.
-  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
+
+  <a id="recovery-cleaning-policy"></a>A recovery wipes with the policy that
+  the allocation pinned. It uses the policy that the capacity names now only
+  when both of these hold for the drives that discovery reports now:
+
+  - the server has a drive behind a RAID controller for which the pinned policy
+    has no rule. A rule whose methods are not qualified for the drive is still a
+    rule;
+  - every other drive gets the same methods, in the same order, and the same
+    verification under both policies.
+
+  The capacity's policy must also clean every drive and claim no lower
+  assurance, and exactly one capacity must name the Device. Otherwise the
+  recovery is refused with `NoCleaningPolicy`, and the message says why. While
+  the capacity or its policy cannot be read, it waits. The allocation's pin
+  never changes. The recovery's `status.acceptance.pin.cleaningPolicy` holds the
+  policy it uses, its message names it, and each wipe names it in `spec.policy`.
+
+  Admission reads the allocation, the capacity and its policy again, and
+  applies the same rule before each wipe. It refuses the wipe with
+  `RecoveryMismatch` when the rule no longer holds, when the capacity's policy
+  is not the accepted one, or when the allocation was deleted since, so that its
+  pin cannot be compared. It waits while a record cannot be read. Such a
+  recovery fails after its third wipe, and a new one decides again. The
+  coordinator needs `get` on `cleaningpolicies` for this; without it these
+  wipes wait.
+
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'`,
+  `go test ./internal/custody -run TestAReplacedPolicy` and
   `go test ./internal/staging -run TestARecoveryReadsTheMachineLive` cover
   it.
 - **Lost custody stays held.** An allocation that never held its Device is
