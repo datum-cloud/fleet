@@ -116,6 +116,11 @@ is sent and no result is stored.
 - **Read from the API server.** A worker with no journal reads its handoff
   from the API server before it decides, because a cache that is behind would
   show no record for an operation an earlier process began.
+- **Closed handoffs.** A handoff that carries a result, or that the coordinator
+  answered, is closed. No process begins its assignment, not even one that
+  confirmed its own record before. Every start therefore reads the handoff from
+  the API server again before the record is written. If that read fails, the kind
+  does not run, and the worker is started again after its retry interval.
 - **Lease.** A draining process keeps its Lease and writes records and
   results until the drain ends. A process that lost its Lease stops its
   workers and writes no record.
@@ -126,6 +131,7 @@ What a worker does when it starts:
 | --- | --- | --- | --- |
 | Yes | Not read | Resumes: a journaled step is observed, not sent again | A kind that must not run twice is recovered; any other ends `DeadlineExceeded` |
 | No | None | Runs from its first step, however long ago it was admitted | `Stale`: no site process began it, so nothing ran |
+| No | None, but one may have been lost | Not run and not recovered; the server is sent nothing. Outcome unknown (`StepFailed`) | The same. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind must not run twice | Recovered, never run. Outcome unknown (`StepFailed`) | Recovered. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind runs again safely | Runs again from its first step | `DeadlineExceeded` |
 
@@ -137,14 +143,29 @@ server shows afterwards proves it. Every other kind is written to run again
 from its first step and keeps doing so. `Stale` is therefore reported only
 for an operation that no site process began.
 
+A record may have been lost when the cell's copy of the handoff was deleted
+and created again. The site takes that as possible when the operation was
+admitted before the site process took the Lease and the copy was created long
+after the admission. The rule is one check, where the record is read, so it
+holds for every kind and for the stop of a run. The site does not recover such
+an operation, because a recovery can change the server. It closes only the
+operation's own window at the boot endpoint, which would otherwise keep the
+server's next operation out until it expires. The check does not catch every
+case, and it refuses some operations that never ran:
+[what an operator does then](../operations/site-execution.md#an-operation-whose-record-may-be-lost).
+
 This replaced the start-by window. A kind no longer refuses because its
 worker started late: lateness alone says nothing about whether an earlier
 process began the operation, and it failed operations that were created
-while a site was rolling out although nothing had run.
+while a site was rolling out although nothing had run. The rule above looks
+at when the copy was created, not at when the worker starts, so those
+operations still run while the clocks agree.
 
 The simulator's site has no handoff, since it is reached over the site API,
 and reaches no real server. It keeps its begun records in memory, so after a
-restart it runs a redelivered assignment from its first step.
+restart it runs a redelivered assignment from its first step. With no copy
+of a handoff it has no creation time to compare, so it never finds a record
+in doubt.
 
 Not done, and not proposed here: the record does not say how far an
 operation got, so nothing is resumed after a restart. That would need a

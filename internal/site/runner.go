@@ -269,14 +269,15 @@ type Step struct {
 // it began an assignment. The runner writes the record before a kind runs,
 // which is before the first effect on a server or a boot endpoint, and reads
 // it when it finds an assignment its store holds no journal of. An absent
-// record then proves that no site process sent anything for the assignment;
-// a record with no journal means an earlier process began it and what it
-// did is not known.
+// record then proves that no site process sent anything for the assignment,
+// unless Began says that it may have been lost; a record with no journal
+// means an earlier process began it and what it did is not known.
 type Beginnings interface {
 	// Began reports whether a record exists for exactly this assignment: its
 	// operation and its fence. A record of another fence or another
 	// operation is not one. It reads the record's authoritative copy, never
-	// one that may be behind.
+	// one that may be behind. When there is no record but one may have been
+	// lost, it returns an error that wraps ErrRecordInDoubt.
 	Began(ctx context.Context, assignment Assignment) (bool, error)
 	// Begin writes the record and returns nil only once the write is
 	// confirmed. It is safe to call again for the same assignment.
@@ -286,7 +287,8 @@ type Beginnings interface {
 // ProcessBeginnings keeps the records in the process's memory. It suits a
 // site that reaches no real server, such as the simulator, and tests: a
 // restart forgets every record, so an assignment delivered again runs from
-// its first step.
+// its first step. It has no copy of a handoff to compare, so it never returns
+// ErrRecordInDoubt.
 type ProcessBeginnings struct {
 	mu    sync.Mutex
 	began map[string]bool
@@ -350,6 +352,18 @@ type Recoverer interface {
 type Resumer interface {
 	Recoverer
 	Resume(ctx context.Context, work *Work) (any, error)
+}
+
+// WindowCloser is a kind that serves its run from a window at the site's boot
+// endpoint, which outlives the site process and keeps the Device's other
+// operations out while it is open.
+//
+// CloseLeftWindow closes the window an earlier site process may have opened
+// for this assignment, and no other. It has no connection and sends the
+// server nothing. It returns what staff should read of the window, also when
+// it could not be shown closed.
+type WindowCloser interface {
+	CloseLeftWindow(ctx context.Context, work *Work) string
 }
 
 // Stopper is the site worker of a stoppable kind. For a stop assignment the
@@ -779,6 +793,23 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return custody.SiteResult{}, context.Cause(ctx)
+		case errors.Is(err, ErrRecordInDoubt):
+			// An earlier process may have begun it, so it is not run, and
+			// Stale would claim too much. It is not recovered either: a
+			// recovery can change the server. A window it left is closed,
+			// or it would keep the Device's next operation out.
+			reason := ReasonStep
+			if past {
+				reason = ReasonDeadline
+			}
+			note := ""
+			if closer, ok := kind.(WindowCloser); ok {
+				note = closer.CloseLeftWindow(ctx, work)
+				if ctx.Err() != nil {
+					return custody.SiteResult{}, context.Cause(ctx)
+				}
+			}
+			return fail(reason, joinNotes("the operation's begun record may have been lost, so an earlier site process may have run it; this process sent the server nothing and the outcome is unknown", note), err)
 		case err != nil:
 			// Without the record nothing can be decided. The worker stops
 			// with no result and is started again.
