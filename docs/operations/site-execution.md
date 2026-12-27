@@ -528,7 +528,7 @@ wherever two namespaces could hold a Device of the same name, and give each
 BMC its own key.
 
 **Move a site to the namespaced names** in these steps. **The site uses the
-new keys as soon as they exist**, not when you remove the old ones. A missing
+new keys as soon as they reach its Pod**, not when you remove the old ones. A missing
 key, a mistyped suffix or a wrong value then cuts the site off from that BMC,
 although the old keys are still there. So move one Device at a time, while no
 operation runs on it, and run step 3 right after step 2. **To undo step 2,
@@ -571,9 +571,13 @@ again.
    not run. It checks the names of the keys and not their values. Until you
    have moved every Device, it also lists the ones that are left. Correct each
    `missing` line of a Device you moved, or undo step 2 for it, unless another
-   cell serves that Device. Then check that the site still reaches the BMC. A
-   name that no Device has is a leftover, or a mistyped Device name: find out
-   which before you remove it.
+   cell serves that Device. A name that no Device has is a leftover, or a
+   mistyped Device name: find out which before you remove it.
+
+   Then check that the site still reaches the BMC. The kubelet updates the
+   mounted files a minute or two after the Secret changes, and until then the
+   site still uses the old ones. Wait for that before you check, or the check
+   proves nothing about the new keys.
 4. Remove the keys without a prefix, and run step 1 again. It must print
    nothing. The site reads the keys on every use, so it needs no restart.
 
