@@ -946,12 +946,19 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 			want.ResolvedBootstrap = &record
 		}
 	} else {
+		// An operation whose custody was lost while it ran has a running phase,
+		// and a phase never moves back. It waits in that phase, and keeps what
+		// its admission recorded, because it may have run.
+		if current.Phase.Running() {
+			want = *current
+			want.Reason, want.Message = d.reason, d.message
+		}
 		want.Admission = current.Admission
 		want.Conditions = slices.Clone(current.Conditions)
 		meta.SetStatusCondition(&want.Conditions, metav1.Condition{Type: ops.ConditionWaiting, Status: metav1.ConditionTrue, ObservedGeneration: operation.GetGeneration(),
 			LastTransitionTime: metav1.NewTime(c.now()), Reason: d.reason, Message: BoundMessage(d.message)})
 	}
-	decided := current.Phase != d.phase || current.Reason != d.reason
+	decided := current.Phase != want.Phase || current.Reason != d.reason
 	wrote, err := c.writeStatus(ctx, operation, want)
 	return wrote && decided, err
 }
