@@ -15,6 +15,7 @@ package serverstatus
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,14 +174,20 @@ const (
 	recoverMaybeNext = recoverNext + ", unless the server is bound allocation-only"
 	unwipeableNext   = "Keep it out of use; no wipe cleans a server bound allocation-only"
 	noPolicyNext     = "Set a cleaning policy that exists, then create a DeviceReleaseRecovery"
+	// A drive behind a RAID controller that the allocation's policy has no
+	// method for: a release and a recovery both wipe with that policy.
+	moveDriveNext        = "Keep it out of use until the drive behind its RAID controller is in a bay that the host reaches directly"
+	moveDriveRecoverNext = moveDriveNext + ", then create a DeviceReleaseRecovery"
 )
 
 // recoveryNext is the step to create a recovery of the server, from the
 // allocation the recovery would name when it exists, or else the capacity.
-func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity) string {
+func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCapacity, device *inventory.Device) string {
 	switch {
 	case allocation != nil && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted():
 		return unwipeableNext
+	case allocation != nil && noErasePath(allocation, device):
+		return moveDriveRecoverNext
 	case allocation != nil:
 		return recoverNext
 	case capacity == nil:
@@ -196,6 +204,19 @@ func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCa
 	return recoverMaybeNext
 }
 
+// noErasePath reports whether the allocation's cleaning policy has no method for
+// a drive only because it is behind a RAID controller. A recovery is refused
+// for that in any phase of an allocation of this incarnation of the Device: it
+// wipes with the allocation's policy, and otherwise with the capacity's.
+func noErasePath(allocation *metal.MachineAllocation, device *inventory.Device) bool {
+	if device == nil || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[deviceUIDLabel] != string(device.UID) {
+		return false
+	}
+	policy, storage := allocation.Spec.CleaningPolicy.Spec, cleaning.StorageOf(device)
+	plan, err := cleaning.Plan(policy, allocation.Spec.Drives, storage, nil)
+	return err == nil && cleaning.NoControllerMethod(policy, plan, storage) != nil
+}
+
 // Why a release cannot go on, from the allocation's Cleaning condition. The
 // condition's own message follows.
 var stops = map[string]finding{
@@ -207,12 +228,13 @@ var stops = map[string]finding{
 	custody.ReasonDriveUncovered:  {message: "its cleaning policy does not cover one of its drives", next: "Check the server's drives and its cleaning policy"},
 	custody.ReasonCustodyLost:     {message: "Fleet lost its record of who holds the server", next: recoverNext},
 	custody.ReasonDeviceRecreated: {message: "its Device was deleted and recorded again", next: "Keep it out of use; Fleet cannot finish the release yet"},
+	custody.ReasonReleaseUnproven: {message: "an operation may have run on it, and Fleet cannot show that nothing did", next: unwipeableNext},
 }
 
 // stopOf is why the allocation's release cannot go on, if it says so, and
 // whether it has stopped rather than waits for a drive. who is the Machine it
 // was made for.
-func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f finding, stopped, ok bool) {
+func stopOf(allocation *metal.MachineAllocation, device *inventory.Device, who string, now time.Time) (f finding, stopped, ok bool) {
 	cleaning := apiMeta.FindStatusCondition(allocation.Status.Conditions, custody.ConditionCleaning)
 	if cleaning == nil || cleaning.Status != metav1.ConditionFalse {
 		return finding{}, false, false
@@ -228,8 +250,11 @@ func stopOf(allocation *metal.MachineAllocation, who string, now time.Time) (f f
 	if !known {
 		f = finding{reason: orDefault(cleaning.Reason, "CleaningStopped"), message: "the server cannot be cleaned"}
 	}
-	if f.next == recoverNext {
-		f.next = recoveryNext(allocation, nil)
+	switch {
+	case f.next == recoverNext:
+		f.next = recoveryNext(allocation, nil, device)
+	case cleaning.Reason == custody.ReasonDriveUncovered && noErasePath(allocation, device):
+		f.next = moveDriveNext
 	}
 	f.state = stateReleasing
 	f.message = "Taking the server back from " + who + " has stopped: " + f.message + detail + "."
@@ -264,7 +289,7 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 	if len(in.Capacities) == 1 {
 		capacity = &in.Capacities[0]
 	}
-	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity)}
+	f := finding{state: stateNotReady, reason: reasonHolderEnded, message: "Held for allocation " + name + ", which " + how + ", so no release will free the server.", next: recoveryNext(ended, capacity, in.Device)}
 	// A claim whose fence has not moved, with nothing running, shows that
 	// nothing ran since the server was free: Fleet undoes it by itself.
 	if holder := in.Custody.Holder; holder.Type == ops.HolderAllocation && holder.ClaimFence != nil && *holder.ClaimFence == in.Custody.Fence && in.Custody.ActiveOperation == nil {
@@ -278,7 +303,7 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 // is no longer a customer: leaving the customer set releases nothing. A release
 // that a Machine's deletion started needs that project to go on. A reclaim does
 // not, so one that is under way or due is left out.
-func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, gone map[string]bool) verdict {
+func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, device *inventory.Device, gone map[string]bool) verdict {
 	if bound.allocation == nil {
 		return v
 	}
@@ -291,7 +316,7 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 		return v
 	}
 	// A recovery of an allocation no wipe cleans is refused.
-	recoverable := recoveryNext(bound.allocation, capacity) == recoverNext
+	recoverable := recoveryNext(bound.allocation, capacity, device) == recoverNext
 	next := "Make the project a customer again"
 	if recoverable {
 		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
@@ -348,11 +373,11 @@ func withCode(table map[string]finding, reason string) (finding, bool) {
 // discoveryCause ports discoveryCause (device-discovery.ts): the first
 // failing discovery condition, else why the evidence is stale, else a check
 // that has not caught up.
-func discoveryCause(device *inventory.Device, now time.Time, maxAge time.Duration) finding {
-	if f, ok := discoveryProblem(device); ok {
+func discoveryCause(device *inventory.Device, in Inputs) finding {
+	if f, ok := discoveryProblem(device, in); ok {
 		return f
 	}
-	if f, ok := discoveryStale(device, now, maxAge); ok {
+	if f, ok := discoveryStale(device, in); ok {
 		return f
 	}
 	return finding{state: stateUnhealthy, reason: "CheckPending", message: "The Device's hardware read is current, but Fleet's health check still reports it old."}
@@ -360,10 +385,14 @@ func discoveryCause(device *inventory.Device, now time.Time, maxAge time.Duratio
 
 var discoveryOrder = []string{inventory.ConditionReachable, inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique}
 
-func discoveryProblem(device *inventory.Device) (finding, bool) {
+func discoveryProblem(device *inventory.Device, in Inputs) (finding, bool) {
 	for _, kind := range discoveryOrder {
 		condition := apiMeta.FindStatusCondition(device.Status.Conditions, kind)
 		if condition == nil || condition.Status != metav1.ConditionFalse {
+			continue
+		}
+		if _, ok := bmcFault(in); ok && kind == inventory.ConditionDiscovered {
+			// The read failed because of the fault, which withBMCFault adds.
 			continue
 		}
 		f := finding{state: stateUnhealthy}
@@ -391,6 +420,176 @@ func discoveryProblem(device *inventory.Device) (finding, bool) {
 	return finding{}, false
 }
 
+// What discovery's latest read reports when it reached the BMC and the BMC
+// itself is at fault. A network failure has other reasons. Fleet's own reset
+// goes over Redfish unless its site allows IPMI, so a stuck Redfish service
+// needs a reset from outside Fleet.
+var bmcFaults = map[string]finding{
+	"BMCSystemUnanswered": {state: stateUnhealthy, message: "The management controller answers, but not for the server itself.", next: "Reset the BMC"},
+	"BMCRedfishStuck":     {state: stateUnhealthy, message: "The management controller's Redfish service refuses every request, which a wrong password does not explain.", next: "Reset the BMC out of band, for example with an IPMI cold reset"},
+}
+
+// bmcFault is the fault of the server's BMC. A server that is retired, or
+// being retired, has none: nobody acts on it, and Fleet refuses to reset the
+// BMC under a Retired holder.
+func bmcFault(in Inputs) (finding, bool) {
+	if in.Device == nil || inventory.LifecycleOf(in.Device) != inventory.DeviceActive || (in.Custody != nil && in.Custody.Holder.Type == ops.HolderRetired) {
+		return finding{}, false
+	}
+	return withCode(bmcFaults, custody.BMCFault(in.Device))
+}
+
+func isBMCFault(f finding) bool {
+	_, ok := bmcFaults[f.reason]
+	return ok
+}
+
+// resetWorks reports whether staff can take the fault's step now. A stuck BMC
+// is reset from outside Fleet. Fleet refuses to reset any other while it cannot
+// tell which server the BMC manages, or while its key is shared, however old the
+// last read is.
+func resetWorks(f finding, in Inputs) bool {
+	device := in.Device
+	if f.reason == custody.ReasonBMCRedfishStuck {
+		return true
+	}
+	return custody.DiscoveryCurrent(device, in.Now, math.MaxInt64) && device.Status.Discovery.Inventory.Endpoint == device.Spec.BMC.Endpoint && custody.DiscoveredSystem(device) != nil &&
+		!isStatus(apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionPublicKeyUnique), metav1.ConditionFalse)
+}
+
+// activity is what Fleet does on a server now.
+type activity int
+
+const (
+	idle activity = iota
+	// working may run something on the server now, or admit it at any moment.
+	working
+	// queued has a wipe to run that custody admits only after a fresh read.
+	queued
+)
+
+// workOn is what Fleet does on the server now, and its name while it works: an
+// admitted operation, a recovery that has not ended, or a release that has not
+// stopped, which may be between two wipes. Without custody nothing shows that
+// the server is idle, so something may run.
+func workOn(bound binding, in Inputs) (string, activity) {
+	const work = "Fleet's work on the server"
+	if in.Custody == nil {
+		return work, working
+	}
+	// The rule and the age are those of admission, so nothing is admitted here
+	// until discovery reads the server again.
+	next := working
+	if !custody.DiscoveryCurrent(in.Device, in.Now, in.DiscoveryMaxAge) {
+		next = queued
+	}
+	if active := in.Custody.ActiveOperation; active != nil {
+		return active.Kind + " " + active.Name, working
+	}
+	if slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return !r.Status.Phase.Ended() }) {
+		return work, next
+	}
+	holder, releasing := in.Custody.Holder, bound.allocation
+	if holder.Type != ops.HolderRelease && bound.phase != metal.AllocationReleasing && bound.reclaim != "releasing" {
+		return "", idle
+	}
+	if _, _, ended := holderEnded(in); ended {
+		return "", idle
+	}
+	if holder.Recovery != nil && slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool {
+		return r.Name == holder.Recovery.Name && r.Status.Phase == ops.RecoveryFailed
+	}) {
+		return "", idle
+	}
+	if releasing == nil && holder.AllocationRef != nil {
+		for index := range in.Allocations {
+			if in.Allocations[index].Name == holder.AllocationRef.Name {
+				releasing = &in.Allocations[index]
+			}
+		}
+	}
+	if releasing != nil {
+		if _, stopped, _ := stopOf(releasing, in.Device, "", in.Now); stopped {
+			return "", idle
+		}
+	}
+	return work, next
+}
+
+// waitStep is the fault's step while something runs on the server: a reset can
+// cut off a wipe, or an erase the BMC runs itself. The portal matches its words
+// (BMC_WAIT_STEP).
+func waitStep(work string, f finding) string {
+	return "Wait until " + work + " has ended, then " + lowerFirst(f.next)
+}
+
+// checkStep is the fault's step while a wipe is queued behind the fault. Nothing
+// Fleet admitted runs, but an erase can go on in the BMC after its wipe ended.
+func checkStep(f finding) string {
+	return "Check that no wipe or erase still runs on the BMC, then " + lowerFirst(f.next)
+}
+
+// asksToQualify are the reasons whose step is to qualify the server or to give
+// it a plan. Neither can be done while it is released.
+var asksToQualify = map[string]bool{"NotCommissioned": true, "CommissioningFailed": true, "NoCurrentPlan": true, "PlanAmbiguous": true, "PlanChanged": true, custody.ReasonAdopted: true}
+
+// withoutQualifying drops the steps of those reasons, also where a held
+// server's state repeats one (withProblem). Any other step stays.
+func withoutQualifying(findings []finding) {
+	for _, problem := range slices.Clone(findings) {
+		if !asksToQualify[problem.reason] {
+			continue
+		}
+		for index := range findings {
+			if findings[index].next == problem.next {
+				findings[index].next = ""
+			}
+		}
+	}
+}
+
+// withBMCFault adds the BMC's fault to a verdict as its last reason, so it
+// never hides another problem or that problem's next step. When nothing else is
+// wrong, the summary says it too, and its step replaces one that only moves the
+// server forward. While Fleet works on the server its step is to wait, and when
+// the reset would be refused it is what clears the refusal; neither replaces
+// another step. A wipe queued until discovery reads the server again never ends
+// by itself, so there the step is the reset, after a check, and it also replaces
+// a step to qualify the server.
+func withBMCFault(v verdict, bound binding, in Inputs) verdict {
+	f, ok := bmcFault(in)
+	if !ok {
+		return v
+	}
+	work, doing := workOn(bound, in)
+	works := doing != working && resetWorks(f, in)
+	if doing == working {
+		f.next = waitStep(work, f)
+	} else if works && doing == queued {
+		f.next = checkStep(f)
+	} else if !works {
+		blocker, found := discoveryProblem(in.Device, in)
+		if !found {
+			blocker, _ = discoveryStale(in.Device, in)
+		}
+		f.next = blocker.next
+	}
+	v.findings = slices.DeleteFunc(slices.Clone(v.findings), isBMCFault)
+	if len(v.findings) > 0 && healthOf(v) == ops.HealthOK {
+		v.findings[0].message = strings.TrimSuffix(v.findings[0].message, ".") + "; " + lowerFirst(f.message)
+		for index := range v.findings {
+			if works {
+				v.findings[index].next = ""
+			}
+		}
+	}
+	if works && doing == queued {
+		withoutQualifying(v.findings)
+	}
+	v.findings, v.warning = append(v.findings, f), true
+	return v
+}
+
 func ageWords(d time.Duration) string {
 	switch {
 	case d < time.Hour:
@@ -401,12 +600,16 @@ func ageWords(d time.Duration) string {
 	return fmt.Sprintf("%d d", int(d/(24*time.Hour)))
 }
 
-func discoveryStale(device *inventory.Device, now time.Time, maxAge time.Duration) (finding, bool) {
+func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	stale := func(reason, message string) (finding, bool) {
+		// The read failed because of the BMC's fault, and a retry meets it again.
+		if f, ok := bmcFault(in); ok && !in.Duplicate && resetWorks(f, in) {
+			return f, true
+		}
 		return finding{state: stateUnhealthy, reason: reason, message: message, next: "Retry discovery"}, true
 	}
-	if device.Spec.BMC == nil || strings.TrimSpace(device.Spec.BMC.Endpoint) == "" || device.Spec.Identity.SystemUUID == "" {
-		return finding{state: stateUnhealthy, reason: "BMCNotRecorded", message: "The Device records no BMC endpoint or system UUID.", next: "Record its BMC endpoint and system UUID"}, true
+	if f, ok := bmcNotRecorded(device); ok {
+		return f, true
 	}
 	matched := apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
 	if matched == nil || matched.Status != metav1.ConditionTrue || matched.ObservedGeneration != device.Generation {
@@ -416,13 +619,33 @@ func discoveryStale(device *inventory.Device, now time.Time, maxAge time.Duratio
 	if discovery == nil || discovery.Inventory == nil || discovery.Inventory.ObservedAt.IsZero() {
 		return stale("BMCNotRead", "Fleet has no hardware read from the management controller.")
 	}
-	if age := now.Sub(discovery.Inventory.ObservedAt.Time); age > maxAge {
-		return stale("DiscoveryStale", fmt.Sprintf("The last hardware read was %s ago; Fleet needs one from the last %s.", ageWords(age), ageWords(maxAge)))
+	if age := in.Now.Sub(discovery.Inventory.ObservedAt.Time); age > in.DiscoveryMaxAge {
+		return stale("DiscoveryStale", fmt.Sprintf("The last hardware read was %s ago; Fleet needs one from the last %s.", ageWords(age), ageWords(in.DiscoveryMaxAge)))
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
 		return stale("BMCKeyNotRecorded", "Discovery has not recorded the BMC key at the current endpoint.")
 	}
 	return finding{}, false
+}
+
+func bmcNotRecorded(device *inventory.Device) (finding, bool) {
+	if device.Spec.BMC == nil || strings.TrimSpace(device.Spec.BMC.Endpoint) == "" || device.Spec.Identity.SystemUUID == "" {
+		return finding{state: stateUnhealthy, reason: "BMCNotRecorded", message: "The Device records no BMC endpoint or system UUID.", next: "Record its BMC endpoint and system UUID"}, true
+	}
+	return finding{}, false
+}
+
+// deviceProblem is what is wrong with a server whose qualification does not
+// matter now: a duplicate record or a discovery problem. Discovery that has not
+// run yet is none.
+func deviceProblem(device *inventory.Device, in Inputs) (finding, bool) {
+	if in.Duplicate {
+		return withCode(available, "IdentityConflict")
+	}
+	if f, ok := discoveryProblem(device, in); ok || !discovered(device) {
+		return f, ok
+	}
+	return discoveryStale(device, in)
 }
 
 // binding is the one live allocation that names the server.
@@ -473,6 +696,10 @@ func bindingOf(capacity *metal.MachineCapacity, device *inventory.Device, alloca
 			out.reclaim = "refused"
 		}
 	}
+	// The release of a deleted Machine's allocation-only server was refused.
+	if stopped := apiMeta.FindStatusCondition(bound[0].Status.Conditions, custody.ConditionCleaning); out.phase == metal.AllocationActive && stopped != nil && stopped.Status == metav1.ConditionFalse && stopped.Reason == custody.ReasonReleaseUnproven {
+		out.reclaim = "refused"
+	}
 	return out
 }
 
@@ -513,11 +740,25 @@ func isStatus(c *metav1.Condition, status metav1.ConditionStatus) bool {
 }
 
 // evidenceProblem ports evidenceProblem: a problem from Prepared, then
-// Healthy, with stale discovery explained from the Device.
-func evidenceProblem(capacity *metal.MachineCapacity, device *inventory.Device, in Inputs) (finding, bool) {
+// Healthy, with stale discovery explained from the Device. allocated says that
+// an allocation holds the server.
+func evidenceProblem(capacity *metal.MachineCapacity, device *inventory.Device, allocated bool, in Inputs) (finding, bool) {
 	p, h := condition(capacity, custody.ConditionPrepared), condition(capacity, custody.ConditionHealthy)
 	if !isStatus(p, metav1.ConditionFalse) && isStatus(h, metav1.ConditionFalse) && h.Reason == "DiscoveryNotCurrent" && device != nil {
-		return discoveryCause(device, in.Now, in.DiscoveryMaxAge), true
+		return discoveryCause(device, in), true
+	}
+	if allocated && isStatus(p, metav1.ConditionFalse) && p.Reason == custody.ReasonAdopted {
+		// Fleet refuses to qualify an adopted server until it is released, so
+		// that is no problem yet. The conditions stop at Adopted, so any other
+		// problem comes from the Device.
+		if device == nil {
+			return finding{}, false
+		}
+		f, ok := deviceProblem(device, in)
+		if !ok && !discovered(device) {
+			return bmcNotRecorded(device)
+		}
+		return f, ok
 	}
 	if isStatus(p, metav1.ConditionFalse) {
 		if f, ok := withCode(prepared, p.Reason); ok {
@@ -547,12 +788,16 @@ func orDefault(value, fallback string) string {
 // explains the state. Nothing unreported reads as available.
 func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, bound binding, in Inputs) verdict {
 	p, h, a := condition(capacity, custody.ConditionPrepared), condition(capacity, custody.ConditionHealthy), condition(capacity, custody.ConditionAvailable)
-	problem, hasProblem := evidenceProblem(capacity, device, in)
+	// Available reads Held only once the server is healthy, which an adopted one
+	// never is, so custody says whether an allocation holds it.
+	allocated := bound.allocation != nil || (in.Custody != nil && in.Custody.Holder.Type == ops.HolderAllocation)
+	problem, hasProblem := evidenceProblem(capacity, device, allocated, in)
 	one := func(f finding) verdict { return verdict{findings: []finding{f}} }
 	// A held server keeps its state; its evidence problem is a warning, the
-	// second reason and the next step.
+	// second reason and the next step. withBMCFault adds a fault of its BMC.
+	heldProblem := hasProblem && !isBMCFault(problem)
 	withProblem := func(f finding) verdict {
-		if !hasProblem {
+		if !heldProblem {
 			return one(f)
 		}
 		f.message = strings.TrimSuffix(f.message, ".") + "; " + lowerFirst(problem.message)
@@ -572,12 +817,12 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 		machine := bound.allocation.Spec.MachineRef.Name + " in " + consumerWords(bound.allocation.Spec.ConsumerRef)
 		stuck := func(f finding) verdict {
 			v := verdict{findings: []finding{f}, warning: true}
-			if hasProblem {
+			if heldProblem {
 				v.findings = append(v.findings, problem)
 			}
 			return refused(v)
 		}
-		stop, stopped, said := stopOf(bound.allocation, machine, in.Now)
+		stop, stopped, said := stopOf(bound.allocation, device, machine, in.Now)
 		lost := bound.phase == metal.AllocationActive && in.Custody != nil && !holds(in.Custody.Holder, bound.allocation.Name)
 		switch {
 		case stopped && (lost || bound.phase == metal.AllocationReleasing):
@@ -604,12 +849,12 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			return verdict{findings: []finding{ended}, warning: true}
 		}
 		if allocation != nil && holder == ops.HolderRelease {
-			if stop, stopped, ok := stopOf(allocation, "its Machine", in.Now); ok {
+			if stop, stopped, ok := stopOf(allocation, device, "its Machine", in.Now); ok {
 				return verdict{findings: []finding{stop}, warning: stopped}
 			}
 		}
 	}
-	if holder == ops.HolderAllocation {
+	if allocated || holder == ops.HolderAllocation {
 		message := "Allocated to a Machine."
 		if bound.unknown {
 			message = "Allocated to a Machine; more than one allocation names it."
@@ -717,13 +962,8 @@ func workloadVerdict(device *inventory.Device, adopting bool, in Inputs) verdict
 	if adopting {
 		f.next = "Create the Machine that adopts the server"
 	}
-	problem, found := finding{}, false
-	if in.Duplicate {
-		problem, found = withCode(available, "IdentityConflict")
-	} else if problem, found = discoveryProblem(device); !found && discovered(device) {
-		problem, found = discoveryStale(device, in.Now, in.DiscoveryMaxAge)
-	}
-	if !found {
+	problem, found := deviceProblem(device, in)
+	if !found || isBMCFault(problem) {
 		return verdict{findings: []finding{f}}
 	}
 	f.message = strings.TrimSuffix(f.message, ".") + "; " + lowerFirst(problem.message)
@@ -749,10 +989,10 @@ func deviceVerdict(device *inventory.Device, in Inputs) verdict {
 		f, _ := withCode(available, "IdentityConflict")
 		return one(f)
 	}
-	if f, ok := discoveryProblem(device); ok {
+	if f, ok := discoveryProblem(device, in); ok {
 		return one(f)
 	}
-	if f, ok := discoveryStale(device, in.Now, in.DiscoveryMaxAge); ok {
+	if f, ok := discoveryStale(device, in); ok {
 		if !discovered(device) {
 			// Not read yet: nothing has failed, discovery has not run.
 			return one(finding{state: stateBusy, reason: "DiscoveryPending", message: "BMC discovery has not read the server yet.", next: "Wait for discovery, or retry it"})
@@ -883,7 +1123,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	case len(in.Capacities) == 1:
 		capacity = &in.Capacities[0]
 		bound = bindingOf(capacity, device, in.Allocations)
-		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, in.Gone)
+		v = withoutCustomer(capacityVerdict(capacity, device, bound, in), bound, capacity, device, in.Gone)
 		out.MachineCapacityRef = &ops.LocalReference{Name: capacity.Name}
 		out.ForSale = capacity.Spec.AllocationPolicy == "Enabled"
 		if capacity.Spec.LocationRef != nil {
@@ -903,6 +1143,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	ended := v.primary().reason == reasonHolderEnded
 	v = withRecovery(v, in)
 	out.Stage = stageOf(device, capacity, bound, v, in)
+	v = withBMCFault(v, bound, in)
 	out.Health = healthOf(v)
 	for _, f := range v.findings {
 		out.Reasons = append(out.Reasons, f.healthReason())

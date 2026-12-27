@@ -157,6 +157,14 @@ export interface ServerStateView {
    * when no current summary was read: the Servers list's Reason facet.
    */
   reasonCode?: string;
+  /** Fleet is taking the server back, also when reasonCode names a problem. */
+  reclaiming?: boolean;
+  /** The server runs a workload Fleet did not install, also when reasonCode names a problem. */
+  externalWorkload?: boolean;
+  /** The BMC fault whose reset is the next step. */
+  resetBMC?: string;
+  /** The BMC fault whose reset has to wait, or needs a check first, as Fleet may be working on the server. */
+  waitBMC?: string;
   /** When the summary was computed. */
   computedAt?: string;
   /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
@@ -212,6 +220,8 @@ export function serverState(
     }
   }
   const raw = (summary.reasons ?? []).map((r) => (r.message ? `${r.reason}: ${r.message}` : r.reason));
+  const resetBMC = summary.next && summary.reasons?.find((r) => BMC_FAULT_STEPS[r.reason] === summary.next)?.reason;
+  const waitBMC = BMC_WAIT_STEP.test(summary.next ?? '') && summary.reasons?.find((r) => r.reason in BMC_FAULT_STEPS)?.reason;
   const view: ServerStateView = {
     stage: summary.stage,
     stageLabel: STAGE_LABEL[summary.stage] ?? summary.stage,
@@ -226,6 +236,10 @@ export function serverState(
     ...(summary.heldBy.allocationPhase && { allocationPhase: summary.heldBy.allocationPhase }),
     ...(summary.operation && { operation: `${summary.operation.kind} ${summary.operation.name}`, operationKind: summary.operation.kind }),
     ...(reasonCodeOf(summary) && { reasonCode: reasonCodeOf(summary) }),
+    ...(summary.reasons?.some((r) => r.reason === 'Reclaiming') && { reclaiming: true }),
+    ...(summary.reasons?.some((r) => r.reason === 'ExternalWorkload') && { externalWorkload: true }),
+    ...(resetBMC && { resetBMC }),
+    ...(waitBMC && { waitBMC }),
     computedAt: summary.computedAt,
     current: true,
   };
@@ -238,6 +252,8 @@ export function serverState(
       tone: HEALTH_TONE.Unknown,
       reason: Number.isFinite(age) ? `Fleet last summarised this server ${ageWords(age)} ago, so its state now is not known.` : 'Fleet’s summary of this server has no computed time.',
       next: undefined,
+      resetBMC: undefined,
+      waitBMC: undefined,
       raw: [`Last summary: ${reason}`, ...raw],
       reasonCode: 'SummaryStale',
       current: false,
@@ -249,7 +265,22 @@ export function serverState(
 // Reasons that name what holds the server or where it stands, not a problem. A held
 // server with a problem lists its state first and the problem after it (withProblem
 // in internal/serverstatus/verdict.go); the problem is the reason worth filtering by.
-const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held']);
+const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', 'Releasing', 'Reclaiming', 'InService', 'Retired', 'OperationRunning', 'Held', 'AllocationDisabled', 'CapacityDeleting', 'NotRegistered', 'Adopted', 'ExternalWorkload', 'Recovering', 'WaitingForDrive']);
+
+/**
+ * The faults of a server's BMC and the next step each gives: Go's bmcFaults. The
+ * Go test TestThePortalKnowsEveryBMCFault fails when they differ.
+ */
+export const BMC_FAULT_STEPS: Record<string, string> = {
+  BMCSystemUnanswered: 'Reset the BMC',
+  BMCRedfishStuck: 'Reset the BMC out of band, for example with an IPMI cold reset',
+};
+/**
+ * The step of such a fault while Fleet may be working on the server, or has a
+ * wipe queued behind the fault: Go's waitStep and checkStep, held to them by the
+ * same test.
+ */
+export const BMC_WAIT_STEP = /^(Wait until .+ has ended|Check that no wipe or erase still runs on the BMC), then reset the BMC/;
 
 /**
  * The reason codes of a release that has stopped, so its server stays held:
@@ -257,7 +288,7 @@ const STATE_REASONS = new Set(['Available', 'Reserved', 'InUse', 'Allocating', '
  * customer, after which nothing goes on with the release. The Go test
  * TestThePortalKnowsEveryStoppedRelease fails when they differ.
  */
-export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'NotACustomer']);
+export const STOPPED_RELEASE_REASONS = new Set(['WipeFailed', 'WipeUnproven', 'NoWipeMethod', 'NoDriveToWipe', 'DriveMissing', 'DriveUncovered', 'CleaningStopped', 'CustodyLost', 'DeviceRecreated', 'ReleaseUnproven', 'NotACustomer']);
 
 /** Whether a current summary says that the release of the server has stopped. */
 export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reasonCode'>): boolean => !!state?.current && STOPPED_RELEASE_REASONS.has(state.reasonCode ?? '');
@@ -265,6 +296,8 @@ export const releaseStopped = (state?: Pick<ServerStateView, 'current' | 'reason
 /** The reason code the Servers list files a server under: its first problem when it has one, else its first reason. */
 function reasonCodeOf(summary: NonNullable<RawServerStatus['status']>): string | undefined {
   const reasons = summary.reasons ?? [];
+  // While staff recover a server, the reasons after that one are being dealt with, except a fault of its BMC.
+  if (reasons[0]?.reason === 'Recovering') return (reasons.find((r) => r.reason in BMC_FAULT_STEPS) ?? reasons[0]).reason;
   if (summary.health !== 'OK') return (reasons.find((r) => !STATE_REASONS.has(r.reason)) ?? reasons[0])?.reason;
   return reasons[0]?.reason;
 }

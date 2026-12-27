@@ -126,7 +126,7 @@ describe('Server page: header and cards', () => {
     expect(card('operations').getByRole('link', { name: C.operations.all })).toHaveAttribute('href', '/plugins/metal/operations');
   });
 
-  it('shows a qualification as Passed, Failed with why, or Refused, and leaves other kinds as they were', () => {
+  it('shows a qualification as Passed, Failed with why, or Refused, and another kind as Refused only if it never ran', () => {
     const at = { createdAt: '2026-12-10T10:00:00Z', admittedAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z' };
     show(HEALTHY, { operations: [
       { kind: 'DeviceCommissioning', name: 'passed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Passed' } },
@@ -137,6 +137,20 @@ describe('Server page: header and cards', () => {
     ] });
     const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
     for (const pattern of [/^QualificationPassed/, /^QualificationFailed.*Failed the hardware inspection: memory 384Gi$/, /^QualificationRefused.*no current plan$/, /^QualifyingDispatched/, /^WipeSucceeded/]) expect(rows.filter(row => pattern.test(row))).toHaveLength(1);
+  });
+
+  it('shows an install, wipe or power operation that was never admitted as Refused, and one that ran as Failed', () => {
+    const at = { createdAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z', phase: 'Failed' as const, device: HEALTHY };
+    show(HEALTHY, { operations: [
+      { kind: 'DeviceInstallation', name: 'install', ...at, message: 'the server is held' },
+      { kind: 'DeviceWipe', name: 'wipe', ...at },
+      { kind: 'DevicePowerOperation', name: 'power', ...at, reason: 'NotPoweredOn' },
+      { kind: 'DeviceWipe', name: 'ran', ...at, admittedAt: at.createdAt },
+    ] });
+    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
+    expect(rows.filter(row => row.includes('Refused'))).toHaveLength(3);
+    expect(rows.filter(row => row.includes('Failed'))).toHaveLength(1);
+    expect(rows.some(row => row.includes('Refused') && row.endsWith('the server is held'))).toBe(true);
   });
 
   it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {

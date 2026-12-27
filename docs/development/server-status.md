@@ -140,7 +140,105 @@ health like this:
 | --- | --- |
 | Not ready, Unhealthy, No Location | NeedsAction |
 | Unknown | Unknown |
-| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, or its release has stopped, which makes it NeedsAction |
+| Available, Reserved, In use, Releasing, Busy, Disabled, Retired | OK, unless a held server's evidence has a problem, its BMC is at fault, or its release has stopped, which makes it NeedsAction |
+
+A BMC can keep answering for itself while it fails every request for its server.
+Discovery then records `Discovered=Unknown` with reason `BMCSystemUnanswered`,
+and the summary raises the same reason on the first such read, also while
+`Healthy` still reads True. The fault never hides or outranks another problem:
+
+- It is the last of `reasons`, and the stage does not change.
+- When something else is wrong, that problem keeps its own next step. The fault
+  gives one, "Reset the BMC", only if the problem has none.
+- When health was OK without the fault, its next step replaces one that only
+  moves the server forward, such as "Put up for sale" or "Qualify the server".
+- Fleet refuses that reset when it never read the server on this BMC, or while
+  the server's identity or the BMC's key is in doubt. The verdict does not always
+  read such a problem itself. The server then keeps the step it has, and one that
+  has none gets the step that clears the refusal.
+- It stands in for `DiscoveryStale`, which it causes, when Fleet accepts the
+  reset and no other Device shares the server's identity.
+- A server with a Retired holder, or whose Device is not Active, does not show it.
+
+A connection that fails is recorded under another reason and never reads as this
+fault. The next read the server answers clears it. A failed operation that met
+the same fault does not raise it yet; only discovery does.
+
+`BMCRedfishStuck` follows the same rules. The BMC's Redfish service refuses every
+request, the anonymous one too. Fleet cannot reset a BMC through a Redfish
+service that refuses it, so the next step is a reset out of band, for example
+with an IPMI cold reset. Fleet does not have to accept that one, so this fault
+stands in for every reason that asks to retry discovery, also on a server that
+was never read: `IdentityNotChecked`, `BMCNotRead`, `BMCKeyNotRecorded` and
+`DiscoveryStale`. It also replaces the `BMCNotRead` of the failed read itself.
+
+A server for sale stays Offered with the fault, because the allocator can still
+give it out. The portal keeps Reserve disabled on it and shows the fault as the
+reason, because an install there would fail.
+
+Qualify follows the next step in the portal. On a free server that runs no other
+workload it is disabled, with the fault as the reason, where the step is to reset
+the BMC, and enabled where the step is to qualify the server. Where the step is to
+wait, it is disabled and its reason says so. Reserve names only the fault.
+
+Do not reset a BMC while Fleet works on its server. A reset, above all one out of
+band, can cut off a wipe or an erase that the BMC runs itself. The summary takes
+Fleet to be working on the server while:
+
+- custody has an active operation. This can be a `DeviceBMCReset`: Fleet orders one
+  by itself for the models its [automatic resets](device-custody.md#bmc-resets)
+  cover;
+- a `DeviceReleaseRecovery` of the server has not ended;
+- the server is being released or taken back, also between two wipes, and that
+  release has not stopped; or
+- the server has no custody the summary can read, so nothing shows it idle.
+
+The fault is still the last reason then, and health still needs action. A step the
+verdict already has stays. Without one, the step is "Wait until … has ended, then
+reset the BMC", which names the operation when there is one. A custody list that
+fails writes no summary at all, and the portal reads the old one as out of date.
+
+One such wait never ends by itself. Fleet admits a wipe only when discovery read
+the server within the discovery age, which a faulty BMC prevents. Once the last
+read is older than that, a release, a take-back or a recovery with no active
+operation keeps its wipe `Pending` with `DiscoveryNotCurrent` until the BMC is
+reset. The step is then "Check that no wipe or erase still runs on the BMC, then
+reset the BMC", also in place of "Watch recovery …". While the read is current the
+wipe can be admitted at any moment, so the step stays to wait. Where Fleet would
+refuse the reset, the step is what clears the refusal.
+
+A server that is being released cannot be qualified, so in that state the step
+also replaces one that asks to qualify the server or to give it a plan. Every
+other problem, such as an identity in doubt or a project that is gone, keeps its
+own step.
+
+A release that has stopped keeps its own step, or gets the reset if it has none.
+That does not show the BMC idle: an erase that the BMC runs itself can go on after
+its wipe ended as failed or timed out, and the summary cannot see it. Before any
+reset of a BMC, read the summary again and check the BMC's own tasks, under
+`/redfish/v1/TaskService/Tasks/`.
+
+Do not count on Fleet for that check:
+
+- A `DeviceBMCReset`, over Redfish or IPMI, is refused with `BMCBusy` when the
+  site reads the BMC's manager and then finds a running task or cannot read the
+  tasks. If the BMC stays like that, staff have to reset it out of band.
+- The site sends an IPMI reset without a look at the tasks when it cannot read the
+  manager at all, as with a stuck Redfish service, or when the manager offers no
+  restart that the site can send.
+- Nothing checks the tasks before a reset out of band.
+
+When the tasks cannot be read, wait for as long as an erase can take: the cleaning
+policy's `timePerTiB` times the size of the largest drive in TiB, counted from when
+the erase started. The site has the BMC erase one drive at a time. With `1h` and a
+largest drive of 8 TiB, that is 8 hours. If you do not know when the erase started,
+count from when its wipe ended. This wait is advice: nothing enforces it.
+
+Fleet refuses to qualify an adopted server while an allocation holds it. Until
+its release the summary therefore leaves `Prepared=False` with reason `Adopted`
+out. Only another problem makes the server NeedsAction: a duplicate Device, no
+recorded BMC, or a discovery problem. Once it is free, the summary says to
+qualify it.
 
 The reason codes are the projector's condition reasons where one applies
 (`NotCommissioned`, `CommissioningFailed`, `AllocationDisabled`,
@@ -198,6 +296,7 @@ two states counts in both.
 | `NoDriveToWipe` | `no_drive_to_wipe` | The plan covers no drive |
 | `CustodyLost` | `custody_lost` | An `Active` allocation names the server, and custody does not |
 | `DeviceRecreated` | `device_recreated` | The Device was deleted and recorded again during the release |
+| `ReleaseUnproven` | `release_unproven` | The release of a server bound allocation-only stopped, because an operation may have run on it. While the allocation is still `Active`, the summary says instead that taking the server back was refused, with the reason `ReclaimRefused` |
 | `HolderEnded` | `holder_ended` | Custody holds the server for an allocation that is `Released` or deleted, so no release frees it. The stage is Releasing, because nobody uses the server. When custody shows nothing ran since the claim, Fleet undoes it by itself and the summary has no next step; otherwise the next step is a recovery |
 | `NotACustomer` | `not_a_customer` | The project that has the server is deleted or is no longer a customer. This reason comes after how the server is used |
 | `WipeProofEnded` | `wipe_proof_ended` | A drive was used in another customer's server since the wipe |

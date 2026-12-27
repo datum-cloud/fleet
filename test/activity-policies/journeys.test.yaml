@@ -134,6 +134,7 @@ tests:
           action: PowerCycle
         status:
           phase: Failed
+          admittedAt: "2026-01-02T03:04:05Z"
           reason: BMCKeyChanged
           message: the BMC presented a key that is not approved
     exp_rule: failed

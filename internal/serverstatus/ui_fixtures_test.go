@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +122,45 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client
 	return nil
 }
 
+// TestThePortalKnowsEveryBMCFault keeps the portal's BMC faults and their next
+// steps equal to this package's: it disables Qualify where the step is a reset.
+func TestThePortalKnowsEveryBMCFault(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "ui", "provider", "src", "lib", "server-status.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, found := strings.Cut(string(source), "BMC_FAULT_STEPS: Record<string, string> = {")
+	list, _, ended := strings.Cut(list, "}")
+	if !found || !ended {
+		t.Fatal("server-status.ts has no BMC_FAULT_STEPS")
+	}
+	portal := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(list), "\n") {
+		reason, step, _ := strings.Cut(strings.TrimSpace(line), ": ")
+		portal[reason] = strings.Trim(step, "',")
+	}
+	want := map[string]string{}
+	for reason, fault := range bmcFaults {
+		want[reason] = fault.next
+	}
+	if !maps.Equal(portal, want) {
+		t.Errorf("the portal's faults are %v, want %v", portal, want)
+	}
+	_, pattern, found := strings.Cut(string(source), "BMC_WAIT_STEP = /")
+	pattern, _, ended = strings.Cut(pattern, "/;")
+	if !found || !ended {
+		t.Fatal("server-status.ts has no BMC_WAIT_STEP")
+	}
+	for reason, fault := range bmcFaults {
+		waits := regexp.MustCompile(pattern)
+		for _, step := range []string{waitStep("DeviceWipe example-wipe", fault), checkStep(fault)} {
+			if !waits.MatchString(step) || waits.MatchString(fault.next) {
+				t.Errorf("%s: the portal's %s does not tell %q from %q", reason, pattern, step, fault.next)
+			}
+		}
+	}
+}
+
 // TestThePortalKnowsEveryStoppedRelease keeps the portal's list of the reasons
 // a release has stopped equal to this package's.
 func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
@@ -142,5 +182,27 @@ func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(portal, want) {
 		t.Errorf("the portal's reasons are %v, want %v", portal, want)
+	}
+}
+
+// TestThePortalReadsATakeBackTheSame holds bindingOf to the table that the
+// portal's allocationReclaim is tested with.
+func TestThePortalReadsATakeBackTheSame(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(uiFixtures, "reclaim-parity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Phase, Want string
+		Conditions        []metav1.Condition
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	capacity := newCapacity()
+	for _, c := range cases {
+		if got := bindingOf(&capacity, nil, []metal.MachineAllocation{newAllocation(c.Phase, c.Conditions...)}).reclaim; got != c.Want {
+			t.Errorf("%s: %q, want %q", c.Name, got, c.Want)
+		}
 	}
 }

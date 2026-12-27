@@ -931,6 +931,15 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 	if d.phase.Ended() {
 		finished := metav1.NewTime(c.now())
 		want.FinishedAt = &finished
+		// An operation whose custody was lost while it ran is a candidate
+		// again, and it may have run. admittedAt shows that: it is copied from
+		// custody, and nothing is delivered before that. Admission alone does
+		// not, because it is written before the custody update that admits,
+		// which can fail. It is dropped, so such a refusal never counts as a
+		// run.
+		if current.AdmittedAt != nil {
+			want.Admission, want.AdmittedAt = current.Admission, current.AdmittedAt
+		}
 		if d.bootstrap != nil {
 			record := d.bootstrap.Record
 			record.ResolvedAt = finished

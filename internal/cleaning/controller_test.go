@@ -261,3 +261,38 @@ func TestHostOnlyPolicyStillPlansPassthroughDrives(t *testing.T) {
 		t.Fatalf("replanned %+v %v", replanned, err)
 	}
 }
+
+// NoControllerMethod names a drive only when the policy erases the same drive
+// where the host reaches it, so moving the drive helps.
+func TestNoControllerMethodNamesOnlyADriveAnotherBayMakesErasable(t *testing.T) {
+	policy := ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD},
+		Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}}}
+	sas := hidden("EXAMPLE-SAS")
+	sas.Protocol, sas.MediaType = "SAS", "HDD"
+	volume := hidden("EXAMPLE-VOLUME")
+	volume.InVolume = true
+	for name, c := range map[string]struct {
+		drives []inventory.ObservedDrive
+		want   string
+	}{
+		"the policy erases it at the host":    {[]inventory.ObservedDrive{hidden("EXAMPLE-NVME")}, "EXAMPLE-NVME"},
+		"the policy erases it nowhere":        {[]inventory.ObservedDrive{sas}, ""},
+		"only one of two":                     {[]inventory.ObservedDrive{hidden("EXAMPLE-NVME"), sas}, "EXAMPLE-NVME"},
+		"it backs a volume":                   {[]inventory.ObservedDrive{volume}, ""},
+		"it shares its serial with another":   {[]inventory.ObservedDrive{hidden("EXAMPLE-TWIN"), hidden("EXAMPLE-TWIN")}, ""},
+		"the host reaches it and it is wiped": {[]inventory.ObservedDrive{nvme("EXAMPLE-HOST", "EX1.3")}, ""},
+	} {
+		observed := storage(c.drives...)
+		plan, err := Plan(policy, nil, observed, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if drive := NoControllerMethod(policy, plan, observed); drive != nil {
+			got = drive.SerialNumber
+		}
+		if got != c.want {
+			t.Errorf("%s: named %q, want %q", name, got, c.want)
+		}
+	}
+}

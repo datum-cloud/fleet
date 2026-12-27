@@ -66,6 +66,10 @@ func (r Reclaimer) Reconcile(ctx context.Context, request reconcile.Request) (re
 		}
 	}
 	done, err := r.Allocator.Reclaim(ctx, request.NamespacedName, held...)
+	if allocation.ReleaseStopped(err) {
+		// The allocation says why.
+		return reconcile.Result{RequeueAfter: releaseRecheck}, nil
+	}
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -81,8 +85,8 @@ func (r Reclaimer) Reconcile(ctx context.Context, request reconcile.Request) (re
 // Device it holds, which is how the release's steps report progress. A
 // claim custody writes for an allocation that is over, and an allocation
 // that becomes Released or is deleted, wake it too, so a late claim is
-// undone. There is no periodic resync. It runs under the manager's leader
-// lease.
+// undone. Only a stopped release is also tried again every releaseRecheck. It
+// runs under the manager's leader lease.
 func SetupReclaim(ctx context.Context, mgr ctrl.Manager, provider ctrlcluster.Cluster, allocator *allocation.Allocator) error {
 	if mgr == nil || provider == nil || allocator == nil || allocator.Namespace == "" {
 		return fmt.Errorf("the reclaimer requires a manager, the provider project and an allocator")
