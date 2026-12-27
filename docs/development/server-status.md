@@ -148,11 +148,16 @@ and the summary raises the same reason on the first such read, also while
 `Healthy` still reads True. The fault never hides or outranks another problem:
 
 - It is the last of `reasons`, and the stage does not change.
-- Its next step, "Reset the BMC", shows only when the rest of the verdict has
-  none. Fleet refuses that reset while the server's identity or BMC key is in
-  doubt, so those problems keep their own step.
-- It stands in for `DiscoveryStale`, which it causes, unless another Device
-  shares the server's identity.
+- When something else is wrong, that problem keeps its own next step. The fault
+  gives one, "Reset the BMC", only if the problem has none.
+- When health was OK without the fault, its next step replaces one that only
+  moves the server forward, such as "Put up for sale" or "Qualify the server".
+- Fleet refuses that reset when it never read the server on this BMC, or while
+  the server's identity or the BMC's key is in doubt. The verdict does not always
+  read such a problem itself. The server then keeps the step it has, and one that
+  has none gets the step that clears the refusal.
+- It stands in for `DiscoveryStale`, which it causes, when Fleet accepts the
+  reset and no other Device shares the server's identity.
 - A server with a Retired holder, or whose Device is not Active, does not show it.
 
 A connection that fails is recorded under another reason and never reads as this
@@ -162,7 +167,10 @@ the same fault does not raise it yet; only discovery does.
 `BMCRedfishStuck` follows the same rules. The BMC's Redfish service refuses every
 request, the anonymous one too. Fleet cannot reset a BMC through a Redfish
 service that refuses it, so the next step is a reset out of band, for example
-with an IPMI cold reset.
+with an IPMI cold reset. Fleet does not have to accept that one, so this fault
+stands in for every reason that asks to retry discovery, also on a server that
+was never read: `IdentityNotChecked`, `BMCNotRead`, `BMCKeyNotRecorded` and
+`DiscoveryStale`. It also replaces the `BMCNotRead` of the failed read itself.
 
 A server for sale stays Offered with the fault, because the allocator can still
 give it out. The portal keeps Reserve disabled on it and shows the fault as the

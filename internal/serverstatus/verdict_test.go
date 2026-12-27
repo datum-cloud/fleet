@@ -42,7 +42,7 @@ func newDevice(mods ...func(*inventory.Device)) *inventory.Device {
 		d.Status.Conditions = append(d.Status.Conditions, cond(kind, metav1.ConditionTrue, "Observed", ""))
 	}
 	read := metav1.NewTime(now.Add(-10 * time.Minute))
-	d.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: read}, TLS: &inventory.ObservedTLS{Endpoint: endpoint, PublicKeySHA256: "example-digest"}}
+	d.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: read, Endpoint: endpoint, Systems: []inventory.ObservedSystem{{UUID: d.Spec.Identity.SystemUUID}}}, TLS: &inventory.ObservedTLS{Endpoint: endpoint, PublicKeySHA256: "example-digest"}}
 	for _, mod := range mods {
 		mod(d)
 	}
@@ -298,9 +298,9 @@ func TestEveryHealthReason(t *testing.T) {
 		t.Errorf("summary = %q", got.Summary)
 	}
 	onHung("evidence too old", stale(hung, threeHours), want{stage: ops.StageQualified, next: reset}, fault)
-	onHung("not for sale", inputs(newDevice(hung), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, next: "Put up for sale"}, "AllocationDisabled", fault)
+	onHung("not for sale", inputs(newDevice(hung), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, next: reset}, "AllocationDisabled", fault)
 	onHung("needs a wipe", inputs(newDevice(hung), newCapacity(preparedTrue, healthyTrue, avail("WipeRequired"))), want{stage: ops.StageQualified, next: "Wipe the server"}, "WipeRequired", fault)
-	onHung("unregistered", inputs(newDevice(hung)), want{stage: ops.StageReceived, next: "Qualify the server"}, "NotRegistered", fault)
+	onHung("unregistered", inputs(newDevice(hung)), want{stage: ops.StageReceived, next: reset}, "NotRegistered", fault)
 	onHung("unregistered, too old", inputs(newDevice(hung, threeHours)), want{stage: ops.StageReceived, next: reset}, fault)
 	for reason, next := range map[string]string{"DeviceReplaced": "Register the new Device", "CommissioningFailed": "Check the qualification result, then qualify again", "NotCommissioned": "Qualify the server"} {
 		got = onHung(reason, inputs(newDevice(hung), newCapacity(prep(reason), notPrepared, notHealthy)), want{stage: ops.StageReceived, next: next}, reason, fault)
@@ -323,6 +323,28 @@ func TestEveryHealthReason(t *testing.T) {
 	twin = stale(hung, threeHours)
 	twin.Duplicate = true
 	onHung("a duplicate, evidence too old", twin, want{stage: ops.StageQualified, next: "Retry discovery"}, "DiscoveryStale", fault)
+	onHung("adopted, then released", inputs(newDevice(hung), newCapacity(prep("Adopted"), notPrepared, notHealthy)), want{stage: ops.StageReceived, next: reset}, "Adopted", fault)
+	recovering := inputs(newDevice(hung), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+	recovering.Custody = holding(ops.HolderRelease)
+	recovering.Recoveries = []ops.DeviceReleaseRecovery{{ObjectMeta: metav1.ObjectMeta{Name: "example-recovery"}, Status: ops.DeviceReleaseRecoveryStatus{Phase: ops.RecoveryPending}}}
+	onHung("recovering", recovering, want{stage: ops.StageReleasing, next: reset}, "Recovering", "Releasing", fault)
+	// Fleet refuses the reset of a BMC it never read the server on, or whose key
+	// is shared, so the step that works stays.
+	neverRead := func(d *inventory.Device) {
+		d.Status.Discovery.Inventory = nil
+		apiMeta.RemoveStatusCondition(&d.Status.Conditions, inventory.ConditionIdentityMatched)
+	}
+	onHung("never read, unregistered", inputs(newDevice(hung, neverRead)), want{stage: ops.StageReceived, next: "Retry discovery"}, "IdentityNotChecked", fault)
+	onHung("never read, external workload", inputs(newDevice(hung, neverRead, func(d *inventory.Device) {
+		d.Spec.ExternalWorkload = &inventory.ExternalWorkload{State: inventory.ExternalWorkloadRunning, Revision: 1, Reason: "synthetic"}
+	})), want{stage: ops.StageReceived, next: "Retry discovery"}, custody.ReasonExternalWorkload, "IdentityNotChecked", fault)
+	otherSystem := func(d *inventory.Device) {
+		d.Status.Discovery.Inventory.Systems[0].UUID = "00000000-0000-4000-8000-000000000002"
+	}
+	onHung("the server not among those read", inputs(newDevice(hung, otherSystem)), want{stage: ops.StageReceived, next: "Qualify the server"}, "NotRegistered", fault)
+	sharedKey := failing(inventory.ConditionPublicKeyUnique, "Shared")
+	onHung("key shared, not for sale", inputs(newDevice(hung, sharedKey), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, next: "Put up for sale"}, "AllocationDisabled", fault)
+	onHung("key shared, for sale", inputs(newDevice(hung, sharedKey), ready()), want{stage: ops.StageOffered, next: "Resolve the duplicate BMC key"}, "Available", fault)
 	// A retired server is left alone.
 	for name, test := range map[string]struct {
 		lifecycle inventory.DeviceLifecycle
@@ -381,13 +403,18 @@ func TestEveryHealthReason(t *testing.T) {
 	}{
 		"for sale":         {inputs(newDevice(stuckRedfish), ready()), want{stage: ops.StageOffered, next: outOfBand}, []string{"Available", "BMCRedfishStuck"}},
 		"evidence too old": {stale(stuckRedfish, threeHours), want{stage: ops.StageQualified, next: outOfBand}, []string{"BMCRedfishStuck"}},
+		"never read":       {inputs(newDevice(stuckRedfish, neverRead)), want{stage: ops.StageReceived, next: outOfBand}, []string{"BMCRedfishStuck"}},
+		"no hardware read": {stale(stuckRedfish, func(d *inventory.Device) { d.Status.Discovery.Inventory = nil }), want{stage: ops.StageQualified, next: outOfBand}, []string{"BMCRedfishStuck"}},
+		"not for sale":     {inputs(newDevice(stuckRedfish), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, next: outOfBand}, []string{"AllocationDisabled", "BMCRedfishStuck"}},
+		"not qualified":    {inputs(newDevice(stuckRedfish), newCapacity(prep("NotCommissioned"), notPrepared, notHealthy)), want{stage: ops.StageReceived, next: "Qualify the server"}, []string{"NotCommissioned", "BMCRedfishStuck"}},
+		"fresh, no record": {inputs(newDevice(stuckRedfish)), want{stage: ops.StageReceived, next: outOfBand}, []string{"NotRegistered", "BMCRedfishStuck"}},
 		"unregistered":     {inputs(newDevice(stuckRedfish, threeHours)), want{stage: ops.StageReceived, next: outOfBand}, []string{"BMCRedfishStuck"}},
 		"key shared":       {stale(stuckRedfish, threeHours, failing(inventory.ConditionPublicKeyUnique, "Shared")), want{stage: ops.StageQualified, next: "Resolve the duplicate BMC key"}, []string{"BMCKeyShared", "BMCRedfishStuck"}},
 		"other identity":   {stale(stuckRedfish, failing(inventory.ConditionIdentityMatched, "SerialDiffers")), want{stage: ops.StageQualified, next: "Correct the record or check the hardware"}, []string{"IdentityMismatch", "BMCRedfishStuck"}},
 	} {
 		test.want.health, test.want.reason = ops.HealthNeedsAction, test.reasons[0]
-		if got := run(t, "Redfish stuck, "+name, test.in, test.want); !slices.Equal(reasonsOf(got), test.reasons) {
-			t.Errorf("Redfish stuck, %s: reasons = %v", name, reasonsOf(got))
+		if got := run(t, "Redfish stuck, "+name, test.in, test.want); !slices.Equal(reasonsOf(got), test.reasons) || got.Next != test.want.next {
+			t.Errorf("Redfish stuck, %s: next %q, reasons %v", name, got.Next, reasonsOf(got))
 		}
 	}
 	// A failed connection is no such fault, a good read ends it, and a fault
@@ -441,7 +468,7 @@ func TestEveryHealthReason(t *testing.T) {
 	}
 	run(t, "External workload with an unapproved key", inputs(newDevice(running, failing(inventory.ConditionAuthenticated, "PinNotApproved")), newCapacity(preparedTrue, healthyTrue, avail(custody.ReasonExternalWorkload))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: custody.ReasonExternalWorkload, next: "Approve the BMC key"})
 	for age, mod := range map[string]func(*inventory.Device){"current": func(*inventory.Device) {}, "old": threeHours} {
-		onHung("external workload, "+age, inputs(newDevice(running, hung, mod), newCapacity(prep("NotCommissioned"), notPrepared, notHealthy)), want{stage: ops.StageReceived, next: ended}, custody.ReasonExternalWorkload, fault)
+		onHung("external workload, "+age, inputs(newDevice(running, hung, mod), newCapacity(prep("NotCommissioned"), notPrepared, notHealthy)), want{stage: ops.StageReceived, next: reset}, custody.ReasonExternalWorkload, fault)
 	}
 	run(t, "External workload ended", inputs(newDevice(workload(inventory.ExternalWorkloadEnded)), newCapacity(preparedTrue, healthyTrue, avail("AllocationDisabled"))), want{stage: ops.StageQualified, health: ops.HealthOK, reason: "AllocationDisabled", next: "Put up for sale"})
 	run(t, "External workload decommissioned", inputs(newDevice(running, func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning }), newCapacity(preparedTrue, healthyTrue, avail("DeviceNotActive"))), want{stage: ops.StageRetired, health: ops.HealthOK, reason: "DeviceNotActive"})

@@ -15,6 +15,7 @@ package serverstatus
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -419,17 +420,45 @@ func isBMCFault(f finding) bool {
 	return ok
 }
 
+// resetWorks reports whether staff can take the fault's step now. A stuck BMC
+// is reset from outside Fleet. Fleet refuses to reset any other while it cannot
+// tell which server the BMC manages, or while its key is shared, however old the
+// last read is.
+func resetWorks(f finding, in Inputs) bool {
+	device := in.Device
+	if f.reason == custody.ReasonBMCRedfishStuck {
+		return true
+	}
+	return custody.DiscoveryCurrent(device, in.Now, math.MaxInt64) && device.Status.Discovery.Inventory.Endpoint == device.Spec.BMC.Endpoint && custody.DiscoveredSystem(device) != nil &&
+		!isStatus(apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionPublicKeyUnique), metav1.ConditionFalse)
+}
+
 // withBMCFault adds the BMC's fault to a verdict as its last reason, so it
-// never hides another problem or that problem's next step. The summary says it
-// only when nothing else is wrong.
+// never hides another problem or that problem's next step. When nothing else is
+// wrong, the summary says it too, and its step replaces one that only moves the
+// server forward. When the reset would be refused, its step is what clears the
+// refusal, and it replaces nothing.
 func withBMCFault(v verdict, in Inputs) verdict {
 	f, ok := bmcFault(in)
 	if !ok {
 		return v
 	}
+	works := resetWorks(f, in)
+	if !works {
+		blocker, found := discoveryProblem(in.Device, in)
+		if !found {
+			blocker, _ = discoveryStale(in.Device, in)
+		}
+		f.next = blocker.next
+	}
 	v.findings = slices.DeleteFunc(slices.Clone(v.findings), isBMCFault)
 	if len(v.findings) > 0 && healthOf(v) == ops.HealthOK {
 		v.findings[0].message = strings.TrimSuffix(v.findings[0].message, ".") + "; " + lowerFirst(f.message)
+		for index := range v.findings {
+			if works {
+				v.findings[index].next = ""
+			}
+		}
 	}
 	v.findings, v.warning = append(v.findings, f), true
 	return v
@@ -447,6 +476,10 @@ func ageWords(d time.Duration) string {
 
 func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	stale := func(reason, message string) (finding, bool) {
+		// The read failed because of the BMC's fault, and a retry meets it again.
+		if f, ok := bmcFault(in); ok && !in.Duplicate && resetWorks(f, in) {
+			return f, true
+		}
 		return finding{state: stateUnhealthy, reason: reason, message: message, next: "Retry discovery"}, true
 	}
 	if f, ok := bmcNotRecorded(device); ok {
@@ -461,10 +494,6 @@ func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 		return stale("BMCNotRead", "Fleet has no hardware read from the management controller.")
 	}
 	if age := in.Now.Sub(discovery.Inventory.ObservedAt.Time); age > in.DiscoveryMaxAge {
-		// The read is old because of the fault, and a retry meets it again.
-		if f, ok := bmcFault(in); ok && !in.Duplicate {
-			return f, true
-		}
 		return stale("DiscoveryStale", fmt.Sprintf("The last hardware read was %s ago; Fleet needs one from the last %s.", ageWords(age), ageWords(in.DiscoveryMaxAge)))
 	}
 	if discovery.TLS == nil || discovery.TLS.PublicKeySHA256 == "" || discovery.TLS.Endpoint != device.Spec.BMC.Endpoint {
