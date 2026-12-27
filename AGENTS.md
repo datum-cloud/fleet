@@ -47,6 +47,10 @@ runs the `hack/validate-*` and `hack/test-*` scripts. The longer runs
 [implementation status](docs/development/README.md#build-test-and-run) and the
 [operations guide](docs/operations/README.md).
 
+A pull request that changes only docs or a portal plugin skips the Go jobs.
+`hack/ci-skip.sh` decides that. When a Go test starts to read a file under `docs/` or
+a plugin, add the file to the list there, or the test fails in CI.
+
 ## Development conventions
 
 - Keep implementation decisions and their rationale in repository documentation.

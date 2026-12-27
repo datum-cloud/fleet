@@ -9,7 +9,7 @@ name: Image build
 # image is built without boot digests: no boot image is published for a
 # pull request to read them from. The boot image is
 # not built here, because the ci workflow's boot-https-image job already
-# builds all of it for both platforms on every pull request.
+# builds all of it for both platforms.
 on:
   workflow_call:
 
