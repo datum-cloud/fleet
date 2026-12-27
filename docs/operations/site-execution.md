@@ -1132,7 +1132,7 @@ create a [recovery](#recovering-a-stranded-server) instead.
 
 | Reason | Meaning | Command | What staff can do today |
 | --- | --- | --- | --- |
-| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server). If the message says that the cleaning policy has no method for a drive behind a RAID controller, a recovery is refused too. Keep the server out of use until that drive is in a bay that the host reaches directly, then recover it |
+| `WipeFailed` | The last wipe failed | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what made the wipes fail, then [recover it](#recovering-a-stranded-server). If the message says that the cleaning policy has no method for a drive behind a RAID controller, keep the server out of use until that drive is in a bay that the host reaches directly, or its capacity names a [policy that covers it](#using-the-capacitys-cleaning-policy), then recover it |
 | `WipeUnproven` | A wipe succeeded without full evidence | 2, then `kubectl get devicewipe <wipe> -o yaml` | Fix what kept the evidence short, then [recover it](#recovering-a-stranded-server) |
 | `NoWipeMethod` | The site offers no network boot | 2 | [Configure the site](https-install.md#configuring-a-site). The release then goes on |
 | `WaitingForDrive` | A drive is missing, or no method covers it, and the release waits up to ten minutes for it | 2, then `kubectl get device <server> -o yaml` | Put the same drive back within the ten minutes, or correct what discovery reads from it |
@@ -1190,10 +1190,29 @@ It refuses, and changes nothing, when:
 | `NotStranded`, `RecoversItself` | The release goes on, or will go on by itself |
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) first |
 | `NotRecoverable` | A wipe cannot resolve the cause, such as a missing drive or a Device recorded again |
-| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it |
+| `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, or no cleaning policy covers it. For a drive behind a RAID controller, see [below](#using-the-capacitys-cleaning-policy) |
 | `NoReleaseWipe`, `DrivesNotErasable` | Its site does not report that it runs [release wipes](#release-wipes), or would refuse one of its drives, so every wipe would fail. The message names the drive |
 | `OperationInProgress`, `RecoveryInProgress` | An operation, or another recovery that has not failed, holds the server |
 | `Expired` | The release controller did not accept it within five minutes |
+
+##### Using the capacity's cleaning policy
+
+A recovery wipes with the cleaning policy saved with the allocation, with one
+exception. A policy from before Fleet erased
+[drives behind a RAID controller](https-install.md#drives-behind-a-raid-controller)
+has no rule for them. To recover a server that has such a drive:
+
+1. Create a cleaning policy with the saved policy's rules, unchanged, and a
+   rule for the drives behind the controller. The saved policy is in the
+   allocation's `spec.cleaningPolicy`.
+2. Set the capacity's `allocationPolicy` to `Disabled`, then name the new policy
+   in its `cleaningPolicyRef`.
+3. Create the recovery. Its message names both policies when it accepts the new
+   one. Otherwise it is refused with `NoCleaningPolicy`, and says why.
+
+Do not change the capacity's policy again until the recovery ends. Fleet
+compares the policies again before each wipe, and refuses the wipe if the
+capacity's policy changed.
 
 A recovery does not cover a server bound allocation-only: no wipe can clean
 it. Nor does it remove the finalizer of a Machine in a project that is still a

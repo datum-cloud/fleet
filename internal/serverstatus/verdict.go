@@ -180,9 +180,10 @@ const (
 	unwipeableNext   = "Keep it out of use; no wipe cleans a server bound allocation-only"
 	noPolicyNext     = "Set a cleaning policy that exists, then create a DeviceReleaseRecovery"
 	// A drive behind a RAID controller that the allocation's policy has no
-	// method for: a release and a recovery both wipe with that policy.
+	// method for: a release wipes with that policy, and so does a recovery,
+	// unless the capacity's policy differs only by covering such drives.
 	moveDriveNext        = "Keep it out of use until the drive behind its RAID controller is in a bay that the host reaches directly"
-	moveDriveRecoverNext = moveDriveNext + ", then create a DeviceReleaseRecovery"
+	moveDriveRecoverNext = moveDriveNext + ", or its capacity names a cleaning policy that adds only a rule for that drive, then create a DeviceReleaseRecovery"
 )
 
 // recoveryNext is the step to create a recovery of the server, from the
@@ -211,8 +212,9 @@ func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCa
 
 // noErasePath reports whether the allocation's cleaning policy has no method for
 // a drive only because it is behind a RAID controller. A recovery is refused
-// for that in any phase of an allocation of this incarnation of the Device: it
-// wipes with the allocation's policy, and otherwise with the capacity's.
+// for that in any phase of an allocation of this incarnation of the Device,
+// unless the capacity's policy may replace the allocation's, which this does
+// not read. It otherwise wipes with the capacity's.
 func noErasePath(allocation *metal.MachineAllocation, device *inventory.Device) bool {
 	if device == nil || allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[deviceUIDLabel] != string(device.UID) {
 		return false
