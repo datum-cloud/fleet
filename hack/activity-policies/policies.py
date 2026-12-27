@@ -290,14 +290,14 @@ ops = [
      f"asked to {{{{ link({POWER_VERB}, {R}) }}}} server {OP_SERVER}",
      f"{{{{ link({POWER_NOUN}, {R}) }}}} of server {OP_SERVER}"),
     ("DeviceWipe", "wipe", "A DeviceWipe erases a released server's disks, or a free server's, under its\ncleaning policy.",
-     f"started {{{{ link('wiping', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
+     f"asked to {{{{ link('wipe', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
      f"{{{{ link('Wipe', {R}) }}}} of server {OP_SERVER}"),
     ("DeviceInstallation", "install run", "A DeviceInstallation is the install run behind a customer's OS install.",
      f"asked for {{{{ link('an install run', {R}) }}}} on server {OP_SERVER} with image {{{{ {R}.spec.image.name }}}}",
      f"{{{{ link('Install run', {R}) }}}} on server {OP_SERVER}"),
     ("DeviceCommissioning", "qualification run",
      "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
-     f"started {{{{ link('qualifying', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
+     f"asked to {{{{ link('qualify', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
      f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
     ("DeviceDiskWipe", "disk wipe",
      "A DeviceDiskWipe clears the signatures of named disks on a free server.",
@@ -317,6 +317,25 @@ ops = [
      f"{{{{ link('Wipe request', {R}) }}}} for server {OP_SERVER}"),
 ]
 PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
+# What shows that an operation was let in. One that Failed without it was
+# refused, and nothing ran. Custody writes admission just before it admits and
+# admittedAt after, and custody.MayHaveRun reads either one as admitted.
+ADMITTED = [f"{R}.status.admittedAt", f"{R}.status.admission"]
+ACCEPTED = [f"{R}.status.acceptance"]
+
+
+def refused(marks, result):
+    return rule("refused", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'",
+                            *[f"!has({mark})" for mark in marks]],
+                f"{result} was refused{FAILURE}",
+                "Fleet records when it lets an operation in. One that failed without that\n"
+                "record was refused, and nothing ran.")
+
+
+def failed_word(marks):
+    return f"{' || '.join(f'has({mark})' for mark in marks)} ? 'failed' : 'was refused'"
+
+
 for kind, word, comment, request, result in ops:
     result_plain = result.replace(OP_SERVER, PLAIN_SERVER)
     article = "an" if word[0] in "aeiou" else "a"
@@ -324,8 +343,7 @@ for kind, word, comment, request, result in ops:
     # status.
     staff_only = kind in ("DeviceReleaseRecovery", "DeviceWipeRequest")
     writer = "release controller" if staff_only else "custody coordinator"
-    # The release controller's requests record no admission.
-    failed_word = "'failed'" if staff_only else f"has({R}.status.admittedAt) ? 'failed' : 'was refused'"
+    marks = ACCEPTED if staff_only else ADMITTED
     rules = [
         rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",
              "The Device link carries the UID from the device-uid label. The coordinator\n"
@@ -338,19 +356,14 @@ for kind, word, comment, request, result in ops:
         rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
              f"{result} succeeded",
              f"The {writer} writes status once per phase; only the final phase\nis described."),
-        *([] if staff_only else [
-            rule("refused", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'",
-                             f"!has({R}.status.admittedAt)"],
-                 f"{result} was refused{FAILURE}",
-                 "The coordinator records admittedAt when it admits an operation. One that\n"
-                 "failed without it was refused, and nothing ran.")]),
+        refused(marks, result),
         rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
              f"{result} failed{FAILURE}"),
         rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
              f"{result} was cancelled{FAILURE}"),
         rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
                                           f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
-             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': {failed_word}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': {failed_word(marks)}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
     ]
     policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
 
@@ -374,13 +387,14 @@ session_rules = [
     rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
          f"{session_result} ended",
          "The custody coordinator writes status once per phase; only the final phase\nis described."),
+    refused(ADMITTED, session_result),
     rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
          f"{session_result} failed{FAILURE}"),
     rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
          f"{session_result} was cancelled{FAILURE}"),
     rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
                                       f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
-         f"{SESSION_PLAIN} {PLAIN_SERVER} {{{{ {{'Succeeded': 'ended', 'Failed': 'failed', 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+         f"{SESSION_PLAIN} {PLAIN_SERVER} {{{{ {{'Succeeded': 'ended', 'Failed': {failed_word(ADMITTED)}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
 ]
 policies.append(policy(FLEET, "DeviceManagementSession",
     "A DeviceManagementSession lets a customer reach their server's BMC through Fleet\n"

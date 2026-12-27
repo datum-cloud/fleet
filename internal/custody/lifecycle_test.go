@@ -87,6 +87,39 @@ func TestCustodyLostAfterTheReleaseIsFree(t *testing.T) {
 	}
 }
 
+// An operation whose custody was lost while it ran is decided again. A
+// refusal then keeps the record that it was admitted, because it may have run.
+func TestCustodyLostUnderARunningOperationKeepsItsAdmission(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-054", uid(54), testKeyA)
+	operation := e.staffOp(device, "ok")
+	e.settle(device.Name)
+	before := e.requirePhase(operation, ops.PhaseAdmitted, "")
+	e.allocation(device, "alloc-other", metal.AllocationActive)
+	e.lose(device.Name)
+	e.settle(device.Name)
+	after := e.requirePhase(operation, ops.PhaseFailed, ReasonHolderMismatch)
+	if after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
+		t.Fatalf("the refusal records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
+	}
+}
+
+// The admission record is written before the custody update that admits. When
+// that update never landed, nothing ran, and a refusal drops the record.
+func TestRefusalDropsAnAdmissionCustodyNeverMade(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-055", uid(55), testKeyA)
+	if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-other"); err != nil {
+		t.Fatal(err)
+	}
+	operation := e.staffOp(device, "ok")
+	e.markAdmitted(operation, 3)
+	e.settle(device.Name)
+	if status := e.requirePhase(operation, ops.PhaseFailed, ReasonHolderMismatch); status.Admission != nil || status.AdmittedAt != nil {
+		t.Fatalf("a refusal that admitted nothing records admission %+v at %v", status.Admission, status.AdmittedAt)
+	}
+}
+
 func TestLifecycle(t *testing.T) {
 	e := startEnv(t)
 	n := 100

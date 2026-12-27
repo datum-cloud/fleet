@@ -114,8 +114,8 @@ spec:
         audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
         succeeded
 
-    # The coordinator records admittedAt when it admits an operation. One that
-    # failed without it was refused, and nothing ran.
+    # Fleet records when it lets an operation in. One that failed without that
+    # record was refused, and nothing ran.
     - name: refused
       match: >-
         has(audit.objectRef.subresource)
@@ -129,6 +129,7 @@ spec:
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Failed'
         && !has(audit.responseObject.status.admittedAt)
+        && !has(audit.responseObject.status.admission)
         && has(audit.objectRef.name)
       summary: >-
         {{ link('BMC reset', audit.responseObject) }} of server {{
@@ -203,9 +204,10 @@ spec:
       summary: >-
         {{ link('BMC reset', audit.responseObject) }} of server
         {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'succeeded',
-        'Failed': has(audit.responseObject.status.admittedAt) ? 'failed' :
-        'was refused', 'Cancelled': 'was cancelled'}[audit.responseObject.status.phase]
-        }}{{ has(audit.responseObject.status.message)
+        'Failed': has(audit.responseObject.status.admittedAt) ||
+        has(audit.responseObject.status.admission) ? 'failed' : 'was refused',
+        'Cancelled': 'was cancelled'}[audit.responseObject.status.phase] }}{{
+        has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}

@@ -23,6 +23,7 @@ import { OPERATIONS_WORDS as W } from '../../../shared/wording';
 import { useCustody } from './device-power';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { wasAdmitted } from './operation-admission';
 
 export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation';
 export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation'];
@@ -49,7 +50,7 @@ export interface RawOperation {
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { progress?: OperationProgress; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { progress?: OperationProgress; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
 }
 
 /** The site's latest report of a running operation's step: status, never evidence. */
@@ -86,6 +87,8 @@ export interface OperationRecord {
   why?: string;
   /** A wipe request's: whether the release controller recorded an acceptance, so a wipe may have run. */
   accepted?: boolean;
+  /** Whether custody recorded an admission. It writes this just before admittedAt, so either one means it was not refused. */
+  admission?: boolean;
   /** A running operation's step, as the site last reported it. */
   progress?: OperationProgress;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
@@ -120,6 +123,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.message && { message: raw.status.message }),
     ...(raw.metadata.creationTimestamp && { createdAt: raw.metadata.creationTimestamp }),
     ...(raw.status?.admittedAt && { admittedAt: raw.status.admittedAt }),
+    ...(raw.status?.admission && { admission: true }),
     ...(kind === 'DeviceWipeRequest' && raw.status?.acceptance && { accepted: true }),
     ...(raw.status?.deadline && { deadline: raw.status.deadline }),
     ...(raw.status?.progress?.step && !ENDED.has(raw.status.phase) && { progress: progressOf(raw.status.progress) }),
@@ -198,7 +202,7 @@ export function operationOutcome(record: OperationRecord): OperationOutcome | un
   const detail = record.message ?? record.reason;
   // A wipe request refused before it recorded an acceptance never ran a wipe.
   // Any other kind that failed without an admission was refused, and nothing ran.
-  const taken = record.kind === 'DeviceWipeRequest' ? record.accepted : record.admittedAt;
+  const taken = record.kind === 'DeviceWipeRequest' ? record.accepted : wasAdmitted(record);
   if (phase === 'Failed' && !taken) return { label: W.qualification.refused, tone: 'attention', ...(detail && { detail }) };
   if (record.kind !== 'DeviceCommissioning' || phase === 'Cancelled') return { label: W.phases[phase], tone: OUTCOME_TONE[phase]!, ...(detail && { detail }) };
   const words = W.qualification;
