@@ -1055,6 +1055,20 @@ read. The flag is required. The environment must keep the CA dedicated to the
 API servers that call the webhook; the identity list is a second check, not a
 replacement for that.
 
+### Refusal logs
+
+Each refused request is logged as `admission refused`, with `dryRun` true for
+a request that would have changed nothing.
+
+A request refused before a webhook decides it has no admission fields to log:
+
+- A refused TLS handshake is logged as `TLS handshake refused`. Anyone who can
+  reach the port can cause one, so each replica logs at most 20 a minute. The
+  next line logged counts the dropped ones in `suppressed`. The readiness probe
+  opens a connection without a handshake, so it appears here as `EOF`.
+- A body that is too large or cannot be decoded is logged as an error with the
+  webhook path. Only a client that passed the handshake can cause one.
+
 ### Configuration
 
 | Flag | Meaning |
