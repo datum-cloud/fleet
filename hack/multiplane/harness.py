@@ -238,6 +238,17 @@ def readiness_digest(root):
     return h.hexdigest()
 
 
+def failing_tests(out, err):
+    """Why go test failed: the tests that failed, or else the packages that did
+    and a panic such as a timeout. A cold module cache fills the end of err
+    with downloads, so that is the last resort."""
+    tests = sorted(set(re.findall(r'--- FAIL: (\S+)', out + err)))
+    if tests:
+        return ', '.join(tests[:8])
+    lines = re.findall(r'^(?:panic: .*|FAIL\t.*)$', out + '\n' + err, re.M)
+    return '; '.join(dict.fromkeys(lines[:8])) or (out + err).strip()[-300:]
+
+
 def readiness_checks(check, args):
     """The implementation gate. It records the digest of the sources it
     gated, so a run that queued can tell whether they changed while it waited."""
@@ -250,9 +261,10 @@ def readiness_checks(check, args):
     if args.skip_tests:
         check('implementation:tests', True, 'skipped by caller', 'readiness')
     else:
-        code, out, err = capture(['go', 'test', '-race', '-count=1', *READINESS_PACKAGES], 900, cwd=str(root), env=dict(os.environ))
-        failing = sorted(set(re.findall(r'--- FAIL: (\S+)', out + err)))
-        check('implementation:tests', code == 0, 'passed' if code == 0 else 'failing: ' + (', '.join(failing[:8]) or (out + err).strip()[-300:]), 'readiness')
+        # Under -race on a small runner a package can take longer than the 10
+        # minutes that go test allows by default.
+        code, out, err = capture(['go', 'test', '-race', '-count=1', '-timeout=20m', *READINESS_PACKAGES], 1500, cwd=str(root), env=dict(os.environ))
+        check('implementation:tests', code == 0, 'passed' if code == 0 else 'failing: ' + failing_tests(out, err), 'readiness')
     (pathlib.Path(args.state) / 'readiness-SHA256').write_text(digest + '\n')
 
 
