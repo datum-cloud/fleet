@@ -100,7 +100,7 @@ func TestAnInstallWhoseRecordWasLostTouchesNothing(t *testing.T) {
 	r.restartSite()
 	copied.process(r.runner)
 	result, _ := r.run(t)
-	requireNothingClaimed(t, result, "holds no window")
+	requireNothingClaimed(t, result, "shows this site no window")
 	againPatches, againResets := r.bootRequests()
 	if againOpens, _ := r.endpoint.counts(); len(againPatches) != len(patches) || !slices.Equal(againResets, resets) || againOpens != opens {
 		t.Fatalf("it sent %d patches and resets %v, and opened %d windows", len(againPatches)-len(patches), againResets[len(resets):], againOpens-opens)
