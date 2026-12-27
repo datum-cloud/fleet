@@ -1438,8 +1438,8 @@ A hardware site also refuses
 [diagnostic](https-boot-diagnostic.md), so a site that still sets any of them
 no longer starts. `envFrom` turns every key of `fleet-site-https-boot` into
 a variable, so that ConfigMap holds the four settings and nothing else. The
-site reads the root and the token once at start. Both come from optional
-volumes, so a file that is not there does not stop the site: it runs power
+site reads the root once at start and the token on every request. Both come
+from optional volumes, so a file that is not there does not stop the site: it runs power
 operations and refuses every install and burn-in before it reads a
 credential, with `this site's evidence token is unreadable, so the site
 runs no HTTPS install and no burn-in: FLEET_HTTPS_BOOT_EVIDENCE_TOKEN_FILE
@@ -1613,9 +1613,11 @@ windows. The endpoint takes two kinds:
 | `/run/boot-evidence/token` | `token` | One token shared by every site that has none of its own |
 
 Either may be absent, but not both. A token is at least 32 characters
-without a space. A site's name is a label for its token: lowercase letters,
-digits and `-`, at most 63 characters. It is not a secret, and it appears in
-events and on windows. Blank lines and lines that start with `#` are
+without a space. A site's name is lowercase letters, digits and `-`, at most
+63 characters. Use the site's cell name, the one its operations record as
+`status.site`, and don't change it later: a renamed site no longer reaches the
+windows it opened before. The name is not a secret, and it appears in events
+and on windows. Blank lines and lines that start with `#` are
 skipped:
 
 ```text
@@ -1712,7 +1714,8 @@ Move in this order:
    record no site, so its own token does not reach them, and an operation in
    flight would find its window missing. Then put the site's own token in
    its `fleet-site-https-boot-token`, and check that its next window names
-   the site.
+   the site. The token takes a minute or two to reach the site's Pod. Start no
+   new operation at the site from the first check until it has.
 4. **Remove key `token`** once every site has moved and no live window is
    left without a site. This lists those that are:
 

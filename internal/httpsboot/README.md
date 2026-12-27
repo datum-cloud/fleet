@@ -91,8 +91,8 @@ are in the [operations guide](../../docs/operations/https-install.md#evidence-to
 ## Windows
 
 A window is live from its open until it is closed or its report expiry
-passes. A live window holds a slot, its source address and its Device: a
-second window for either answers 409. A MAC is held against every site. A
+passes. A live window holds a slot, its MACs and its Device: a second
+window for either answers 409. A MAC is held against every site. A
 Device's name is held only against the same site's windows and those that
 record no site. The next script is served only when exactly one window
 matches.

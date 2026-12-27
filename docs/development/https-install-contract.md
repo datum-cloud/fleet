@@ -312,8 +312,9 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   path and is not counted.
 - **Two live windows never share a MAC.** The open is refused with 409 if
   another live window holds any of the MACs, whichever site opened it, or
-  the Device, when either window records no site or both record the same one. This replaces the
-  one-window-per-source rule, and it is what makes a MAC name one window.
+  the Device, when either window records no site or both record the same one.
+  This replaces the one-window-per-source rule, and it is what makes a MAC
+  name one window.
   Two servers behind one address may now install at once.
 - **`WindowStatus` gains `source`,** the pinned address, empty until the pin.
   `VerifyReport` takes no source argument: it requires the window to be
