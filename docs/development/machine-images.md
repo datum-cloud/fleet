@@ -395,8 +395,14 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.
-- A Milo IAM image-use check. The standalone and multi-plane compositions use a
-  fixture authorizer that allows every creator.
+- A check that the person who installs may use the image. Everyone who may
+  create Installations in a project can install every image published to it.
+  Fleet's claimant and consumer roles allow both, so a check would refuse nobody
+  who holds one of them. A custom role that allows installing without
+  `machineimages.use` does not keep its holder from an image. Until Fleet has
+  the check, publish an image that only some people may install to a project of
+  its own. The standalone and multi-plane compositions use a fixture authorizer
+  that allows every creator.
 - Artifact mirroring by digest from a provider registry. Each lab site holds
   one pinned image and serves only that one.
 - Firmware mode from BMC discovery. Lab fixtures write it on the capacity.
