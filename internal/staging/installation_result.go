@@ -216,9 +216,13 @@ func diskAfter(status ops.OperationStatus) string {
 const (
 	reasonMachineConflict      = "MachineConflict"
 	reasonMachineReplaced      = "MachineReplaced"
+	reasonMachineNotFound      = "MachineNotFound"
 	reasonInstallationConflict = "InstallationConflict"
 	reasonServerTakenBack      = "ServerTakenBack"
 )
+
+// reasonMachineDeleting refuses an Installation whose Machine is being deleted.
+const reasonMachineDeleting = "MachineDeleting"
 
 // recordLost is the message for an Installation that Fleet refuses after its
 // operation existed and is gone.
@@ -235,7 +239,7 @@ func diskAfterRefusal(installation *fleetv1.Installation, reason, message string
 	if !had && reason != reasonInstallationConflict {
 		return message, fleetv1.DiskUnchanged
 	}
-	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonInstallationConflict && reason != reasonServerTakenBack {
+	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonMachineNotFound && reason != reasonInstallationConflict && reason != reasonServerTakenBack {
 		message = recordLost
 	}
 	return message, fleetv1.DiskMayHaveChanged

@@ -789,6 +789,8 @@ func TestFailureGuidance(t *testing.T) {
 		{"may have changed", fleetv1.DiskMayHaveChanged, "StepFailed", "", []string{"The disk may have been written", "Reinstall before using the Machine.", "has no current installation", "--name " + name + "-2"}, []string{"The disk was not written."}},
 		{"not reported", "", "StepFailed", "", []string{"The disk may have been written"}, nil},
 		{"no retry", fleetv1.DiskUnchanged, "ImageWithdrawn", "", []string{"The disk was not written."}, []string{"datumctl metal install"}},
+		{"no machine", fleetv1.DiskUnchanged, "MachineNotFound", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
+		{"machine being deleted", fleetv1.DiskUnchanged, "MachineDeleting", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

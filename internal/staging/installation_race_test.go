@@ -160,16 +160,14 @@ func (i *installer) names(machine *fleetv1.Machine) string {
 	return ""
 }
 
-// replaced releases a deleted Machine's server and binds another Machine of
-// the same name.
-func (i *installer) replaced(machine *fleetv1.Machine) *fleetv1.Machine {
+// released releases a deleted Machine's server, which removes the Machine.
+func (i *installer) released(machine *fleetv1.Machine) {
 	i.t.Helper()
 	handler := i.handlerFor(i.public, consumerProject)
 	i.until("the Machine is gone", func() bool {
 		handler.ReconcileEvent(i.ctx, projectRequest(consumerProject, machine))
 		return apierrors.IsNotFound(i.public.Get(i.ctx, client.ObjectKeyFromObject(machine), &fleetv1.Machine{}))
 	})
-	return i.bound(machine.Name)
 }
 
 // providerHook is the allocator's provider client. during runs once, just
@@ -510,8 +508,8 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 // again, and what Fleet needs to record the one an Installation is for.
 func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	i := startInstallations(t)
-	i.run(t, "a-machine-used-again", func(t *testing.T, machine *fleetv1.Machine) {
-		pending, earlier := i.make("pending", machine, "example-absent-image", "", 0), i.make("earlier", machine, imageName, "", 0)
+	usedAgain := func(t *testing.T, machine *fleetv1.Machine, replacedFirst bool) {
+		pending, earlier := i.make("pending-"+machine.Name, machine, "example-absent-image", "", 0), i.make("earlier-"+machine.Name, machine, imageName, "", 0)
 		i.waitsFor(pending, "ImageNotFound")
 		// An earlier Fleet admitted this one and recorded no Machine.
 		status := i.current(earlier)
@@ -525,32 +523,142 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 			handler.ReconcileEvent(i.ctx, projectRequest(consumerProject, machine))
 			return apierrors.IsNotFound(i.public.Get(i.ctx, client.ObjectKeyFromObject(machine), &fleetv1.Machine{}))
 		})
-		i.waitsFor(pending, "MachineNotFound")
-		i.waitsFor(earlier, "MachineNotFound")
+		if replacedFirst {
+			replacement := i.bound(machine.Name)
+			i.refusedFor(pending, "MachineReplaced")
+			i.refusedFor(earlier, "MachineReplaced")
+			if created := i.operationsFor(replacement); len(created) != 0 {
+				t.Fatalf("created %d operations on the new Machine's server", len(created))
+			}
+			return
+		}
+		i.refusedFor(pending, "MachineNotFound")
+		i.refusedFor(earlier, "MachineNotFound")
 		i.says(pending, "Create a new Installation")
 		i.says(earlier, "Create a new Installation")
 		replacement := i.bound(machine.Name)
-		i.refusedFor(pending, "MachineReplaced")
-		i.refusedFor(earlier, "MachineReplaced")
+		i.refusedFor(pending, "MachineNotFound")
+		i.refusedFor(earlier, "MachineNotFound")
 		if created := i.operationsFor(replacement); len(created) != 0 {
 			t.Fatalf("created %d operations on the new Machine's server", len(created))
 		}
 		i.finish(i.ask(replacement, imageName, ""), InstallationReady)
-	})
+	}
+	i.run(t, "a-machine-used-again", func(t *testing.T, machine *fleetv1.Machine) { usedAgain(t, machine, false) })
+	// Fleet looks at the requests again only once the new Machine exists.
+	i.run(t, "a-machine-used-again-unseen", func(t *testing.T, machine *fleetv1.Machine) { usedAgain(t, machine, true) })
+
+	// created is a Machine with a server, created after from now.
+	created := func(name string, after time.Duration) *fleetv1.Machine {
+		i.servers++
+		i.server(i.servers)
+		machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, CreationTimestamp: metav1.NewTime(time.Now().Add(after))}, Spec: fleetv1.MachineSpec{
+			MachineClassRef: fleetv1.LocalReference{Name: className}, MachineProfileRef: fleetv1.LocalReference{Name: profileName}, LocationRef: fleetv1.LocalReference{Name: locationName}}}
+		i.createIn(i.public, machine)
+		drive(i.t, i.ctx, i.handlerFor(i.public, i.project), i.project, machine, 2)
+		return i.getIn(i.public, machine)
+	}
+	// never requires that the request stays refused for the reason, and that
+	// the customer's own request runs on the Machine.
+	never := func(refused *fleetv1.Installation, reason string, machine *fleetv1.Machine) {
+		i.t.Helper()
+		i.refusedFor(refused, reason)
+		if made := i.operationsFor(machine); len(made) != 0 {
+			i.t.Fatalf("created %d operations on the later Machine's server", len(made))
+		}
+		i.finish(i.make(refused.Name+"-again", machine, imageName, "", 2*time.Hour), InstallationReady)
+	}
 
 	i.run(t, "asked-for-ahead-of-its-machine", func(t *testing.T, machine *fleetv1.Machine) {
 		ahead := i.make("ahead", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "awaited"}}, imageName, "", 0)
-		i.waitsFor(ahead, "MachineNotFound")
-		i.servers++
-		i.server(i.servers)
-		i.bound("awaited")
-		i.finish(ahead, InstallationReady)
-
+		i.refusedFor(ahead, "MachineNotFound")
+		i.says(ahead, "Create the Machine, then create a new Installation.")
+		never(ahead, "MachineNotFound", created("awaited", time.Hour))
+	})
+	i.run(t, "asked-for-during-the-release", func(t *testing.T, machine *fleetv1.Machine) {
+		// Fleet recorded this one's Machine before the release.
+		waiting := i.make("waits-for-its-image", machine, "example-absent-image", "", 0)
+		i.waitsFor(waiting, "ImageNotFound")
+		before := i.make("before-the-release", machine, imageName, "", 0)
 		i.remove(i.getIn(i.public, machine))
-		next := i.make("for-the-next", machine, imageName, "", time.Minute)
-		i.waitsFor(next, "MachineDeleting")
-		i.replaced(machine)
-		i.finish(next, InstallationReady)
+		during := i.make("during-the-release", machine, imageName, "", time.Minute)
+		for _, refused := range []*fleetv1.Installation{waiting, before, during} {
+			i.refusedFor(refused, "MachineDeleting")
+			i.says(refused, "Create the new Machine, then create a new Installation.")
+			if got := i.current(refused).Status; got.MachineUID != string(machine.UID) || got.Disk != fleetv1.DiskUnchanged {
+				t.Fatalf("%s: status = %+v", refused.Name, got)
+			}
+		}
+		i.released(machine)
+		never(during, "MachineDeleting", created(machine.Name, time.Hour))
+	})
+	i.run(t, "first-seen-after-the-next-machine", func(t *testing.T, machine *fleetv1.Machine) {
+		before := i.make("unseen-before-the-release", machine, imageName, "", 0)
+		i.remove(i.getIn(i.public, machine))
+		during := i.make("unseen-during-the-release", machine, imageName, "", time.Minute)
+		i.released(machine)
+		between := i.make("unseen-between-machines", machine, imageName, "", 2*time.Minute)
+		next := created(machine.Name, time.Hour)
+		i.refusedFor(before, "MachineReplaced")
+		never(between, "MachineReplaced", next)
+		// Seen only after the customer's own install on the new Machine.
+		i.refusedFor(during, "MachineReplaced")
+	})
+	i.run(t, "recorded-on-a-later-machine-by-an-earlier-fleet", func(t *testing.T, machine *fleetv1.Machine) {
+		early := i.make("early", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "later"}}, imageName, "", 0)
+		later := created("later", time.Hour)
+		status := i.current(early)
+		status.Status = fleetv1.InstallationStatus{Phase: InstallationPending, MachineUID: string(later.UID), PredecessorUID: custody.NoPredecessor, LastRunUID: custody.NoPredecessor}
+		if err := i.public.Status().Update(i.ctx, status); err != nil {
+			t.Fatal(err)
+		}
+		never(early, "MachineReplaced", later)
+	})
+
+	i.run(t, "asked-for-at-once-after-its-machine", func(t *testing.T, machine *fleetv1.Machine) {
+		now := time.Now().Truncate(time.Second)
+		fresh := created("fresh", time.Until(now))
+		installation := i.make("at-once", fresh, imageName, "", 0)
+		installation.CreationTimestamp = fresh.CreationTimestamp
+		if err := i.public.Update(i.ctx, installation); err != nil {
+			t.Fatal(err)
+		}
+		if got := i.current(installation); !got.CreationTimestamp.Equal(&fresh.CreationTimestamp) {
+			t.Fatalf("created %s and %s, want the same second", fresh.CreationTimestamp, got.CreationTimestamp)
+		}
+		// The cache has the Installation and not yet its Machine.
+		i.handler.Public = withoutMachines{i.public}
+		var behind manager.InProgressError
+		if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.As(out.RetryError, &behind) {
+			t.Fatalf("retry = %v, want to wait for the cache", out.RetryError)
+		}
+		if got := i.current(installation).Status; got.Phase != "" {
+			t.Fatalf("status = %+v", got)
+		}
+		// A live read that fails decides nothing either.
+		i.handler.Live = failingPublic{i.public, fresh.Name}
+		if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) {
+			t.Fatalf("retry = %v", out.RetryError)
+		}
+		assertInstallation(t, i.current(installation), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
+		i.handler.Public, i.handler.Live = i.public, i.public
+		i.finish(installation, InstallationReady)
+	})
+	i.run(t, "a-refusal-looks-for-its-operation-past-the-cache", func(t *testing.T, machine *fleetv1.Machine) {
+		installation := i.ask(machine, imageName, "")
+		i.reconcile(installation)
+		// Fleet stopped between creating the operation and reporting it.
+		status := i.current(installation)
+		status.Status = fleetv1.InstallationStatus{MachineUID: status.Status.MachineUID, PredecessorUID: status.Status.PredecessorUID, LastRunUID: status.Status.LastRunUID}
+		if err := i.public.Status().Update(i.ctx, status); err != nil {
+			t.Fatal(err)
+		}
+		i.remove(i.getIn(i.public, machine))
+		provider := i.handler.Provider
+		t.Cleanup(func() { i.handler.Provider = provider })
+		i.handler.Provider = withoutOperations{provider}
+		i.reconcile(installation)
+		assertInstallation(t, i.current(installation), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
 	})
 
 	i.run(t, "says-why-fleet-tries-again", i.saysWhyFleetTriesAgain)
@@ -601,6 +709,26 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		i.handler.Public = i.public
 		i.finish(installation, InstallationReady)
 	})
+}
+
+// withoutMachines is a cache of the consumer project that has no Machine yet.
+type withoutMachines struct{ client.Client }
+
+func (c withoutMachines) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if _, ok := object.(*fleetv1.Machine); ok {
+		return apierrors.NewNotFound(fleetv1.GroupVersion.WithResource("machines").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, object, opts...)
+}
+
+// withoutOperations is a provider cache that has no DeviceInstallation yet.
+type withoutOperations struct{ client.Client }
+
+func (c withoutOperations) Get(ctx context.Context, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+	if _, ok := object.(*ops.DeviceInstallation); ok {
+		return apierrors.NewNotFound(ops.GroupVersion.WithResource("deviceinstallations").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, object, opts...)
 }
 
 // dropRecordedFields serves the Installation schema of an earlier Fleet, and

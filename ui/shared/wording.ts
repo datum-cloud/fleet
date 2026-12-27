@@ -505,8 +505,6 @@ export const INSTALL_WORDS = {
 /** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
 export const INSTALL_WAIT_WORDS: Record<string, string> = {
   MachineNotBound: 'For a server to be assigned',
-  MachineNotFound: 'For the machine to be ready',
-  MachineDeleting: 'For the machine to be ready',
   InstallationInProgress: 'For another install to end',
   PredecessorInstalling: 'For another install to end',
   ServerBusy: 'For earlier work on the server to end',
@@ -566,6 +564,8 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
   UnsupportedInstallation: FAILED.target,
   AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
   CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
+  MachineNotFound: "The machine this install was for doesn't exist.",
+  MachineDeleting: 'The machine this install was for was being released.',
   MachineReplaced: FAILED.replaced,
   MachineConflict: FAILED.replaced,
   CredentialMissing: FAILED.connection,
@@ -607,6 +607,7 @@ export const INSTALL_FAILURE_WORDS: Record<string, string> = {
 export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
 
 const OTHER_IMAGE = 'Choose another image.';
+const NEW_MACHINE = 'To install, create a machine, then ask again.';
 
 /** What to do after a failed install, by its reason. It only helps where the page offers installs. */
 export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
@@ -616,6 +617,8 @@ export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
   ImageNotEntitled: OTHER_IMAGE,
   ImageWithdrawn: OTHER_IMAGE,
   SSHKeyInvalid: 'Try again with another key.',
+  MachineNotFound: NEW_MACHINE,
+  MachineDeleting: NEW_MACHINE,
   [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
 };
 

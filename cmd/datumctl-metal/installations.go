@@ -375,7 +375,7 @@ func loginLine(installation *fleetv1.Installation, stale bool) string {
 var noRetry = []string{
 	catalog.ReasonImageWithdrawn, catalog.ReasonImageIncompatible, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotFound,
 	sshkeys.ReasonInvalid, "BootstrapUnsupported",
-	"ServerTakenBack", "MachineReplaced", "MachineConflict", "InstallationConflict",
+	"ServerTakenBack", "MachineNotFound", "MachineDeleting", "MachineReplaced", "MachineConflict", "InstallationConflict",
 }
 
 // Reasons for which another installation got there first.
