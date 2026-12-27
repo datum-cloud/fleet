@@ -378,6 +378,10 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 			l.serials, l.sizes = append(l.serials, l.serials[0]), append(l.sizes, hiddenBytes)
 		}, "list drive disk-4 more than once", 0},
 		"a drive replaced after the first erase": {func(l *raidLab) {
+			// The first erase ends at once, so a slow run cannot time it out.
+			l.task = func(string, int) (int, string) {
+				return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+			}
 			answer := l.answer
 			l.answer = func(n int, drive string) (int, http.Header, string) {
 				l.mu.Lock()
