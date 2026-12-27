@@ -178,11 +178,27 @@ reason, because an install there would fail.
 
 Qualify follows the next step in the portal. On a free server that runs no other
 workload it is disabled, with the fault as the reason, where the step is to reset
-the BMC, and enabled where the step is to qualify the server.
+the BMC, and enabled where the step is to qualify the server. Where the step is to
+wait, it is disabled and its reason says so. Reserve names only the fault.
 
-Before you reset a BMC out of band, check that no `DeviceBMCReset` is running on
-the server. Fleet orders one by itself for the models its
-[automatic resets](device-custody.md#bmc-resets) cover.
+Do not reset a BMC while Fleet works on its server. A reset, above all one out of
+band, can cut off a wipe or an erase that the BMC runs itself. The summary takes
+Fleet to be working on the server while:
+
+- custody has an active operation. This can be a `DeviceBMCReset`: Fleet orders one
+  by itself for the models its [automatic resets](device-custody.md#bmc-resets)
+  cover;
+- a `DeviceReleaseRecovery` of the server has not ended;
+- the server is being released or taken back, also between two wipes, and that
+  release has not stopped; or
+- the server has no custody the summary can read, so nothing shows it idle.
+
+The fault is still the last reason then, and health still needs action. A step the
+verdict already has stays. Without one, the step is "Wait until … has ended, then
+reset the BMC", which names the operation when there is one. A release that has
+stopped runs nothing, so its own step stays, or the reset if it has none. A
+custody list that fails writes no summary at all, and the portal reads the old one
+as out of date. Read the summary again just before you reset a BMC out of band.
 
 Fleet refuses to qualify an adopted server while an allocation holds it. Until
 its release the summary therefore leaves `Prepared=False` with reason `Adopted`

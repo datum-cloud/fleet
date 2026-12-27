@@ -322,7 +322,7 @@ export interface QualifyUnavailable {
  * undefined when it is. It only rules out what the summary settles: with no
  * current summary the action stays, as the dialog reads the live records.
  */
-export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode' | 'externalWorkload' | 'resetBMC' | 'next'> & { reason?: string }, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
+export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'reasonCode' | 'externalWorkload' | 'resetBMC' | 'waitBMC' | 'next'> & { reason?: string }, { lifecycle, machine }: { lifecycle?: Device['spec']['lifecycle']; machine?: boolean } = {}): QualifyUnavailable | undefined {
   const hidden = (reason: string): QualifyUnavailable => ({ kind: 'hidden', reason });
   if (lifecycle === 'Retired' || state.stage === 'Retired' || state.heldBy === 'Retired') return hidden(lifecycle === 'Decommissioning' ? Q.blocked.decommissioning : Q.blocked.retired);
   if (lifecycle === 'Decommissioning') return hidden(Q.blocked.decommissioning);
@@ -332,6 +332,7 @@ export function qualifyUnavailable(state: Pick<ServerStateView, 'stage' | 'heldB
   if (state.externalWorkload || state.reasonCode === 'ExternalWorkload') return hidden(Q.blocked.externalWorkload);
   // The action agrees with the next step the page shows beside it.
   if (state.resetBMC) return { kind: 'busy', reason: `${HEALTH_REASON_WORDS[state.resetBMC]}.` };
+  if (state.waitBMC) return { kind: 'busy', reason: `${HEALTH_REASON_WORDS[state.waitBMC]}. ${state.next}.` };
   if (state.next?.startsWith('Qualify the server')) return undefined;
   if (state.reasonCode && QUALIFY_REASONS.has(state.reasonCode)) return undefined;
   if (state.stage && ['Planned', 'Received', 'Racked'].includes(state.stage)) return hidden(!state.reasonCode || state.reasonCode === 'DiscoveryPending' ? Q.tooEarly : state.reason ?? Q.tooEarly);

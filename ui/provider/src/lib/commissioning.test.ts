@@ -154,6 +154,11 @@ describe('where it is offered', () => {
       // Fleet would refuse the reset, or qualifying is a problem of its own.
       for (const state of ['NotRegistered', 'NotCommissioned']) expect(read('Received', 'Qualify the server', state, fault)).toBeUndefined();
       expect(read('Received', reset, 'ExternalWorkload', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.externalWorkload });
+      // Fleet may be working on the server: the reason says to wait, not to reset the BMC now.
+      const wait = `Wait until Fleet's work on the server has ended, then r${reset.slice(1)}`;
+      for (const codes of [['Available', fault], [fault]]) expect(read('Qualified', wait, ...codes)).toEqual({ kind: 'busy', reason: `${words} ${wait}.` });
+      expect(qualifyUnavailable(stateOf({ stage: 'Qualified', health: 'NeedsAction', next: wait, operation: { kind: 'DeviceWipe', name: 'w-1' }, reasons: [{ reason: fault }] }))).toEqual({ kind: 'busy', reason: Q.busy });
+      expect(read('Releasing', wait, 'Releasing', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.releasing });
       expect(read('InUse', reset, 'InUse', fault)).toEqual({ kind: 'hidden', reason: Q.blocked.held });
     }
   });

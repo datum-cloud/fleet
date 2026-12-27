@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -144,6 +145,16 @@ func TestThePortalKnowsEveryBMCFault(t *testing.T) {
 	}
 	if !maps.Equal(portal, want) {
 		t.Errorf("the portal's faults are %v, want %v", portal, want)
+	}
+	_, pattern, found := strings.Cut(string(source), "BMC_WAIT_STEP = /")
+	pattern, _, ended = strings.Cut(pattern, "/;")
+	if !found || !ended {
+		t.Fatal("server-status.ts has no BMC_WAIT_STEP")
+	}
+	for reason, fault := range bmcFaults {
+		if waits := regexp.MustCompile(pattern); !waits.MatchString(waitStep("DeviceWipe example-wipe", fault)) || waits.MatchString(fault.next) {
+			t.Errorf("%s: the portal's %s does not tell %q from %q", reason, pattern, waitStep("DeviceWipe example-wipe", fault), fault.next)
+		}
 	}
 }
 

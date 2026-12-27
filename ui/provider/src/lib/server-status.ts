@@ -163,6 +163,8 @@ export interface ServerStateView {
   externalWorkload?: boolean;
   /** The BMC fault whose reset is the next step. */
   resetBMC?: string;
+  /** The BMC fault whose reset has to wait, as Fleet may be working on the server. */
+  waitBMC?: string;
   /** When the summary was computed. */
   computedAt?: string;
   /** Fleet's summary was read and is fresh. False when it is missing, unreadable or stale: nothing here then says the server is idle. */
@@ -219,6 +221,7 @@ export function serverState(
   }
   const raw = (summary.reasons ?? []).map((r) => (r.message ? `${r.reason}: ${r.message}` : r.reason));
   const resetBMC = summary.next && summary.reasons?.find((r) => BMC_FAULT_STEPS[r.reason] === summary.next)?.reason;
+  const waitBMC = BMC_WAIT_STEP.test(summary.next ?? '') && summary.reasons?.find((r) => r.reason in BMC_FAULT_STEPS)?.reason;
   const view: ServerStateView = {
     stage: summary.stage,
     stageLabel: STAGE_LABEL[summary.stage] ?? summary.stage,
@@ -236,6 +239,7 @@ export function serverState(
     ...(summary.reasons?.some((r) => r.reason === 'Reclaiming') && { reclaiming: true }),
     ...(summary.reasons?.some((r) => r.reason === 'ExternalWorkload') && { externalWorkload: true }),
     ...(resetBMC && { resetBMC }),
+    ...(waitBMC && { waitBMC }),
     computedAt: summary.computedAt,
     current: true,
   };
@@ -249,6 +253,7 @@ export function serverState(
       reason: Number.isFinite(age) ? `Fleet last summarised this server ${ageWords(age)} ago, so its state now is not known.` : 'Fleet’s summary of this server has no computed time.',
       next: undefined,
       resetBMC: undefined,
+      waitBMC: undefined,
       raw: [`Last summary: ${reason}`, ...raw],
       reasonCode: 'SummaryStale',
       current: false,
@@ -270,6 +275,8 @@ export const BMC_FAULT_STEPS: Record<string, string> = {
   BMCSystemUnanswered: 'Reset the BMC',
   BMCRedfishStuck: 'Reset the BMC out of band, for example with an IPMI cold reset',
 };
+/** The step of such a fault while Fleet may be working on the server: Go's waitStep, held to it by the same test. */
+export const BMC_WAIT_STEP = /^Wait until .+ has ended, then reset the BMC/;
 
 /**
  * The reason codes of a release that has stopped, so its server stays held:

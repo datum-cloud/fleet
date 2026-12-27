@@ -38,6 +38,11 @@ describe('serverState', () => {
     expect(read('OK', say('AllocationDisabled')).reasonCode).toBe('AllocationDisabled');
     // The fault comes last, so a release that stopped still reads as stopped.
     expect(releaseStopped(read('NeedsAction', say('Releasing'), say('NotACustomer'), fault))).toBe(true);
+    // While Fleet may be working on the server its BMC is not to be reset yet.
+    const next = (step: string) => serverState(summary({ name: 'a' }, { stage: 'Offered', health: 'NeedsAction', next: step, reasons: [say('Available'), fault] }, NOW), { now: NOW });
+    expect(next('Reset the BMC')).toMatchObject({ resetBMC: 'BMCSystemUnanswered' });
+    const waits = next('Wait until DeviceWipe w-1 has ended, then reset the BMC');
+    expect([waits.resetBMC, waits.waitBMC]).toEqual([undefined, 'BMCSystemUnanswered']);
     // A recovery deals with what stopped the release, so that no longer counts.
     const recovering = read('NeedsAction', say('Recovering'), say('WipeFailed'), fault);
     expect([recovering.reasonCode, releaseStopped(recovering)]).toEqual(['BMCSystemUnanswered', false]);

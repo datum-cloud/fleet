@@ -433,18 +433,71 @@ func resetWorks(f finding, in Inputs) bool {
 		!isStatus(apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionPublicKeyUnique), metav1.ConditionFalse)
 }
 
+// workOn is what Fleet does on the server now, and whether it does anything: an
+// admitted operation, a recovery that has not ended, or a release that has not
+// stopped, which may be between two wipes. Without custody nothing shows that
+// the server is idle, so something may run.
+func workOn(bound binding, in Inputs) (string, bool) {
+	const work = "Fleet's work on the server"
+	if in.Custody == nil {
+		return work, true
+	}
+	if active := in.Custody.ActiveOperation; active != nil {
+		return active.Kind + " " + active.Name, true
+	}
+	if slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return !r.Status.Phase.Ended() }) {
+		return work, true
+	}
+	holder, releasing := in.Custody.Holder, bound.allocation
+	if holder.Type != ops.HolderRelease && bound.phase != metal.AllocationReleasing && bound.reclaim != "releasing" {
+		return "", false
+	}
+	if _, _, ended := holderEnded(in); ended {
+		return "", false
+	}
+	if holder.Recovery != nil && slices.ContainsFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool {
+		return r.Name == holder.Recovery.Name && r.Status.Phase == ops.RecoveryFailed
+	}) {
+		return "", false
+	}
+	if releasing == nil && holder.AllocationRef != nil {
+		for index := range in.Allocations {
+			if in.Allocations[index].Name == holder.AllocationRef.Name {
+				releasing = &in.Allocations[index]
+			}
+		}
+	}
+	if releasing != nil {
+		if _, stopped, _ := stopOf(releasing, "", in.Now); stopped {
+			return "", false
+		}
+	}
+	return work, true
+}
+
+// waitStep is the fault's step while something runs on the server: a reset can
+// cut off a wipe, or an erase the BMC runs itself. The portal matches its words
+// (BMC_WAIT_STEP).
+func waitStep(work string, f finding) string {
+	return "Wait until " + work + " has ended, then " + lowerFirst(f.next)
+}
+
 // withBMCFault adds the BMC's fault to a verdict as its last reason, so it
 // never hides another problem or that problem's next step. When nothing else is
 // wrong, the summary says it too, and its step replaces one that only moves the
-// server forward. When the reset would be refused, its step is what clears the
-// refusal, and it replaces nothing.
-func withBMCFault(v verdict, in Inputs) verdict {
+// server forward. While Fleet works on the server its step is to wait, and when
+// the reset would be refused it is what clears the refusal; neither replaces
+// another step.
+func withBMCFault(v verdict, bound binding, in Inputs) verdict {
 	f, ok := bmcFault(in)
 	if !ok {
 		return v
 	}
-	works := resetWorks(f, in)
-	if !works {
+	work, busy := workOn(bound, in)
+	works := !busy && resetWorks(f, in)
+	if busy {
+		f.next = waitStep(work, f)
+	} else if !works {
 		blocker, found := discoveryProblem(in.Device, in)
 		if !found {
 			blocker, _ = discoveryStale(in.Device, in)
@@ -1013,7 +1066,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 	ended := v.primary().reason == reasonHolderEnded
 	v = withRecovery(v, in)
 	out.Stage = stageOf(device, capacity, bound, v, in)
-	v = withBMCFault(v, in)
+	v = withBMCFault(v, bound, in)
 	out.Health = healthOf(v)
 	for _, f := range v.findings {
 		out.Reasons = append(out.Reasons, f.healthReason())
