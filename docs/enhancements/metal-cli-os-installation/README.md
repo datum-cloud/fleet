@@ -182,7 +182,7 @@ Flags of `install` and `reinstall`:
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
-| `--replace-workload` | `install` only: erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server. |
+| `--replace-workload` | `install` only: erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -246,14 +246,31 @@ and prints the command to run:
 ```text
 $ datumctl metal install worker-01 --image debian-12 --no-ssh-key --yes --project project-a
 Error: Machine worker-01's server already runs a workload that Fleet did not
-install, and an install erases it. Nothing was sent. To replace that workload,
-run:
+install, and an install erases it. Nothing was sent. To install anyway, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
+```
+
+After a failed install that may have written the disk, the plan and the refusal
+say that the server `already ran` the workload, and that an install erases what
+is left of it.
+
+When Fleet can no longer confirm that a bound Machine holds its server, the
+Machine reports the reason `CustodyLost` in place of the one that marks an
+adopted server. With nothing installed on record, the CLI then cannot tell an
+adopted server from any other. The plan says that the server `may run a
+workload Fleet did not install`, and `--yes` alone is refused:
+
+```text
+Error: Fleet cannot confirm now which server Machine worker-01 holds, so it
+cannot tell whether the server runs a workload that an install would erase.
+Nothing was sent. To install anyway, run:
   datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-7c2e91d4 --project project-a
 ```
 
 On a server without such a workload, `--replace-workload` is accepted and
-changes nothing. The CLI reads this from the Machine, so it cannot warn about a
-Machine that has no server yet.
+changes nothing. The CLI reads all this from the Machine, so it cannot warn
+about a Machine that has no server yet, or one bound to an adopted server after
+the CLI read it.
 
 The plan and the prompt go to stderr. The result line goes to stdout.
 "Created" means the service has the request, not that anything is installed.
@@ -270,8 +287,8 @@ refuse with exit 1 when a check fails:
 - None of its Installations is unfinished: not yet seen by the service,
   pending, or installing. Its outcome is not known yet. The CLI names it and
   the `wait` command.
-- With `--yes`, the server runs no workload that Fleet did not install, or
-  `--replace-workload` is given.
+- With `--yes`, the Machine does not say that its server runs, or may run, a
+  workload that Fleet did not install, or `--replace-workload` is given.
 - The image is published to the project and not marked withdrawn, and takes
   SSH keys if any were given.
 
@@ -548,8 +565,8 @@ The CLI never turns a failed or unknown result into success.
   required, or the command exits 2 and sends nothing. `--yes` skips only the
   prompt: every check still runs. It never says by itself that an OS or a
   workload may be replaced: `reinstall` also needs `--replaces` or `--name`,
-  and `install` needs `--replace-workload` on a server that already runs a
-  workload.
+  and `install` needs `--replace-workload` on a server that already runs, or may
+  run, a workload Fleet did not install.
 - **Never guess the predecessor.** `reinstall` sends the installation it
   showed or was given as the one it replaces. A conflict ends the command; it
   does not retry.

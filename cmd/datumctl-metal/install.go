@@ -49,7 +49,8 @@ func newInstallCommand() *cobra.Command {
 			"finds the same request.\n\n" +
 			"A server may already run a workload that Fleet did not install. The plan\n" +
 			"says so, and the install erases it. With --yes, also pass\n" +
-			"--replace-workload to say that is intended.\n\n" +
+			"--replace-workload to say that is intended. The same holds while Fleet\n" +
+			"cannot tell whether the server runs one.\n\n" +
 			"For an image that takes SSH keys, pass --ssh-key with your public key to\n" +
 			"log in as the image's login user, or --no-ssh-key to install an OS nobody\n" +
 			"can log in to.",
@@ -99,7 +100,7 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	if reinstall {
 		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
 	} else {
-		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server")
+		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server, or while Fleet cannot tell")
 	}
 }
 
@@ -316,12 +317,12 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 		}
 	}
 	if !reinstall {
-		workload := h.runsWorkload(machine)
-		r.replaceWorkload = opts.replaceWorkload || workload
+		workload := h.workload(machine)
+		r.replaceWorkload = opts.replaceWorkload || workload != noWorkload
 		// At a terminal the plan names the workload and the prompt asks, as
 		// for a reinstall. --yes alone does not say the workload may go.
-		if workload && opts.yes && !opts.replaceWorkload {
-			return fmt.Errorf("%sNothing was sent. To replace that workload, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
+		if workload != noWorkload && opts.yes && !opts.replaceWorkload {
+			return fmt.Errorf("%sNothing was sent. To install anyway, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
 		}
 	}
 
@@ -573,12 +574,23 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 			facts = append(facts, orDash(firmware.BootMode))
 		}
 	}
-	workload := !r.reinstall && h.runsWorkload(machine)
-	switch {
-	case workload:
-		facts = append(facts, "runs a workload Fleet did not install")
-	case !r.reinstall:
-		facts = append(facts, "no installation recorded")
+	erases := "The install writes the Machine's install disk. Anything on it is lost."
+	if r.reinstall {
+		erases = "The reinstall erases the Machine's install disk, including the current OS and its data."
+	} else {
+		switch h.workload(machine) {
+		case runsWorkload:
+			facts = append(facts, "runs a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including the workload the server already runs and its data."
+		case ranWorkload:
+			facts = append(facts, "ran a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including what is left of the workload the server already ran."
+		case unknownWorkload:
+			facts = append(facts, "may run a workload Fleet did not install")
+			erases = "The install erases the Machine's install disk, including any workload the server runs and its data."
+		default:
+			facts = append(facts, "no installation recorded")
+		}
 	}
 	fmt.Fprintf(tw, "  Machine:\t%s\n", strings.Join(facts, ", "))
 	if r.reinstall {
@@ -619,13 +631,7 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 			}
 		}
 	}
-	if r.reinstall {
-		fmt.Fprintln(w, "The reinstall erases the Machine's install disk, including the current OS and its data.")
-	} else if workload {
-		fmt.Fprintln(w, "The install erases the Machine's install disk, including the workload the server already runs and its data.")
-	} else {
-		fmt.Fprintln(w, "The install writes the Machine's install disk. Anything on it is lost.")
-	}
+	fmt.Fprintln(w, erases)
 }
 
 // maxKeyFile is the most a --ssh-key file may hold. Five public keys fit
