@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -89,8 +90,17 @@ func (k HTTPSDeviceWipe) bmcListWait() time.Duration {
 }
 
 // errBMCNotReady marks a refusal that a later look can clear: the BMC does
-// not list a drive, or runs a task.
+// not list a drive or its size, gives no readable answer, or runs a task.
 var errBMCNotReady = errors.New("the BMC is not ready for the erase")
+
+// bmcUnread marks a failed read that is worth another look. A refused login
+// is not, since repeating it can lock the account.
+func bmcUnread(err error) error {
+	if redfish.Unrenderable(err) || errors.Is(err, redfish.ErrMalformed) || errors.Is(err, redfish.Status{Code: http.StatusNotFound}) {
+		return errors.Join(errBMCNotReady, err)
+	}
+	return err
+}
 
 // bmcIdle refuses a wipe that has the BMC erase drives while the BMC runs a
 // task.
@@ -105,7 +115,7 @@ func noBMCTask(ctx context.Context, work *site.Work, drive ops.PlannedDrive) err
 	running, err := conn(work).BMC.RunningTask(ctx)
 	switch {
 	case err != nil:
-		return &site.Cause{Message: "the BMC's tasks could not be read; no BMC erase was sent for drive " + drive.Name, Err: err}
+		return &site.Cause{Message: "the BMC's tasks could not be read; no BMC erase was sent for drive " + drive.Name, Err: bmcUnread(err)}
 	case running != "":
 		return &site.Cause{Message: "the BMC runs task " + running + ", which has not ended, so no BMC erase was sent for drive " + drive.Name + "; a BMC whose erase task stays Starting needs a restart", Err: errBMCNotReady}
 	}
@@ -165,7 +175,17 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return nil
 	}
-	if _, err := core.identity(ctx, work, "before the BMC erases"); err != nil {
+	ready := core.now().Add(k.bmcListWait())
+	if err := untilBMCReady(ctx, work, core, ready, func() error {
+		_, err := core.identity(ctx, work, "before the BMC erases")
+		var cause *site.Cause
+		if errors.As(err, &cause) {
+			// The identity is read with the storage, which a controller that
+			// still starts may not answer for.
+			cause.Err = bmcUnread(cause.Err)
+		}
+		return err
+	}); err != nil {
 		return err
 	}
 	bmc := conn(work).BMC
@@ -206,7 +226,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 				if _, err := k.held(ctx, work, core, plan, secret); err != nil {
 					return k.bmcFailed(work, plan, err)
 				}
-				if err := k.awaitBMCDrives(ctx, work, core, plan.bmc[index:]); err != nil {
+				if err := k.awaitBMCDrives(ctx, work, core, plan.bmc[index:], ready); err != nil {
 					return k.bmcFailed(work, plan, err)
 				}
 				checked, sent = true, core.now().UTC()
@@ -263,29 +283,37 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 }
 
 // awaitBMCDrives checks every drive, and looks again while the BMC does not
-// list one of them or runs a task. It reads only.
-func (k HTTPSDeviceWipe) awaitBMCDrives(ctx context.Context, work *site.Work, core HTTPSInstall, drives []ops.PlannedDrive) error {
-	until := core.now().Add(k.bmcListWait())
+// list one of them or its size, gives no readable answer, or runs a task. It
+// reads only.
+func (k HTTPSDeviceWipe) awaitBMCDrives(ctx context.Context, work *site.Work, core HTTPSInstall, drives []ops.PlannedDrive, until time.Time) error {
 	for _, drive := range drives {
-		for {
+		if err := untilBMCReady(ctx, work, core, until, func() error {
 			_, _, err := k.locateBMCDrive(ctx, work, drive)
-			if err == nil {
-				break
-			}
-			if !errors.Is(err, errBMCNotReady) || !core.now().Before(until) {
-				return err
-			}
-			select {
-			case <-work.Leaving():
-				return site.ErrLeft
-			default:
-			}
-			if err := sleep(ctx, core.poll()); err != nil {
-				return err
-			}
+			return err
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// untilBMCReady runs look again while it fails with errBMCNotReady, up to
+// until.
+func untilBMCReady(ctx context.Context, work *site.Work, core HTTPSInstall, until time.Time, look func() error) error {
+	for {
+		err := look()
+		if err == nil || !errors.Is(err, errBMCNotReady) || !core.now().Before(until) {
+			return err
+		}
+		select {
+		case <-work.Leaving():
+			return site.ErrLeft
+		default:
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return err
+		}
+	}
 }
 
 // locateBMCDrive finds the planned drive among the drives the BMC's RAID
@@ -303,9 +331,10 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 	bmc := conn(work).BMC
 	storages, err := bmc.RAIDStorage(ctx, conn(work).System)
 	if err != nil {
-		return "", &site.Cause{Message: "the BMC's RAID controllers could not be read; no BMC erase was sent for drive " + drive.Name, Err: err}
+		return "", &site.Cause{Message: "the BMC's RAID controllers could not be read; no BMC erase was sent for drive " + drive.Name, Err: bmcUnread(err)}
 	}
 	var found []string
+	unsized := false
 	for _, storage := range storages {
 		for _, listed := range storage.Drives {
 			if listed.SerialNumber != drive.SerialNumber {
@@ -314,7 +343,8 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 			if len(storage.Volumes) > 0 {
 				return "", &site.Cause{Message: fmt.Sprintf("the RAID controller that lists drive %s holds %d volumes, and Fleet erases no drive of a controller with a volume and deletes no volume; nothing was sent", drive.Name, len(storage.Volumes))}
 			}
-			if listed.CapacityBytes != drive.CapacityBytes {
+			unsized = unsized || listed.CapacityBytes == 0
+			if listed.CapacityBytes != 0 && listed.CapacityBytes != drive.CapacityBytes {
 				return "", &site.Cause{Message: fmt.Sprintf("the BMC reports drive %s with another size than its plan; nothing was sent", drive.Name)}
 			}
 			found = append(found, listed.Path)
@@ -327,6 +357,8 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 		return "", &site.Cause{Message: "the BMC's RAID controllers list drive " + drive.Name + " more than once; nothing was sent"}
 	case !redfish.SecureErasable(found[0]):
 		return "", &site.Cause{Message: "drive " + drive.Name + " is listed at " + found[0] + ", which is not under a HA-RAID storage enclosure, and Fleet sends Drive.SecureErase only there; nothing was sent"}
+	case unsized:
+		return "", &site.Cause{Message: "the BMC reports no size for drive " + drive.Name + "; nothing was sent", Err: errBMCNotReady}
 	}
 	if err := noBMCTask(ctx, work, drive); err != nil {
 		return "", err

@@ -723,6 +723,87 @@ func TestAReleaseWipeWaitsForTheBMCToListTheHiddenDrives(t *testing.T) {
 			t.Fatalf("posts %v (held %v)", posts, held)
 		}
 	})
+	// starting has the BMC answer some reads of the RAID controller, after the
+	// first ones, as one that still starts does.
+	starting := func(r *releaseTest, raid *raidLab, first int64, answer http.HandlerFunc) *atomic.Int64 {
+		var early atomic.Int64
+		r.bmc.extra = func(w http.ResponseWriter, request *http.Request) bool {
+			if request.Method == http.MethodGet && strings.TrimSuffix(request.URL.Path, "/") == raidStorage {
+				if read := early.Add(1); read > first && read <= first+5 {
+					answer(w, request)
+					return true
+				}
+			}
+			return raid.serve(w, request)
+		}
+		return &early
+	}
+	for name, answer := range map[string]http.HandlerFunc{
+		"unavailable at first": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
+		"missing at first":     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+		"malformed at first":   func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) },
+	} {
+		// The identity check reads the controller twice, then the drives are
+		// looked for.
+		for when, first := range map[string]int64{"for the identity": 0, "for the drives": 2} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				r, raid := newBMCReleaseTest(t)
+				r.worker.BMCListWait = runBound
+				reads := starting(r, raid, first, answer)
+				r.requireProven(t, r.finish(t))
+				if reads.Load() <= first+5 {
+					t.Fatalf("%d reads", reads.Load())
+				}
+			})
+		}
+	}
+	t.Run("a refused login is not repeated", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		r.worker.BMCListWait = runBound
+		reads := starting(r, raid, 0, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+		r.requireHeld(t, r.finish(t), "could not be read")
+		if posts, _ := raid.sent(); len(posts) != 0 || reads.Load() > 3 {
+			t.Fatalf("posts %v after %d reads", posts, reads.Load())
+		}
+	})
+	t.Run("without a size at first", func(t *testing.T) {
+		r, raid := newBMCReleaseTest(t)
+		r.worker.BMCListWait = runBound
+		var looks atomic.Int64
+		raid.sizes[1] = 0
+		raid.lists = func() bool {
+			if looks.Add(1) == 5 {
+				raid.mu.Lock()
+				raid.sizes[1] = hiddenBytes
+				raid.mu.Unlock()
+			}
+			return true
+		}
+		r.requireProven(t, r.finish(t))
+		if looks.Load() < 5 {
+			t.Fatalf("%d looks", looks.Load())
+		}
+	})
+	// A refusal that waiting cannot clear comes at once.
+	for name, edit := range map[string]func(*raidLab){
+		"a volume":           func(l *raidLab) { l.volumes = 1 },
+		"another size":       func(l *raidLab) { l.sizes[0]++ },
+		"a disallowed path":  func(l *raidLab) { l.paths[0] = backplaneDrive },
+		"listed twice":       func(l *raidLab) { l.serials[1] = l.serials[0] },
+		"twice, one unsized": func(l *raidLab) { l.serials[1], l.sizes[0] = l.serials[0], 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, raid := newBMCReleaseTest(t)
+			r.worker.BMCListWait = runBound
+			var looks atomic.Int64
+			raid.lists = func() bool { looks.Add(1); return true }
+			edit(raid)
+			r.requireHeld(t, r.finish(t), "nothing was sent")
+			if posts, _ := raid.sent(); len(posts) != 0 || looks.Load() > 4 {
+				t.Fatalf("posts %v after %d looks", posts, looks.Load())
+			}
+		})
+	}
 	t.Run("the server was reset meanwhile", func(t *testing.T) {
 		r, raid := newBMCReleaseTest(t)
 		r.worker.BMCListWait = runBound

@@ -1304,8 +1304,9 @@ installer:
    site's authorization.
 3. The site waits up to 5 minutes for the BMC to list every hidden drive and
    to run no task. Some BMCs list these drives only once the host's firmware
-   has started the RAID controller. A drive still missing then fails the wipe
-   with nothing erased.
+   has started the RAID controller, and a BMC may first give no size or no
+   readable answer. A drive that still can't be read then fails the wipe with
+   nothing erased.
 4. It has the BMC erase the hidden drives, one after the other.
 5. It authorizes the installer to erase the other drives.
 
