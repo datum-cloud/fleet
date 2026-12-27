@@ -13,6 +13,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
@@ -556,4 +557,21 @@ func TestAReleaseWipeSurvivesASiteRestartAroundTheBMCErase(t *testing.T) {
 		}
 	})
 	_ = httpsboot.EraseDone
+}
+
+// A wipe that fails after its BMC erases ended says so, or the manager could
+// not tell its end from an erase still running and would not reset the BMC.
+func TestAReleaseWipeThatFailsAfterTheBMCErasesShowsThemEnded(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	r.worker.Boot.Now = fastClock()
+	r.bmc.installer = func(l *installLab) {
+		l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) { s.ConfigTaken = ptr.To(true) })
+	}
+	result := r.finish(t)
+	if posts, _ := raid.sent(); result.Phase != ops.PhaseFailed || len(posts) != 2 {
+		t.Fatalf("result %+v after %d erases", result, len(posts))
+	}
+	if drives := bmcEvidence(t, result.Evidence); len(drives) != 2 {
+		t.Fatalf("BMC evidence %+v", drives)
+	}
 }

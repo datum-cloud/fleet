@@ -396,15 +396,26 @@ var errOutsideCollection = errors.New("redfish: collection link outside the coll
 
 // walkMembers reads at most pages pages and keeps at most limit members. more
 // reports whether the collection has members or pages past those bounds.
-func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (out []string, more bool, err error) {
+func walkMembers(api *gofish.APIClient, collection string, limit, pages int) ([]string, bool, error) {
+	out, more, err := readableMembers(api, collection, limit, pages)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, more, nil
+}
+
+// readableMembers is walkMembers, but an error comes with the members it
+// could read, those after a link outside the collection included.
+func readableMembers(api *gofish.APIClient, collection string, limit, pages int) (out []string, more bool, err error) {
 	base, err := cleanPath(collection)
 	if err != nil {
 		return nil, false, err
 	}
+	var outside error
 	next := base
 	for page := 0; next != ""; page++ {
 		if page >= pages || len(out) >= limit {
-			return out, true, nil
+			return out, true, outside
 		}
 		var doc struct {
 			Members  []link
@@ -412,7 +423,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		path, query, _ := strings.Cut(next, "?")
 		if _, err := cleanPath(path); err != nil || (path != base && !strings.HasPrefix(path, base+"/")) {
-			return nil, false, errOutsideCollection
+			return out, false, errOutsideCollection
 		}
 		if query != "" {
 			path += "?" + query
@@ -423,12 +434,16 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		schemas.DeferredCleanupHTTPResponse(resp)
 		if err != nil {
-			return nil, false, readFailure{stage: "collection", kind: "collection", resource: collectionName(base), err: classify(err)}
+			if outside != nil {
+				return out, false, outside
+			}
+			return out, false, readFailure{stage: "collection", kind: "collection", resource: collectionName(base), err: classify(err)}
 		}
 		for _, m := range doc.Members {
 			p, err := cleanPath(m.ID)
 			if err != nil || !strings.HasPrefix(p, base+"/") {
-				return nil, false, errOutsideCollection
+				outside = errOutsideCollection
+				continue
 			}
 			if len(out) < limit {
 				out = append(out, p)
@@ -438,7 +453,7 @@ func walkMembers(api *gofish.APIClient, collection string, limit, pages int) (ou
 		}
 		next = doc.NextLink
 	}
-	return out, more, nil
+	return out, more, outside
 }
 
 // interfaces reads an EthernetInterfaces collection that must belong to

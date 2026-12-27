@@ -291,10 +291,19 @@ func classify(err error) error {
 	}
 	// Transport failure, unreadable or oversized response, or a body gofish
 	// cannot decode as the expected schema.
+	if errors.Is(readError(err), ErrNoReply) {
+		return errTimedOut{}
+	}
 	return errTransport
 }
 
 var errTransport = errors.New("redfish: transport failure or unreadable response")
+
+// errTimedOut is the errTransport of a request the BMC did not answer in time.
+type errTimedOut struct{}
+
+func (errTimedOut) Error() string { return errTransport.Error() }
+func (errTimedOut) Unwrap() error { return errTransport }
 
 // connect reads the service root once and binds the
 // stateless basic-auth client to each call's context.

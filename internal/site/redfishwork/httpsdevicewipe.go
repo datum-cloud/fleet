@@ -363,7 +363,7 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 	if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 	}
-	return nil, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work))
+	return nil, k.withBMCEvidence(work, plan, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work)))
 }
 
 func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run *releaseRun) (any, error) {

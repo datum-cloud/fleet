@@ -725,7 +725,9 @@ also need `ipmi: true` for the model: see
   site refuses a longer one with `IPMIResetNotSent`.
 - When Redfish answers nothing, or refuses every request, the site cannot see
   whether media, an update or a task is in use, and it sends the IPMI reset
-  anyway. Automatic resets do this too. A reset during a firmware update can
+  anyway. Fleet orders no automatic IPMI reset while the BMC [may still run an erase
+  that Fleet started](../development/device-custody.md#resets-and-bmc-erases),
+  but it does not know of anything else. A reset during a firmware update can
   break the BMC, so turn off automatic IPMI resets for a model before you
   update its firmware outside Fleet.
 

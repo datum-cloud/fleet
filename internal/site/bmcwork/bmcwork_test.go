@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,10 @@ type bmc struct {
 	rekeyAfter string
 	rekeyed    bool
 	requests   int
+	fails      map[string]int
+	tasks      []string
+	updating   bool
+	noAction   bool
 	resets     []string
 	server     *httptest.Server
 }
@@ -146,6 +151,10 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	if status := b.fails[path]; status != 0 {
+		w.WriteHeader(status)
+		return
+	}
 	docs := map[string]any{
 		"/redfish/v1":         map[string]any{"@odata.id": "/redfish/v1", "Systems": map[string]string{"@odata.id": "/redfish/v1/Systems"}, "Managers": map[string]string{"@odata.id": "/redfish/v1/Managers"}, "Tasks": map[string]string{"@odata.id": tasks}},
 		tasks:                 map[string]any{"@odata.id": tasks},
@@ -158,6 +167,23 @@ func (b *bmc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Actions":      map[string]any{"#Manager.Reset": map[string]any{"target": manager + "/Actions/Manager.Reset", "ResetType@Redfish.AllowableValues": b.types}}},
 		manager + "/VirtualMedia":    map[string]any{"Members": []any{map[string]string{"@odata.id": manager + "/VirtualMedia/CD"}}},
 		manager + "/VirtualMedia/CD": map[string]any{"Id": "CD", "Inserted": b.inserted},
+	}
+	if b.tasks != nil {
+		docs[tasks] = map[string]any{"@odata.id": tasks, "Tasks": map[string]string{"@odata.id": tasks + "/Tasks"}}
+		var members []any
+		for index, state := range b.tasks {
+			id := tasks + "/Tasks/" + strconv.Itoa(index)
+			members = append(members, map[string]string{"@odata.id": id})
+			docs[id] = map[string]any{"@odata.id": id, "TaskState": state}
+		}
+		docs[tasks+"/Tasks"] = map[string]any{"Members": members}
+	}
+	if b.noAction {
+		delete(docs[manager].(map[string]any), "Actions")
+	}
+	if b.updating {
+		docs["/redfish/v1"].(map[string]any)["UpdateService"] = map[string]string{"@odata.id": "/redfish/v1/UpdateService"}
+		docs["/redfish/v1/UpdateService"] = map[string]any{"Status": map[string]string{"State": "Updating"}}
 	}
 	doc, ok := docs[path]
 	if !ok {
@@ -532,5 +558,73 @@ func requireDeclared(t *testing.T, reason string) {
 	}
 	if !registry.Declared(Kind, reason, custody.RaisedByWorker) {
 		t.Fatalf("%s is not declared for the worker", reason)
+	}
+}
+
+func TestIPMINeverInterruptsWhatRedfishShowsInUse(t *testing.T) {
+	noRestart := func(b *bmc) { b.hung, b.types = true, []string{"ResetAll"} }
+	noAction := func(b *bmc) { b.hung, b.noAction = true, true }
+	noManager := func(b *bmc) { b.hung, b.fails = true, map[string]int{manager: http.StatusInternalServerError} }
+	noSystem := func(b *bmc) { b.fails = map[string]int{system: http.StatusUnauthorized} }
+	running := func(b *bmc) { b.tasks = []string{"Completed", "Running"} }
+	const unreadable = http.StatusInternalServerError
+	for name, c := range map[string]struct {
+		setup []func(*bmc)
+		sends bool
+	}{
+		"no restart offered, a task runs":           {setup: []func(*bmc){noRestart, running}},
+		"no restart offered, an update runs":        {setup: []func(*bmc){noRestart, func(b *bmc) { b.updating = true }}},
+		"no restart offered, media inserted":        {setup: []func(*bmc){noRestart, func(b *bmc) { b.inserted = true }}},
+		"no reset action, media inserted":           {setup: []func(*bmc){noAction, func(b *bmc) { b.inserted = true }}},
+		"the manager is unreadable, a task runs":    {setup: []func(*bmc){noManager, running}},
+		"the System refuses the site, a task runs":  {setup: []func(*bmc){noSystem, running}},
+		"another task is unreadable, a task runs":   {setup: []func(*bmc){noRestart, running, func(b *bmc) { b.fails = map[string]int{tasks + "/Tasks/0": unreadable} }}},
+		"the media is unreadable, a task runs":      {setup: []func(*bmc){noRestart, running, func(b *bmc) { b.fails = map[string]int{manager + "/VirtualMedia": unreadable} }}},
+		"no restart offered, every task has ended":  {setup: []func(*bmc){noRestart, func(b *bmc) { b.tasks = []string{"Completed"} }}, sends: true},
+		"no restart offered, the tasks unreadable":  {setup: []func(*bmc){noRestart, func(b *bmc) { b.fails = map[string]int{tasks: unreadable} }}, sends: true},
+		"the manager and the tasks are unreadable":  {setup: []func(*bmc){noManager, func(b *bmc) { b.fails[tasks] = unreadable }}, sends: true},
+		"the manager is unreadable, no task exists": {setup: []func(*bmc){noManager}, sends: true},
+	} {
+		for _, method := range []ops.BMCResetMethod{"", ops.BMCResetIPMI} {
+			t.Run(name+", method "+string(method), func(t *testing.T) {
+				b := newBMC(t)
+				for _, setup := range c.setup {
+					setup(b)
+				}
+				r := runner(b)
+				access := r.Access.(site.RedfishAccess)
+				sends := 0
+				access.ColdReset = func(context.Context, string, string, string) error {
+					sends++
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					b.hung, b.fails, b.down = false, nil, 2
+					return nil
+				}
+				r.Access = access
+				work := assignment(b)
+				var spec ops.DeviceBMCResetSpec
+				if err := json.Unmarshal(work.Inputs, &spec); err != nil {
+					t.Fatal(err)
+				}
+				spec.Method = method
+				work.Inputs, _ = json.Marshal(spec)
+				sum := sha256.Sum256(work.Inputs)
+				work.InputDigest = "sha256:" + hex.EncodeToString(sum[:])
+				result, err := r.Run(context.Background(), work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.sends {
+					if result.Phase != ops.PhaseSucceeded || sends != 1 {
+						t.Fatalf("result = %+v, %d over IPMI", result, sends)
+					}
+					return
+				}
+				if result.Reason != custody.ReasonBMCBusy || sends != 0 || b.count() != 0 {
+					t.Fatalf("result = %+v, %d over IPMI, %d over Redfish", result, sends, b.count())
+				}
+			})
+		}
 	}
 }
