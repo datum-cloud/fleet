@@ -38,9 +38,14 @@ type raidLab struct {
 	mu   sync.Mutex
 	lab  *installLab
 	test *releaseTest
-	// paths are the drives' paths, by index; volumes the controller's
-	// volume count; running a task the TaskService lists that has not ended.
+	// paths are the drives' paths, by index, with the serial number and size
+	// listed at each; volumes the controller's volume count; running a task
+	// the TaskService lists that has not ended; serial, when set, the system
+	// serial number the BMC reports.
 	paths   []string
+	serials []string
+	sizes   []int64
+	serial  string
 	volumes int
 	running bool
 	// answer replies to the n-th erase POST; task replies to the read-th
@@ -56,7 +61,7 @@ type raidLab struct {
 }
 
 func newRaidLab(r *releaseTest) *raidLab {
-	l := &raidLab{lab: r.bmc, test: r, paths: []string{raidEnclosure + "/Drives/Disk.Bay.0", raidEnclosure + "/Drives/Disk.Bay.1"}, reads: map[string]int{}}
+	l := &raidLab{lab: r.bmc, test: r, paths: []string{raidEnclosure + "/Drives/Disk.Bay.0", raidEnclosure + "/Drives/Disk.Bay.1"}, serials: slices.Clone(hiddenSerials), sizes: []int64{hiddenBytes, hiddenBytes}, reads: map[string]int{}}
 	l.answer = func(n int, _ string) (int, http.Header, string) {
 		return http.StatusAccepted, nil, fmt.Sprintf(`{"@odata.id":"/redfish/v1/TaskService/Tasks/%d","TaskState":"New"}`, n+1)
 	}
@@ -74,10 +79,14 @@ func (l *raidLab) docs() map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	link := func(p string) map[string]string { return map[string]string{"@odata.id": p} }
+	var drives []any
+	for _, path := range l.paths {
+		drives = append(drives, link(path))
+	}
 	docs := map[string]any{
 		systemPath + "/Storage": map[string]any{"Members": []any{link(raidStorage), link(systemPath + "/Storage/NVMeSSD")}},
 		raidStorage: map[string]any{"Id": "HA-RAID", "StorageControllers": []any{map[string]any{"SupportedRAIDTypes": []string{"RAID0", "RAID1"}}},
-			"Drives": []any{link(l.paths[0]), link(l.paths[1])}, "Volumes": link(raidStorage + "/Volumes")},
+			"Drives": drives, "Volumes": link(raidStorage + "/Volumes")},
 		systemPath + "/Storage/NVMeSSD": map[string]any{"Id": "NVMeSSD", "Drives": []any{link(backplaneDrive)}},
 		backplaneDrive:                  map[string]any{"SerialNumber": "EXAMPLE-NVME-A", "Protocol": "NVMe", "MediaType": "SSD", "CapacityBytes": releaseDriveBytes},
 		"/redfish/v1/TaskService":       map[string]any{"Tasks": link("/redfish/v1/TaskService/Tasks")},
@@ -88,7 +97,7 @@ func (l *raidLab) docs() map[string]any {
 	}
 	docs[raidStorage+"/Volumes"] = map[string]any{"Members": volumes}
 	for i, path := range l.paths {
-		docs[path] = map[string]any{"SerialNumber": hiddenSerials[i], "Model": "EXAMPLE-BOOT-1920", "Protocol": "NVMe", "MediaType": "SSD", "CapacityBytes": hiddenBytes}
+		docs[path] = map[string]any{"SerialNumber": l.serials[i], "Model": "EXAMPLE-BOOT-1920", "Protocol": "NVMe", "MediaType": "SSD", "CapacityBytes": l.sizes[i]}
 	}
 	tasks := []any{}
 	if l.running {
@@ -112,6 +121,9 @@ func (l *raidLab) serve(w http.ResponseWriter, r *http.Request) bool {
 		}
 		if path == systemPath {
 			doc["Storage"] = map[string]string{"@odata.id": systemPath + "/Storage"}
+			if l.serial != "" {
+				doc["SerialNumber"], doc["SKU"] = l.serial, l.serial
+			}
 		} else {
 			doc["Tasks"] = map[string]string{"@odata.id": "/redfish/v1/TaskService"}
 		}
@@ -360,6 +372,26 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 			l.paths[1] = "/redfish/v1/Chassis/NVMeSSD.1.Group.0.StorageBackplane/Drives/Disk.Bay.3"
 		}, "drive disk-5 is listed at", 0},
 		"a BMC task that has not ended": {func(l *raidLab) { l.running = true }, "runs task /redfish/v1/TaskService/Tasks/99", 0},
+		"a BMC that reports another server": {func(l *raidLab) { l.serial = "EXAMPLE-OTHER-SERVER" },
+			"another serial number or system UUID before the BMC erases", 0},
+		"a drive listed with another size": {func(l *raidLab) { l.sizes[0]++ }, "drive disk-4 with another size than its plan", 0},
+		"a serial number listed twice": {func(l *raidLab) {
+			l.paths = append(l.paths, raidEnclosure+"/Drives/Disk.Bay.2")
+			l.serials, l.sizes = append(l.serials, l.serials[0]), append(l.sizes, hiddenBytes)
+		}, "list drive disk-4 more than once", 0},
+		"a drive replaced after the first erase": {func(l *raidLab) {
+			// The first erase ends at once, so a slow run cannot time it out.
+			l.task = func(string, int) (int, string) {
+				return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+			}
+			answer := l.answer
+			l.answer = func(n int, drive string) (int, http.Header, string) {
+				l.mu.Lock()
+				l.serials[1] = "EXAMPLE-RAID-C"
+				l.mu.Unlock()
+				return answer(n, drive)
+			}
+		}, "lists drive disk-5 by its serial number; nothing was sent; the BMC erased disk-4 before it", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
@@ -378,7 +410,7 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 			if r.windowOpened() || len(r.eraser.wrote()) != 0 {
 				t.Fatal("the installer was booted after the BMC erase failed")
 			}
-			if tc.posts == 2 {
+			if strings.Contains(tc.says, "the BMC erased disk-4 before it") {
 				if drives := bmcEvidence(t, result.Evidence); len(drives) != 1 || drives[0].Name != "disk-4" {
 					t.Fatalf("the evidence keeps the drive the BMC erased: %+v", drives)
 				}
