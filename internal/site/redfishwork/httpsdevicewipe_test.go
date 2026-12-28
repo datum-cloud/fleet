@@ -39,7 +39,9 @@ type eraser struct {
 	between func(index int)
 	silent  bool
 	stays   bool
-	run     string
+	// poll is how often it asks for its authorization, a millisecond when 0.
+	poll time.Duration
+	run  string
 	// methods, when set, is what the installer reports for each disk in
 	// place of the methods the window was opened with, as an installer that
 	// another site build configured does.
@@ -123,7 +125,7 @@ func (e *eraser) boot(l *installLab) {
 	post(func(s *httpsboot.EraseStatus) {
 		s.Run, s.State, s.Disks = run, httpsboot.EraseReady, slices.Clone(disks)
 	})
-	for authorized := false; !authorized; time.Sleep(time.Millisecond) {
+	for authorized := false; !authorized; time.Sleep(max(e.poll, time.Millisecond)) {
 		closed := true
 		l.endpoint.change(key, func(s *httpsboot.WindowStatus) { authorized, closed = s.Erase.AuthorizedAt != nil, false })
 		if closed || l.power() != "On" {

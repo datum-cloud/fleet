@@ -689,7 +689,11 @@ person or an [IPMI reset](#ipmi-resets).
 
 **A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
 it is hung or answers. It needs no site setting, and the limits above do not
-count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
+count it. It is refused while another operation runs on the server. A release
+wipe that a restarted site took over ends
+[about two hours](../development/device-custody.md#a-silent-bmc-after-a-restart)
+after its BMC stopped answering the site, and staff can order the reset then.
+Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
 
 ### How often Fleet reads the System
 
