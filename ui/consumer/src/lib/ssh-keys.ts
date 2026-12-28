@@ -17,9 +17,22 @@ const KEY_FIELDS: Record<string, number> = {
   'sk-ecdsa-sha2-nistp256@openssh.com': 4,
 };
 
-// PEM and OpenSSH private keys, PuTTY key files, and an OpenSSH private key
-// pasted without its first line.
-const PRIVATE_KEY = /PRIVATE KEY|PuTTY-User-Key-File|b3BlbnNzaC1rZXktdjE/i;
+// What only a private key holds. On a public key line the words alone are not
+// enough: its comment may say "private key laptop".
+const PRIVATE_KEY = new RegExp(
+  [
+    // The first or last line of a PEM or SSH2 key, cut off at either end or
+    // with its hyphens turned into dashes.
+    String.raw`(?:\bBEGIN|\p{Pd}{2}\s*END)\s[\w\s]{0,40}PRIVATE\s*KEY`,
+    String.raw`PRIVATE\s*KEY(?:\s+BLOCK)?(?:\p{Pd}{2}|\s+-{4})`,
+    'PuTTY-User-Key-File',
+    // How the body of every OpenSSH private key starts.
+    'b3BlbnNzaC1rZXktdjE',
+    // The words alone, on a line that holds no public key.
+    String.raw`^(?!.*(?:ssh|ecdsa|sk)-\S+[ \t]+AAAA).*PRIVATE KEY`,
+  ].join('|'),
+  'imu',
+);
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 // What Fleet and OpenSSH accept.
