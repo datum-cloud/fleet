@@ -205,7 +205,9 @@ journal that outlives the process.
   it. The next process finds the begun record and follows the run to its end
   instead of recovering it as lost. A BMC that does not answer then is asked
   again, first after a minute and then less and less often, up to every 30
-  minutes, until the deadline. Only the release wipe works this way.
+  minutes, for as long as the kind allows and never past the deadline. Only the
+  release wipe works this way. It
+  [gives up](#a-silent-bmc-after-a-restart) after 2 hours and 2 minutes.
 - **One worker per assignment.** A redelivered assignment that already has a
   result returns it. One that finds a worker for the same assignment holding
   the run lock stores nothing and leaves the result to that worker. A copy
@@ -506,7 +508,8 @@ simulator site. No run at a site exercises it yet.
   offers a consumer its own reserved capacity before shared capacity. A
   reserved-only offering offers only the consumer's own reserved capacity. The
   registration webhook admits a reservation change on registered capacity,
-  `Enabled` or `Disabled`.
+  `Enabled` or `Disabled`, from a caller with the
+  [reserve permission](inventory-capacity-registration.md#reservation-permission).
 - **A reservation change before the claim.** An allocation that has
   selected capacity reads the capacity again before it claims custody, and is
   withdrawn if the capacity is now reserved for another consumer, or, for an
@@ -1636,10 +1639,16 @@ operation. Admission refuses:
   change in between. A claim followed by its installation's create is
   therefore seen before the installation could be refused.
 - **Racing refusals.** Delivery must wait until operation status shows
-  `Admitted`. If a racing coordinator ends an operation, or it is deleted,
-  after custody admitted it but before the status copy, custody withdraws it
-  (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
+  `Admitted`. If an operation's status ends after custody admitted it but
+  before the status copy, and still records the admission, custody withdraws
+  it (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
   raised.
+- **An active operation ends by its result or its deadline.** Custody keeps
+  every other admitted operation active until the site reports its result or
+  its deadline passes. That includes one whose object was deleted, whose status
+  was ended after the copy, or whose status no longer records the admission.
+  Deleting an operation's object neither stops the operation nor frees the
+  server.
 - **Fences.** Admission raises the fence above both custody's fence and every
   fence a serving site reports having seen.
 
@@ -2856,8 +2865,9 @@ bindings do:
 
 A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
-named an approval, and it is refused. Let running wipes finish, or delete
-them, before upgrading, and order them again after.
+named an approval, and it is refused. Before upgrading, let each running wipe
+finish or reach its deadline. Deleting the wipe's object does not stop it and
+does not free the server.
 
 ### A used server is remembered
 
@@ -3258,8 +3268,8 @@ readings show that the server was not started in the gap:
   minutes after the first request the BMC did not answer, and always 4 minutes
   before the deadline. The wipe holds the Device until then, so a
   [BMC reset](#bmc-resets) of the silent BMC waits too. A site process that
-  takes over from another has no such limit while it cannot reach the BMC; see
-  [#1021](https://github.com/datum-cloud/fleet/issues/1021).
+  takes over from another and cannot reach the BMC has a
+  [limit of its own](#a-silent-bmc-after-a-restart).
 - A brief gap counts for nothing, because a server cannot boot and run anything
   in it. A gap is brief when the BMC answers again within 60 seconds of its last
   answer, or of the installer's report when that is later. Once the server
@@ -3304,6 +3314,35 @@ done. A site process that takes over then goes by what it finds:
 - The erase still running: the process follows it to its end, as above. When
   the wipe has drives the BMC erased, it stops the erase instead, and the wipe
   fails: the proof of those drives is lost, and they are not erased a second time.
+
+#### A silent BMC after a restart
+
+A site process that takes a release wipe over needs the BMC before it can go on.
+When the BMC does not answer, or answers but not for its System, the process
+asks again for 2 hours and 2 minutes from the first failed try. An outage that
+ends in that time does not stop the wipe. After it:
+
+- The wipe ends `Failed` with reason `StepFailed`. Its message says that the BMC
+  does not answer and that staff can reset it now. It has no evidence, so the
+  server stays held and is not recorded as clean.
+- The process closes the erase window, which stops an installer that still
+  erases. It sends the server nothing, so the power stays as it is.
+- The Device has no active operation, so custody admits a
+  [BMC reset](#bmc-resets) that staff order. While the wipe runs, custody refuses
+  one with `OperationInProgress`.
+- When the BMC may still erase a drive, the message says so. Automatic resets are
+  then held back [as after any failed wipe](#resets-and-bmc-erases). A reset that
+  staff order is not.
+
+The limit is longer than the 30 minutes that a wipe waits after its erase. Custody
+admits the release's next wipe only on a complete discovery read of the last 2
+hours. When the wipe gives up, the last such read is older, so the next wipe
+waits until discovery reads the BMC again. After 30 minutes it could be admitted,
+fail at once against the same BMC, and use up another of the release's three
+wipes.
+
+The limit counts for one site process. One that takes over during the wait starts
+it again, but the wipe's deadline still ends it.
 
 An outage that begins while a disk wipe clears the boot override, after the
 server turned off, still fails the wipe at once.
@@ -3432,8 +3471,8 @@ and why, and the release controller writes the plan.
   itself in the wipe's status before custody names the wipe. If the wipe ends
   before that record, the admission is refused. If it ends after the record,
   custody may still name the ended wipe, but the courier delivers only an
-  operation whose status says it is admitted at custody's fence, and the
-  coordinator's next reconcile withdraws it. A wipe that custody names and
+  operation whose status says it is admitted at custody's fence, and the server
+  stays in use until the wipe's deadline. A wipe that custody names and
   that has not ended keeps the request `Wiping` until its result or its deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is

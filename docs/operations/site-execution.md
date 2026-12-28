@@ -689,7 +689,11 @@ person or an [IPMI reset](#ipmi-resets).
 
 **A reset staff order.** Staff restart a BMC with a `DeviceBMCReset`, whether
 it is hung or answers. It needs no site setting, and the limits above do not
-count it. Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
+count it. It is refused while another operation runs on the server. A release
+wipe that a restarted site took over ends
+[about two hours](../development/device-custody.md#a-silent-bmc-after-a-restart)
+after its BMC stopped answering the site, and staff can order the reset then.
+Fleet can also order one by itself for a hung BMC. See [BMC resets](../development/device-custody.md#bmc-resets).
 
 ### How often Fleet reads the System
 
@@ -1686,9 +1690,11 @@ Roll that build while no operation is in flight at the site:
    to stop: an operation cancelled or killed by the old build is the case
    to avoid.
 3. If an operation was cancelled or killed by the old build anyway, do not
-   let the new site run it. Delete the operation, or turn the site's
-   dispatch off, and check the server's boot override and power before
-   creating the operation again.
+   let the new site run it. Turn the site's dispatch off until the
+   operation has reached its deadline and ended `Failed`. Deleting the
+   operation's object does not stop it and does not free the server. Then
+   check the server's boot override and power before creating the operation
+   again.
 
 An install the old build left with its window still open at the boot
 endpoint is caught regardless: the new run finds the window, undoes it and

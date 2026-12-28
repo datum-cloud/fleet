@@ -798,7 +798,8 @@ func TestAnAdmissionThatRacesALostDeviceLoses(t *testing.T) {
 // TestAWipeEndedWhileCustodyNamesItNeverRuns deletes the Device and ends the
 // request between an admission's two writes: the wipe's status records the
 // admission, and custody does not name the wipe yet. Custody then names a wipe
-// that ended. It is never delivered, and the next reconcile withdraws it.
+// that ended and records no admission. It is never delivered, and custody keeps
+// it active until its deadline.
 func TestAWipeEndedWhileCustodyNamesItNeverRuns(t *testing.T) {
 	e, device := usedServer(t)
 	e.unwipe(device.Name)
@@ -835,9 +836,16 @@ func TestAWipeEndedWhileCustodyNamesItNeverRuns(t *testing.T) {
 	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
 		t.Fatal(err)
 	}
+	if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != name {
+		t.Fatalf("active = %+v, want the wipe until its deadline", active)
+	}
+	e.loop.Coordinator.Now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
 	state := e.custody(device.Name)
-	if last := state.Spec.LastResult; state.Spec.ActiveOperation != nil || last == nil || last.Name != name || last.Phase != ops.PhaseCancelled || last.Reason != custody.ReasonWithdrawn {
-		t.Fatalf("custody = %+v, want the wipe withdrawn", state.Spec)
+	if last := state.Spec.LastResult; state.Spec.ActiveOperation != nil || last == nil || last.Name != name || last.Phase != ops.PhaseFailed || last.Reason != custody.ReasonDeadlineExceeded {
+		t.Fatalf("custody = %+v, want the wipe ended at its deadline", state.Spec)
 	}
 }
 
@@ -872,12 +880,6 @@ func TestAnAdmittedWipeKeepsItsRequestUntilItEnds(t *testing.T) {
 				t.Fatalf("the request ended before the wipe's status was copied: %+v", got.Status)
 			}
 			if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
-				t.Fatal(err)
-			}
-			// The site took the wipe, so custody no longer withdraws it.
-			state := e.custody(device.Name)
-			state.Spec.ActiveOperation.Phase = ops.PhaseDispatched
-			if err := e.admin.Update(e.ctx, state); err != nil {
 				t.Fatal(err)
 			}
 			if deleted {

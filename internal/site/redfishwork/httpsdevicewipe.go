@@ -296,6 +296,37 @@ func (k HTTPSDeviceWipe) RecoverWithin() time.Duration {
 	return k.windowLookup() + wipeUndoTimeout + time.Minute
 }
 
+// takeoverBMCWait is how long a process that takes a wipe over asks a BMC that
+// does not answer again. A failed wipe is followed by the release's next one,
+// which custody admits only while discovery's last complete read is no older
+// than DefaultDiscoveryMaxAge. So the wait is longer than that: the next wipe
+// then stays queued until the BMC is read again. After a shorter wait, such as
+// wipeBMCWait, it could be admitted against the same silent BMC and fail at
+// once, and the release would use up its wipes.
+const takeoverBMCWait = custody.DefaultDiscoveryMaxAge + custody.DefaultSkewMargin
+
+func (k HTTPSDeviceWipe) ResumeWithin() time.Duration { return takeoverBMCWait }
+
+// refusedWhy says why a process that took a wipe over could not check the
+// server. The wipe ends with it, so a BMC that does not answer can be reset
+// from then on.
+func refusedWhy(plan releasePlan, refused *custody.Refusal) string {
+	why := "this one could not check the server (" + refused.Message + ")"
+	switch refused.Reason {
+	case site.ReasonBMCUnavailable:
+		why = "the server's BMC does not answer this one"
+	case site.ReasonSystemUnanswered:
+		why = "the server's BMC answers this one, but not for its System"
+	default:
+		return why
+	}
+	why += ". This wipe no longer holds the server, so staff can reset the BMC now"
+	if len(plan.bmc) > 0 {
+		why += ", but it may still be erasing a drive, which a reset can cut off"
+	}
+	return why
+}
+
 func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	work.Report(ops.WipeStepResuming, nil)
 	plan, unplanned := k.plan(work.Assignment)
@@ -304,7 +335,7 @@ func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *
 	}
 	core := k.core()
 	if refused != nil {
-		message := "an earlier site process began this release wipe, and this one could not check the server (" + refused.Message + "). It sent the server nothing"
+		message := "an earlier site process began this release wipe, and " + refusedWhy(plan, refused) + ". This process sent the server nothing"
 		// The endpoint answers the close of a window this site cannot reach
 		// as it answers one already closed, so only a window it was shown
 		// first is known to be closed. closeLeft sends the close either way.

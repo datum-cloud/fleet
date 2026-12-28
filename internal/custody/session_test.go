@@ -378,17 +378,12 @@ func TestManagementSessions(t *testing.T) {
 		session := e.session(device, allocation, 1, ops.ProfilePower, 10*time.Minute)
 		e.settle(device.Name)
 		e.settle(device.Name)
-		// Delivered, so its deletion is not withdrawn as an admission that
-		// never reached a site.
-		if err := e.result(device.Name, ops.PhaseDispatched, ""); err != nil {
-			t.Fatal(err)
-		}
 		if err := e.admin.Delete(e.ctx, session); err != nil {
 			t.Fatal(err)
 		}
 		e.settle(device.Name)
-		if stop := e.custody(device.Name).Spec.ActiveOperation.Stop; stop == nil || stop.Reason != ops.StopRequested {
-			t.Fatalf("stop = %+v", stop)
+		if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Stop == nil || active.Stop.Reason != ops.StopRequested {
+			t.Fatalf("active = %+v, want it stopping", active)
 		}
 	})
 

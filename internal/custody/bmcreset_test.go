@@ -159,6 +159,45 @@ func TestBMCResets(t *testing.T) {
 		e.requirePhase(wipe, ops.PhaseAdmitted, "")
 	})
 
+	// A site gives up on a silent BMC only once discovery's last read is too
+	// old for the release's next wipe, so that one waits and is not used up.
+	t.Run("staff reset the BMC once a wipe gave up on it", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		key := device.Status.Discovery.TLS.PublicKeySHA256
+		e.allocation(device, "alloc-gaveup", metal.AllocationActive)
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-gaveup"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.coord.BeginRelease(e.ctx, device.Name, "alloc-gaveup"); err != nil {
+			t.Fatal(err)
+		}
+		wipe := e.wipe(device, "alloc-gaveup", 1)
+		e.settle(device.Name)
+		e.requirePhase(wipe, ops.PhaseAdmitted, "")
+		early := e.bmcReset(bmcResetSpec(device))
+		e.settle(device.Name)
+		e.requirePhase(early, ops.PhaseFailed, ReasonOperationInProgress)
+
+		e.discover(device, key, e.clock.Now().Add(-DefaultDiscoveryMaxAge-time.Minute))
+		e.bmcFault(device, metav1.ConditionUnknown, ReasonBMCSystemUnanswered)
+		active := e.custody(device.Name).Spec.ActiveOperation
+		if err := e.coord.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseFailed, Reason: ReasonStepFailed, Message: "the BMC does not answer"}); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		e.requirePhase(wipe, ops.PhaseFailed, ReasonStepFailed)
+		next := e.wipe(device, "alloc-gaveup", 2)
+		e.settle(device.Name)
+		e.requirePhase(next, ops.PhasePending, ReasonDiscoveryNotCurrent)
+		reset := e.bmcReset(bmcResetSpec(device))
+		e.settle(device.Name)
+		e.requirePhase(reset, ops.PhaseAdmitted, "")
+		if state := e.custody(device.Name).Spec; state.Holder.Type != ops.HolderRelease {
+			t.Fatalf("holder = %+v", state.Holder)
+		}
+	})
+
 	t.Run("a reset never overlaps another operation", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)

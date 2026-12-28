@@ -1,4 +1,4 @@
-import { HEALTH_REASON_WORDS } from '../../../shared/wording';
+import { HEALTH_REASON_WORDS, RESERVE_WORDS } from '../../../shared/wording';
 import type { Device, DeviceClaim, ObjectMeta, PhysicalRecord } from '../../../shared/fleet-api';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, fetchInventoryCollection, fleetScale, listAllProvider, platformFetch, proxyFetch } from './api';
 import { displayLabel, type Named } from './display-names';
@@ -6,6 +6,7 @@ import { namedType } from './hardware-catalog';
 import { projectRef, sameConsumer, type BindingPhase, type MachineReclaim, type PlannedStateView } from './capacity-state';
 import { releaseStopped, serverBadgeLabel, type ServerStateView } from './server-status';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
+import { PERMISSION_QUERY_KEY, selfSubjectAllowed } from './inventory-management';
 import { ensureReservedOffering, type EnsuredOffering, type ReservedOfferingStep } from './reserved-offering';
 import { toMachineCapacity, type MachineCapacity, type RawMachineCapacity } from '../types';
 import { useMemo } from 'react';
@@ -349,6 +350,24 @@ export async function fetchCapacity(capacity: { namespace?: string; name: string
 
 const capacityPath = (capacity: { namespace?: string; name: string }) =>
   `${METAL_API}/namespaces/${encodeURIComponent(capacity.namespace ?? '')}/machinecapacities/${encodeURIComponent(capacity.name)}`;
+
+/** Whether this staff user may decide who a server is reserved for, by a SelfSubjectAccessReview for the verb Fleet's admission reviews. Fixtures may. */
+export async function reservePermission(): Promise<boolean> {
+  if (USE_FIXTURES) return true;
+  return selfSubjectAllowed({ group: 'metal.datumapis.com', version: 'v1alpha1', resource: 'machinecapacities', namespace: INVENTORY_NAMESPACE, verb: 'reserve' });
+}
+
+/**
+ * Why this staff user cannot change reservations, for a menu entry, or
+ * undefined when they can. While it is being checked, and when it cannot be
+ * checked, the reservation actions stay disabled.
+ */
+export function useReserveDenied(): string | undefined {
+  const permission = useQuery({ queryKey: [...PERMISSION_QUERY_KEY, 'MachineCapacity', INVENTORY_NAMESPACE, 'reserve'], queryFn: reservePermission, retry: false, gcTime: 600_000, staleTime: 600_000 });
+  if (permission.isError) return RESERVE_WORDS.permission.unknown;
+  if (permission.data === undefined) return RESERVE_WORDS.permission.checking;
+  return permission.data ? undefined : RESERVE_WORDS.permission.denied;
+}
 
 /** What one reservation write sets. */
 export interface ReservationWrite {
