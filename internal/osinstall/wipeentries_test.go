@@ -24,6 +24,7 @@ func foreignEntries() map[string]string {
 		"0011": "Fleet Debian 12 rescue\tHD(1,GPT," + espGUID + ",0x800,0x800)/File(\\EFI\\rescue\\shimx64.efi)",
 		"0012": "fleet talos\tHD(1,GPT," + espGUID + ",0x800,0x800)/File(\\EFI\\BOOT\\BOOTX64.EFI)",
 		"0013": "Fleet Talos\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(aabbccddee01,1)/IPv4(0.0.0.0,0,DHCP,0.0.0.0,0.0.0.0,0.0.0.0)/Uri()",
+		"0014": "Fleet Talos\tPciRoot(0x0)/MAC(020000000001,1)/Uri(http://boot.example/HD(1))",
 	}
 }
 

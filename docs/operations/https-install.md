@@ -2951,7 +2951,7 @@ the [deleted boot entries](#the-boot-entries-a-release-wipe-deletes) can be miss
 | --- | --- |
 | The `BootWindow` CRD | Deletes the entries. The API server drops the record |
 | The manager | Deletes the entries. The site names them in the operation's message, not in the evidence |
-| One of the endpoint's replicas | Deletes the entries. If that replica takes the installer's last post, it refuses the record, and the installer posts the erase without it |
+| One of the endpoint's replicas | Deletes the entries. If that replica takes the installer's last post, it refuses the record, and the installer posts the erase without it. If it answers the site's read of the finished erase, the site gets no record |
 | The site | Boots the installer of its own build, which deletes no entry. The next install does |
 
 **Do not roll the manager back while a wipe it admitted is running.** The

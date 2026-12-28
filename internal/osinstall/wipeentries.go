@@ -21,9 +21,13 @@ const (
 	bootEntriesPosts = 3
 )
 
-// diskPath matches the hard drive node of a boot entry's device path. A
-// network entry has none.
-var diskPath = regexp.MustCompile(`(^|/)HD\(`)
+// diskPath matches the hard drive node of a boot entry's device path, and
+// networkPath a node that only a network entry has. A URL can hold anything,
+// also what looks like a hard drive node.
+var (
+	diskPath    = regexp.MustCompile(`(^|/)HD\(`)
+	networkPath = regexp.MustCompile(`(^|/)(MAC|Uri)\(`)
+)
 
 // fleetDiskEntries returns, by number, the entries an erase deletes: those
 // that start from a disk and whose label is exactly one that Fleet's installs
@@ -32,7 +36,7 @@ func fleetDiskEntries(state efiState) map[string]string {
 	found := map[string]string{}
 	for number, description := range state.Entries {
 		label, device, _ := strings.Cut(description, "\t")
-		if slices.Contains(fleetBootLabels, label) && diskPath.MatchString(device) {
+		if slices.Contains(fleetBootLabels, label) && diskPath.MatchString(device) && !networkPath.MatchString(device) {
 			found[number] = label
 		}
 	}
