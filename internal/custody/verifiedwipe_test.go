@@ -90,6 +90,18 @@ func TestAVerifiedWipeOutlivesOnlyAnOperationCustodyNeverAdmitted(t *testing.T) 
 		step()
 		e.clock.Advance(-by)
 	}
+	// atDeadline ends the operation that custody still holds active although
+	// its object or its admission's record is gone.
+	atDeadline := func(e *env, device *inventory.Device, name string) {
+		active := e.custody(device.Name).Spec.ActiveOperation
+		if active == nil || active.Name != name {
+			e.t.Fatalf("active operation = %+v, want %s until its deadline", active, name)
+		}
+		later(e, active.Deadline.Sub(e.clock.Now())+DefaultSkewMargin+time.Second, func() { e.settle(device.Name) })
+		if last := e.custody(device.Name).Spec.LastResult; last.Name != name || last.Reason != ReasonDeadlineExceeded {
+			e.t.Fatalf("last result = %+v, want %s ended by its deadline", last, name)
+		}
+	}
 	admitted := func(e *env, device *inventory.Device) *DeviceTestStaffOperation {
 		operation := e.staffOp(device, "ok")
 		e.settle(device.Name)
@@ -161,7 +173,30 @@ func TestAVerifiedWipeOutlivesOnlyAnOperationCustodyNeverAdmitted(t *testing.T) 
 			e.requirePhase(operation, ops.PhaseFailed, ReasonHolderMismatch)
 		}},
 
-		{"ended while custody took it", false, func(e *env, device *inventory.Device) {
+		{"withdrawn, because it ended before its admission was shown", false, func(e *env, device *inventory.Device) {
+			operation := e.staffOp(device, "ok")
+			for range 10 {
+				if e.custody(device.Name).Spec.ActiveOperation != nil {
+					break
+				}
+				if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+					e.t.Fatal(err)
+				}
+			}
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(operation), operation); err != nil {
+				e.t.Fatal(err)
+			}
+			finished := metav1.NewTime(e.clock.Now())
+			operation.Status.Phase, operation.Status.Reason, operation.Status.FinishedAt = ops.PhaseCancelled, ReasonExpired, &finished
+			if err := e.admin.Status().Update(e.ctx, operation); err != nil {
+				e.t.Fatal(err)
+			}
+			e.settle(device.Name)
+			if last := e.custody(device.Name).Spec.LastResult; last.Name != operation.Name || last.Reason != ReasonWithdrawn {
+				e.t.Fatalf("last result = %+v, want the operation withdrawn", last)
+			}
+		}},
+		{"ended while custody took it, with no record of its admission", false, func(e *env, device *inventory.Device) {
 			operation := e.staffOp(device, "ok")
 			e.coord.Client = &admissionLands{Client: e.admin, named: func() {
 				later(e, DefaultStaffExpiry+time.Minute, func() {
@@ -172,17 +207,13 @@ func TestAVerifiedWipeOutlivesOnlyAnOperationCustodyNeverAdmitted(t *testing.T) 
 			}}
 			e.settle(device.Name)
 			e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
-			if last := e.custody(device.Name).Spec.LastResult; last.Reason != ReasonWithdrawn {
-				e.t.Fatalf("last result = %+v, want the operation withdrawn", last)
-			}
+			atDeadline(e, device, operation.Name)
 		}},
 		{"deleted after admission", false, func(e *env, device *inventory.Device) {
 			operation := admitted(e, device)
 			e.delete(operation)
 			e.settle(device.Name)
-			if last := e.custody(device.Name).Spec.LastResult; last.Name != operation.Name {
-				e.t.Fatalf("last result = %+v, want the deleted operation", last)
-			}
+			atDeadline(e, device, operation.Name)
 		}},
 		{"succeeded", false, func(e *env, device *inventory.Device) {
 			admitted(e, device)

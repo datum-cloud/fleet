@@ -3411,8 +3411,8 @@ operation, because nothing is delivered before that:
 | --- | --- | --- |
 | Refused at admission, or expired, superseded, stopped or deleted while it waited | Yes | Custody never named it, so its fence and last result did not change |
 | Refused after its status recorded an admission that custody did not take | Yes | The same |
-| Ended by another coordinator while custody took the admission (`Withdrawn`) | No | Custody no longer matches the ended operation to its admission |
-| Deleted after its admission | No | The operation's record is gone, so nothing shows whether it was delivered |
+| Ended after custody took its admission and before its status showed that (`Withdrawn`) | No | Nothing was delivered, but the withdrawal replaces the wipe as custody's last result |
+| Deleted after its admission, or ended with no record of it left | No | Custody keeps it active until the site's result or its deadline, and then records how it ended |
 | `Succeeded` | No | It ran |
 | Failed at the site, for any reason, such as `Stale`, `UnsupportedKind` or `BMCUnavailable` | No | That nothing was sent is only the site's word, and its record that it began may be lost |
 | Failed for evidence or a reason that custody cannot accept | No | What it did is unknown |
