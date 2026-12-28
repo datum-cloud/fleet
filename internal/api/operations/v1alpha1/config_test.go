@@ -286,7 +286,8 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	declared(t, filepath.Join(configRoot, "components", "inventory", "protected-resources"), permissions)
 	declared(t, filepath.Join(configRoot, "components", "iam", "protected-resources"), permissions)
 	// Milo declares Secrets. The coordinator reads one by name to resolve a
-	// staff installation's bootstrap Secret.
+	// staff installation's bootstrap Secret. The bootstrap reader role holds
+	// that permission alone, and the coordinator role still holds it too.
 	const secretRead = "core.miloapis.com/secrets.get"
 	permissions[secretRead] = true
 	// Milo declares Namespaces too. The plan guard reads one by name, to let
@@ -345,6 +346,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-device-disk-wipe-operator":        p(group+"devicediskwipes", "create"),
 		"fleet.datumapis.com-device-bmc-reset-operator":        p(group+"devicebmcresets", "create"),
 		"fleet.datumapis.com-device-session-requester":         slices.Concat(p(group+"devicemanagementsessions", "create", "get", "list", "watch", "update", "patch"), p(group+"devicecustodies", read...)),
+		"fleet.datumapis.com-device-bootstrap-reader":          {secretRead},
 		"fleet.datumapis.com-discovery-refresh-reader":         p(group+"deviceinstallations", read...),
 		"fleet.datumapis.com-discovery-power-refresh-reader":   p(group+"devicecustodies", read...),
 	}
@@ -352,7 +354,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
-	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"), p(group+"devicewiperequests", "get"))
+	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"), p(group+"devicewiperequests", "get"), p(group+"cleaningpolicies", "get"))
 	want["fleet.datumapis.com-device-coordinator"] = slices.Concat(coordinator, p(group+"sites", "list"), p(group+"deviceclaims", "get"), p(group+"facilities", "get"), p(group+"racks", "get"))
 	if len(roles) != len(want) {
 		t.Fatalf("roles = %v", roles)
@@ -405,10 +407,11 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 				t.Fatalf("%s writes custody or status: %s", name, permission)
 			}
 			// No role but the coordinator reads the sealed store, and no role
-			// but the coordinator reads a Secret, with get only. No role reads
+			// but the coordinator and the bootstrap reader reads a Secret, with
+			// get only. No role reads
 			// a bootstrap payload. The Metal provider may only create a sealed
 			// payload.
-			if permission == secretRead && name == "fleet.datumapis.com-device-coordinator" {
+			if permission == secretRead && (name == "fleet.datumapis.com-device-coordinator" || name == "fleet.datumapis.com-device-bootstrap-reader") {
 				continue
 			}
 			if strings.Contains(permission, "secret") || strings.Contains(permission, "bootstrap") {
@@ -732,10 +735,14 @@ func TestNoStaffRoleReadsTheSealedStore(t *testing.T) {
 		return out
 	}
 	readers := 0
+	secretReaders := map[string][]string{}
 	for name := range roles {
 		for _, permission := range resolve(name, map[string]bool{}) {
 			if strings.Contains(permission, "*") {
 				t.Errorf("%s holds the wildcard %s", name, permission)
+			}
+			if strings.HasPrefix(permission, "core.miloapis.com/secrets.") {
+				secretReaders[name] = append(secretReaders[name], permission)
 			}
 			verb, ok := strings.CutPrefix(permission, GroupVersion.Group+"/sealedpayloads.")
 			if !ok || verb == "create" && name == "fleet.datumapis.com-device-installation-requester" {
@@ -750,6 +757,12 @@ func TestNoStaffRoleReadsTheSealedStore(t *testing.T) {
 	}
 	if readers != 3 {
 		t.Fatalf("the coordinator holds %d of get, list and watch on the sealed store", readers)
+	}
+	if want := map[string][]string{
+		"fleet.datumapis.com-device-bootstrap-reader": {"core.miloapis.com/secrets.get"},
+		"fleet.datumapis.com-device-coordinator":      {"core.miloapis.com/secrets.get"},
+	}; !reflect.DeepEqual(secretReaders, want) {
+		t.Fatalf("roles that hold a permission on Secrets = %v, want %v", secretReaders, want)
 	}
 }
 

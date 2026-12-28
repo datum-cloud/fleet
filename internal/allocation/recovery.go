@@ -126,7 +126,7 @@ func (a *Allocator) Recover(ctx context.Context, key client.ObjectKey, departed 
 }
 
 // recoveryDecision is what acceptance decided: accept, wait, or end with a
-// reason.
+// reason. An acceptance's message says when its policy is not the pinned one.
 type recoveryDecision struct {
 	acceptance *ops.RecoveryAcceptance
 	wait       bool
@@ -179,7 +179,7 @@ func (a *Allocator) acceptRecovery(ctx context.Context, recovery *ops.DeviceRele
 	}
 	recovery.Status.Acceptance = decision.acceptance
 	recovery.Status.Phase, recovery.Status.Reason = ops.RecoveryAccepted, ""
-	recovery.Status.Message = custody.BoundMessage(fmt.Sprintf("Accepted for %s at fence %d.", joinStates(decision.acceptance.States), decision.acceptance.Fence))
+	recovery.Status.Message = custody.BoundMessage(fmt.Sprintf("Accepted for %s at fence %d.%s", joinStates(decision.acceptance.States), decision.acceptance.Fence, decision.message))
 	return RecoveryResult{}, a.Releaser.Status().Update(ctx, recovery)
 }
 
@@ -383,12 +383,21 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 		return refuseRecovery(RecoveryNotStranded, "the holder is %s", holder.Type)
 	}
 	var pin ops.RecoveryPin
+	note := ""
 	if live {
 		pin = ops.RecoveryPin{CleaningPolicy: allocation.Spec.CleaningPolicy, Drives: slices.Clone(allocation.Spec.Drives), BootInterface: allocation.Spec.BootInterface,
 			Physical: allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted())}
-		// The recovery would plan its wipes from the same pin.
+		// The recovery plans its wipes from the same pin, unless the
+		// capacity's policy differs only by covering such drives.
 		if why := noErasePath(allocation, device); why != "" {
-			return refuseRecovery(RecoveryNoCleaningPolicy, "%s", why)
+			current, err := custody.ReplacementPolicy(ctx, a.Provider, device, allocation)
+			if errors.Is(err, cleaning.ErrNotReplaceable) {
+				return refuseRecovery(RecoveryNoCleaningPolicy, "%s. A recovery cannot use the capacity's policy now: %v", why, err)
+			} else if err != nil {
+				return waitRecovery(0, "whether the capacity's cleaning policy may replace the pinned one could not be decided: %v", err)
+			}
+			note = fmt.Sprintf(" Its wipes use cleaning policy %s, which the capacity names now, and not the pinned %s, which has no rule for a drive behind a RAID controller.", current.Name, pin.CleaningPolicy.Name)
+			pin.CleaningPolicy = current
 		}
 	} else {
 		var err error
@@ -415,7 +424,7 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 	if err != nil {
 		return waitRecovery(0, "the recovery's spec could not be digested: %v", err)
 	}
-	return recoveryDecision{acceptance: &ops.RecoveryAcceptance{At: metav1.NewTime(a.now()), InputDigest: digest, Fence: state.Spec.Fence, Holder: holder.Type, States: states,
+	return recoveryDecision{message: note, acceptance: &ops.RecoveryAcceptance{At: metav1.NewTime(a.now()), InputDigest: digest, Fence: state.Spec.Fence, Holder: holder.Type, States: states,
 		AllocationPhase: phase, Departed: gone, Pin: pin}}
 }
 
@@ -502,7 +511,7 @@ func (a *Allocator) takeRecovery(ctx context.Context, recovery *ops.DeviceReleas
 			}
 		}
 	}
-	recovery.Status.Phase, recovery.Status.Reason, recovery.Status.Message = ops.RecoveryWiping, "", "The recovery holds the server and wipes it."
+	recovery.Status.Phase, recovery.Status.Reason, recovery.Status.Message = ops.RecoveryWiping, "", custody.BoundMessage(fmt.Sprintf("The recovery holds the server and wipes it under cleaning policy %s.", accepted.Pin.CleaningPolicy.Name))
 	return a.Releaser.Status().Update(ctx, recovery)
 }
 

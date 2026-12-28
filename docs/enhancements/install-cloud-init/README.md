@@ -548,7 +548,7 @@ content, or names another Secret's type or keys.
 | `ServiceInstallInputs` | coordinator | `an installation names a bootstrap Secret or a sealed payload, not both` |
 | `BootstrapUnsupported` | coordinator | `only a staff installation names a bootstrap Secret` |
 | `BootstrapNotFound` | coordinator | `no Secret "edge-worker-cloud-init" in namespace "default"; create it with type fleet.datumapis.com/cloud-init and a user-data key` |
-| `BootstrapUnavailable` | coordinator | `the coordinator is not permitted to read Secret "edge-worker-cloud-init" in namespace "default"`. Permanent: the API server answered forbidden |
+| `BootstrapUnavailable` | coordinator | `waiting: the coordinator is not permitted to read Secret "edge-worker-cloud-init" in namespace "default"; bind the role fleet.datumapis.com-device-bootstrap-reader to its identity in this project`. The installation is `Pending`, not `Failed`: see below |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" is not of type fleet.datumapis.com/cloud-init; a Secret's type cannot be changed, so create a new one` |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" has no user-data key` |
 | `BootstrapInvalid` | coordinator | `Secret "edge-worker-cloud-init" holds a key other than user-data` |
@@ -563,14 +563,18 @@ content, or names another Secret's type or keys.
 | `InputMismatch` | site | `the bootstrap payload was not delivered` |
 | `InputMismatch` | site | `the bootstrap payload does not match the admitted digest` |
 
-A read of the Secret fails in two ways, and only one refuses:
+A read of the Secret fails in two ways, and neither refuses:
 
-- **Permanent: the API server answered forbidden.** The installation is
-  refused `BootstrapUnavailable`, as in the table. Waiting would not help.
-- **Transient: a timeout, a server error or throttling.** Nothing is
-  refused. The installation stays `Pending` and is checked again, as a
-  staff installation already does when its allocations cannot be read,
-  until the five-minute staff expiry cancels it.
+- **The API server answered forbidden.** The installation waits with
+  `BootstrapUnavailable`, as in the table, because the role can be bound
+  after the installation is created. The message names the missing role.
+- **A timeout, a server error or throttling.** The installation waits with
+  the same reason, and the message names the error.
+
+In both cases the installation stays `Pending` and is checked again, as a
+staff installation already does when its allocations cannot be read,
+until the five-minute staff expiry cancels it. The expiry's message repeats
+what it waited for.
 
 A Secret that does not exist is `BootstrapNotFound`, not either of these.
 
@@ -822,6 +826,10 @@ is the only identity that may read the sealed store. A staff installation
 has no service in between to read the Secret for it. That the coordinator
 can read every Secret in the provider project is accepted.
 
+- **A role of its own.** `fleet.datumapis.com-device-bootstrap-reader` holds
+  `core.miloapis.com/secrets.get` and nothing else. An environment binds it to
+  the coordinator's identity only where bootstrap payloads are on. The
+  coordinator role keeps the permission until a later release.
 - **Role change.** `fleet.datumapis.com-device-coordinator` gains
   `core.miloapis.com/secrets.get`,
   `fleet.datumapis.com/sealedpayloads.create` and, for warning events,
@@ -863,6 +871,10 @@ What was checked about narrower grants:
   allowing a project-wide reader and denying the holder of a grant on one
   Secret. None was run. The last is what the create check rests on, and
   the plan tests it against a running Milo before the check is relied on.
+- **Read in the source of Milo's authorizer, not run.** The public
+  `milo-os/openfga-provider` repository agrees with the last two. It also
+  ignores the request's namespace inside a project, so a namespace kept for
+  install Secrets would not narrow the coordinator's grant.
 - **Not on disk.** This repository holds no `PolicyBinding`, so how the
   coordinator's role is bound in any environment, and the provider
   project's real name, are not shown here. The synthetic staging overlay
@@ -2087,8 +2099,9 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    created again under the same name, an edit between the read and the
    custody write, a failed custody write followed by an edit, a delete after
    admission, and the sweep of a copy with no allocation. *Staging:* the
-   coordinator does not hold Secret read yet, so an installation by name is
-   refused `BootstrapUnavailable` and no `SealedPayload` remains.
+   setting that carries payloads is off, so an installation by name is
+   refused `BootstrapUnsupported` before the Secret is read, and no
+   `SealedPayload` remains.
 8. **Roles.** The coordinator's new permissions, the staff installation
    role, and the role test and custody document rewritten for the new
    Secret rule. This is its own step, and after custody, because the role
@@ -2096,10 +2109,9 @@ Nothing is admitted with a Secret until step 11 turns the setting on. Step
    changed coordinator role to an environment where it is already bound
    grants Secret read there. **The review in step 11 comes before this
    step is applied to an environment.** *Staging, after its review:* a
-   staff `DeviceInstallation` that names a Secret shows `resolvedBootstrap`
-   and custody refuses it `BootstrapUnsupported`, because no site carries
-   payloads yet; a wrong
-   type, a missing Secret and a wrong pin are each refused with their
+   staff `DeviceInstallation` that names a Secret is still refused
+   `BootstrapUnsupported` before the Secret is read. Once the setting is on, a
+   wrong type, a missing Secret and a wrong pin are each refused with their
    message; no `SealedPayload` remains after any of them.
 9. **Site worker.** Depends on steps 6 and 7 for the spec field and the
    snapshot. Accept `bootstrapSecretRef`, read the sealed reference from the

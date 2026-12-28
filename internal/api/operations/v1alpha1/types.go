@@ -339,8 +339,9 @@ type OperationStatus struct {
 	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
 	// Evidence is the kind's typed result evidence, as recorded in custody.
 	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
-	// Conditions holds ConditionWaiting while the operation is Pending, and
-	// nothing once it is admitted or ended.
+	// Conditions holds ConditionWaiting while the operation is Pending, or
+	// waits to be decided again after its custody was lost, and nothing once
+	// it is admitted or ended.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// Progress is the site's latest report of what the running operation is
 	// doing. It is status, never evidence: custody never records it, and
@@ -384,7 +385,8 @@ func (p OperationProgress) Before(q OperationProgress) bool {
 	return p.Sequence < q.Sequence
 }
 
-// The steps a DeviceWipe reports, in the order a hardware wipe takes them.
+// The steps a DeviceWipe reports, in the order a hardware wipe takes them,
+// except that BMCErasing follows InstallerRunning.
 // A step may be skipped. None of them says the wipe succeeded.
 const (
 	WipeStepResuming          = "Resuming"

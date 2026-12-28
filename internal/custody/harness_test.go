@@ -18,6 +18,7 @@ import (
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/bootaddress"
 	"go.datum.net/fleet/internal/cleaning"
+	"go.datum.net/fleet/internal/envteststart"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -230,7 +231,7 @@ func startEnv(t *testing.T) *env {
 		filepath.Join("testdata", "crds"),
 		filepath.Join(root, "internal", "bootaddress", "testdata"),
 	}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

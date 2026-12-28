@@ -52,8 +52,9 @@ func newMove(t *testing.T, hubA, hubB dynamic.Interface, active *ops.ActiveOpera
 		}
 	}
 	device := placedDevice("server-1", "slot-1")
-	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1"}, Spec: ops.DeviceCustodySpec{Fence: 3, ActiveOperation: active}}
-	wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: runningWipe.Name}, Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseAdmitted, Admission: &ops.OperationAdmission{Fence: 3}}}
+	labels := map[string]string{ops.LabelDeviceUID: string(device.UID)}
+	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1", Labels: labels}, Spec: ops.DeviceCustodySpec{Fence: 3, ActiveOperation: active}}
+	wipe := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: runningWipe.Name, Labels: labels}, Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseAdmitted, Admission: &ops.OperationAdmission{Fence: 3}}}
 	api := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&ops.DeviceWipe{}, &ops.DeviceManagementSession{}).WithObjects(&device, state, wipe, facility("facility-a"), facility("facility-b")).Build()
 	sites := NewSites()
 	if err := sites.AttachDefault("cell-a", &coordination.Hub{API: hubA, Namespace: hubNamespace, Cell: "cell-a"}); err != nil {

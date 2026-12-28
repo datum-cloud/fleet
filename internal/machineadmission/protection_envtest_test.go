@@ -30,6 +30,7 @@ import (
 
 	"go.datum.net/fleet/internal/allocation"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 const ownFinalizer = "example.com/mine"
@@ -47,7 +48,7 @@ func startCluster(t *testing.T) cluster {
 	}
 	ctrllog.SetLogger(logr.Discard())
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

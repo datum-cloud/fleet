@@ -177,6 +177,13 @@ func (k HTTPSWipe) Recover(ctx context.Context, work *site.Work, refused *custod
 	return err
 }
 
+func (k HTTPSWipe) CloseLeftWindow(ctx context.Context, work *site.Work) string {
+	if k.Boot == nil || k.Boot.Endpoint == nil {
+		return noBootEndpoint
+	}
+	return k.core().closeLeftWindow(ctx, work, k.windowLookup())
+}
+
 func (k HTTPSWipe) Run(ctx context.Context, work *site.Work) (any, error) {
 	return k.run(ctx, work, false)
 }

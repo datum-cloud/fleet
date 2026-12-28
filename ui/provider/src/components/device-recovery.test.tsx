@@ -171,7 +171,7 @@ describe('Recover from a row’s menu', () => {
     const actions = useServerActions({ show: shown, clear: () => {}, wipe: name => (name === SERVER ? device : undefined) });
     const row = { name: SERVER, namespace: 'default', device: SERVER, liveDeviceUID: device.metadata.uid, label: NAME, saleRecord: false, state: serverState(status), actions: {}, labels: {} } as unknown as CapacityTableRow;
     const start = (open?: typeof actions.startWipe) => open && { start: open };
-    return <><RowMenu label="Actions" actions={capacityMenu(row, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, start(actions.startWipe), start(actions.startRecover))} />{actions.dialogs}</>;
+    return <><RowMenu label="Actions" actions={capacityMenu(row, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, start(actions.startWipe), undefined, start(actions.startRecover))} />{actions.dialogs}</>;
   }
   const showRow = (status: RawServerStatus) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Row status={status} /></QueryClientProvider>);
   const openMenu = async () => fireEvent.keyDown(await screen.findByTestId('fleet-plugin-row-menu'), { key: 'Enter' });

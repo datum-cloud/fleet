@@ -105,12 +105,12 @@ sits behind a RAID controller.
 | Step | Set when |
 | --- | --- |
 | `Resuming` | A new site process takes over a wipe an earlier one began, and reads the boot endpoint to learn what it left. |
-| `BMCErasing` | The site sends the BMC an erase for a drive behind a RAID controller. |
 | `PoweringOff` | The site powers the server off: before the boot, and again after the erase. |
 | `ArmingBoot` | The site opens the boot window, prepares the firmware and arms the server's network boot. |
 | `PoweringOn` | The site powers the server on into the installer. |
 | `AwaitingInstaller` | The site waits for the server to fetch the installer. The step deadline is the end of the fetch window. |
 | `InstallerRunning` | The boot endpoint shows the installer's configuration was fetched, and the installer has not begun erasing. |
+| `BMCErasing` | The site sends the BMC an erase for a drive behind a RAID controller, while the installer waits. |
 | `Erasing` | The site authorized the erase, and some drive is not yet fully written. |
 | `Verifying` | The installer reports every drive fully written and is reading them back. |
 | `CheckingEvidence` | The site checks the server's identity and closes the boot window before it reports the result. |

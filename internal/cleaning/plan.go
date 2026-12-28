@@ -232,6 +232,55 @@ func NoControllerMethod(policy ops.CleaningPolicySpec, plan []ops.PlannedDrive, 
 	return nil
 }
 
+// ErrNotReplaceable means a policy may not stand in for the one an allocation
+// pinned.
+var ErrNotReplaceable = errors.New("the policy may not replace the pinned one")
+
+// Replaceable reports whether a staff recovery may wipe with current in place
+// of the pinned policy, or why not, wrapping ErrNotReplaceable. It may only
+// when at least one drive is behind a RAID controller and the pinned policy has
+// no rule for it there, and every other drive gets the same methods, in the same
+// order, and the same check under both. A rule whose methods are not qualified
+// for the drive is still a rule. current must clean every drive, and claim no
+// lower assurance. Any other error means the drives are not known.
+func Replaceable(pinned, current ops.CleaningPolicySpec, manifest []ops.ManifestDrive, storage *inventory.ObservedStorage) error {
+	before, err := Plan(pinned, manifest, storage, nil)
+	if err != nil {
+		return err
+	}
+	// Both plans list the same drives in the same order: only the manifest
+	// and the storage decide that.
+	after, err := Plan(current, manifest, storage, nil)
+	if err != nil {
+		return err
+	}
+	if !current.Assurance.Reaches(pinned.Assurance) {
+		return fmt.Errorf("%w: it claims %s, below the pinned %s", ErrNotReplaceable, current.Assurance, pinned.Assurance)
+	}
+	missing := false
+	for i, now := range after {
+		was := before[i]
+		if now.State != "" {
+			return fmt.Errorf("%w: it cannot clean drive %s (%s) either", ErrNotReplaceable, now.Name, now.SerialNumber)
+		}
+		if was.State == "" {
+			if !slices.Equal(was.Methods, now.Methods) || *was.Verify != *now.Verify {
+				return fmt.Errorf("%w: it cleans or checks drive %s (%s) another way", ErrNotReplaceable, now.Name, now.SerialNumber)
+			}
+			continue
+		}
+		drive := Drive{Protocol: now.Protocol, MediaType: now.MediaType, Model: now.Model, Firmware: now.Firmware, Attachment: now.Attachment}
+		if now.Attachment != ops.AttachmentRAIDController || Match(pinned, drive) != nil {
+			return fmt.Errorf("%w: the pinned policy leaves out drive %s (%s) for another reason than having no rule for drives behind its RAID controller", ErrNotReplaceable, now.Name, now.SerialNumber)
+		}
+		missing = true
+	}
+	if !missing {
+		return fmt.Errorf("%w: the pinned policy cleans every drive", ErrNotReplaceable)
+	}
+	return nil
+}
+
 // BindPlan is the plan a release would hold for a server bound now: its
 // manifest under the policy, planned against the same drives. It returns
 // Manifest's error for a server the policy does not cover.

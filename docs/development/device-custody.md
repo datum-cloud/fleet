@@ -116,6 +116,11 @@ is sent and no result is stored.
 - **Read from the API server.** A worker with no journal reads its handoff
   from the API server before it decides, because a cache that is behind would
   show no record for an operation an earlier process began.
+- **Closed handoffs.** A handoff that carries a result, or that the coordinator
+  answered, is closed. No process begins its assignment, not even one that
+  confirmed its own record before. Every start therefore reads the handoff from
+  the API server again before the record is written. If that read fails, the kind
+  does not run, and the worker is started again after its retry interval.
 - **Lease.** A draining process keeps its Lease and writes records and
   results until the drain ends. A process that lost its Lease stops its
   workers and writes no record.
@@ -126,6 +131,7 @@ What a worker does when it starts:
 | --- | --- | --- | --- |
 | Yes | Not read | Resumes: a journaled step is observed, not sent again | A kind that must not run twice is recovered; any other ends `DeadlineExceeded` |
 | No | None | Runs from its first step, however long ago it was admitted | `Stale`: no site process began it, so nothing ran |
+| No | None, but one may have been lost | Not run and not recovered; the server is sent nothing. Outcome unknown (`StepFailed`) | The same. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind must not run twice | Recovered, never run. Outcome unknown (`StepFailed`) | Recovered. Outcome unknown (`DeadlineExceeded`) |
 | No | Present, and the kind runs again safely | Runs again from its first step | `DeadlineExceeded` |
 
@@ -137,14 +143,29 @@ server shows afterwards proves it. Every other kind is written to run again
 from its first step and keeps doing so. `Stale` is therefore reported only
 for an operation that no site process began.
 
+A record may have been lost when the cell's copy of the handoff was deleted
+and created again. The site takes that as possible when the operation was
+admitted before the site process took the Lease and the copy was created long
+after the admission. The rule is one check, where the record is read, so it
+holds for every kind and for the stop of a run. The site does not recover such
+an operation, because a recovery can change the server. It closes only the
+operation's own window at the boot endpoint, which would otherwise keep the
+server's next operation out until it expires. The check does not catch every
+case, and it refuses some operations that never ran:
+[what an operator does then](../operations/site-execution.md#an-operation-whose-record-may-be-lost).
+
 This replaced the start-by window. A kind no longer refuses because its
 worker started late: lateness alone says nothing about whether an earlier
 process began the operation, and it failed operations that were created
-while a site was rolling out although nothing had run.
+while a site was rolling out although nothing had run. The rule above looks
+at when the copy was created, not at when the worker starts, so those
+operations still run while the clocks agree.
 
 The simulator's site has no handoff, since it is reached over the site API,
 and reaches no real server. It keeps its begun records in memory, so after a
-restart it runs a redelivered assignment from its first step.
+restart it runs a redelivered assignment from its first step. With no copy
+of a handoff it has no creation time to compare, so it never finds a record
+in doubt.
 
 Not done, and not proposed here: the record does not say how far an
 operation got, so nothing is resumed after a restart. That would need a
@@ -184,7 +205,9 @@ journal that outlives the process.
   it. The next process finds the begun record and follows the run to its end
   instead of recovering it as lost. A BMC that does not answer then is asked
   again, first after a minute and then less and less often, up to every 30
-  minutes, until the deadline. Only the release wipe works this way.
+  minutes, for as long as the kind allows and never past the deadline. Only the
+  release wipe works this way. It
+  [gives up](#a-silent-bmc-after-a-restart) after 2 hours and 2 minutes.
 - **One worker per assignment.** A redelivered assignment that already has a
   result returns it. One that finds a worker for the same assignment holding
   the run lock stores nothing and leaves the result to that worker. A copy
@@ -420,9 +443,10 @@ update). A retry finds the same allocation by its name.
   rules, the message of `DriveUncovered`, and then of `WipeFailed`, names the
   drive and the policy.
   A [staff recovery](#staff-recovery-of-a-stranded-server) wipes with the same
-  policy, so it is refused for that cause. Once the drive is in a bay that the
-  host reaches directly, the policy's rules apply to it again, and a recovery
-  can free the server.
+  policy, so it is refused for that cause, unless the capacity now names a
+  policy that [may replace it](#recovery-cleaning-policy). Once the drive is in
+  a bay that the host reaches directly, the pinned policy's rules apply to it
+  again, and a recovery can free the server.
 
   Once the stop is recorded, the manager does not retry it as an error. While
   the release only waits out the ten minutes, it is retried as before. What
@@ -438,7 +462,8 @@ update). A retry finds the same allocation by its name.
   is already gone is woken by custody and the allocation. For the rest it keeps
   a retry, not logged as an error, that waits longer each time, up to about 17
   minutes. An allocation keeps the policy it was bound with, so neither a new
-  `CleaningPolicy` nor another one named by the capacity moves its release.
+  `CleaningPolicy` nor another one named by the capacity moves its release. Only
+  a staff recovery may use the capacity's.
 
   The server status shows the same, with a next step. See
   [Servers that stay out of use](server-status.md#servers-that-stay-out-of-use).
@@ -483,7 +508,8 @@ simulator site. No run at a site exercises it yet.
   offers a consumer its own reserved capacity before shared capacity. A
   reserved-only offering offers only the consumer's own reserved capacity. The
   registration webhook admits a reservation change on registered capacity,
-  `Enabled` or `Disabled`.
+  `Enabled` or `Disabled`, from a caller with the
+  [reserve permission](inventory-capacity-registration.md#reservation-permission).
 - **A reservation change before the claim.** An allocation that has
   selected capacity reads the capacity again before it claims custody, and is
   withdrawn if the capacity is now reserved for another consumer, or, for an
@@ -1366,6 +1392,10 @@ digits), and keeps the reference immutable with the rest of the spec.
   included.
 - **Fail closed.** A review that cannot be made, a project that does not
   resolve, or a handler with no reviewer refuses the create.
+- **Not checked again.** The coordinator reads the Secret at admission, up to
+  the staff expiry of five minutes after the create, and does not review the
+  creator a second time. A creator who loses Secret read in between still gets
+  that installation.
 - **Standalone.** The standalone creator policy makes the same check with the
   CEL authorizer.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo
@@ -1389,12 +1419,16 @@ enhancement](../enhancements/install-cloud-init/README.md#implementation-plan).
 At admission of a staff installation that names a Secret, after the staff
 shape checks and before the delivery and network checks, the coordinator:
 
-1. Refuses `BootstrapUnsupported` if it holds no digest key, without reading
-   the Secret.
+1. Refuses `BootstrapUnsupported` if its `AdmitBootstrapSecrets` setting is
+   off or it holds no digest key, without reading the Secret.
+   `fleet-manager --bootstrap-payloads` turns on both the setting and the hub's
+   payload carriage; it is off by default.
 2. Reads the Secret once, by name, through to the API server, with its own
-   identity. Not found is `BootstrapNotFound`. Forbidden is
-   `BootstrapUnavailable`. Any other error leaves the installation `Pending`
-   with `BootstrapUnavailable` and a `waiting:` message until the staff expiry.
+   identity. Not found is `BootstrapNotFound`. Any other error leaves the
+   installation `Pending` with `BootstrapUnavailable` and a `waiting:` message
+   until the staff expiry. Forbidden waits too, because the role can be bound
+   after the installation is created, and its message names the role that is
+   missing. The expiry's message repeats what the installation waited for.
 3. Checks the type `fleet.datumapis.com/cloud-init`, the one key `user-data`,
    that it is not empty, UTF-8, at most 64 KiB, and at most 96 KiB encoded.
    Each failure is `BootstrapInvalid`, with the design's message.
@@ -1402,10 +1436,8 @@ shape checks and before the delivery and network checks, the coordinator:
    key, and the digest is `sha256(salt || {"userData": ...})`, the sealed
    store's encoding. A pinned `digest` that differs is
    `BootstrapDigestMismatch`, and the message names the current digest.
-5. Refuses `BootstrapUnsupported` unless the coordinator's
-   `AdmitBootstrapSecrets` setting is on and every site serving the Device
-   carries payloads. `fleet-manager --bootstrap-payloads` turns on both the
-   setting and the hub's payload carriage; it is off by default.
+5. Refuses `BootstrapUnsupported` unless every site serving the Device
+   carries payloads.
 6. On admission, deletes any other copy for the operation, writes the
    `SealedPayload` named `sealed.Name(operation, digest)` with no
    `allocationName`, then writes the operation's admission record and custody.
@@ -1434,6 +1466,12 @@ unless it sets [public user-data](#public-user-data).
   and never the key. Replacing the key takes a restart.
 - **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
   and `sealedpayloads.create`, and no other verb on Secrets.
+  `fleet.datumapis.com-device-bootstrap-reader` holds `secrets.get` alone, for
+  deployments that run with `--bootstrap-payloads`. A later release leaves it
+  as the only role with that permission. Milo cannot limit
+  the grant to the Secrets that installations name, so it reaches [every Secret
+  in the provider
+  project](../../config/README.md#the-coordinator-can-read-every-secret-in-the-provider-project).
 
 ### Public user-data
 
@@ -1538,6 +1576,11 @@ operation. Admission refuses:
 
   With a definition older than the condition, the API server drops it, and the
   status reason and message still show the wait.
+
+  An operation whose custody record was lost while it ran is decided again. If
+  it has to wait, it keeps its phase, such as `Dispatched`, because a phase
+  never moves back. Its reason, message and `Waiting` condition say what it
+  waits for. It keeps the record of its admission, because it may have run.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -1596,10 +1639,16 @@ operation. Admission refuses:
   change in between. A claim followed by its installation's create is
   therefore seen before the installation could be refused.
 - **Racing refusals.** Delivery must wait until operation status shows
-  `Admitted`. If a racing coordinator ends an operation, or it is deleted,
-  after custody admitted it but before the status copy, custody withdraws it
-  (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
+  `Admitted`. If an operation's status ends after custody admitted it but
+  before the status copy, and still records the admission, custody withdraws
+  it (`Cancelled`, `Withdrawn`). Nothing was delivered, and the fence stays
   raised.
+- **An active operation ends by its result or its deadline.** Custody keeps
+  every other admitted operation active until the site reports its result or
+  its deadline passes. That includes one whose object was deleted, whose status
+  was ended after the copy, or whose status no longer records the admission.
+  Deleting an operation's object neither stops the operation nor frees the
+  server.
 - **Fences.** Admission raises the fence above both custody's fence and every
   fence a serving site reports having seen.
 
@@ -1673,8 +1722,9 @@ remains.
   installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
-  a staff installation's bootstrap Secret. A test walks every role the
-  repository ships to check this.
+  a staff installation's bootstrap Secret. Only its role and the bootstrap
+  reader role, which is for the same identity, hold that permission. A test
+  walks every role the repository ships to check this.
 
 ### Other decisions
 
@@ -1709,6 +1759,7 @@ guarded, and a test fails if its guard is removed:
 | Device, against a claim | `Claim` takes the Device incarnation the allocation names, and refuses unless both the live Device and custody's label match it | `TestCustodyForAnotherDeviceIncarnationIsNeverClaimed`, `TestARecreatedDeviceIsNeverClaimedUnderItsStaleLabel`, `TestARecreatedDeviceIsNeverClaimedForTheEarlierIncarnation` |
 | Allocation, against the undo of an earlier claim | An allocation that goes on with a claim it did not make writes its UID to custody's `allocation-uid` label before it becomes `Active` | `TestAClaimForAReleasedAllocationFreesTheServer` |
 | Device, against an operation | An operation's `device-uid` label must match the Device at admission | `TestAdmissionPreconditions` |
+| Device, against a delivery | The courier delivers an operation, other than its stop, only while its `device-uid` label and custody's both match the live Device. One whose status never showed an admission was delivered nowhere, and is withdrawn. Any other stays active, with reason `DeviceIdentityMismatch`, until the site's result or its deadline, because a site may already run it | `TestAnOperationIsNotDeliveredForAnotherDevice`, `TestTheCourierDeliversOnlyForTheAdmittedDevice`, `TestAnUndeliveredOperationIsWithdrawnWithItsDevice`, `TestAnOperationAdmittedAgainIsNotWithdrawn` |
 | Device, against an existing operation | The Metal provider and release controller require an existing same-name operation to carry the same labels | `TestAnOperationForAnotherDeviceIncarnationIsAConflict` |
 | Installation | The `DeviceInstallation` name hashes the Installation UID, so a same-name Installation gets a new operation | `TestAllocateInstallReleaseReuse` |
 | Operation, as the active operation | Custody names an operation by kind and name with the fence it admitted it at, and an operation matches only if its `status.admission.fence` carries that fence | `TestARecreatedActiveOperationNeverGetsItsResult` |
@@ -1901,7 +1952,35 @@ person.
   ran fail as [`ServerTakenBack`](README.md#a-server-taken-back). See
   [a server that stays out of use](../operations/site-execution.md#recovering-a-stranded-server).
   A server bound allocation-only is not covered: no wipe can clean it.
-  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'` and
+
+  <a id="recovery-cleaning-policy"></a>A recovery wipes with the policy that
+  the allocation pinned. It uses the policy that the capacity names now only
+  when both of these hold for the drives that discovery reports now:
+
+  - the server has a drive behind a RAID controller for which the pinned policy
+    has no rule. A rule whose methods are not qualified for the drive is still a
+    rule;
+  - every other drive gets the same methods, in the same order, and the same
+    verification under both policies.
+
+  The capacity's policy must also clean every drive and claim no lower
+  assurance, and exactly one capacity must name the Device. Otherwise the
+  recovery is refused with `NoCleaningPolicy`, and the message says why. While
+  the capacity or its policy cannot be read, it waits. The allocation's pin
+  never changes. The recovery's `status.acceptance.pin.cleaningPolicy` holds the
+  policy it uses, its message names it, and each wipe names it in `spec.policy`.
+
+  Admission reads the allocation, the capacity and its policy again, and
+  applies the same rule before each wipe. It refuses the wipe with
+  `RecoveryMismatch` when the rule no longer holds, when the capacity's policy
+  is not the accepted one, or when the allocation was deleted since, so that its
+  pin cannot be compared. It waits while a record cannot be read. Such a
+  recovery fails after its third wipe, and a new one decides again. The
+  coordinator needs `get` on `cleaningpolicies` for this; without it these
+  wipes wait.
+
+  `go test ./internal/allocation -run 'TestARecovery|TestTwoRecoveries'`,
+  `go test ./internal/custody -run TestAReplacedPolicy` and
   `go test ./internal/staging -run TestARecoveryReadsTheMachineLive` cover
   it.
 - **Lost custody stays held.** An allocation that never held its Device is
@@ -2353,7 +2432,9 @@ These need a decision before the increment that depends on them.
      bound to the `fleet.datumapis.com-device-coordinator`,
      `fleet.datumapis.com-device-wipe-requester` and
      `fleet.datumapis.com-capacity-projector` roles, and issue each a
-     cert-manager client certificate.
+     cert-manager client certificate. Where the manager runs with
+     `--bootstrap-payloads`, also bind the first to
+     `fleet.datumapis.com-device-bootstrap-reader`.
   4. Grant the manager's own identity, the Metal provider, the
      `metal.datumapis.com-controller`,
      `fleet.datumapis.com-device-installation-requester` and
@@ -2784,8 +2865,9 @@ bindings do:
 
 A `DeviceDiskWipe` that v0.0.13 admitted and that is still running when
 Fleet upgrades no longer matches its admitted spec digest, because its spec
-named an approval, and it is refused. Let running wipes finish, or delete
-them, before upgrading, and order them again after.
+named an approval, and it is refused. Before upgrading, let each running wipe
+finish or reach its deadline. Deleting the wipe's object does not stop it and
+does not free the server.
 
 ### A used server is remembered
 
@@ -3172,8 +3254,8 @@ readings show that the server was not started in the gap:
   minutes after the first request the BMC did not answer, and always 4 minutes
   before the deadline. The wipe holds the Device until then, so a
   [BMC reset](#bmc-resets) of the silent BMC waits too. A site process that
-  takes over from another has no such limit while it cannot reach the BMC; see
-  [#1021](https://github.com/datum-cloud/fleet/issues/1021).
+  takes over from another and cannot reach the BMC has a
+  [limit of its own](#a-silent-bmc-after-a-restart).
 - A brief gap counts for nothing, because a server cannot boot and run anything
   in it. A gap is brief when the BMC answers again within 60 seconds of its last
   answer, or of the installer's report when that is later. Once the server
@@ -3215,7 +3297,38 @@ done. A site process that takes over then goes by what it finds:
 - The erase done, the window open, and no such drives: the wipe is recorded if
   the server reads off, or turns itself off within 30 seconds. A server that
   stays on is sent nothing, and the wipe fails.
-- The erase still running: the process follows it to its end, as above.
+- The erase still running: the process follows it to its end, as above. When
+  the wipe has drives the BMC erased, it stops the erase instead, and the wipe
+  fails: the proof of those drives is lost, and they are not erased a second time.
+
+#### A silent BMC after a restart
+
+A site process that takes a release wipe over needs the BMC before it can go on.
+When the BMC does not answer, or answers but not for its System, the process
+asks again for 2 hours and 2 minutes from the first failed try. An outage that
+ends in that time does not stop the wipe. After it:
+
+- The wipe ends `Failed` with reason `StepFailed`. Its message says that the BMC
+  does not answer and that staff can reset it now. It has no evidence, so the
+  server stays held and is not recorded as clean.
+- The process closes the erase window, which stops an installer that still
+  erases. It sends the server nothing, so the power stays as it is.
+- The Device has no active operation, so custody admits a
+  [BMC reset](#bmc-resets) that staff order. While the wipe runs, custody refuses
+  one with `OperationInProgress`.
+- When the BMC may still erase a drive, the message says so. Automatic resets are
+  then held back [as after any failed wipe](#resets-and-bmc-erases). A reset that
+  staff order is not.
+
+The limit is longer than the 30 minutes that a wipe waits after its erase. Custody
+admits the release's next wipe only on a complete discovery read of the last 2
+hours. When the wipe gives up, the last such read is older, so the next wipe
+waits until discovery reads the BMC again. After 30 minutes it could be admitted,
+fail at once against the same BMC, and use up another of the release's three
+wipes.
+
+The limit counts for one site process. One that takes over during the wait starts
+it again, but the wipe's deadline still ends it.
 
 An outage that begins while a disk wipe clears the boot override, after the
 server turned off, still fails the wipe at once.
@@ -3344,8 +3457,8 @@ and why, and the release controller writes the plan.
   itself in the wipe's status before custody names the wipe. If the wipe ends
   before that record, the admission is refused. If it ends after the record,
   custody may still name the ended wipe, but the courier delivers only an
-  operation whose status says it is admitted at custody's fence, and the
-  coordinator's next reconcile withdraws it. A wipe that custody names and
+  operation whose status says it is admitted at custody's fence, and the server
+  stays in use until the wipe's deadline. A wipe that custody names and
   that has not ended keeps the request `Wiping` until its result or its deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
@@ -3577,6 +3690,11 @@ the BMC in that time. Fleet never holds a staff reset back for these records: a
 `DeviceBMCReset` with `method: IPMI` is still sent to a BMC that answers nothing.
 Check first how long the erase can take.
 
+These times are not how long a wipe waits. A site gives all BMC erases of a wipe
+[25 minutes together](../operations/https-install.md#drives-behind-a-raid-controller),
+and then fails the wipe. The BMC may go on with the erase that still ran, for as
+long as the policy allows the drive, so resets are held back for that long.
+
 A site with `FLEET_BMC_CONTROLLER_RESET` enabled still resets a hung BMC before
 an operation starts. Those resets have their own limit and are not counted
 here.
@@ -3628,6 +3746,7 @@ a real API server:
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
 | A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
+| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |

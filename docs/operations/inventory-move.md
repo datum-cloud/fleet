@@ -91,7 +91,8 @@ Do not start until each of these holds.
 | --- | --- |
 | Retire Devices, delete and create inventory records | `fleet.datumapis.com-inventory-editor`. No other inventory role can delete. |
 | Delete DeviceHostReports | `fleet.datumapis.com-inventory-host-reporter` |
-| Disable, delete and register capacity, set reservations | `metal.datumapis.com-provider`, plus `get` on Devices |
+| Disable, delete and register capacity | `metal.datumapis.com-provider`, plus `get` on Devices |
+| Delete reserved or adopted capacity in step 3, and set reservations, their release policy and adoptions in step 10 | `metal.datumapis.com-capacity-reserver` as well |
 | Read operations, custody, cleaning policies and commissioning plans for steps 1 and 2 | `fleet.datumapis.com-device-operations-viewer` |
 | Read AssetNotes and ServerStatuses for step 2 | `fleet.datumapis.com-asset-note-viewer`, `fleet.datumapis.com-server-status-viewer` |
 | Edit NetBoxSource and NetBoxMapping | The importer's namespace on the management cluster, `netbox-provider-system` by default |

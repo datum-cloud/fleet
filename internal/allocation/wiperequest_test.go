@@ -125,7 +125,14 @@ func (e *env) requireUnavailable(device, reason string) {
 // proves it clean by drive serial.
 func usedServer(t *testing.T) (*env, *inventory.Device) {
 	e := startEnv(t)
-	device := e.server(1)
+	return e, e.useServer(e.server(1), 1)
+}
+
+// useServer gives the server to customer n and releases it with a wipe, and
+// then serves physical customers.
+func (e *env) useServer(device *inventory.Device, n int) *inventory.Device {
+	t := e.t
+	t.Helper()
 	cleaning.StorageOf(device).Drives[0].CapacityBytes = httpsboot.DefaultMinDiskBytes
 	if err := e.admin.Status().Update(e.ctx, device); err != nil {
 		t.Fatal(err)
@@ -136,14 +143,14 @@ func usedServer(t *testing.T) (*env, *inventory.Device) {
 		t.Fatal(err)
 	}
 	e.runner.Kinds["DeviceWipe"] = provenWipe{}
-	held, err := e.allocator.Allocate(e.ctx, e.request(1))
+	held, err := e.allocator.Allocate(e.ctx, e.request(n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.release(held, machine(1))
+	e.release(held, machine(n))
 	e.until("the server is free", func() bool { return Free(e.custody(device.Name), e.device(device.Name)) })
 	e.allocator.PhysicalHTTPS, e.projector.PhysicalHTTPS = true, true
-	return e, e.device(device.Name)
+	return e.device(device.Name)
 }
 
 // unwipe moves the fence past the release wipe's result, as a staff
@@ -406,6 +413,7 @@ func (e *env) wipeFree(name string, passes int) *ops.DeviceWipeRequest {
 // new Device under its name. The request ends, the coordinator never admits
 // the wipe, and a request for the new Device is accepted.
 func TestAWipeRequestWhoseDeviceIsGoneEnds(t *testing.T) {
+	server := serverPerCase(t)
 	for name, test := range map[string]struct{ created, recreated bool }{
 		"the wipe was not created":                           {},
 		"the wipe was not created, the Device is recreated":  {recreated: true},
@@ -413,9 +421,9 @@ func TestAWipeRequestWhoseDeviceIsGoneEnds(t *testing.T) {
 		"the wipe was not admitted, the Device is recreated": {created: true, recreated: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, device := usedServer(t)
+			e, device := server(t, true)
 			e.unwipe(device.Name)
-			request := newWipeRequest("wipe-lost", device)
+			request := newWipeRequest("wipe-lost-"+device.Name, device)
 			e.create(request)
 			e.wipeFree(request.Name, 1)
 			if test.created {
@@ -458,7 +466,7 @@ func TestAWipeRequestWhoseDeviceIsGoneEnds(t *testing.T) {
 			if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
 				t.Fatalf("active = %+v", active)
 			}
-			next := newWipeRequest("wipe-next", device)
+			next := newWipeRequest("wipe-next-"+device.Name, device)
 			e.create(next)
 			if got := e.wipeFree(next.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
 				t.Fatalf("the new Device's request = %+v", got.Status)
@@ -544,10 +552,11 @@ func (e *env) requireNotAdmitted(request *ops.DeviceWipeRequest) {
 // finalizer holds, so its lifecycle still reads Active, before each step of a
 // request. No step goes on for a server that is leaving service.
 func TestAWipeRequestRefusesADeviceBeingDeleted(t *testing.T) {
+	server := serverPerCase(t)
 	start := func(t *testing.T, passes int) (*env, *ops.DeviceWipeRequest) {
-		e, device := usedServer(t)
+		e, device := server(t, true)
 		e.unwipe(device.Name)
-		request := newWipeRequest("wipe-deleting", device)
+		request := newWipeRequest("wipe-deleting-"+device.Name, device)
 		if passes == 0 {
 			return e, request
 		}
@@ -718,6 +727,7 @@ func TestARefusalThatLosesToAnAdmissionIsTriedAgain(t *testing.T) {
 // TestAnAdmissionChecksTheDeviceAgainBeforeCustodyNamesTheWipe changes the
 // Device after the coordinator checked it and before custody names the wipe.
 func TestAnAdmissionChecksTheDeviceAgainBeforeCustodyNamesTheWipe(t *testing.T) {
+	server := serverPerCase(t)
 	for name, change := range map[string]func(*env, *inventory.Device){
 		"deleted": func(e *env, device *inventory.Device) {
 			if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
@@ -734,9 +744,9 @@ func TestAnAdmissionChecksTheDeviceAgainBeforeCustodyNamesTheWipe(t *testing.T) 
 		"retired":       func(e *env, device *inventory.Device) { e.retire(device.Name) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, device := usedServer(t)
+			e, device := server(t, true)
 			e.unwipe(device.Name)
-			request := newWipeRequest("wipe-rechecked", device)
+			request := newWipeRequest("wipe-rechecked-"+device.Name, device)
 			e.create(request)
 			e.wipeFree(request.Name, 2)
 			changed := false
@@ -788,7 +798,8 @@ func TestAnAdmissionThatRacesALostDeviceLoses(t *testing.T) {
 // TestAWipeEndedWhileCustodyNamesItNeverRuns deletes the Device and ends the
 // request between an admission's two writes: the wipe's status records the
 // admission, and custody does not name the wipe yet. Custody then names a wipe
-// that ended. It is never delivered, and the next reconcile withdraws it.
+// that ended and records no admission. It is never delivered, and custody keeps
+// it active until its deadline.
 func TestAWipeEndedWhileCustodyNamesItNeverRuns(t *testing.T) {
 	e, device := usedServer(t)
 	e.unwipe(device.Name)
@@ -825,9 +836,16 @@ func TestAWipeEndedWhileCustodyNamesItNeverRuns(t *testing.T) {
 	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
 		t.Fatal(err)
 	}
+	if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Name != name {
+		t.Fatalf("active = %+v, want the wipe until its deadline", active)
+	}
+	e.loop.Coordinator.Now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+	if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+		t.Fatal(err)
+	}
 	state := e.custody(device.Name)
-	if last := state.Spec.LastResult; state.Spec.ActiveOperation != nil || last == nil || last.Name != name || last.Phase != ops.PhaseCancelled || last.Reason != custody.ReasonWithdrawn {
-		t.Fatalf("custody = %+v, want the wipe withdrawn", state.Spec)
+	if last := state.Spec.LastResult; state.Spec.ActiveOperation != nil || last == nil || last.Name != name || last.Phase != ops.PhaseFailed || last.Reason != custody.ReasonDeadlineExceeded {
+		t.Fatalf("custody = %+v, want the wipe ended at its deadline", state.Spec)
 	}
 }
 
@@ -862,12 +880,6 @@ func TestAnAdmittedWipeKeepsItsRequestUntilItEnds(t *testing.T) {
 				t.Fatalf("the request ended before the wipe's status was copied: %+v", got.Status)
 			}
 			if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
-				t.Fatal(err)
-			}
-			// The site took the wipe, so custody no longer withdraws it.
-			state := e.custody(device.Name)
-			state.Spec.ActiveOperation.Phase = ops.PhaseDispatched
-			if err := e.admin.Update(e.ctx, state); err != nil {
 				t.Fatal(err)
 			}
 			if deleted {
