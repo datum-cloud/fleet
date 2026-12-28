@@ -122,25 +122,31 @@ export interface WipeOutcome {
  * The phase as a word, with its tone. A Failed request that never recorded an
  * acceptance was refused before anything ran; one that did reads Failed.
  */
-export function wipeOutcome(request: DeviceWipeRequest): WipeOutcome {
-  const status = request.status ?? {};
+export const wipeOutcome = (request: DeviceWipeRequest): WipeOutcome => requestOutcome(request.status, W.phases);
+
+type Phases = Record<'Succeeded' | 'Failed' | 'Refused' | 'Expired' | 'Cancelled', string>;
+
+/** wipeOutcome for either staff request that wipes a server, in its own words. */
+export function requestOutcome(status: { phase?: string; reason?: string; message?: string; acceptance?: unknown; wipes?: { step: number; phase?: string; reason?: string }[] } = {}, words: Phases): WipeOutcome {
   const phase = status.phase ?? 'Pending';
   const wipes = (status.wipes ?? []).map(wipe => [W.wipe(wipe.step, wipe.phase ?? 'Pending'), wipe.reason].filter(Boolean).join(': '));
   const reason = [[status.reason, status.message].filter(Boolean).join(' · '), ...wipes].filter(Boolean).join('\n') || undefined;
   switch (phase) {
-    case 'Succeeded': return { label: W.phases.Succeeded, tone: undefined, reason };
-    case 'Failed': return { label: status.acceptance ? W.phases.Failed : W.phases.Refused, tone: 'danger', reason };
-    case 'Cancelled': return { label: status.reason === 'Expired' ? W.phases.Expired : W.phases.Cancelled, tone: 'warning', reason };
-    default: return { label: W.phases[phase] ?? phase, tone: 'progress', reason };
+    case 'Succeeded': return { label: words.Succeeded, tone: undefined, reason };
+    case 'Failed': return { label: status.acceptance ? words.Failed : words.Refused, tone: 'danger', reason };
+    case 'Cancelled': return { label: status.reason === 'Expired' ? words.Expired : words.Cancelled, tone: 'warning', reason };
+    default: return { label: (words as Record<string, string>)[phase] ?? phase, tone: 'progress', reason };
   }
 }
 
+type StaffRequest = Pick<DeviceWipeRequest, 'metadata'> & { spec: Pick<DeviceWipeRequest['spec'], 'deviceRef'> };
+
 /** Newest first. */
-const byNewest = (left: DeviceWipeRequest, right: DeviceWipeRequest) =>
+export const byNewest = (left: StaffRequest, right: StaffRequest) =>
   (right.metadata.creationTimestamp ?? '').localeCompare(left.metadata.creationTimestamp ?? '') || right.metadata.name.localeCompare(left.metadata.name);
 
 /** A request for this Device incarnation: its name, and its device-uid label. */
-export const isFor = (device: Device) => (request: DeviceWipeRequest) =>
+export const isFor = (device: Device) => (request: StaffRequest) =>
   request.spec.deviceRef.name === device.metadata.name && !!device.metadata.uid && request.metadata.labels?.[LABEL_DEVICE_UID] === device.metadata.uid;
 
 // ---- Reads and the one write ----
@@ -153,16 +159,21 @@ export async function fetchWipeRequests(device: Device): Promise<DeviceWipeReque
     const { fixtureWipeRequests } = await import('./wipe-fixtures');
     return [...fixtureCreated, ...fixtureWipeRequests].filter(isFor(device)).sort(byNewest);
   }
+  return listFor<DeviceWipeRequest>(WIPE_REQUESTS, device, 'Wipe request');
+}
+
+/** Every request of one kind for this Device incarnation, newest first. */
+export async function listFor<T extends StaffRequest>(path: string, device: Device, what: string): Promise<T[]> {
   // The device-uid label selects this Device incarnation's requests; the name is checked here.
   const selector = `labelSelector=${encodeURIComponent(`${LABEL_DEVICE_UID}=${device.metadata.uid ?? ''}`)}`;
-  const items: DeviceWipeRequest[] = [];
+  const items: T[] = [];
   const seen = new Set<string>();
   let continuation = '';
   do {
-    const page = await proxyFetch<List<DeviceWipeRequest> & { metadata?: { continue?: string } }>(PROVIDER_PROJECT, `${WIPE_REQUESTS}?${selector}&limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
+    const page = await proxyFetch<List<T> & { metadata?: { continue?: string } }>(PROVIDER_PROJECT, `${path}?${selector}&limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
     items.push(...(page.items ?? []));
     continuation = page.metadata?.continue ?? '';
-    if (continuation && seen.has(continuation)) throw new ApiError(502, 'Wipe request pagination repeated');
+    if (continuation && seen.has(continuation)) throw new ApiError(502, `${what} pagination repeated`);
     seen.add(continuation);
   } while (continuation);
   return items.filter(isFor(device)).sort(byNewest);

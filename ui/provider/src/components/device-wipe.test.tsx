@@ -8,7 +8,8 @@ import { fixtureCustody } from '../lib/power-fixtures';
 import { fixtureWipeRequests } from '../lib/wipe-fixtures';
 import { stateOf } from '../test/server-status';
 import { capacityMenu, type CapacityTableRow } from './capacity-table';
-import { DeviceWipeControl, forgetUnansweredWipes } from './device-wipe';
+import { DeviceWipeControl } from './device-wipe';
+import { forgetUnanswered } from './erase-request';
 import { RowMenu } from './row-menu';
 import { useServerActions } from './server-actions';
 
@@ -56,7 +57,7 @@ const posts = (fetch: ReturnType<typeof stub>) => fetch.mock.calls.filter(([url,
 const reason = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value } });
 
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); forgetUnansweredWipes(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); forgetUnanswered(); });
 
 describe('Wipe control', () => {
   it('asks again naming the server, then sends the exact request once', async () => {

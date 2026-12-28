@@ -1274,8 +1274,9 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   site page's header. The age, and the mark on an old read, are those of
   [Device page: power](#device-page-power-implemented-in-the-ui). The actions are **Power ▾** (the existing power control as a menu
   of the actions the BMC offers), **Qualify**
-  ([below](#server-page-qualify)) and **Wipe**
-  ([below](#server-page-wipe)). The sale button, Edit record, refresh and
+  ([below](#server-page-qualify)), **Wipe** ([below](#server-page-wipe)) and,
+  while a stopped release needs it, **Recover**
+  ([below](#server-page-recover)). The sale button, Edit record, refresh and
   More are left off this page; there is no BMC reset in the UI.
 - **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
   datum-ui Card, with the same header and no hint sentence in it. One card per
@@ -1437,6 +1438,43 @@ that succeeds makes the server available again.
   and for an hour after: Pending, Wiping, Wiped, Refused, Failed or Expired,
   with Fleet's reason and each wipe's result as the tooltip. Wipe requests and
   their wipes are listed on the Operations page and in the server's history.
+
+### Server page: Recover
+
+**Implemented in the UI.** **Recover** asks Fleet to wipe and release a server
+whose release stopped. It creates a DeviceReleaseRecovery, and Fleet's release
+controller decides it from live records; see
+[recovering a stranded server](../operations/site-execution.md#recovering-a-stranded-server).
+
+- **Who sees it.** Only staff with the release recovery operator role; the page
+  checks whether the caller may create recoveries.
+- **When it shows.** Only while a current `ServerStatus` has the stage Releasing
+  and its next step is to create a recovery. The page matches Fleet's own step
+  (`RECOVERY_STEP`), and the Go test `TestThePortalKnowsEveryRecoveryStep` fails
+  when the two differ. It does not show when something else comes first, such as
+  an operation to wait for, a drive to move or a cleaning policy to set. Nor does
+  it show for a server that a Machine still has, although a recovery is one of
+  the steps when that Machine's project is gone: use the runbook for that.
+- **When it is off.** The button is disabled, with the reason as its tooltip:
+  the server runs a workload Fleet did not install, no system UUID is recorded,
+  custody or the recoveries cannot be read, a recovery or an operation is in
+  progress, or no single allocation names a server whose custody was lost.
+- **From the Servers list.** Each such row's ⋯ menu offers **Recover…** to the
+  same staff and opens the same dialog, which runs the same checks.
+- **What it names.** The dialog shows the allocation, holder and fence that the
+  page read, and the request carries them with the Device's UID, the
+  allocation's UID when it was read, and the system UUID. If any of them changes
+  after **Continue**, the dialog asks again. Fleet refuses the request when
+  custody changed since.
+- **The request.** A reason is required, at most 512 characters. A recovery
+  erases every drive, so the dialog asks again, naming the server. As with Wipe,
+  it is sent once, and stays off after a lost answer until the page is loaded
+  again.
+- **The outcome.** The latest recovery shows beside the button while it runs and
+  for an hour after: Pending, Accepted, Wiping, Releasing, Recovered, Refused,
+  Failed, Cancelled or Expired, with Fleet's reason as the tooltip. When the
+  last one did not succeed, the dialog says why above the form. Recoveries are
+  not listed on the Operations page or in the server's history; their wipes are.
 
 ### Server page: Create plan
 

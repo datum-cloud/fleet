@@ -185,6 +185,54 @@ func TestThePortalKnowsEveryStoppedRelease(t *testing.T) {
 	}
 }
 
+// TestThePortalKnowsEveryRecoveryStep holds the portal's pattern for a next step
+// that asks for a recovery to this package's steps: it offers Recover on those,
+// and not where something else comes first or a Machine still has the server.
+func TestThePortalKnowsEveryRecoveryStep(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "ui", "provider", "src", "lib", "server-status.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pattern, found := strings.Cut(string(source), "RECOVERY_STEP = /")
+	pattern, _, ended := strings.Cut(pattern, "/;")
+	if !found || !ended {
+		t.Fatal("server-status.ts has no RECOVERY_STEP")
+	}
+	asks := regexp.MustCompile(pattern)
+	withoutProject := func(phase string) string {
+		project := metal.TypedReference{APIGroup: ProjectGroup, Kind: "Project", Name: "project-a"}
+		allocation := &metal.MachineAllocation{Spec: metal.MachineAllocationSpec{ConsumerRef: project}, Status: metal.MachineAllocationStatus{Phase: phase}}
+		v := withoutCustomer(verdict{findings: []finding{{reason: "Releasing"}}}, binding{allocation: allocation, phase: phase}, &metal.MachineCapacity{}, Inputs{Gone: map[string]bool{"project-a": true}})
+		for _, f := range v.findings {
+			if f.reason == reasonNotACustomer {
+				return f.next
+			}
+		}
+		t.Fatalf("a %s allocation of a project that is gone has no finding", phase)
+		return ""
+	}
+	failed := &ops.DeviceReleaseRecovery{ObjectMeta: metav1.ObjectMeta{Name: "node7-recovery-1"}}
+	busy := &ops.DeviceCustodySpec{ActiveOperation: &ops.ActiveOperation{Kind: "DeviceWipe", Name: "example-wipe"}}
+	for _, step := range []string{recoverNext, recoverMaybeNext, failedRecovery(failed, "").next, withoutProject(metal.AllocationReleasing)} {
+		if !asks.MatchString(step) {
+			t.Errorf("the portal does not offer a recovery for %q", step)
+		}
+		if waits := afterOperation(step, busy); asks.MatchString(waits) {
+			t.Errorf("the portal offers a recovery for %q", waits)
+		}
+	}
+	for _, step := range []string{"", unwipeableNext, noPolicyNext, moveDriveNext, moveDriveRecoverNext, "Watch recovery node7-recovery-1"} {
+		if asks.MatchString(step) {
+			t.Errorf("the portal offers a recovery for %q", step)
+		}
+	}
+	for reason, stop := range stops {
+		if asks.MatchString(stop.next) != (stop.next == recoverNext) {
+			t.Errorf("%s: the portal reads %q wrongly", reason, stop.next)
+		}
+	}
+}
+
 // TestThePortalReadsATakeBackTheSame holds bindingOf to the table that the
 // portal's allocationReclaim is tested with.
 func TestThePortalReadsATakeBackTheSame(t *testing.T) {

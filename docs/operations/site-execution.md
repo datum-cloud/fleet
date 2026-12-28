@@ -1224,7 +1224,12 @@ A recovery does not cover a server bound allocation-only: no wipe can clean
 it. Nor does it remove the finalizer of a Machine in a project that is still a
 customer.
 
-To recover a server, read custody with step 3 and the allocation with step 2,
+In the staff portal, **Recover** on the server's page and in its row menu on
+the Servers page fills in everything but the reason. It shows only while the
+server's release has stopped and its next step is a recovery; see
+[Server page: Recover](../development/staff-inventory-ui.md#server-page-recover).
+
+To recover a server without the portal, read custody with step 3 and the allocation with step 2,
 then create the recovery in the provider project's device namespace. The
 `expectedHolder` and `expectedFence` are custody's as you read them; the fence
 only rises, so a server that changed hands since is refused. The
