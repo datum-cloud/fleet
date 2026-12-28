@@ -61,6 +61,9 @@ type Installer struct {
 	Now func() time.Time
 	// AfterFunc arms the image body's idle timer; nil is time.AfterFunc.
 	AfterFunc func(d time.Duration, fn func()) (stop func() bool)
+	// BootEntriesWithin bounds how long a finished erase works on the
+	// firmware's boot entries. Zero is bootEntriesWithin.
+	BootEntriesWithin time.Duration
 
 	rootMounted     bool
 	bootstrapSeeded bool

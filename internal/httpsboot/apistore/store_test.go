@@ -65,11 +65,17 @@ type cluster struct {
 
 func startCluster(t *testing.T) *cluster {
 	t.Helper()
+	return startClusterOf(t, filepath.Join(componentRoot, "crd.yaml"))
+}
+
+// startClusterOf is startCluster with the BootWindow CRD in this file.
+func startClusterOf(t *testing.T, crd string) *cluster {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	ctrllog.SetLogger(logr.Discard())
-	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
+	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true}}
 	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
@@ -381,6 +387,8 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a process that does not know the boot entries can close their window", func(t *testing.T) { olderProcessClosesTheWindow(t, c) })
 
 	t.Run("a store that has not loaded its state says so", func(t *testing.T) {
 		store, err := New(c.endpoint, Options{Namespace: c.namespace(t)})

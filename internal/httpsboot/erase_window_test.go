@@ -360,11 +360,12 @@ func TestEvidenceClientDrivesTheLargestErase(t *testing.T) {
 	for index := range post.Disks {
 		post.Disks[index].WrittenBytes, post.Disks[index].VerifiedBytes = 1<<46, CanarySampleBytes(1<<46, MaxCanarySamples)
 	}
+	post.BootEntries = cleaned()
 	if code := w.post(post); code != http.StatusNoContent {
 		t.Fatalf("erased: %d", code)
 	}
 	status, found, err := client.Window(t.Context(), key)
-	if err != nil || !found || status.Erase == nil || status.Erase.State != EraseDone || status.Erase.AuthorizedAt == nil || !slices.Equal(status.Erase.Disks, post.Disks) {
+	if err != nil || !found || status.Erase == nil || status.Erase.State != EraseDone || status.Erase.AuthorizedAt == nil || !slices.Equal(status.Erase.Disks, post.Disks) || status.BootEntries == nil || !status.BootEntries.Equal(*cleaned()) {
 		t.Fatalf("status %+v, %v, %v", status, found, err)
 	}
 }

@@ -93,7 +93,10 @@ func (in *Installer) runErase(ctx context.Context, client *http.Client, configUR
 		}
 		return err
 	}
-	if err := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseDone, Disks: e.reported()}); err != nil {
+	// Every planned disk is erased and checked by here. What becomes of the
+	// boot entries never changes that, so no failure of theirs ends the erase.
+	entries := e.removeBootEntries(ctx)
+	if err := e.deliverErased(ctx, entries); err != nil {
 		return refuse(CodeWrittenUnreachable, err)
 	}
 	in.logf("operation %s: erased; powering off", config.Operation)
@@ -302,27 +305,29 @@ func (e *eraseRun) send(ctx context.Context, post httpsboot.ErasePost) (int, err
 	return postOnce(ctx, e.client, e.config.Status.URL, body, erasePostWithin)
 }
 
-// post sends the progress of every disk. Only within calls it, holding the
-// lease, so posts never overlap.
-func (e *eraseRun) post(ctx context.Context) error {
+// post sends the progress of every disk and reports whether the endpoint
+// accepted it. Only within and holdsServer call it, holding the lease, so posts
+// never overlap.
+func (e *eraseRun) post(ctx context.Context) (bool, error) {
 	sent := e.in.now()
 	code, err := e.send(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseRunning, Disks: e.reported()})
 	e.mu.Lock()
 	e.posted = sent
-	if err == nil && code == http.StatusNoContent {
+	taken := err == nil && code == http.StatusNoContent
+	if taken {
 		e.accepted = sent
 	}
 	e.mu.Unlock()
 	switch {
-	case err == nil && code == http.StatusNoContent:
+	case taken:
 	case err == nil && refusedForGood(code):
-		return refuse(CodeEraseRevoked, fmt.Errorf("the endpoint answered %d, so this erase no longer holds the server", code))
+		return false, refuse(CodeEraseRevoked, fmt.Errorf("the endpoint answered %d, so this erase no longer holds the server", code))
 	case err != nil:
 		e.in.logf("post progress: %v", err)
 	default:
 		e.in.logf("post progress: the endpoint answered %d", code)
 	}
-	return nil
+	return taken, nil
 }
 
 func (e *eraseRun) mayContinue(ctx context.Context) error {
@@ -357,7 +362,7 @@ func (e *eraseRun) within(ctx context.Context, lease time.Duration) error {
 			return nil
 		}
 		if due {
-			if err := e.post(ctx); err != nil {
+			if _, err := e.post(ctx); err != nil {
 				return err
 			}
 			accepted, _ = e.postTimes()
@@ -447,6 +452,20 @@ func (e *eraseRun) eraseDisk(ctx context.Context, index int, named disk, _ block
 	return nil
 }
 
+// deliverErased posts the finished erase with what became of the boot
+// entries. An endpoint process from before that field refuses the post with
+// 400 and records nothing, and is then sent the erase alone.
+func (e *eraseRun) deliverErased(ctx context.Context, entries httpsboot.BootEntries) error {
+	post := httpsboot.ErasePost{Run: e.run, State: httpsboot.EraseDone, Disks: e.reported(), BootEntries: &entries}
+	err := e.deliver(ctx, post)
+	if !errors.Is(err, errStatusInvalid) {
+		return err
+	}
+	e.in.logf("the endpoint does not take the boot entries, so the erase is posted without them: %v", err)
+	post.BootEntries = nil
+	return e.deliver(ctx, post)
+}
+
 func (e *eraseRun) deliver(ctx context.Context, post httpsboot.ErasePost) error {
 	until := e.in.now().Add(httpsboot.EraseSilence)
 	for {
@@ -454,6 +473,8 @@ func (e *eraseRun) deliver(ctx context.Context, post httpsboot.ErasePost) error 
 		switch {
 		case err == nil && code == http.StatusNoContent:
 			return nil
+		case err == nil && code == http.StatusBadRequest:
+			return fmt.Errorf("%w: %w: %d %s", errStatusRefused, errStatusInvalid, code, http.StatusText(code))
 		case err == nil && refusedForGood(code):
 			return fmt.Errorf("%w: %d %s", errStatusRefused, code, http.StatusText(code))
 		case err == nil:

@@ -1424,9 +1424,40 @@ When the install then fails, the disarm deletes only the entry this install
 created, even when that entry took the number of a deleted one. It does not
 restore the deleted entries.
 
-**Known limit.** A release wipe does not remove the Fleet entry, so after
-one the entry stays first in `BootOrder` and points at an erased disk. The
-next install deletes it.
+### The boot entries a release wipe deletes
+
+Once every drive is erased and checked, a release wipe deletes the boot
+entries that Fleet's installs left. They point at erased disks and would stay
+first in the boot order. It deletes an entry only when its label is exactly
+`Fleet Debian 12` or `Fleet Talos` and it starts from a disk. It clears a
+`BootNext` that names a deleted entry. Every other entry stays: another OS's,
+a network entry, and one whose label only begins like Fleet's. A staff disk wipe
+deletes none, because it leaves the installed disk alone.
+
+The wipe records what it did in `bootEntries` of its `DeviceWipe` evidence:
+
+```yaml
+bootEntries:
+  outcome: Clean
+  deleted:
+  - {number: "0004", label: Fleet Debian 12}
+  bootNext: Cleared
+```
+
+| `outcome` | Meaning |
+| --- | --- |
+| `Clean` | The last read of the firmware found no Fleet entry. Without `deleted`, there was none to delete |
+| `Incomplete` | An entry in `left` could not be deleted, or `bootNext: Left` says that the one-time setting still names a deleted entry. The next install tries again |
+| `Unknown` | The firmware could not be read, did not finish within a minute, or the boot endpoint did not confirm that the wipe still held the server. The installer's console log says which |
+
+None of these fails the wipe: the drives are proven erased either way. A
+missing `bootEntries` means that nothing recorded it, not that no entry is left.
+See [which builds record it](#rolling-onto-the-build-that-deletes-boot-entries-in-a-release-wipe).
+
+If the server loses power after the entries are deleted and before the wipe is
+reported, the wipe fails, as it does for any loss before the report. The next
+wipe then finds no entry and records `Clean` without `deleted`. The entries
+the first one deleted are only in its console log.
 
 ### Which boot entry a disk wipe records
 
@@ -2909,6 +2940,24 @@ verification. A rule that names `Full` is erased and read back as before.
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe may check a drive by Canary samples, and the earlier manager refuses
   its evidence.
+
+### Rolling onto the build that deletes boot entries in a release wipe
+
+Roll out the `BootWindow` CRD, then the manager, the boot endpoint and the
+sites. In another order a verified wipe still succeeds, and only the record of
+the [deleted boot entries](#the-boot-entries-a-release-wipe-deletes) can be missing:
+
+| Still on an earlier build | What a release wipe does |
+| --- | --- |
+| The `BootWindow` CRD | Deletes the entries. The API server drops the record |
+| The manager | Deletes the entries. The site names them in the operation's message, not in the evidence |
+| One of the endpoint's replicas | Deletes the entries. If that replica takes the installer's last post, it refuses the record, and the installer posts the erase without it |
+| The site | Boots the installer of its own build, which deletes no entry. The next install does |
+
+**Do not roll the manager back while a wipe it admitted is running.** The
+site records the entries in that wipe's evidence, and an earlier manager refuses
+evidence with a field it does not know. A wipe that already succeeded still
+proves the handoff after a rollback.
 
 ### Rolling onto the build that records a wipe's boot root
 

@@ -140,6 +140,10 @@ spec:
             # its samples of 1 MiB ranges, the last range of the disk among
             # them, so it reads samples-1 whole ranges and the last one.
             - {rule: "!has(self.erase) || self.erase.state != 'Erased' || (has(self.erase.disks) && size(self.erase.disks) > 0 && self.erase.disks.all(d, d.writtenBytes == d.sizeBytes && (has(d.verify) ? d.verifiedBytes == (d.samples - 1) * 1048576 + (d.sizeBytes - ((d.sizeBytes + 1048575) / 1048576 - 1) * 1048576) : d.verifiedBytes == d.sizeBytes)))", message: a finished erase erased every byte and read back all its check reads}
+            # An endpoint process that does not know bootEntries drops it when
+            # it closes the window, so a write may drop it, but not change it.
+            - {rule: '!has(oldSelf.bootEntries) || !has(self.bootEntries) || self.bootEntries == oldSelf.bootEntries', message: recorded boot entries never change}
+            - {rule: "!has(self.bootEntries) || (has(self.erase) && self.erase.state == 'Erased')", message: only a finished erase records boot entries}
             - {rule: "!has(oldSelf.reportPhase) || (has(self.reportPhase) && (self.reportPhase == oldSelf.reportPhase || oldSelf.reportPhase == 'AwaitingDiskBoot'))", message: a report phase never goes backwards}
             - {rule: '!has(oldSelf.report) || (has(self.report) && self.report == oldSelf.report)', message: an accepted report never changes}
             - {rule: '(has(self.duplicates) ? self.duplicates : 0) >= (has(oldSelf.duplicates) ? oldSelf.duplicates : 0)', message: the duplicate report counter never decreases}
@@ -261,6 +265,34 @@ spec:
                         samples: {type: integer, format: int32, minimum: 16, maximum: 1024}
                         writtenBytes: {type: integer, format: int64, minimum: 0}
                         verifiedBytes: {type: integer, format: int64, minimum: 0}
+              # What a finished erase did with the firmware boot entries that
+              # Fleet's installs left. Absent means that nothing recorded it.
+              bootEntries:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome: {type: string, enum: [Clean, Incomplete, Unknown]}
+                  deleted:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      required: [number, label]
+                      properties:
+                        number: {type: string, pattern: '^[0-9A-F]{4}$'}
+                        label: {type: string, pattern: '^[A-Za-z0-9 ._-]{1,64}$'}
+                  deletedMore: {type: integer, format: int32, minimum: 0}
+                  left:
+                    type: array
+                    maxItems: 16
+                    items:
+                      type: object
+                      required: [number, label]
+                      properties:
+                        number: {type: string, pattern: '^[0-9A-F]{4}$'}
+                        label: {type: string, pattern: '^[A-Za-z0-9 ._-]{1,64}$'}
+                  leftMore: {type: integer, format: int32, minimum: 0}
+                  bootNext: {type: string, enum: [Cleared, Left]}
               # Absent on a window that requires a disk boot reads as
               # AwaitingDiskBoot: a create stores no status.
               reportPhase: {type: string, enum: [AwaitingDiskBoot, DiskBootObserved]}

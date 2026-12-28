@@ -545,6 +545,10 @@ type WindowStatus struct {
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 	// Erase is set exactly when Kind is WindowKindErase.
 	Erase *EraseStatus `json:"erase,omitempty"`
+	// BootEntries is what a finished erase did with the boot entries that
+	// Fleet's installs left. Only a read that asks with WindowFieldsHeader is
+	// told. Nil says that nothing recorded it, never that none are left.
+	BootEntries *BootEntries `json:"bootEntries,omitempty"`
 }
 
 // OpenedWindow is the endpoint's answer to an open: the window's status and
@@ -595,10 +599,13 @@ const (
 
 // WindowFieldsHeader names a WindowStatus field a window read can decode
 // beyond those every build knows. WindowStatus is decoded strictly, so the
-// endpoint leaves the field out for a worker that does not ask.
+// endpoint leaves the field out for a worker that does not ask. A read names
+// each field on a header line of its own, WindowFieldConfigTaken first: an
+// endpoint from before the second field compares only the first line.
 const (
 	WindowFieldsHeader     = "Fleet-Window-Fields"
 	WindowFieldConfigTaken = "config-taken"
+	WindowFieldBootEntries = "boot-entries"
 )
 
 // ConfigHandedOut reports whether the status shows that the endpoint began
