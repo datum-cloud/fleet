@@ -165,8 +165,8 @@ func TestMachineCapacityStatusPermission(t *testing.T) {
 }
 
 // TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
-// MachineCapacity, so it sets a reservation and its release policy; the
-// Fleet controller reads capacity and writes allocation status, which a
+// MachineCapacity, which a change of a reservation or its release policy
+// needs beside the capacity reserver role; the Fleet controller reads capacity and writes allocation status, which a
 // reclaim needs; no customer role writes either, so a customer can neither
 // cause nor block a reclaim.
 func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {

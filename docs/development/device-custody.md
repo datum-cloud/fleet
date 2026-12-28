@@ -508,7 +508,8 @@ simulator site. No run at a site exercises it yet.
   offers a consumer its own reserved capacity before shared capacity. A
   reserved-only offering offers only the consumer's own reserved capacity. The
   registration webhook admits a reservation change on registered capacity,
-  `Enabled` or `Disabled`.
+  `Enabled` or `Disabled`, from a caller with the
+  [reserve permission](inventory-capacity-registration.md#reservation-permission).
 - **A reservation change before the claim.** An allocation that has
   selected capacity reads the capacity again before it claims custody, and is
   withdrawn if the capacity is now reserved for another consumer, or, for an

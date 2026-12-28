@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RESERVE_WORDS } from '../../../shared/wording';
 import { closeSelect, openSelect } from '../test/field-select';
 
 const SLUG = 'metal-datumapis-com';
@@ -23,7 +24,7 @@ const consumer = (project: string) => ({
 });
 
 // The staff proxy answers as staff-portal does: { data } on success, { error } with the status on failure.
-function respond({ consumers = 200 }: { consumers?: number } = {}) {
+function respond({ consumers = 200, reserve = true }: { consumers?: number; reserve?: boolean } = {}) {
   fetcher.mockImplementation(async (input) => {
     const url = String(input);
     const data = (body: unknown) => Response.json({ data: body });
@@ -35,6 +36,7 @@ function respond({ consumers = 200 }: { consumers?: number } = {}) {
         return Response.json({ error: `machines is forbidden in ${machines[1]}` }, { status: 403 });
       }
     }
+    if (url.includes('/selfsubjectaccessreviews')) return data({ status: { allowed: reserve } });
     if (url.includes('/serviceconsumers?')) {
       if (consumers !== 200) return Response.json({ error: 'serviceconsumers is forbidden for example-staff' }, { status: consumers });
       return data({ items: FIXTURE_CONSUMER_PROJECTS.map(consumer) });
@@ -111,7 +113,8 @@ describe('ProjectMachines', () => {
     expect(within(view).queryByRole('heading', { level: 3 })).toBeNull();
     expect(machineReads()).toHaveLength(1);
     expect(machineReads()[0]).toContain('/projects/example-project-alpha/control-plane/');
-    for (const [, init] of fetcher.mock.calls) expect(init?.method ?? 'GET').toBe('GET');
+    // The reservation permission is a SelfSubjectAccessReview POST, not a write.
+    for (const [url, init] of fetcher.mock.calls) if (!String(url).includes('selfsubjectaccessreviews')) expect(init?.method ?? 'GET').toBe('GET');
   });
 
   it("links Machines to their detail on the project's page, and servers to the Bare Metal section", async () => {
@@ -447,6 +450,19 @@ describe('Project page and Machine page: the Servers table\'s row menu', () => {
     await screen.findByText('db-01');
     const waiting = (await screen.findByRole('link', { name: 'db-01' })).closest('tr') as HTMLElement;
     expect(within(waiting).queryByTestId('fleet-plugin-row-menu')).toBeNull();
+  });
+
+  it('lists the reservation actions disabled with the reason to staff who may not reserve', async () => {
+    respond({ reserve: false });
+    renderPage(page(BRAVO));
+    const held = await rowOf('central1-baremetal-04');
+    const { menu } = await menuItems(await within(held).findByRole('button', { name: 'Actions for central1-baremetal-04' }));
+    for (const name of [/^Edit reservation…/, /^Release reservation…/]) {
+      const entry = within(menu).getByRole('menuitem', { name });
+      await waitFor(() => expect(entry).toHaveTextContent(RESERVE_WORDS.permission.denied));
+      expect(entry).toHaveAttribute('aria-disabled', 'true');
+    }
+    expect(within(menu).getByRole('menuitem', { name: /^Deliver a machine…/ })).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   it('reads the project again after a write from its menu', async () => {
