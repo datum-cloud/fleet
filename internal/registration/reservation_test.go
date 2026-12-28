@@ -89,6 +89,9 @@ func TestAReservationChangeNeedsTheReservePermission(t *testing.T) {
 				if response.Allowed || !strings.Contains(response.Result.Message, refusal.Error()) {
 					t.Fatalf("%s: %+v", name, response.Result)
 				}
+				if !strings.Contains(response.Result.Message, "metal.datumapis.com-capacity-reserver") {
+					t.Fatalf("the refusal does not name the role to ask for: %q", response.Result.Message)
+				}
 				if got := strings.Join(*asked, ","); got != "reserve machinecapacities slot-a01" {
 					t.Fatalf("reviewed %q before refusing", got)
 				}

@@ -305,12 +305,16 @@ func reservationChanged(previous, next metal.MachineCapacitySpec) bool {
 		!reflect.DeepEqual(previous.Adoption, next.Adoption)
 }
 
+// capacityReserverRole is the role that grants the reserve permission. A
+// refusal names it, so a caller knows what to ask for.
+const capacityReserverRole = "metal.datumapis.com-capacity-reserver"
+
 // mayReserve checks the caller's own reserve permission on the capacity. Name
 // is empty for a create, when there is no capacity to name yet. A review that
 // cannot be made refuses.
 func (handler *Handler) mayReserve(ctx context.Context, project Project, actor authenticationv1.UserInfo, name string) error {
 	if err := handler.Authorize(ctx, project, actor, inventoryAccess("reserve", metal.GroupVersion, "machinecapacities", name)); err != nil {
-		return fmt.Errorf("setting, changing or ending a reservation or an adoption was refused: %w", err)
+		return fmt.Errorf("setting, changing or ending a reservation or an adoption needs the reserve permission, which the role %s grants: %w", capacityReserverRole, err)
 	}
 	return nil
 }
