@@ -165,8 +165,8 @@ func TestMachineCapacityStatusPermission(t *testing.T) {
 }
 
 // TestOnlyTheProviderReservesAndOnlyFleetReleases: the provider role writes
-// MachineCapacity, so it sets a reservation and its release policy; the
-// Fleet controller reads capacity and writes allocation status, which a
+// MachineCapacity, which a change of a reservation or its release policy
+// needs beside the capacity reserver role; the Fleet controller reads capacity and writes allocation status, which a
 // reclaim needs; no customer role writes either, so a customer can neither
 // cause nor block a reclaim.
 func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
@@ -194,6 +194,43 @@ func TestOnlyTheProviderReservesAndOnlyFleetReleases(t *testing.T) {
 				t.Errorf("%s lacks %s", role, permission)
 			}
 		}
+	}
+}
+
+// TestReservingCapacityIsItsOwnPermission: Milo can answer a review of
+// machinecapacities.reserve only if the ProtectedResource declares it. The
+// capacity reserver role grants it and nothing else, and no other Metal role
+// holds it, the provider role included, so editing capacity does not carry it.
+func TestReservingCapacityIsItsOwnPermission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/components/iam/protected-resources/machinecapacity.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resource struct {
+		Spec struct{ Permissions []string }
+	}
+	if err := yaml.Unmarshal(data, &resource); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(resource.Spec.Permissions, "reserve") {
+		t.Errorf("the MachineCapacity protected resource does not declare reserve: %v", resource.Spec.Permissions)
+	}
+	const reserver, reserve = "metal.datumapis.com-capacity-reserver", "metal.datumapis.com/machinecapacities.reserve"
+	all := roles(t)
+	if !slices.Equal(all[reserver], []string{reserve}) {
+		t.Errorf("%s holds %v, want only %s", reserver, all[reserver], reserve)
+	}
+	for name, permissions := range all {
+		if name != reserver && slices.Contains(permissions, reserve) {
+			t.Errorf("%s unexpectedly holds %s", name, reserve)
+		}
+	}
+	kustomization, err := os.ReadFile("../../../config/components/iam/roles/kustomization.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kustomization), "- capacity-reserver.yaml\n") {
+		t.Error("the capacity reserver role is not packaged")
 	}
 }
 

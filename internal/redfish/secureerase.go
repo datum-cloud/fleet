@@ -34,7 +34,8 @@ var (
 	// completed with a Critical status.
 	ErrTaskFailed = errors.New("redfish: the BMC's erase task did not complete")
 	// ErrTaskUnreadable means the BMC answered for the task with no TaskState
-	// Fleet can read, so its outcome is not known.
+	// Fleet can read, or with an error for its monitor, so its outcome is not
+	// known.
 	ErrTaskUnreadable = errors.New("redfish: the BMC's erase task reports no readable state")
 )
 
@@ -274,8 +275,10 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // state with Done false. A task that ended without completing, or completed
 // with a Critical status, wraps ErrTaskFailed; an answer with no readable
 // TaskState wraps ErrTaskUnreadable. A task monitor that answers anything
-// but 200, 202 or 204 wraps ErrTaskFailed; one that answers 200 or 204 with
-// a TaskState is read as a task. A monitor that answers 200 or 204 with no
+// but 200, 202 or 204 wraps ErrTaskUnreadable too: an error may be the BMC's
+// own and not the task's, and a 404 or 410 says that the monitor is gone and
+// not how the task ended. One that answers 200 or 204 with a TaskState is
+// read as a task. A monitor that answers 200 or 204 with no
 // TaskState is read through its task, when its path names one under the
 // TaskService; otherwise it wraps ErrTaskUnreadable, so a reply that does not
 // report the task completed never counts as an erase. A failed read of that
@@ -308,7 +311,7 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 	if err != nil {
 		var status Status
 		if errors.As(classify(err), &status) {
-			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskFailed, status.Code)
+			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskUnreadable, status.Code)
 		}
 		return TaskOutcome{}, classify(err)
 	}
@@ -317,7 +320,7 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 		return TaskOutcome{State: "Running"}, nil
 	case http.StatusOK, http.StatusNoContent:
 	default:
-		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskFailed, resp.StatusCode)
+		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskUnreadable, resp.StatusCode)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var doc struct {

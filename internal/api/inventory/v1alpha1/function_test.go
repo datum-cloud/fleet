@@ -12,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 var deviceFunctions = []DeviceFunction{DeviceFunctionServer, DeviceFunctionNetwork, DeviceFunctionPower, DeviceFunctionPassive}
@@ -159,7 +161,7 @@ func TestClassAndFunctionFieldSelectors(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required for the field selector check")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(inventoryRoot, "crds")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

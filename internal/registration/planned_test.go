@@ -86,7 +86,7 @@ func TestPlannedCreate(t *testing.T) {
 		if response := handler.Handle(context.Background(), request); !response.Allowed {
 			t.Fatalf("planned create denied: %+v", response.Result)
 		}
-		want := []string{"create machinecapacities ", "get deviceclaims slot-a01", "get machineprofiles gpu"}
+		want := []string{"create machinecapacities ", "reserve machinecapacities ", "get deviceclaims slot-a01", "get machineprofiles gpu"}
 		if strings.Join(reviewed, ",") != strings.Join(want, ",") {
 			t.Fatalf("reviewed %v, want %v", reviewed, want)
 		}
@@ -341,20 +341,36 @@ func TestPlannedUpdates(t *testing.T) {
 	for name, test := range map[string]struct {
 		old, next func(*metal.MachineCapacity)
 	}{
-		"reserving":                     {nil, reserve},
-		"clearing a reservation":        {reserve, func(c *metal.MachineCapacity) { c.Spec.ReservedFor = nil }},
-		"setting the release policy":    {reserve, func(c *metal.MachineCapacity) { c.Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim }},
-		"setting the pool":              {nil, func(c *metal.MachineCapacity) { c.Labels = map[string]string{PoolLabel: "gpu-reserved"} }},
-		"setting the Location":          {nil, func(c *metal.MachineCapacity) { c.Spec.LocationRef = &metal.LocalReference{Name: "example-location"} }},
-		"setting the expected delivery": {nil, func(c *metal.MachineCapacity) { c.Spec.ExpectedDelivery = "2027-03-01" }},
-		"setting a cleaning policy":     {nil, func(c *metal.MachineCapacity) { c.Spec.CleaningPolicyRef.Name = "tenant-reuse" }},
-		"an unchanged apply":            {nil, func(*metal.MachineCapacity) {}},
+		"setting the pool of reserved capacity": {reserve, func(c *metal.MachineCapacity) { c.Labels = map[string]string{PoolLabel: "gpu-reserved"} }},
+		"setting the pool":                      {nil, func(c *metal.MachineCapacity) { c.Labels = map[string]string{PoolLabel: "gpu-reserved"} }},
+		"setting the Location":                  {nil, func(c *metal.MachineCapacity) { c.Spec.LocationRef = &metal.LocalReference{Name: "example-location"} }},
+		"setting the expected delivery":         {nil, func(c *metal.MachineCapacity) { c.Spec.ExpectedDelivery = "2027-03-01" }},
+		"setting a cleaning policy":             {nil, func(c *metal.MachineCapacity) { c.Spec.CleaningPolicyRef.Name = "tenant-reuse" }},
+		"an unchanged apply":                    {nil, func(*metal.MachineCapacity) {}},
 	} {
 		t.Run(name+" is admitted", func(t *testing.T) {
 			handler, device := fixture(t)
 			handler.Authorize = tripwireAuthorize(t, "a planned edit that changes no expected profile")
 			if response := handler.Handle(context.Background(), plannedUpdate(t, device, test.old, test.next)); !response.Allowed {
 				t.Fatalf("%s: %+v", name, response.Result)
+			}
+		})
+	}
+	for name, test := range map[string]struct {
+		old, next func(*metal.MachineCapacity)
+	}{
+		"reserving":                  {nil, reserve},
+		"clearing a reservation":     {reserve, func(c *metal.MachineCapacity) { c.Spec.ReservedFor = nil }},
+		"setting the release policy": {reserve, func(c *metal.MachineCapacity) { c.Spec.ReservationReleasePolicy = metal.ReservationReleaseReclaim }},
+	} {
+		t.Run(name+" asks for the reserve permission and nothing else", func(t *testing.T) {
+			handler, device := fixture(t)
+			reviewed := reviews(handler, nil)
+			if response := handler.Handle(context.Background(), plannedUpdate(t, device, test.old, test.next)); !response.Allowed {
+				t.Fatalf("%s: %+v", name, response.Result)
+			}
+			if got := strings.Join(*reviewed, ","); got != "reserve machinecapacities slot-a01" {
+				t.Fatalf("reviewed %s", got)
 			}
 		})
 	}

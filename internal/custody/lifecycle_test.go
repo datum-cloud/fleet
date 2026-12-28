@@ -11,6 +11,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -104,32 +105,75 @@ func TestCustodyLostUnderARunningOperationKeepsItsAdmission(t *testing.T) {
 	}
 }
 
-// Such an operation may have to wait before it is decided. The API refuses to
-// make it Pending again, so it keeps its phase and its record until a decision
-// ends it, and the end still shows that it may have run.
+// Such an operation may have to wait before it is decided. A phase never moves
+// back, so it waits in the phase it had, says what it waits for, and keeps its
+// record. Its end still shows that it may have run.
 func TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission(t *testing.T) {
 	e := startEnv(t)
-	device := e.verified("server-example-056", uid(56), testKeyA)
-	operation := e.staffOp(device, "ok")
-	e.settle(device.Name)
-	before := e.requirePhase(operation, ops.PhaseAdmitted, "")
-	e.sites.serve(device.Name, true)
-	e.lose(device.Name)
-	var err error
-	for pass := 0; pass < 10 && err == nil; pass++ {
-		_, err = e.coord.Reconcile(e.ctx, device.Name)
-	}
-	if !apierrors.IsInvalid(err) {
-		t.Fatalf("the operation was made to wait: %v", err)
-	}
-	if status := e.requirePhase(operation, ops.PhaseAdmitted, ""); status.AdmittedAt == nil {
-		t.Fatal("the waiting operation lost its admission")
-	}
-	e.clock.Advance(operation.CreationTimestamp.Add(DefaultStaffExpiry).Sub(e.clock.Now()) + time.Second)
-	e.settle(device.Name)
-	after := e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
-	if !MayHaveRun(after) || after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
-		t.Fatalf("the end records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
+	for index, phase := range []ops.Phase{ops.PhaseAdmitted, ops.PhaseDispatched, ops.PhaseVerifying} {
+		// lost returns an operation whose custody was lost in the phase, and
+		// that waits because no site serves its Device.
+		lost := func(e *env, number int) (*inventory.Device, *DeviceTestStaffOperation, ops.OperationStatus) {
+			e.t.Helper()
+			device := e.verified(fmt.Sprintf("server-example-%d", number), uid(number), fmt.Sprintf("%064x", number))
+			operation := e.staffOp(device, "ok")
+			e.settle(device.Name)
+			if phase != ops.PhaseAdmitted {
+				if err := e.result(device.Name, phase, ""); err != nil {
+					e.t.Fatal(err)
+				}
+				e.settle(device.Name)
+			}
+			before := e.requirePhase(operation, phase, "")
+			e.sites.serve(device.Name, true)
+			e.lose(device.Name)
+			e.settle(device.Name)
+			after := e.requirePhase(operation, phase, ReasonDeviceUnplaced)
+			waiting := meta.FindStatusCondition(after.Conditions, ops.ConditionWaiting)
+			if waiting == nil || waiting.Reason != ReasonDeviceUnplaced || after.Message == "" || waiting.Message != after.Message {
+				e.t.Fatalf("status = %+v, want it to say what the operation waits for", after)
+			}
+			if !MayHaveRun(after) || after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
+				e.t.Fatalf("the wait records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
+			}
+			version := operation.ResourceVersion
+			e.settle(device.Name)
+			if e.status(operation); operation.ResourceVersion != version {
+				e.t.Fatal("a wait that did not change was written again")
+			}
+			return device, operation, before
+		}
+
+		t.Run(string(phase)+" until it expires", func(t *testing.T) {
+			e := e.sub(t)
+			device, operation, before := lost(e, 5600+index)
+			now := e.clock.Now()
+			e.clock.Advance(operation.CreationTimestamp.Add(DefaultStaffExpiry).Sub(now) + time.Second)
+			e.settle(device.Name)
+			e.clock.Advance(now.Sub(e.clock.Now()))
+			after := e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
+			if !MayHaveRun(after) || after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
+				t.Fatalf("the end records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
+			}
+		})
+
+		if phase != ops.PhaseAdmitted {
+			continue
+		}
+		t.Run(string(phase)+" until it is admitted again", func(t *testing.T) {
+			e := e.sub(t)
+			device, operation, _ := lost(e, 5610)
+			e.sites.serve(device.Name, false, testSite)
+			e.settle(device.Name)
+			if after := e.requirePhase(operation, ops.PhaseAdmitted, ""); len(after.Conditions) != 0 {
+				t.Fatalf("conditions after admission = %+v, want none", after.Conditions)
+			}
+			if err := e.result(device.Name, ops.PhaseSucceeded, `{"before":"Off","after":"On"}`); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			e.requirePhase(operation, ops.PhaseSucceeded, "")
+		})
 	}
 }
 

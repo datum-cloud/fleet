@@ -35,6 +35,7 @@ import (
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
@@ -109,7 +110,7 @@ func startEnvWith(t *testing.T, crds ...*apiextensionsv1.CustomResourceDefinitio
 		filepath.Join(root, "config", "components", "device-operations", "crds"),
 		filepath.Join(root, "internal", "bootaddress", "testdata"),
 	}, CRDs: crds, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +194,41 @@ func exampleOffering(namespace string) *providerv1.MachineOffering {
 // exampleClass is a consumer's view of the offering.
 func exampleClass(offering *providerv1.MachineOffering) *fleetv1.MachineClass {
 	return &fleetv1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "class-example"}, Spec: fleetv1.MachineClassSpec{Source: fleetv1.ClassSource{PublisherRef: tenancy.Project("provider-example"), MachineOfferingRef: fleetv1.LocalReference{Name: offering.Name}}}}
+}
+
+// serverPerCase starts one environment for the cases of a test. Each call gives
+// a case its own server there, the only one offered: a new one, or with used
+// one that a release wiped, as usedServer does. When the case ends, so does
+// whatever still runs on its server.
+func serverPerCase(t *testing.T) func(t *testing.T, used bool) (*env, *inventory.Device) {
+	t.Helper()
+	shared, n := startEnv(t), 0
+	return func(t *testing.T, used bool) (*env, *inventory.Device) {
+		t.Helper()
+		n++
+		copied := *shared
+		e := &copied
+		e.t = t
+		e.loop.Courier.Sites.Sites[siteName] = e.site
+		e.allocator.PhysicalHTTPS, e.projector.PhysicalHTTPS = false, false
+		device := e.server(n)
+		t.Cleanup(func() {
+			coordinator := e.loop.Coordinator
+			coordinator.Client = e.admin
+			coordinator.Now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+			err := e.loop.Settle(e.ctx, device.Name)
+			coordinator.Now = nil
+			capacity := e.capacity(device.Name)
+			capacity.Spec.AllocationPolicy = "Disabled"
+			if err := errors.Join(err, e.admin.Update(e.ctx, capacity)); err != nil {
+				t.Errorf("end the case of %s: %v", device.Name, err)
+			}
+		})
+		if used {
+			device = e.useServer(device, 50+n)
+		}
+		return e, device
+	}
 }
 
 func (e *env) create(object client.Object) {

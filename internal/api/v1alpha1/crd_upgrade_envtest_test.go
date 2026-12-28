@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 var allocationKind = schema.GroupVersionKind{Group: "metal.datumapis.com", Version: "v1alpha1", Kind: "MachineAllocation"}
@@ -65,7 +67,7 @@ func TestAnAdoptedAllocationStoredBeforeCustomerControlStillUpdates(t *testing.T
 	}
 	ctx := context.Background()
 	environment := &envtest.Environment{}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

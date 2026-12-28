@@ -130,6 +130,12 @@ func timedWipe(t *testing.T) timedOperation {
 }
 
 func timedReleaseWipe(t *testing.T) timedOperation {
+	r := timedReleaseTest(t)
+	return timedOperation{r.bmc, r.runner, &r.work}
+}
+
+// timedReleaseTest is a release wipe at its production intervals.
+func timedReleaseTest(t *testing.T) *releaseTest {
 	r := newReleaseTest(t)
 	productionIntervals(r.worker.Boot)
 	r.worker.OffObserve, r.worker.WindowLookup, r.worker.Follow, r.worker.Silence, r.worker.OffRetry = 0, 0, 0, 0, 0
@@ -154,7 +160,7 @@ func timedReleaseWipe(t *testing.T) timedOperation {
 		}
 	}
 	r.runner.Kinds["DeviceWipe"] = r.worker
-	return timedOperation{r.bmc, r.runner, &r.work}
+	return r
 }
 
 func timedUnidentifiedReleaseWipe(t *testing.T) timedOperation {

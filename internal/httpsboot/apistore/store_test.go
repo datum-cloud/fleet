@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/httpsboot/storetest"
 )
@@ -69,7 +70,7 @@ func startCluster(t *testing.T) *cluster {
 	}
 	ctrllog.SetLogger(logr.Discard())
 	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

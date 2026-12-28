@@ -1275,6 +1275,20 @@ export const SERVER_PAGE = {
 // ---- Put up for sale / Take off sale (proposal §8 slice 7, journey J2) ----
 
 /**
+ * Who a server is reserved for, and what ending the reservation does to it,
+ * needs a permission of its own beside editing the sale record.
+ */
+export const RESERVE_WORDS = {
+  permission: {
+    checking: 'Checking whether you may change reservations…',
+    unknown: 'Whether you may change reservations could not be checked.',
+    denied: 'You can’t change reservations: your role does not allow reserving servers.',
+  },
+  /** Before the reason above, on Delete for a server that is reserved or adopted. */
+  deleteEnds: (blocked: string) => `Deleting it ends its reservation. ${blocked}`,
+} as const;
+
+/**
  * Every word of the sale dialog. One dialog sets a server's sale record
  * (MachineCapacity): pool, Location, cleaning policy and For sale, so staff
  * never need kubectl. Each write carries the staff reason and a request ID

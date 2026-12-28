@@ -10,7 +10,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 )
 
 // ErrRecoveryHeld means another DeviceReleaseRecovery that has not failed
@@ -182,4 +185,79 @@ func (c *Coordinator) CloseRecoveryGate(ctx context.Context, deviceName, allocat
 		spec.Holder.OpenGates = slices.DeleteFunc(slices.Clone(spec.Holder.OpenGates), func(open ops.ReleaseGate) bool { return open == ops.GateCleaning })
 		return nil
 	}))
+}
+
+// ReplacementPolicy reads the cleaning policy the Device's capacity names now,
+// and returns it when a recovery may wipe with it in place of the one the
+// allocation pinned, by cleaning.Replaceable. An error that wraps
+// cleaning.ErrNotReplaceable is final; any other means a record could not be
+// read, and decides nothing. The release controller asks when it accepts a
+// recovery, and admission asks again, from its own reads.
+func ReplacementPolicy(ctx context.Context, reader client.Reader, device *inventory.Device, allocation *metal.MachineAllocation) (ops.PinnedCleaningPolicy, error) {
+	none := ops.PinnedCleaningPolicy{}
+	var capacities metal.MachineCapacityList
+	if err := reader.List(ctx, &capacities, client.InNamespace(device.Namespace)); err != nil {
+		return none, fmt.Errorf("the server's capacity could not be read: %w", err)
+	}
+	var names []string
+	for _, capacity := range capacities.Items {
+		if capacity.Spec.HasDevice() && capacity.Spec.DeviceName() == device.Name {
+			names = append(names, capacity.Spec.CleaningPolicyRef.Name)
+		}
+	}
+	if len(names) != 1 || names[0] == "" {
+		return none, fmt.Errorf("%w: %d capacities name the Device, and exactly one must, with a cleaning policy", cleaning.ErrNotReplaceable, len(names))
+	}
+	policy := &ops.CleaningPolicy{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: device.Namespace, Name: names[0]}, policy); apierrors.IsNotFound(err) {
+		return none, fmt.Errorf("%w: cleaning policy %s, which the capacity names, does not exist", cleaning.ErrNotReplaceable, names[0])
+	} else if err != nil {
+		return none, fmt.Errorf("cleaning policy %s, which the capacity names, could not be read: %w", names[0], err)
+	}
+	if err := cleaning.Validate(policy.Spec); err != nil {
+		return none, fmt.Errorf("%w: cleaning policy %s, which the capacity names, is not valid: %v", cleaning.ErrNotReplaceable, policy.Name, err)
+	}
+	if err := cleaning.Replaceable(allocation.Spec.CleaningPolicy.Spec, policy.Spec, allocation.Spec.Drives, cleaning.StorageOf(device)); err != nil {
+		return none, fmt.Errorf("cleaning policy %s, which the capacity names: %w", policy.Name, err)
+	}
+	digest, err := cleaning.Digest(policy.Spec)
+	if err != nil {
+		return none, err
+	}
+	return ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, nil
+}
+
+// checkRecoveryPolicy refuses a recovery's wipe when the recovery accepted
+// another policy than its live allocation pinned, unless that policy is still
+// the capacity's and may still replace the pinned one.
+func checkRecoveryPolicy(ctx context.Context, admission *Admission, recovery *ops.DeviceReleaseRecovery) *Refusal {
+	accepted, device := recovery.Status.Acceptance, admission.Device
+	policy := accepted.Pin.CleaningPolicy
+	allocation := &metal.MachineAllocation{}
+	if err := admission.Reader.Get(ctx, client.ObjectKey{Namespace: recovery.Namespace, Name: recovery.Spec.AllocationRef.Name}, allocation); apierrors.IsNotFound(err) {
+		// Only a policy with a rule for drives behind a RAID controller can
+		// have replaced the pin of an allocation that existed.
+		covers := func(rule ops.CleaningRule) bool { return rule.Match.Attachment == ops.AttachmentRAIDController }
+		if accepted.AllocationPhase != "" && slices.ContainsFunc(policy.Spec.Rules, covers) {
+			return refuse(ReasonRecoveryMismatch, "the allocation was deleted since the recovery was accepted, so its pinned cleaning policy cannot be compared; create a new recovery")
+		}
+		return nil
+	} else if err != nil {
+		return undecided(ReasonRecoveryMismatch, "waiting: the recovery's allocation could not be read: %v", err)
+	}
+	// The recovery of an allocation that does not hold this server wipes with
+	// the capacity's policy, and has no pin to compare.
+	if allocation.Spec.DeviceRef.Name != device.Name || allocation.Labels[metal.LabelDeviceUID] != string(device.UID) || policy.CleaningPolicyReference == allocation.Spec.CleaningPolicy.CleaningPolicyReference {
+		return nil
+	}
+	current, err := ReplacementPolicy(ctx, admission.Reader, device, allocation)
+	switch {
+	case errors.Is(err, cleaning.ErrNotReplaceable):
+		return refuse(ReasonRecoveryMismatch, "the recovery's cleaning policy %s may no longer replace the allocation's: %v", policy.Name, err)
+	case err != nil:
+		return undecided(ReasonRecoveryMismatch, "waiting: whether the recovery's cleaning policy still applies could not be read: %v", err)
+	case current.CleaningPolicyReference != policy.CleaningPolicyReference:
+		return refuse(ReasonRecoveryMismatch, "the capacity's cleaning policy changed since the recovery accepted %s", policy.Name)
+	}
+	return nil
 }

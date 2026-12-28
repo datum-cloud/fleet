@@ -167,9 +167,9 @@ func NotActive(device *inventory.Device) string {
 // loses returns the conflict, and the caller tries again: the next call
 // refuses the wipe, unless custody names it by then. An admission recorded
 // before the refusal's read may still make custody name the ended wipe: the
-// courier delivers no ended operation, and copyStatus withdraws it. admitOne
-// reads the Device again before custody names the wipe, so an admission
-// recorded for a Device that is already lost goes no further.
+// courier delivers no ended operation, and custody ends it at its deadline.
+// admitOne reads the Device again before custody names the wipe, so an
+// admission recorded for a Device that is already lost goes no further.
 //
 // A wipe that custody names is left to end by its result or its deadline.
 func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {

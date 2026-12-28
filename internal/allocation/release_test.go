@@ -264,6 +264,7 @@ func TestEvidenceForOneOfTwoDrivesDoesNotFreeTheServer(t *testing.T) {
 // allocation whose phase does not say that it held the server, while
 // something else does or custody cannot tell.
 func TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord(t *testing.T) {
+	server := serverPerCase(t)
 	for name, held := range map[string]func(*env, *inventory.Device, *fleetv1.MachineAllocation){
 		"claimed, then freed by hand": func(e *env, device *inventory.Device, allocation *fleetv1.MachineAllocation) {
 			if err := e.allocator.Custody.Claim(e.ctx, device.Name, device.UID, allocation.Name); err != nil {
@@ -316,20 +317,20 @@ func TestAnAllocationThatMayHaveHeldItsDeviceKeepsItsRecord(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := startEnv(t)
-			q := &quota{}
+			e, device := server(t, false)
+			q, n := &quota{}, customerOf(device)
 			e.allocator.Quota = q
-			device := e.server(1)
-			if _, err := q.Acquire(e.ctx, machine(1)); err != nil {
+			claim, err := q.Acquire(e.ctx, machine(n))
+			if err != nil {
 				t.Fatal(err)
 			}
-			allocation, err := e.allocator.newAllocation(e.ctx, e.request(1), e.capacity(device.Name), e.device(device.Name), fleetv1.Hardware{}, "fleet-machine-601")
+			allocation, err := e.allocator.newAllocation(e.ctx, e.request(n), e.capacity(device.Name), e.device(device.Name), fleetv1.Hardware{}, claim)
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.create(allocation)
 			held(e, device, allocation)
-			if released, err := e.allocator.ReleaseMachine(e.ctx, machine(1)); err != nil || !released {
+			if released, err := e.allocator.ReleaseMachine(e.ctx, machine(n)); err != nil || !released {
 				t.Fatalf("release = %v, %v", released, err)
 			}
 			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(allocation), allocation); err != nil || allocation.Status.Phase != fleetv1.AllocationReleased {

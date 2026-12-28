@@ -29,6 +29,7 @@ import (
 
 	"go.datum.net/fleet/internal/allocation"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 )
 
 // TestCreatorAgainstAPIServer serves both handlers behind the packaged
@@ -42,7 +43,7 @@ func TestCreatorAgainstAPIServer(t *testing.T) {
 	ctrllog.SetLogger(logr.Discard())
 	root := filepath.Join("..", "..")
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(root, "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}

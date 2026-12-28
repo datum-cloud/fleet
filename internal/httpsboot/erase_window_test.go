@@ -368,3 +368,38 @@ func TestEvidenceClientDrivesTheLargestErase(t *testing.T) {
 		t.Fatalf("status %+v, %v, %v", status, found, err)
 	}
 }
+
+// TestAClosedEraseWindowFreesTheServer: while an erase window is open the
+// endpoint refuses the Device another. Once its owner closed it, the
+// installer's next post is refused, which ends the erase, and the next
+// operation's window opens.
+func TestAClosedEraseWindowFreesTheServer(t *testing.T) {
+	w := openErase(t)
+	key := WindowKey(eraseOp)
+	if code := w.post(erasePost(EraseReady)); code != http.StatusAccepted {
+		t.Fatalf("ready: %d", code)
+	}
+	if code := w.grant(nil); code != http.StatusNoContent {
+		t.Fatalf("authorize: %d", code)
+	}
+	if code := w.post(erasePost(EraseRunning, 4096)); code != http.StatusNoContent {
+		t.Fatalf("running: %d", code)
+	}
+	next := w.eraseRequest()
+	next.Operation, next.Fence = "default/server-erase/devicewipe.release-2/6", 6
+	next.Erase.Operation = WindowKey(next.Operation)
+	if got := w.open(next); got.code != http.StatusConflict {
+		t.Fatalf("a second window for the Device: %d %s", got.code, got.body)
+	}
+	status, _ := w.status(key)
+	owner, _ := json.Marshal(DiskBootConfirmation{Operation: eraseOp, Fence: 5, BootSecretSHA256: status.BootSecretSHA256})
+	if got := call(w.evidence, http.MethodPost, EvidenceWindowPath(key)+closeOwnedSuffix, installSource, owner, true); got.code != http.StatusNoContent {
+		t.Fatalf("close: %d %s", got.code, got.body)
+	}
+	if code := w.post(erasePost(EraseRunning, 8192)); code < 400 || code >= 500 {
+		t.Fatalf("a post after the close: %d", code)
+	}
+	if got := w.open(next); got.code != http.StatusOK {
+		t.Fatalf("the next window: %d %s", got.code, got.body)
+	}
+}

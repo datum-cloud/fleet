@@ -1,0 +1,14 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: fleet.datumapis.com-device-bootstrap-reader
+  annotations:
+    kubernetes.io/display-name: Fleet Device Bootstrap Reader
+    kubernetes.io/description: The custody coordinator with bootstrap payloads on. Reads the Secret a staff DeviceInstallation names. Milo cannot limit it to that Secret, so it reads every Secret in the project.
+spec:
+  launchStage: Alpha
+  includedPermissions:
+    # Bind this role to the coordinator's identity only where fleet-manager
+    # runs with --bootstrap-payloads. What it reaches is recorded in
+    # config/README.md.
+    - core.miloapis.com/secrets.get

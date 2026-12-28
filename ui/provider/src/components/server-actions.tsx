@@ -19,13 +19,15 @@ import { useWipePermission } from '../lib/device-wipe';
 import type { Device } from '../../../shared/fleet-api';
 import { WIPE_WORDS } from '../../../shared/wording';
 import type { ServerStateView } from '../lib/server-status';
-import { capacityActions } from '../lib/reservation';
+import { capacityActions, useReserveDenied } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 
 export interface ServerActions {
   startReserve: (capacity: CapacityTableRow, mode: ReservationMode) => void;
+  /** Why this staff user cannot change reservations, or undefined when they can. */
+  reserveBlocked: string | undefined;
   startCreate: (target: MachineTarget, auto?: boolean) => void;
   startSetLocation: (capacity: LocationTarget) => void;
   /** Opens Put up for sale / Take off sale; absent where the page does not offer it. */
@@ -64,6 +66,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   const deviceOf = useRef(wipe);
   deviceOf.current = wipe;
   const saleBlocked = useSalePermission('default', sale);
+  const reserveBlocked = useReserveDenied();
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
   written.current = onWritten;
@@ -111,6 +114,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   }, [show]);
   return {
     startReserve,
+    reserveBlocked,
     startCreate,
     startSetLocation,
     ...(sale && { startSale, startInstall, saleBlocked }),
@@ -169,6 +173,6 @@ export function offersServerMenu(capacity: MachineCapacity, project: string, mac
 }
 
 /** The Servers table's row menu for one server, outside the Servers tab: the same entries, without Delete. */
-export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'startCreate' | 'startSetLocation'> & Partial<Pick<ServerActions, 'startSale' | 'saleBlocked'>> }) {
-  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation, actions.startSale && { start: actions.startSale, blocked: actions.saleBlocked })} />;
+export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'reserveBlocked' | 'startCreate' | 'startSetLocation'> & Partial<Pick<ServerActions, 'startSale' | 'saleBlocked'>> }) {
+  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation, actions.startSale && { start: actions.startSale, blocked: actions.saleBlocked }, undefined, undefined, undefined, undefined, actions.reserveBlocked)} />;
 }

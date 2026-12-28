@@ -13,7 +13,7 @@ import type { MachineTarget } from '../lib/reserved-machine';
 import type { FacetValues, ServerGroup, ServerVerdict } from '../lib/server-facets';
 import type { ServerPlacement } from '../lib/server-placement';
 import { OBSERVED_SOURCES, matchWords, sourceWords, type HardwareSummary } from '../lib/server-hardware';
-import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE, WIPE_WORDS } from '../../../shared/wording';
+import { BULK_WORDS, HEALTH_REASON_WORDS, INSTALL_SETTINGS_WORDS, OPERATION_WORDS, OPERATIONS_WORDS, QUALIFY_WORDS, SALE_WORDS, RESERVE_WORDS, SERVER_LIST_WORDS, SERVER_PAGE, WIPE_WORDS } from '../../../shared/wording';
 import { saleVerb } from '../lib/sale-settings';
 import type { SaleTarget } from './sale-dialog';
 import type { QualifyTarget } from './qualify-dialog';
@@ -628,7 +628,7 @@ export interface WipeAction {
   start: (target: { device: string; uid: string; label: string }) => void;
 }
 
-export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, sale?: SaleAction, onMark?: RowDialog, onAttach?: RowDialog, qualify?: QualifyAction, wipe?: WipeAction): RowAction[] {
+export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTableRow, mode: ReservationMode) => void) | undefined, onDelete: ((row: CapacityTableRow) => void) | undefined, onCreateMachine?: CreateMachine, onSetLocation?: SetLocation, sale?: SaleAction, onMark?: RowDialog, onAttach?: RowDialog, qualify?: QualifyAction, wipe?: WipeAction, /** Why this staff user cannot change reservations. */ reserveBlocked?: string): RowAction[] {
   const { actions, machineTarget } = row;
   const entries: RowAction[] = [];
   if (onMark && actions.mark) entries.push({ key: 'mark', label: 'Mark as capacity…', disabledReason: actions.mark.reason, onSelect: () => onMark(row) });
@@ -652,11 +652,13 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   }
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
-  if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
-  if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: actions.change.reason, onSelect: () => onReserve(row, 'change') });
-  if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: actions.release.reason, onSelect: () => onReserve(row, 'release') });
-  if (onReserve && actions.takeBack) entries.push({ key: 'take-back', label: 'Take server back…', destructive: true, onSelect: () => onReserve(row, 'take-back') });
-  if (onDelete && actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: actions.delete.reason, onSelect: () => onDelete(row) });
+  if (onReserve && actions.reserve) entries.push({ key: 'reserve', label: 'Reserve…', disabledReason: reserveBlocked ?? actions.reserve.reason, onSelect: () => onReserve(row, 'reserve') });
+  if (onReserve && actions.change) entries.push({ key: 'change', label: 'Edit reservation…', disabledReason: reserveBlocked ?? actions.change.reason, onSelect: () => onReserve(row, 'change') });
+  if (onReserve && actions.release) entries.push({ key: 'release', label: 'Release reservation…', disabledReason: reserveBlocked ?? actions.release.reason, onSelect: () => onReserve(row, 'release') });
+  if (onReserve && actions.takeBack) entries.push({ key: 'take-back', label: 'Take server back…', destructive: true, disabledReason: reserveBlocked, onSelect: () => onReserve(row, 'take-back') });
+  // Deleting ends the reservation, so Fleet asks for the same permission; an unreserved server needs none.
+  const deleteBlocked = reserveBlocked && (row.reservedFor || row.reservedForRef || row.adopted) ? RESERVE_WORDS.deleteEnds(reserveBlocked) : undefined;
+  if (onDelete && actions.delete) entries.push({ key: 'delete', label: 'Delete…', destructive: true, disabledReason: deleteBlocked ?? actions.delete.reason, onSelect: () => onDelete(row) });
   return entries;
 }
 
@@ -778,6 +780,7 @@ export function CapacityTable({
   bare = false,
   onDelete,
   onReserve,
+  reserveBlocked,
   onClear,
   onResult,
   onCreateMachine,
@@ -803,6 +806,8 @@ export function CapacityTable({
   bare?: boolean;
   onDelete: (capacity: CapacityTableRow) => void;
   onReserve?: (capacity: CapacityTableRow, mode: ReservationMode) => void;
+  /** Why this staff user cannot change reservations, or undefined when they can. */
+  reserveBlocked?: string;
   /** Says what a row's own action (Open to project) did. */
   onResult?: (result: string) => void;
   /** Opens Deliver a machine for a reserved server with none. */
@@ -842,11 +847,11 @@ export function CapacityTable({
   const wipeStart = wipe?.start;
   const withActions = useMemo<CapacityColumn[]>(
     () => {
-      const actionsOf = (row: ShownRow) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, install: saleInstall, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }, wipeStart && { start: wipeStart });
+      const actionsOf = (row: ShownRow) => capacityMenu(row, onReserve, onDelete, onCreateMachine, onSetLocation, saleStart && { start: saleStart, install: saleInstall, blocked: saleBlocked }, onMark, onAttach, qualifyStart && { start: qualifyStart, blocked: qualifyBlocked }, wipeStart && { start: wipeStart }, reserveBlocked);
       const columns = layout === 'site' ? siteColumnsFor(actionsOf, onResult, onCreateMachine) : columnsFor(actionsOf, onResult, onCreateMachine, location, !!groups);
       return columns.filter((column) => !omitColumns?.includes(column.id ?? '') && !collapsed.split(' ').includes(column.id ?? ''));
     },
-    [onDelete, onReserve, onResult, onCreateMachine, onSetLocation, saleStart, saleInstall, saleBlocked, qualifyStart, qualifyBlocked, wipeStart, onMark, onAttach, location, !!groups, omitColumns, collapsed, layout]
+    [onDelete, onReserve, reserveBlocked, onResult, onCreateMachine, onSetLocation, saleStart, saleInstall, saleBlocked, qualifyStart, qualifyBlocked, wipeStart, onMark, onAttach, location, !!groups, omitColumns, collapsed, layout]
   );
   const empty = (
     <span className="flex flex-col items-center gap-2 py-8" data-testid="fleet-plugin-capacity-no-match">
