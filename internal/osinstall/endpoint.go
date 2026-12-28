@@ -225,6 +225,8 @@ var (
 // than 408 or 429.
 var errStatusRefused = errors.New("the endpoint refused the status")
 
+var errStatusInvalid = errors.New("the endpoint does not know what the status says")
+
 var errStatusConflict = errors.New("the endpoint holds a final state or an accepted report")
 
 // postDetailed posts the first of statuses the endpoint takes. They say the

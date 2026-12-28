@@ -49,6 +49,9 @@ type eraser struct {
 	// fullChecks, when set, has the installer report every disk checked in
 	// full, whatever the window asked for.
 	fullChecks bool
+	// entries is what the endpoint shows the installer did with the boot
+	// entries, or nil as with an installer or an endpoint from before them.
+	entries *httpsboot.BootEntries
 }
 
 type releaseTest struct {
@@ -157,6 +160,7 @@ func (e *eraser) boot(l *installLab) {
 			return
 		}
 	}
+	l.endpoint.change(key, func(s *httpsboot.WindowStatus) { s.BootEntries = e.entries })
 	if post(func(s *httpsboot.EraseStatus) { s.State, s.Disks = httpsboot.EraseDone, slices.Clone(disks) }) && !e.stays {
 		l.powerOff()
 	}

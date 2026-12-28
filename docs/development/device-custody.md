@@ -3195,6 +3195,20 @@ window's Canary fields by tests against a real API server with the
 How long a 10-drive server takes is therefore not measured, and neither is
 whether a drive's block erase leaves any marker in place.
 
+**The boot entries.** Once every disk is erased, checked and found unchanged,
+the installer deletes the
+[firmware boot entries Fleet's installs left](../operations/https-install.md#the-boot-entries-a-release-wipe-deletes).
+The drives behind a RAID controller are erased before the installer is
+authorized, so they are done by then too. The installer reports what became
+of the entries with the finished erase, and no failure of theirs fails it. The site
+writes the report to the evidence's `bootEntries` only when the admitted snapshot
+sets `wipeEvidenceBootEntries` to `accepted`, because an earlier manager
+refuses evidence with a field it does not know. Without that key the site
+names the deleted entries in the operation's message. Custody checks the form of
+`bootEntries` and nothing else: neither the wipe's proof nor the clean handoff
+depends on it. Unit tests cover this against a fake firmware, and tests against a
+real API server cover the window's field. It has not run on hardware.
+
 **What the worker watches.** It reads the endpoint every 30 seconds and the
 BMC not at all, because some BMCs stop answering after about 780 reads of the
 System. So a wipe reads the System as often for 16 TiB as for 1 TiB; see

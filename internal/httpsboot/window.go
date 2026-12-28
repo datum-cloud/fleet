@@ -650,8 +650,11 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request, site st
 			storeFailed(w)
 		default:
 			status := i.status(found, now)
-			if r.Header.Get(WindowFieldsHeader) == WindowFieldConfigTaken {
+			if asksFor(r.Header, WindowFieldConfigTaken) {
 				status.ConfigTaken = &found.ConfigTaken
+			}
+			if asksFor(r.Header, WindowFieldBootEntries) {
+				status.BootEntries = found.BootEntries
 			}
 			reply(w, http.StatusOK, status)
 		}

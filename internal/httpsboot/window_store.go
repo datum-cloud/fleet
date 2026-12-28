@@ -108,6 +108,9 @@ type Window struct {
 	BurnIn *BurnInStatus
 	// Erase is set for an erase window only.
 	Erase *EraseStatus
+	// BootEntries is set for an erase window whose installer reported it with
+	// the finished erase.
+	BootEntries *BootEntries
 }
 
 // WindowSecrets is the plaintext a window needs while it serves: the boot
@@ -292,6 +295,7 @@ func (w Window) Clone() Window {
 		erase := w.Erase.Clone()
 		w.Erase = &erase
 	}
+	w.BootEntries = w.BootEntries.Clone()
 	return w
 }
 

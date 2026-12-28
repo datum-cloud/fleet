@@ -732,6 +732,35 @@ type WipeEvidence struct {
 	// SourceAddress the address it reported from.
 	SystemUUID    string `json:"systemUUID,omitempty"`
 	SourceAddress string `json:"sourceAddress,omitempty"`
+	// BootEntries is what the wipe did with the firmware boot entries that
+	// Fleet's installs left. It proves nothing about a drive. Nil means that
+	// nobody recorded it, never that none are left.
+	BootEntries *BootEntriesEvidence `json:"bootEntries,omitempty"`
+}
+
+// BootEntriesEvidence is what a wipe did with the firmware boot entries that
+// Fleet's installs left, after it erased and checked every drive.
+type BootEntriesEvidence struct {
+	// Outcome is Clean when the last read of the firmware found no such entry,
+	// Incomplete when it still found one, or a one-time boot setting that
+	// names a deleted one, and Unknown when the entries could not be read.
+	Outcome string `json:"outcome"`
+	// Deleted are the entries the last read shows gone, and Left the ones it
+	// still shows, 16 of each at most. DeletedMore and LeftMore count the rest.
+	Deleted     []BootEntryEvidence `json:"deleted,omitempty"`
+	DeletedMore int32               `json:"deletedMore,omitempty"`
+	Left        []BootEntryEvidence `json:"left,omitempty"`
+	LeftMore    int32               `json:"leftMore,omitempty"`
+	// BootNext is Cleared or Left when a one-time boot setting named a deleted
+	// entry, and empty otherwise.
+	BootNext string `json:"bootNext,omitempty"`
+}
+
+// BootEntryEvidence is one firmware boot entry: its number, four uppercase
+// hex digits, and its label.
+type BootEntryEvidence struct {
+	Number string `json:"number"`
+	Label  string `json:"label"`
 }
 
 // DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity

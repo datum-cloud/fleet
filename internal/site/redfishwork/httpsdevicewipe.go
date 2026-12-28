@@ -403,7 +403,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, evidence any, err error) (any, error) {
 	if err == nil {
 		if note := joinNotes(core.leftoverNote(work), core.firmwareNote(work), core.loaderNote(ctx, plan.boot.key), core.hiddenURINote(work)); note != "" {
-			return site.Noted{Evidence: evidence, Message: note}, nil
+			return withNote(evidence, note), nil
 		}
 		return evidence, nil
 	}
@@ -862,6 +862,9 @@ func (k HTTPSDeviceWipe) evidence(work *site.Work, plan releasePlan, status http
 			evidence.WipedDisks = append(evidence.WipedDisks, planned.Name)
 		}
 	}
+	if takesBootEntries(work) {
+		evidence.BootEntries = bootEntriesEvidence(status)
+	}
 	return evidence
 }
 
@@ -897,18 +900,18 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	if err := k.power.sameServer(ctx, "after the erase", notOff); err != nil {
 		return nil, err
 	}
-	evidence := k.evidence(work, plan, status)
+	evidence := withNote(k.evidence(work, plan, status), bootEntriesNote(work, status))
 	if err := core.closeVerified(ctx, work, plan.boot); err != nil {
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		return site.Noted{Evidence: evidence, Message: "every drive was erased, but the boot endpoint could not be shown to have closed the erase window, and until it closes by itself the server cannot boot for an install"}, nil
+		return withNote(evidence, "every drive was erased, but the boot endpoint could not be shown to have closed the erase window, and until it closes by itself the server cannot boot for an install"), nil
 	}
 	if err := work.Store().DeleteRecord(work.Device, releaseFlow.windowRecord, work.Key()); err != nil {
 		return nil, err
 	}
 	_ = work.Store().DeleteRecord(work.Device, releaseFlow.enrollRecord, work.Key())
-	return k.evidence(work, plan, status), nil
+	return withNote(k.evidence(work, plan, status), bootEntriesNote(work, status)), nil
 }
 
 func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, cause error) error {

@@ -54,8 +54,17 @@ const (
 	// after the drives were erased.
 	SnapshotWipeBMCErase = "wipeEvidenceBMCErase"
 	WipeBMCEraseAccepted = "accepted"
+	// SnapshotWipeBootEntries is the snapshot field a manager that reads what
+	// a wipe did with Fleet's firmware boot entries sets to
+	// WipeBootEntriesAccepted. A site worker leaves that out of the evidence
+	// without it, because a manager from before it refuses the whole evidence
+	// for a field it does not know. The wipe deletes the entries either way.
+	SnapshotWipeBootEntries = "wipeEvidenceBootEntries"
+	WipeBootEntriesAccepted = "accepted"
 
-	wipeEvidenceLimit = 16 << 10
+	// wipeEvidenceLimit is 16 KiB for the drives and steps, and 2 KiB for the
+	// boot entries, so they never take evidence of the drives over the limit.
+	wipeEvidenceLimit = 18 << 10
 
 	maxBMCPath = 253
 )
@@ -94,7 +103,7 @@ func checkWipeTime(wipe *ops.DeviceWipe) *Refusal {
 
 func wipeSnapshot(admission *Admission) map[string]string {
 	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted, SnapshotWipeBlockErase: WipeBlockEraseAccepted, SnapshotWipeCanary: WipeCanaryAccepted,
-		SnapshotWipeBMCErase: WipeBMCEraseAccepted}
+		SnapshotWipeBMCErase: WipeBMCEraseAccepted, SnapshotWipeBootEntries: WipeBootEntriesAccepted}
 	optional := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 	if system := discoveredSystem(admission.Device); system != nil {
 		optional[SnapshotSystemID] = system.ID
@@ -122,7 +131,26 @@ func validateWipeEvidence(_ ops.Operation, evidence *ops.WipeEvidence) error {
 			return fmt.Errorf("a wiped drive's BMC task evidence names its drive and task in at most %d bytes, and its state and status in at most 31", maxBMCPath)
 		}
 	}
+	if entries := evidence.BootEntries; entries != nil {
+		if err := bootEntriesOf(entries).Validate(); err != nil {
+			return errors.New(strings.TrimPrefix(err.Error(), "httpsboot: "))
+		}
+	}
 	return validateSteps(evidence.Steps)
+}
+
+// bootEntriesOf is the evidence as the installer reports it, whose form
+// Validate checks.
+func bootEntriesOf(evidence *ops.BootEntriesEvidence) httpsboot.BootEntries {
+	list := func(entries []ops.BootEntryEvidence) []httpsboot.BootEntry {
+		var out []httpsboot.BootEntry
+		for _, entry := range entries {
+			out = append(out, httpsboot.BootEntry(entry))
+		}
+		return out
+	}
+	return httpsboot.BootEntries{Outcome: evidence.Outcome, Deleted: list(evidence.Deleted), DeletedMore: evidence.DeletedMore,
+		Left: list(evidence.Left), LeftMore: evidence.LeftMore, BootNext: evidence.BootNext}
 }
 
 // WipeProvesDrives reports why a wipe's evidence does not show that each

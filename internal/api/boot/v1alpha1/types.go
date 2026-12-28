@@ -134,7 +134,8 @@ const MaxRejectedReports = 16
 // BootWindowStatus is everything that changes after the open. Once written
 // it is never removed, and the API server refuses a change that takes back
 // what is settled: the source, a served file, a taken config, a report phase,
-// an accepted report or verdict, a counter, or the close.
+// an accepted report or verdict, a counter, or the close. BootEntries is the
+// one exception: a write may drop it, though not change it.
 type BootWindowStatus struct {
 	// SecretWritten is set by the write that ends the open, once the window
 	// was admitted and its Secret written, and stays set. A window without
@@ -154,6 +155,12 @@ type BootWindowStatus struct {
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 	// Erase is set for an erase window only, once its installer posted.
 	Erase *EraseStatus `json:"erase,omitempty"`
+	// BootEntries is what a finished erase did with the firmware boot entries
+	// that Fleet's installs left. It stands beside Erase, not in it, because a
+	// final Erase never changes: an endpoint process that does not know this
+	// field drops it when it writes the window, and that write must still be
+	// able to close the window.
+	BootEntries *BootEntries `json:"bootEntries,omitempty"`
 	// ReportPhase is set only on a window that requires a disk boot, and
 	// never goes backwards. Empty on such a window reads as
 	// AwaitingDiskBoot. DiskBootObserved records that the worker confirmed
@@ -283,6 +290,36 @@ type ErasedDisk struct {
 	Samples       int32  `json:"samples,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
+}
+
+// BootEntriesOutcome is how the cleanup of Fleet's boot entries ended: Clean
+// when the last read found none, Incomplete when it found one, and Unknown
+// when the entries could not be read.
+type BootEntriesOutcome string
+
+const (
+	BootEntriesClean      BootEntriesOutcome = "Clean"
+	BootEntriesIncomplete BootEntriesOutcome = "Incomplete"
+	BootEntriesUnknown    BootEntriesOutcome = "Unknown"
+)
+
+// BootEntries is the cleanup of the firmware boot entries that Fleet's
+// installs left. Deleted and Left hold at most 16 entries each, and
+// DeletedMore and LeftMore count the rest. BootNext is Cleared or Left when a
+// one-time boot setting named a deleted entry, and empty otherwise.
+type BootEntries struct {
+	Outcome     BootEntriesOutcome `json:"outcome"`
+	Deleted     []BootEntry        `json:"deleted,omitempty"`
+	DeletedMore int32              `json:"deletedMore,omitempty"`
+	Left        []BootEntry        `json:"left,omitempty"`
+	LeftMore    int32              `json:"leftMore,omitempty"`
+	BootNext    string             `json:"bootNext,omitempty"`
+}
+
+// BootEntry is one firmware boot entry.
+type BootEntry struct {
+	Number string `json:"number"`
+	Label  string `json:"label"`
 }
 
 // BurnInState is the last state the burn-in image posted.

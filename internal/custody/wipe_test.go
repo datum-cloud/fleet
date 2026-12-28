@@ -2,7 +2,9 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +90,57 @@ func TestAPhysicalWipeIsProvenDriveByDrive(t *testing.T) {
 	}
 	if PhysicalWipeProven(wipe, nil) == nil {
 		t.Fatal("no evidence proves a wipe")
+	}
+}
+
+// TestBootEntriesNeverDecideAWipe sends evidence with and without the boot
+// entries through the coordinator's check and the handoff's.
+func TestBootEntriesNeverDecideAWipe(t *testing.T) {
+	wipe := &ops.DeviceWipe{Spec: ops.DeviceWipeSpec{Policy: ops.CleaningPolicyReference{Digest: "sha256:pinned"}, Drives: []ops.PlannedDrive{plannedNVMe("disk-0", 4096, time.Hour)}}}
+	deleted := []ops.BootEntryEvidence{{Number: "0004", Label: "Fleet Debian 12"}}
+	for name, test := range map[string]struct {
+		entries *ops.BootEntriesEvidence
+		refused bool
+	}{
+		"evidence from before them":   {},
+		"none found":                  {entries: &ops.BootEntriesEvidence{Outcome: "Clean"}},
+		"one deleted":                 {entries: &ops.BootEntriesEvidence{Outcome: "Clean", Deleted: deleted, BootNext: "Cleared"}},
+		"one left":                    {entries: &ops.BootEntriesEvidence{Outcome: "Incomplete", Left: deleted}},
+		"unreadable":                  {entries: &ops.BootEntriesEvidence{Outcome: "Unknown"}},
+		"an outcome nobody writes":    {entries: &ops.BootEntriesEvidence{Outcome: "Done"}, refused: true},
+		"one left on a clean server":  {entries: &ops.BootEntriesEvidence{Outcome: "Clean", Left: deleted}, refused: true},
+		"a number that is not one":    {entries: &ops.BootEntriesEvidence{Outcome: "Clean", Deleted: []ops.BootEntryEvidence{{Number: "Boot0004", Label: "Fleet Talos"}}}, refused: true},
+		"an entry deleted that stays": {entries: &ops.BootEntriesEvidence{Outcome: "Incomplete", Deleted: deleted, Left: deleted}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := ops.WipeEvidence{Steps: []ops.StepEvidence{{Name: "erased", CompletedAt: metav1.Now()}}, WipedDisks: []string{"disk-0"}, PolicyDigest: "sha256:pinned",
+				Drives: []ops.DriveWipeEvidence{erasedDrive(wipe.Spec.Drives[0])}, BootEntries: test.entries}
+			canonical, err := DeviceWipeKind().Evidence(wipe, []byte(encode(t, evidence)))
+			if (err != nil) != test.refused {
+				t.Fatalf("the coordinator's check says %v", err)
+			}
+			if test.refused {
+				return
+			}
+			var kept ops.WipeEvidence
+			if err := json.Unmarshal(canonical, &kept); err != nil || !reflect.DeepEqual(kept.BootEntries, test.entries) {
+				t.Fatalf("kept %+v, %v", kept.BootEntries, err)
+			}
+			if test.entries == nil && strings.Contains(string(canonical), "bootEntries") {
+				t.Fatalf("evidence without the boot entries became %s", canonical)
+			}
+			if err := DeviceWipeKind().ProvesSuccess(wipe, canonical); err != nil {
+				t.Fatal(err)
+			}
+			if err := PhysicalWipeProven(wipe, &runtime.RawExtension{Raw: canonical}); err != nil {
+				t.Fatal(err)
+			}
+			// They prove nothing either.
+			kept.Drives[0].VerifiedBytes--
+			if PhysicalWipeProven(wipe, &runtime.RawExtension{Raw: []byte(encode(t, kept))}) == nil {
+				t.Fatal("a drive that was not read back is proven")
+			}
+		})
 	}
 }
 
@@ -191,7 +244,7 @@ func TestACanaryCheckProvesABlockEraseOnlyAsPlanned(t *testing.T) {
 func TestAWipeSnapshotSaysTheManagerReadsDriveEvidence(t *testing.T) {
 	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1"}}}
 	extra := DeviceWipeKind().SnapshotExtra(&Admission{Device: device})
-	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotWipeCanary] != WipeCanaryAccepted ||
+	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotWipeCanary] != WipeCanaryAccepted || extra[SnapshotWipeBootEntries] != WipeBootEntriesAccepted ||
 		extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
 		t.Fatalf("snapshot fields = %v", extra)
 	}

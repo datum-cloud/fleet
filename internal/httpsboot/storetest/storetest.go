@@ -442,7 +442,7 @@ func describe(w httpsboot.Window) string {
 	text += " " + w.Opened.String() + " " + w.FetchExpires.String() + " " + w.ReportExpires.String() + " " + strconv.Quote(string(w.Request[:])) + " " + w.BootSHA256 + " " + w.CapabilitySHA256 + " " + w.TokenSHA256
 	text += " source=" + w.Source.String() + " taken=" + strconv.FormatBool(w.ConfigTaken) + " closed=" + strconv.FormatBool(w.Closed) + "@" + w.ClosedAt.String() + " phase=" + w.ReportPhase
 	text += " served=" + strconv.Quote(string(mustJSON(w.Served))) + " installer=" + string(mustJSON(w.Installer)) + " report=" + string(mustJSON(w.Report))
-	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn)) + " erase=" + string(mustJSON(w.Erase))
+	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn)) + " erase=" + string(mustJSON(w.Erase)) + " bootEntries=" + string(mustJSON(w.BootEntries))
 	return text
 }
 
@@ -566,6 +566,13 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 		planned[index].WrittenBytes, planned[index].VerifiedBytes = planned[index].SizeBytes, planned[index].VerifyBytes()
 	}
 	w.Erase.State, w.Erase.Disks, w.Erase.LastStatusAt = httpsboot.EraseDone, slices.Clone(planned), stamp(Now.Add(90*time.Hour))
+	w.BootEntries = &httpsboot.BootEntries{Outcome: httpsboot.BootEntriesIncomplete, Deleted: []httpsboot.BootEntry{{Number: "0004", Label: "Fleet Debian 12"}},
+		Left: []httpsboot.BootEntry{{Number: "000A", Label: "Fleet Talos"}}, BootNext: httpsboot.BootNextCleared}
+	for n := range httpsboot.MaxBootEntries - 1 {
+		w.BootEntries.Deleted = append(w.BootEntries.Deleted, httpsboot.BootEntry{Number: fmt.Sprintf("01%02X", n), Label: "Fleet Talos"})
+		w.BootEntries.Left = append(w.BootEntries.Left, httpsboot.BootEntry{Number: fmt.Sprintf("02%02X", n), Label: "Fleet Talos"})
+	}
+	w.BootEntries.DeletedMore, w.BootEntries.LeftMore = 3, 2
 	update(w)
 
 	failedErase := Window("f", "default/erase-failed", "aa:aa:aa:aa:aa:0d")
