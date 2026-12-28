@@ -3402,6 +3402,30 @@ worker runs it, and custody checks its evidence exactly as it does a release's.
 So there is one wipe, one worker and one proof, and a wipe made this way frees
 the server as a release's wipe does.
 
+**Which operations end a verified wipe.** The wipe stays the server's latest
+result only while custody itself shows that no later operation was sent to the
+server. The one record that shows it is that custody never admitted the
+operation, because nothing is delivered before that:
+
+| How the later operation ended | Is the wipe still valid? | Why |
+| --- | --- | --- |
+| Refused at admission, or expired, superseded, stopped or deleted while it waited | Yes | Custody never named it, so its fence and last result did not change |
+| Refused after its status recorded an admission that custody did not take | Yes | The same |
+| Ended after custody took its admission and before its status showed that (`Withdrawn`) | No | Nothing was delivered, but the withdrawal replaces the wipe as custody's last result |
+| Deleted after its admission, or ended with no record of it left | No | Custody keeps it active until the site's result or its deadline, and then records how it ended |
+| `Succeeded` | No | It ran |
+| Failed at the site, for any reason, such as `Stale`, `UnsupportedKind` or `BMCUnavailable` | No | That nothing was sent is only the site's word, and its record that it began may be lost |
+| Failed for evidence or a reason that custody cannot accept | No | What it did is unknown |
+| Passed its deadline | No | Custody does not record whether it was delivered, so silence shows nothing |
+| Stopped after its admission | No | The site may have begun it |
+| Refused after custody was lost while it ran | No | The wipe's result was lost with custody, and the operation may have run |
+| A BMC reset, however it ended | Yes | It does not touch the server's drives; its result is kept [apart](#bmc-resets) |
+
+So a staff install that the site refuses before it changes anything still costs
+the server its wipe, and the server needs a new one. To keep the wipe there,
+custody would have to record each delivery before it is made, or to trust the
+site's word. Neither is implemented.
+
 **Why a request and not a staff `DeviceWipe`.** A wipe's spec carries its
 plan: every drive with its rule, methods, check and time per TiB, from the
 shared planner, under the cleaning policy pinned by name, generation and
@@ -3750,6 +3774,7 @@ a real API server:
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |
+| A verified wipe stays valid after an operation that custody never admitted, and after no other way an operation ends | `TestAVerifiedWipeOutlivesOnlyAnOperationCustodyNeverAdmitted`, `TestOnlyABMCResetKeepsAnEarlierResultCurrent` |
 | The extension points: the Device the checks see, scoped replacement, snapshot fields, declared reasons, a worker refusal returning a staff holder to `None` | `TestExtensionSeams`, `TestRegistryValidatesDeclaredReasons` |
 | A crash between each pair of custody and status writes, with dropped and lost responses | `TestWriteOrderCrashRecovery` |
 | CEL rules | `TestCRDRules` |
