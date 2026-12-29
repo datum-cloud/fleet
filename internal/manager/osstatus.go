@@ -129,7 +129,10 @@ func (p OSProjector) project(ctx context.Context, current *fleetv1.Machine, mach
 	}
 	lost := held == nil || allocation.Reclaimed(held) || allocation.Recovered(held)
 	if current.DeletionTimestamp != nil {
-		if !lost && (held.Status.Phase == fleetv1.AllocationActive || held.Status.Phase == fleetv1.AllocationReleasing) {
+		// A deleted Machine erases while its allocation still holds the
+		// server, and while the release path reports the erase it runs.
+		erasing := current.Status.Release != nil && current.Status.Release.Erase != nil
+		if erasing || !lost && (held.Status.Phase == fleetv1.AllocationActive || held.Status.Phase == fleetv1.AllocationReleasing) {
 			return &fleetv1.OperatingSystemStatus{State: fleetv1.OSErasing}, true, nil
 		}
 		return nil, true, nil

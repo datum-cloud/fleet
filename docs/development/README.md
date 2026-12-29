@@ -904,8 +904,11 @@ installation operations, and writes the state (`NotInstalled`,
 `Unknown` or `Erasing`) with `current`, `attempt` and `lastFailure`, each with
 the image's label and build date. Attempts are ordered by custody's fence, and a
 refusal by its `completedAt`. An attempt after the current install that may have
-changed the disk makes the OS `Unknown` until an install succeeds. When custody's
-current install and `currentInstallationRef` differ, it writes nothing.
+changed the disk makes the OS `Unknown` until an install succeeds. A deleted
+Machine reads `Erasing` while its allocation holds the server or its
+`status.release.erase` is set. When custody's current install and
+`currentInstallationRef` differ, it writes nothing. A change of an
+Installation's phase, result or resolved image wakes its Machine.
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody

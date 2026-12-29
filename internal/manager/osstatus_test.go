@@ -197,6 +197,20 @@ func TestOSStatusWithoutAServer(t *testing.T) {
 	if err := w.provider.Status().Update(w.ctx, w.held); err != nil {
 		t.Fatal(err)
 	}
+	// The release path still reports the erase it runs.
+	machine = w.get()
+	machine.Status.Release = &fleetv1.MachineReleaseStatus{Erase: &fleetv1.MachineReleaseErase{Step: fleetv1.EraseStepVerifying}}
+	if err := w.consumer.Status().Update(w.ctx, machine); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.project(); state(got) != fleetv1.OSErasing {
+		t.Fatalf("while the erase is reported = %+v", got)
+	}
+	machine = w.get()
+	machine.Status.Release = nil
+	if err := w.consumer.Status().Update(w.ctx, machine); err != nil {
+		t.Fatal(err)
+	}
 	if got := w.project(); got != nil {
 		t.Fatalf("released = %+v", got)
 	}

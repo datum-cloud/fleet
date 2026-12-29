@@ -846,7 +846,7 @@ The OS projector takes the first rule that holds:
 
 | Order | Condition | State |
 | --- | --- | --- |
-| 1 | The Machine is being deleted and its allocation still holds the server. `current`, `attempt` and `lastFailure` are dropped. | `Erasing` |
+| 1 | The Machine is being deleted, and its allocation still holds the server or its release reports an erase (`status.release.erase`). `current`, `attempt` and `lastFailure` are dropped. | `Erasing` |
 | 2 | The Machine holds no server, or is allocation-only. | No block |
 | 3 | Custody has an admitted installation for the allocation that has not ended. | `Installing`, or `Reinstalling` when its `expectedPredecessor` type is `Installation` or `ExistingWorkload` |
 | 4 | An Installation for this Machine is not final and has no admitted operation. `attempt` is the oldest. | `Waiting` |
@@ -1908,8 +1908,8 @@ these effect rules even when its service principal bypasses ordinary admission.
 
 #### Erase progress during release
 
-Implemented, except the drive state `Failed` and the OS status, as the notes
-after the tables say. While a release erases the server, the Machine's [OS
+Implemented, except the drive state `Failed`, as the notes after the tables
+say. While a release erases the server, the Machine's [OS
 status](#os-status) reads `Erasing`, the Machine gains
 `status.release.erase.step`, and each [drive](#drives) gains `erase`:
 
