@@ -53,7 +53,11 @@ func (a *Allocator) ReleaseErase(ctx context.Context, allocation *fleetv1.Machin
 		return ReleaseErase{}, err
 	}
 	state := &ops.DeviceCustody{}
-	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); client.IgnoreNotFound(err) != nil {
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
+		// Without custody nothing shows which fence counts or that the
+		// Cleaning gate closed, so the Machine says what it said.
+		return ReleaseErase{Keep: true}, nil
+	} else if err != nil {
 		return ReleaseErase{}, err
 	}
 	holder := state.Spec.Holder

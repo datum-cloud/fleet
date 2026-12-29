@@ -1,6 +1,7 @@
 package allocation
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -8,6 +9,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -240,5 +244,42 @@ func TestApplyEraseWritesOnlyAChange(t *testing.T) {
 	bare := &fleetv1.MachineStatus{}
 	if !running.Apply(bare) || bare.Release == nil || bare.Storage != nil {
 		t.Fatalf("status = %+v", bare)
+	}
+}
+
+// A succeeded wipe reads Erased only when custody shows the Cleaning gate
+// closed. Missing custody shows nothing, so the Machine keeps what it said.
+func TestReleaseEraseNeedsCustodyToMarkTheDrivesErased(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{fleetv1.AddToScheme, ops.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const namespace = "fleet-provider"
+	wipe := eraseWipe("")
+	wipe.Namespace, wipe.Status.Phase, wipe.Status.FinishedAt = namespace, ops.PhaseSucceeded, eraseAt(40)
+	record := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "alloc-example", Namespace: namespace},
+		Spec:   fleetv1.MachineAllocationSpec{DeviceRef: fleetv1.AllocatedDeviceReference{Name: "server-example"}},
+		Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationReleasing, Wipe: &fleetv1.WipeReference{Name: wipe.Name, Step: 1}}}
+	custody := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: "server-example", Namespace: namespace},
+		Spec: ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderRelease, AllocationRef: &ops.LocalReference{Name: record.Name}, OpenGates: []ops.ReleaseGate{ops.GateQuota}}}}
+	for name, test := range map[string]struct {
+		objects []client.Object
+		erased  bool
+	}{
+		"no custody":          {[]client.Object{wipe}, false},
+		"the gate closed":     {[]client.Object{wipe, custody}, true},
+		"custody returned it": {[]client.Object{wipe, &ops.DeviceCustody{ObjectMeta: custody.ObjectMeta, Spec: ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}}}}, true},
+	} {
+		api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(test.objects...).Build()
+		allocator := &Allocator{Provider: api, Releaser: api, Namespace: namespace}
+		got, err := allocator.ReleaseErase(context.Background(), record)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.Erased != test.erased || got.Keep == test.erased {
+			t.Errorf("%s: erase = %+v, want erased %v", name, got, test.erased)
+		}
 	}
 }
