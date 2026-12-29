@@ -37,7 +37,7 @@ summaries expose neither the provider asset nor another beneficiary's identity.
 
 ## Where assignment and claims meet
 
-At the pinned staging revision, [`Allocate`, `claim`, and `candidate`][allocator]
+The allocator's [`Allocate`, `claim`, and `candidate`][allocator]
 start with a Machine request, prepare a MachineAllocation and use Device custody
 to decide which contender wins. [Capacity registration][registration] connects
 inventory to supply, not to a beneficiary. These are integration points, not
@@ -142,10 +142,10 @@ unavailable until reconciled and explicitly disposed of by the operator.
 | Delete the assignment during create, after bind, and during failed wipe; delete the beneficiary project. Then complete verified release. | No premature reuse, quota return, or cascade deletion of the customer's Machine. Protected obligations survive; verified release honors the remaining assignment. |
 
 Run the races with independent writers and real storage preconditions, then
-repeat cross-project delivery under deployed staging identities before enabling
+repeat cross-project delivery under deployed identities before enabling
 the operator action. Simulator success alone cannot qualify admission or recovery.
 
-[allocator]: https://github.com/datum-cloud/fleet/blob/f8190eb2b88175958dacf3cd7e221e38a5a385e5/internal/allocation/allocator.go#L248-L492
-[registration]: https://github.com/datum-cloud/fleet/blob/f8190eb2b88175958dacf3cd7e221e38a5a385e5/docs/development/inventory-capacity-registration.md
+[allocator]: ../../../internal/allocation/allocator.go
+[registration]: ../../development/inventory-capacity-registration.md
 [publication]: ../../proposals/fleet-management/capacity-publication.md
 [lifecycle]: ../machine-lifecycle/README.md

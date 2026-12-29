@@ -164,8 +164,8 @@ must not disclose another project's identity or the provider inventory.
 
 ## Implementation history
 
-The [source review](source-review.md) records the allocator and registration
-paths inspected on December 3, 2026. That inspection did not exercise assignment
+The [related work](source-review.md) lists the allocator and registration
+paths this proposal extends. Neither has exercised assignment
 or cross-project delivery. Before a billable pilot, the billing owner must decide
 whether idle reservation is chargeable and who may authorize delivery charges.
 
